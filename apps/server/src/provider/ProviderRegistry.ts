@@ -212,8 +212,11 @@ export function upsertProviderWorkspaceSnapshot(
 }
 
 const shouldRetainMissingProviderModels = (provider: ServerProvider): boolean => {
-  if (provider.driver === ProviderDriverKind.make("pi")) {
-    // Pi auth becomes known only after inventory discovery: empty means unauthenticated; failed/interactive discovery preserves unknown auth and cached models.
+  if (
+    provider.driver === ProviderDriverKind.make("pi") ||
+    provider.driver === ProviderDriverKind.make("codey")
+  ) {
+    // Both RPC inventories distinguish a confirmed empty catalog from a failed discovery.
     return !(
       provider.installed &&
       (provider.status === "ready" || provider.status === "warning") &&

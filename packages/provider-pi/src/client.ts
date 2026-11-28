@@ -1,6 +1,7 @@
 import { ProviderDriverKind } from "@t3tools/contracts";
 import { defineProviderClient } from "@t3tools/provider-core/client";
 
+import { CODEY_DRIVER_KIND, CodeySettings } from "./codeySettings.ts";
 import { PiSettings } from "./settings.ts";
 
 export const piClient = defineProviderClient({
@@ -18,5 +19,16 @@ export const piClient = defineProviderClient({
       },
       { d: "M517.36 400H634.72V634.72H517.36Z" },
     ],
+  },
+});
+
+export const codeyClient = defineProviderClient({
+  driverKind: CODEY_DRIVER_KIND,
+  label: "Codey",
+  settingsSchema: CodeySettings,
+  icon: {
+    viewBox: "0 0 24 24",
+    fill: { light: "#743bb7", dark: "#c9a6ff" },
+    paths: [{ d: "m8 5-7 7 7 7 2-2-5-5 5-5zm8 0-2 2 5 5-5 5 2 2 7-7z" }],
   },
 });

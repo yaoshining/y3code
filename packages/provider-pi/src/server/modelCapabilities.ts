@@ -35,10 +35,11 @@ export const PI_STANDARD_SERVICE_TIER = "default";
 export function piModelCapabilities(
   model: unknown,
   defaultThinkingLevel: unknown,
+  includeServiceTier = true,
 ): ModelCapabilities {
   const optionDescriptors = [
     thinkingDescriptor(model, defaultThinkingLevel),
-    serviceTierDescriptor(model),
+    includeServiceTier ? serviceTierDescriptor(model) : undefined,
   ].filter(Predicate.isNotUndefined);
   return optionDescriptors.length === 0
     ? EMPTY_PI_MODEL_CAPABILITIES

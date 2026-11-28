@@ -98,9 +98,10 @@ function piModelsFromSettings(
   );
 }
 
-function parseDiscoveredModels(
+export function parseDiscoveredModels(
   data: unknown,
   state: unknown,
+  includeServiceTier = true,
 ): Result.Result<ReadonlyArray<ServerProviderModel>, PiRpcError> {
   const models = recordField(data, "models");
   if (!Array.isArray(models)) {
@@ -134,6 +135,7 @@ function parseDiscoveredModels(
         provider === activeProvider && id === activeModelId
           ? recordString(state, "thinkingLevel")
           : undefined,
+        includeServiceTier,
       ),
     });
   }

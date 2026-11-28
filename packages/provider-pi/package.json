@@ -21,6 +21,7 @@
     }
   },
   "scripts": {
+    "test:codey-integration": "node scripts/codey.integration.ts",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
