@@ -13,7 +13,7 @@ jobs:
         shell: bash
         run: |
           git init -q
-          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git 5faef8ffb905f1691be17238c40cf0809a8a4ce0
+          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git 1d33a870d08adfc3c4f076fe9462f6791b8713f2
           git -c submodule.recurse=false checkout --detach FETCH_HEAD
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -21,7 +21,7 @@ jobs:
           package-manager-cache: false
       - name: Install pinned Y3 dependencies
         run: |
-          test "$(git rev-parse HEAD)" = "5faef8ffb905f1691be17238c40cf0809a8a4ce0"
+          test "$(git rev-parse HEAD)" = "1d33a870d08adfc3c4f076fe9462f6791b8713f2"
           CI=true npx --yes --package=pnpm@12.14.0 pnpm --filter '@t3tools/provider-pi...' install --ignore-scripts --frozen-lockfile
       - name: Install pinned Codey and stock Pi
         shell: bash
