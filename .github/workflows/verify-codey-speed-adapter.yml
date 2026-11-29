@@ -9,8 +9,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     env:
-      Y3_SHA: fea35600a3f17bf9c24fba3a25c11f4e04c94883
-      CODEY_SHA: 6bd886b27f92d21c6b9410fd9cead64259dcaee0
+      Y3_SHA: 37c56d0d23f2bd4fdd333f6c79a5927e79a32f39
+      CODEY_SHA: 2d9acd3f2a5890453cc331a8ad56f66cea7d6412
     steps:
       - name: Fetch exact Y3 candidate
         shell: bash
