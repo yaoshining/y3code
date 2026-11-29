@@ -13,6 +13,11 @@ jobs:
         with:
           ref: 2a02cd66f7a819b146e3ac71d1324099fe7b01da
           persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 26.13.1
