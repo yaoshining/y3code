@@ -1,0 +1,55 @@
+name: Verify ChatGPT speed through Y3 native Codey
+on:
+  push:
+    branches: [verify/codey-chatgpt-speed-y3]
+permissions:
+  contents: read
+jobs:
+  adapter:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      Y3_SHA: fea35600a3f17bf9c24fba3a25c11f4e04c94883
+      CODEY_SHA: 6bd886b27f92d21c6b9410fd9cead64259dcaee0
+    steps:
+      - name: Fetch exact Y3 candidate
+        shell: bash
+        run: |
+          git init -q
+          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git "$Y3_SHA"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c submodule.recurse=false checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$Y3_SHA"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Install pinned provider dependencies
+        run: CI=true npx --yes --package=pnpm@12.14.0 pnpm --filter '@t3tools/provider-pi...' install --ignore-scripts --frozen-lockfile
+      - name: Test the actual Y3 adapter against installed Codey
+        shell: bash
+        run: |
+          root="$(mktemp -d "${RUNNER_TEMP}/y3-codey-speed.XXXXXX")"
+          mkdir "$root/home"
+          curl -fsS "https://raw.githubusercontent.com/yaoshining/codey/$CODEY_SHA/codey/install.sh" -o "$root/install.sh"
+          HOME="$root/home" CODEY_BIN_DIR="$root/bin" CODEY_INSTALL_DIR="$root/installed" bash "$root/install.sh" "$CODEY_SHA"
+          curl -fsS "https://raw.githubusercontent.com/yaoshining/y3code/${{ github.sha }}/.github/scripts/verify-codey-speed-adapter.py" -o "$root/proof.py"
+          python3 "$root/proof.py"
+          cat > "$root/codey-synthetic-model" <<EOF
+          #!/bin/bash
+          set -euo pipefail
+          codey="$root/bin/codey"
+          repo="$root/installed/$CODEY_SHA"
+          fixture="\$repo/codey/test/codex-speed-transport.mjs"
+          for arg in "\$@"; do
+            case "\$arg" in
+              --sandbox|--sandbox=*)
+                exec node --import "\$fixture" --import "\$repo/packages/coding-agent/src/experimental/source-resolver.ts" "\$repo/codey/sandbox/macos/terminal.mjs" "\$@"
+              ;;
+            esac
+          done
+          export NODE_OPTIONS="--import=\$fixture"
+          exec "\$codey" "\$@"
+          EOF
+          chmod 700 "$root/codey-synthetic-model"
+          node packages/provider-pi/scripts/codey-speed-proof.ts "$root/codey-synthetic-model"
