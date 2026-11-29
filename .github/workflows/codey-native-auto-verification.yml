@@ -1,7 +1,7 @@
 name: Verify native Codey Auto
 on:
   push:
-    branches: [verify/codey-native-auto-2a02cd66]
+    branches: [verify/codey-native-auto-main-6c2231e9]
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
         shell: bash
         run: |
           git init -q
-          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git 1d33a870d08adfc3c4f076fe9462f6791b8713f2
+          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git 6c2231e99f7224741b7769808d84f8ae194045bb
           git -c submodule.recurse=false checkout --detach FETCH_HEAD
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -21,7 +21,7 @@ jobs:
           package-manager-cache: false
       - name: Install pinned Y3 dependencies
         run: |
-          test "$(git rev-parse HEAD)" = "1d33a870d08adfc3c4f076fe9462f6791b8713f2"
+          test "$(git rev-parse HEAD)" = "6c2231e99f7224741b7769808d84f8ae194045bb"
           CI=true npx --yes --package=pnpm@12.14.0 pnpm --filter '@t3tools/provider-pi...' install --ignore-scripts --frozen-lockfile
       - name: Install pinned Codey and stock Pi
         shell: bash
@@ -35,3 +35,32 @@ jobs:
           echo "CODEY_VERIFY_ROOT=$root" >> "$GITHUB_ENV"
       - name: Exercise actual Y3 Codey adapter over native Seatbelt RPC
         run: node packages/provider-pi/scripts/codey-auto.integration.ts "$CODEY_VERIFY_ROOT/bin/codey" "$CODEY_VERIFY_ROOT/pi/node_modules/.bin/pi"
+  desktop-launch:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Fetch exact Y3 candidate
+        shell: bash
+        run: |
+          git init -q
+          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git 6c2231e99f7224741b7769808d84f8ae194045bb
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c submodule.recurse=false checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "6c2231e99f7224741b7769808d84f8ae194045bb"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Install dependencies for the desktop shell
+        run: CI=true npx --yes --package=pnpm@12.14.0 pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build the disposable Electron app
+        env:
+          T3CODE_TELEMETRY_ENABLED: 'false'
+          T3CODE_DISABLE_AUTO_UPDATE: 'true'
+        run: |
+          npx --yes --package=pnpm@12.14.0 pnpm --filter @t3tools/desktop run ensure:electron
+          npx --yes --package=pnpm@12.14.0 pnpm run build:desktop
+      - name: Launch desktop with repository-owned synthetic thread data
+        run: |
+          electron="$(node -p "require('./apps/desktop/node_modules/electron')")"
+          node scripts/smoke-desktop-app.ts --executable "$electron" --app apps/desktop --artifacts-dir "$RUNNER_TEMP/desktop-smoke"
