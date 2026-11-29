@@ -29,7 +29,7 @@ const model = NodeHttp.createServer(async (req, res) => {
   let delta;
   let reason = "stop";
   if (request.model !== "auto-fixture") return res.writeHead(400).end();
-  if (last?.role === "user" && last.content.includes("Dottie - Auto proof")) {
+  if (last?.role === "user" && JSON.stringify(last.content).includes("Dottie - Auto proof")) {
     writes++;
     reason = "tool_calls";
     delta = { role: "assistant", tool_calls: [{ index: 0, type: "function", id: "fixture-write",
