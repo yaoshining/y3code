@@ -64,3 +64,15 @@ jobs:
         run: |
           electron="$(node -p "require('./apps/desktop/node_modules/electron')")"
           node scripts/smoke-desktop-app.ts --executable "$electron" --app apps/desktop --artifacts-dir "$RUNNER_TEMP/desktop-smoke"
+      - name: Exercise Codey Auto through the isolated desktop UI
+        shell: bash
+        run: |
+          root="$(mktemp -d "${RUNNER_TEMP}/y3-codey-desktop-auto.XXXXXX")"
+          codey_sha=c2c146fd3a7ef4c1d044a1404afaa62d947a88a3
+          mkdir "$root/home"
+          curl --fail --silent --show-error "https://raw.githubusercontent.com/yaoshining/codey/$codey_sha/codey/install.sh" -o "$root/install.sh"
+          HOME="$root/home" CODEY_BIN_DIR="$root/bin" CODEY_INSTALL_DIR="$root/codey" bash "$root/install.sh" "$codey_sha"
+          curl --fail --silent --show-error "https://raw.githubusercontent.com/yaoshining/y3code/${{ github.sha }}/.github/scripts/verify-codey-desktop-auto.py" -o "$root/desktop-auto.py"
+          python3 "$root/desktop-auto.py"
+          electron="$(node -p "require('./apps/desktop/node_modules/electron')")"
+          CODEY_VERIFY_BINARY="$root/bin/codey" node scripts/smoke-desktop-codey-auto.ts --executable "$electron" --app apps/desktop --artifacts-dir "$RUNNER_TEMP/desktop-codey-auto"
