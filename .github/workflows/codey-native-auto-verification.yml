@@ -1,0 +1,35 @@
+name: Verify native Codey Auto
+on:
+  push:
+    branches: [verify/codey-native-auto-2a02cd66]
+permissions:
+  contents: read
+jobs:
+  native-adapter:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 2a02cd66f7a819b146e3ac71d1324099fe7b01da
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Install pinned Y3 dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "2a02cd66f7a819b146e3ac71d1324099fe7b01da"
+          CI=true npx --yes --package=pnpm@12.14.0 pnpm --filter '@t3tools/provider-pi...' install --ignore-scripts --frozen-lockfile
+      - name: Install pinned Codey and stock Pi
+        shell: bash
+        run: |
+          root="$(mktemp -d "${RUNNER_TEMP}/y3-native-auto.XXXXXX")"
+          codey_sha=c2c146fd3a7ef4c1d044a1404afaa62d947a88a3
+          mkdir "$root/home"
+          curl --fail --silent --show-error "https://raw.githubusercontent.com/yaoshining/codey/$codey_sha/codey/install.sh" -o "$root/codey-install.sh"
+          HOME="$root/home" CODEY_BIN_DIR="$root/bin" CODEY_INSTALL_DIR="$root/codey" bash "$root/codey-install.sh" "$codey_sha"
+          HOME="$root/home" npm install --prefix "$root/pi" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.7.0
+          echo "CODEY_VERIFY_ROOT=$root" >> "$GITHUB_ENV"
+      - name: Exercise actual Y3 Codey adapter over native Seatbelt RPC
+        run: node packages/provider-pi/scripts/codey-auto.integration.ts "$CODEY_VERIFY_ROOT/bin/codey" "$CODEY_VERIFY_ROOT/pi/node_modules/.bin/pi"
