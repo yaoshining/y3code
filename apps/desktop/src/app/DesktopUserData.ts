@@ -53,6 +53,11 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
             DesktopUserDataInitializationError.fromFileSystem(cause, "inspect", resourcePath),
           ),
         );
+    // Older Windows preview builds shared the upstream profile. Never copy
+    // its browser state or credentials into the separately installed fork.
+    if (input.platform === "win32" && input.isPackaged && !input.isDevelopment) {
+      return path.join(input.appDataDirectory, "Profile");
+    }
     if (input.platform === "darwin" && input.isPackaged && !input.isDevelopment) {
       const profile = path.join(input.appDataDirectory, "Profile");
       if ((yield* inspect(profile)) || !(yield* inspect(destinationPath))) return profile;

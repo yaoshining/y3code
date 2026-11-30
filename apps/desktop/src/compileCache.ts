@@ -16,7 +16,7 @@ try {
         : NodeOS.tmpdir();
     const directory = NodePath.join(
       cacheRoot,
-      platform === "darwin" ? "y3code" : "t3code",
+      platform === "linux" ? "t3code" : "y3code",
       "compile-cache",
     );
     const prepared =

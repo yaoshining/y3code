@@ -149,10 +149,14 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const homeDirectory = input.homeDirectory;
   const devServerUrl = config.devServerUrl;
   const isDevelopment = Option.isSome(devServerUrl);
+  const isY3Packaged = input.isPackaged && ["darwin", "win32"].includes(input.platform);
   const appDataDirectory =
     input.platform === "win32"
-      ? Option.getOrElse(config.appDataDirectory, () =>
-          path.join(homeDirectory, "AppData", "Roaming"),
+      ? path.join(
+          Option.getOrElse(config.appDataDirectory, () =>
+            path.join(homeDirectory, "AppData", "Roaming"),
+          ),
+          ...(isY3Packaged ? ["Y3 Code"] : []),
         )
       : input.platform === "darwin"
         ? path.join(
@@ -173,17 +177,16 @@ const make = Effect.fn("desktop.environment.make")(function* (
     input.isPackaged && input.platform === "win32"
       ? path.join(input.resourcesPath, "server.asar")
       : appRoot;
-  const branding =
-    input.platform === "darwin" && input.isPackaged
-      ? {
-          baseName: "Y3 Code",
-          displayName: "Y3 Code",
-          stageLabel: resolveDesktopAppStageLabel({ isDevelopment, appVersion: input.appVersion }),
-        }
-      : resolveDesktopAppBranding({
-          isDevelopment,
-          appVersion: input.appVersion,
-        });
+  const branding = isY3Packaged
+    ? {
+        baseName: "Y3 Code",
+        displayName: "Y3 Code",
+        stageLabel: resolveDesktopAppStageLabel({ isDevelopment, appVersion: input.appVersion }),
+      }
+    : resolveDesktopAppBranding({
+        isDevelopment,
+        appVersion: input.appVersion,
+      });
   const displayName = branding.displayName;
   const stateDir = resolveDesktopStateDir({
     baseDir,
@@ -242,7 +245,11 @@ const make = Effect.fn("desktop.environment.make")(function* (
     branding,
     displayName,
     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+      isY3Packaged
+        ? "io.github.yaoshining.y3code"
+        : isDevelopment
+          ? "com.t3tools.t3code.dev"
+          : "com.t3tools.t3code",
     ),
     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,

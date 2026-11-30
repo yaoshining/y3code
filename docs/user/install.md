@@ -2,9 +2,11 @@
 
 T3 Code runs coding agents on your computer (or server) and lets you control them from the desktop app, web app, or mobile app. Install T3 Code on the machine where your agents will run first.
 
-## Y3 Code on macOS
+## Y3 Code on macOS and Windows
 
-To install this fork alongside T3 Code, open the `Y3-Code-…-arm64.dmg` and drag **Y3 Code** to Applications. Its desktop server uses `~/.y3code` by default, and its Electron profile lives in `~/Library/Application Support/Y3 Code/Profile/`. It starts with an empty profile; it does not migrate chats or settings from T3 Code. Set `Y3CODE_HOME` to override the server directory. The bundled command is available as `y3code`, leaving `t3` for the upstream app. The installers below are for upstream T3 Code.
+To install this fork alongside T3 Code, open the `Y3-Code-…-arm64.dmg` and drag **Y3 Code** to Applications. Its desktop server uses `~/.y3code` by default, and its Electron profile lives in `~/Library/Application Support/Y3 Code/Profile/`. It starts with an empty profile; it does not migrate chats or settings from T3 Code. Set `Y3CODE_HOME` to override the server directory. The bundled command is available as `y3code`, leaving `t3` for the upstream app. On Windows x64, use the `Y3-Code-…-x64.exe` installer. Y3 Code has its own installed-app entry and Start menu shortcut, its own `%APPDATA%\Y3 Code\Profile`, and the same `~/.y3code` server default and `Y3CODE_HOME` override as macOS. Its bundled command is `y3code`. An older Windows preview that appeared as **T3 Code (Beta)** used the upstream T3 directories; this installer does not replace it or copy or delete its data.
+
+The installers below are for upstream T3 Code.
 
 ## Requirements
 

@@ -31,7 +31,7 @@ export const renderCliShim = (input: {
   readonly target: CliShimTarget;
   readonly shimPath: string;
   readonly t3Home: string;
-  readonly macFork?: boolean;
+  readonly y3Home?: boolean;
 }) => {
   const { target } = input;
   if (target.kind === "windows") {
@@ -52,14 +52,19 @@ export const renderCliShim = (input: {
           ]
         : []),
       `set "T3CODE_CLI_PATH=${cmdText(input.shimPath)}"`,
-      `if not defined T3CODE_HOME set "T3CODE_HOME=${cmdText(input.t3Home)}"`,
+      ...(input.y3Home
+        ? [
+            `set "T3CODE_HOME=${cmdText(input.t3Home)}"`,
+            'if defined Y3CODE_HOME set "T3CODE_HOME=%Y3CODE_HOME%"',
+          ]
+        : [`if not defined T3CODE_HOME set "T3CODE_HOME=${cmdText(input.t3Home)}"`]),
       'set "ELECTRON_RUN_AS_NODE=1"',
       // Electron's Windows executable starts without stdin; this tells the CLI to reopen the console.
       'set "T3CODE_DESKTOP_CLI_LAUNCHER=1"',
       // A goto, not a parenthesized block: "Program Files (x86)" would close the block early.
       `if exist ${cmdWord(target.executable)} goto run`,
       ...restore,
-      `echo ${MOVED} 1>&2`,
+      `echo ${input.y3Home ? MOVED.replace("T3 Code", "Y3 Code") : MOVED} 1>&2`,
       "exit /b 127",
       ":run",
       `${cmdWord(target.executable)} ${cmdWord(target.entry)} %*`,
@@ -74,7 +79,7 @@ export const renderCliShim = (input: {
     `# ${MARKER}`,
     `export T3CODE_CLI_PATH=${shellWord(input.shimPath)}`,
     `home=${shellWord(input.t3Home)}`,
-    input.macFork
+    input.y3Home
       ? 'export T3CODE_HOME="${Y3CODE_HOME:-$home}"'
       : 'export T3CODE_HOME="${T3CODE_HOME:-$home}"',
     "export ELECTRON_RUN_AS_NODE=1",
@@ -144,7 +149,7 @@ export const launcherPath = (environment: DesktopEnvironment.DesktopEnvironment[
   environment.path.join(
     environment.baseDir,
     "bin",
-    environment.platform === "win32" ? "t3.cmd" : "t3",
+    environment.platform === "win32" ? (environment.isPackaged ? "y3code.cmd" : "t3.cmd") : "t3",
   );
 
 export const install = Effect.gen(function* () {
@@ -169,7 +174,7 @@ export const install = Effect.gen(function* () {
     target,
     shimPath,
     t3Home: environment.baseDir,
-    macFork: environment.platform === "darwin",
+    y3Home: environment.platform === "darwin" || windows,
   });
 
   return yield* Effect.gen(function* () {

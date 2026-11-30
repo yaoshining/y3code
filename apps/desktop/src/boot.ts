@@ -1,6 +1,6 @@
 if (
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Select the home before the main runtime loads.
-  process.platform === "darwin" &&
+  (process.platform === "darwin" || process.platform === "win32") &&
   process.versions.electron &&
   require("electron").app.isPackaged
 ) {

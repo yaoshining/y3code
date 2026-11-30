@@ -562,6 +562,28 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("isolates the Windows installer identity and launch protocol from T3 Code", () =>
+    Effect.gen(function* () {
+      const config = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "1.2.3",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      assert.equal(config.appId, "io.github.yaoshining.y3code");
+      assert.equal(config.productName, "Y3 Code");
+      assert.equal(config.artifactName, "Y3-Code-${version}-${arch}.${ext}");
+      assert.deepInclude(config.nsis as object, {
+        shortcutName: "Y3 Code",
+        uninstallDisplayName: "Y3 Code",
+      });
+      assert.deepEqual(config.protocols, [{ name: "Y3 Code", schemes: ["y3code"] }]);
+    }),
+  );
+
   it.effect("names the Electron window class in the Linux desktop entry", () =>
     Effect.gen(function* () {
       const linux = yield* createBuildConfig(

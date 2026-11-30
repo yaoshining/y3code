@@ -160,6 +160,22 @@ describe("DesktopAppIdentity", () => {
     ),
   );
 
+  it.effect("does not reuse the upstream Windows app identity or profile", () =>
+    withIdentity(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const identity = yield* DesktopAppIdentity.DesktopAppIdentity;
+        assert.equal(environment.displayName, "Y3 Code");
+        assert.equal(environment.appUserModelId, "io.github.yaoshining.y3code");
+        assert.equal(
+          yield* identity.resolveUserDataPath,
+          "/Users/alice/AppData/Roaming/Y3 Code/Profile",
+        );
+      }),
+      { legacyPathExists: true, environment: { platform: "win32", processArch: "x64" } },
+    ),
+  );
+
   it.effect("keeps using the legacy development profile", () =>
     withIdentity(
       Effect.gen(function* () {

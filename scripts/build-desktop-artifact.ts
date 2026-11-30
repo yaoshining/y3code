@@ -63,7 +63,7 @@ import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
-const MAC_APP_ID = "io.github.yaoshining.y3code";
+const Y3_DESKTOP_APP_ID = "io.github.yaoshining.y3code";
 const DESKTOP_APP_ID = "com.t3tools.t3code";
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
 
@@ -756,6 +756,7 @@ const WindowsPackagedPayloadValidationReason = Schema.Literals([
   "wsl-runtime-missing",
   "wsl-runtime-invalid",
   "file-limit-exceeded",
+  "compile-cache-limit-exceeded",
 ]);
 
 export class WindowsPackagedPayloadValidationError extends Schema.TaggedError<WindowsPackagedPayloadValidationError>()(
@@ -772,6 +773,9 @@ export class WindowsPackagedPayloadValidationError extends Schema.TaggedError<Wi
   override get message(): string {
     if (this.reason === "file-limit-exceeded") {
       return `Windows packaged payload contains ${String(this.fileCount)} files; expected at most ${String(this.fileLimit)}.`;
+    }
+    if (this.reason === "compile-cache-limit-exceeded") {
+      return "Windows packaged server compile cache exceeds its 128-file or 64 MiB budget.";
     }
     if (this.reason === "unpacked-native-missing") {
       return `Windows server sidecar is missing ${String(this.missingFiles?.length ?? 0)} unpacked native files.`;
@@ -1299,7 +1303,7 @@ export function resolveMacPasskeySigningConfiguration(
   }
 
   return {
-    appId: MAC_APP_ID,
+    appId: Y3_DESKTOP_APP_ID,
     teamId,
     rpDomains: uniqueRpDomains,
     provisioningProfilePath,
@@ -2778,14 +2782,14 @@ export function resolveDesktopBuildIconAssets(version: string): DesktopBuildIcon
     return {
       macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
       linuxIconPng: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
-      windowsIconIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
+      windowsIconIco: "assets/y3code/desktop.ico",
     };
   }
 
   return {
     macIconPng: BRAND_ASSET_PATHS.productionMacIconPng,
     linuxIconPng: BRAND_ASSET_PATHS.productionLinuxIconPng,
-    windowsIconIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
+    windowsIconIco: "assets/y3code/desktop.ico",
   };
 }
 
@@ -2804,7 +2808,11 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
   return `${trimmed.slice(0, versionSeparator)}/${trimmed.slice(versionSeparator + 1)}`;
 }
 
-export function resolveDesktopProductName(version: string): string {
+export function resolveDesktopProductName(
+  version: string,
+  platform: typeof BuildPlatform.Type = "win",
+): string {
+  if (platform !== "linux") return "Y3 Code";
   return resolveDesktopUpdateChannel(version) === "nightly"
     ? "T3 Code (Nightly)"
     : (desktopPackageJson.productName ?? "T3 Code");
@@ -2828,9 +2836,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: platform === "mac" ? MAC_APP_ID : DESKTOP_APP_ID,
-    productName: platform === "mac" ? "Y3 Code" : resolveDesktopProductName(version),
-    artifactName: `${platform === "mac" ? "Y3" : "T3"}-Code-\${version}-\${arch}.\${ext}`,
+    appId: platform === "linux" ? DESKTOP_APP_ID : Y3_DESKTOP_APP_ID,
+    productName: resolveDesktopProductName(version, platform),
+    artifactName: `${platform === "linux" ? "T3" : "Y3"}-Code-\${version}-\${arch}.\${ext}`,
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2894,21 +2902,21 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         NSLocalNetworkUsageDescription:
           "Y3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
         NSCalendarsUsageDescription:
-          "Commands you run in T3 Code may need access to your calendars.",
+          "Commands you run in Y3 Code may need access to your calendars.",
         NSCalendarsFullAccessUsageDescription:
-          "Commands you run in T3 Code may need to read and write your calendar events.",
+          "Commands you run in Y3 Code may need to read and write your calendar events.",
         NSCalendarsWriteOnlyAccessUsageDescription:
-          "Commands you run in T3 Code may need to add events to your calendars.",
+          "Commands you run in Y3 Code may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "T3 Code captures the active window when you use the window capture shortcut.",
+          "Y3 Code captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents use the camera.",
+          "Y3 Code lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents use the microphone.",
+          "Y3 Code lets commands run by terminals and coding agents use the microphone.",
         NSAppleEventsUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents control other apps.",
+          "Y3 Code lets commands run by terminals and coding agents control other apps.",
         NSSpeechRecognitionUsageDescription:
-          "T3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
+          "Y3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
         CFBundleDocumentTypes: [
@@ -3020,6 +3028,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.npmRebuild = false;
     buildConfig.nsis = {
       differentialPackage: true,
+      shortcutName: "Y3 Code",
+      uninstallDisplayName: "Y3 Code",
       include: "apps/desktop/resources/installer.nsh",
     };
     const winConfig: Record<string, unknown> = {
@@ -3041,6 +3051,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         publisherName: [publisherName],
       };
     }
+    buildConfig.protocols = [{ name: "Y3 Code", schemes: ["y3code"] }];
     buildConfig.win = winConfig;
   }
 
@@ -3258,7 +3269,10 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const pendingDirectories = [root];
-  let count = 0;
+  const cacheDirectory = path.join(root, "resources", "server-compile-cache");
+  let fileCount = 0;
+  let cacheFiles = 0;
+  let cacheBytes = 0;
 
   while (pendingDirectories.length > 0) {
     const directory = pendingDirectories.pop();
@@ -3270,12 +3284,20 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
       if (stat.type === "Directory") {
         pendingDirectories.push(entryPath);
       } else if (stat.type === "File") {
-        count += 1;
+        // The native afterPack hook deliberately generates this flat bytecode
+        // cache. Cross-host Windows CI cannot generate it. Budget these files
+        // separately, never arbitrary content or nested files in that folder.
+        if (directory === cacheDirectory && /^(?:manifest\.json|[a-f0-9]{8})$/.test(entry)) {
+          cacheFiles += 1;
+          cacheBytes += Number(stat.size);
+        } else {
+          fileCount += 1;
+        }
       }
     }
   }
 
-  return count;
+  return { fileCount, cacheFiles, cacheBytes };
 });
 
 export const verifyWindowsPrimaryFffNativeLoad = Effect.fn(
@@ -3585,7 +3607,13 @@ export const validateWindowsPackagedPayload = Effect.fn(
     }
   }
 
-  const fileCount = yield* countPayloadFiles(packagedAppDir);
+  const { fileCount, cacheFiles, cacheBytes } = yield* countPayloadFiles(packagedAppDir);
+  if (cacheFiles > 128 || cacheBytes > 64 * 1024 * 1024) {
+    return yield* new WindowsPackagedPayloadValidationError({
+      reason: "compile-cache-limit-exceeded",
+      packagedAppDir,
+    });
+  }
   if (fileCount > fileLimit) {
     return yield* new WindowsPackagedPayloadValidationError({
       reason: "file-limit-exceeded",
@@ -3603,7 +3631,7 @@ export const validateWindowsPackagedPayload = Effect.fn(
   });
 
   yield* Effect.log(
-    `[desktop-artifact] Validated Windows payload (${String(fileCount)} files, ${String(unpackedFiles.length)} sidecar natives).`,
+    `[desktop-artifact] Validated Windows payload (${String(fileCount)} files, ${String(cacheFiles)} generated cache files, ${String(unpackedFiles.length)} sidecar natives).`,
   );
   return { packagedAppDir, fileCount, unpackedFiles } as const;
 });
@@ -3975,7 +4003,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: options.platform === "mac" ? "y3code" : "t3code",
+    name: options.platform === "linux" ? "t3code" : "y3code",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -3984,10 +4012,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description:
-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+      "Y3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
-    homepage: "https://t3.codes",
-    author: "T3 Tools",
+    homepage: "https://github.com/yaoshining/y3code",
+    author: "Y3 Code contributors",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,

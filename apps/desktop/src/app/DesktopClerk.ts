@@ -175,7 +175,7 @@ export const make = Effect.gen(function* () {
         const request = readCodexAuthHandoff(
           value,
           environment.isDevelopment,
-          environment.platform === "darwin" && environment.isPackaged,
+          environment.isPackaged && ["darwin", "win32"].includes(environment.platform),
         );
         if (!request) return false;
         void runPromise(

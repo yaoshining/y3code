@@ -696,7 +696,7 @@ function ManagedCodexSetup({
             flowId: auth.flowId,
           },
           import.meta.env.DEV,
-          isMacPlatform(navigator.platform),
+          isMacPlatform(navigator.platform) || /^Win/i.test(navigator.platform),
         )
       : null;
   const waitingControl = (
