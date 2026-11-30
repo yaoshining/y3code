@@ -1,0 +1,70 @@
+name: Y3 Windows x64 branding smoke test
+on:
+  push:
+    branches: [dottie/windows-y3-brand-smoke]
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact commit without traversing vendored gitlinks
+        shell: bash
+        env:
+          CHECKOUT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$CHECKOUT_SHA"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git checkout --detach FETCH_HEAD
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+      - name: Install dependencies
+        run: vp install --frozen-lockfile
+      - name: Prepare x86-64 Rust target
+        run: rustup target add x86_64-pc-windows-msvc
+      - name: Build unsigned Windows x64 NSIS installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64 --output-dir release-win-x64 --verbose
+      - name: Verify installer and checksum
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem release-win-x64 -File -Filter '*.exe')
+          if ($files.Count -ne 1) { throw "Expected exactly one Windows installer, got $($files.Count)" }
+          $file = $files[0]
+          if ($file.Name -notmatch '^Y3-Code-.+-x64\.exe$') { throw "Wrong installer name: $($file.Name)" }
+          $install = Start-Process -FilePath $file.FullName -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+          if ($install.ExitCode -ne 0) { throw "NSIS exited $($install.ExitCode)" }
+          $root = Join-Path $env:LOCALAPPDATA 'Programs\y3code'
+          $exe = Join-Path $root 'Y3 Code.exe'
+          if (!(Test-Path -LiteralPath $exe)) { throw "Missing Y3 executable: $exe" }
+          if ((Get-Item -LiteralPath $exe).VersionInfo.ProductName -ne 'Y3 Code') { throw 'Wrong EXE ProductName' }
+          $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue)
+          if (@($entries | Where-Object DisplayName -eq 'Y3 Code').Count -ne 1) { throw 'Expected one Y3 Code uninstall entry' }
+          if (@($entries | Where-Object DisplayName -like 'T3 Code*').Count -ne 0) { throw 'Y3 wrote a T3 uninstall entry' }
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Y3 Code.lnk'
+          if (!(Test-Path -LiteralPath $lnk)) { throw 'Missing Y3 Start menu shortcut' }
+          $command = (Get-Item -LiteralPath 'HKCU:\Software\Classes\y3code\shell\open\command').GetValue('')
+          if (!$command.Contains($exe)) { throw "Unexpected protocol handler: $command" }
+          $updates = Get-Content -Raw -LiteralPath (Join-Path $root 'resources\app-update.yml')
+          if ($updates -notmatch '(?m)^owner: yaoshining$' -or $updates -notmatch '(?m)^repo: y3code$') { throw 'Wrong update source' }
+          Write-Host 'Verified Y3 executable metadata, uninstall entry, Start menu, protocol and update source.'
+          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($file.Name)" | Set-Content -Encoding ascii release-win-x64/SHA256SUMS.txt
+          Write-Host "$($file.Name): $($file.Length) bytes, SHA256 $hash"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: y3-windows-x64-test
+          path: |
+            release-win-x64/*.exe
+            release-win-x64/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
