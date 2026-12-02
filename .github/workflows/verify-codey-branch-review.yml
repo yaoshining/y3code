@@ -1,0 +1,37 @@
+name: Verify native Codey branch review
+on:
+  push:
+    branches: [verify/codey-branch-review-7639dd3a]
+permissions:
+  contents: read
+jobs:
+  seatbelt:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - name: Fetch candidate and verify its revision
+        run: |
+          git init -q
+          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git 7639dd3abd48211c5b14b6f861adaac3837cbe2a
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c submodule.recurse=false checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 7639dd3abd48211c5b14b6f861adaac3837cbe2a
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Install locked adapter dependencies
+        run: CI=true npx --yes --package=pnpm@12.14.0 pnpm --filter '@t3tools/provider-pi...' install --ignore-scripts --frozen-lockfile
+      - name: Test both scopes with Codey in Seatbelt and a loopback model
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "${RUNNER_TEMP}/codey-branch-review.XXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          sha=3229d0a1faeaa6469ae7b46445d75af20bf43b4b
+          mkdir "$root/home"
+          curl -fsSL "https://raw.githubusercontent.com/yaoshining/codey/$sha/codey/install.sh" -o "$root/install.sh"
+          env -u SHELL HOME="$root/home" CODEY_BIN_DIR="$root/bin" CODEY_INSTALL_DIR="$root/codey" bash "$root/install.sh" "$sha"
+          test "$(git -C "$root/codey/$sha" rev-parse HEAD)" = "$sha"
+          npm install --prefix "$root/pi" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.7.0
+          node packages/provider-pi/scripts/codey-auto.integration.ts "$root/bin/codey" "$root/pi/node_modules/.bin/pi" --review
