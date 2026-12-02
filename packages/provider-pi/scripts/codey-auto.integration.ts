@@ -445,6 +445,7 @@ const program = Effect.gen(function* () {
           if (questionFixture) {
             NodeAssert.ok(questionSettled);
             if (text.includes("cancel")) {
+              NodeAssert.equal(event.status, "completed");
               NodeAssert.equal(visible, false);
               return false;
             }
