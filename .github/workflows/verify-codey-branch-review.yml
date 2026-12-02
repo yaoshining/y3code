@@ -12,10 +12,10 @@ jobs:
       - name: Fetch candidate and verify its revision
         run: |
           git init -q
-          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git 7639dd3abd48211c5b14b6f861adaac3837cbe2a
+          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git ecbcf8d52d22c23eccc4938e5d7cc37b36d8ce2b
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c submodule.recurse=false checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = 7639dd3abd48211c5b14b6f861adaac3837cbe2a
+          test "$(git rev-parse HEAD)" = ecbcf8d52d22c23eccc4938e5d7cc37b36d8ce2b
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 26.13.1
@@ -34,4 +34,5 @@ jobs:
           env -u SHELL HOME="$root/home" CODEY_BIN_DIR="$root/bin" CODEY_INSTALL_DIR="$root/codey" bash "$root/install.sh" "$sha"
           test "$(git -C "$root/codey/$sha" rev-parse HEAD)" = "$sha"
           npm install --prefix "$root/pi" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.7.0
-          node packages/provider-pi/scripts/codey-auto.integration.ts "$root/bin/codey" "$root/pi/node_modules/.bin/pi" --review
+          mkdir "$root/adapter-tmp"
+          HOME="$root/home" TMPDIR="$root/adapter-tmp" GIT_CONFIG_GLOBAL=/dev/null node packages/provider-pi/scripts/codey-auto.integration.ts "$root/bin/codey" "$root/pi/node_modules/.bin/pi" --review
