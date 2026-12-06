@@ -165,7 +165,11 @@ vi.mock("~/state/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/environments")>()),
   useEnvironments: () => ({ environments: workspace.canAddProject ? projectHosts : [] }),
   useConnectedEnvironmentIds: () => [],
-  useEnvironment: () => ({ label: "Living room host", serverConfig: linkedTestConfig }),
+  useEnvironment: () => ({
+    label: "Living room host",
+    serverConfig: linkedTestConfig,
+    connection: { phase: "connected" },
+  }),
   useEnvironmentIdentities: () => [{ environmentId: tvTestId, label: "Living room host" }],
   useEnvironmentProviders: () => new Map([[tvTestId, [tvTestProvider]]]),
 }));
@@ -601,7 +605,7 @@ it("dismisses the model picker without leaving the current TV route", async () =
 it("keeps the workspace, highlighted code, portaled menus, and model picker dark over a light app theme", async () => {
   using _thread = threadScenario();
   await using _viewport = await tvTestViewport();
-  applyThemeColorPreview(getStandardThemeColors("light"), "light");
+  applyThemeColorPreview(getStandardThemeColors("light"), "light", undefined);
   using _theme = { [Symbol.dispose]: () => refreshTheme() };
   await getSyntaxHighlighterPromise("ts");
   const root = document.documentElement;
