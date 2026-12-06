@@ -165,7 +165,11 @@ vi.mock("~/state/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/environments")>()),
   useEnvironments: () => ({ environments: workspace.canAddProject ? projectHosts : [] }),
   useConnectedEnvironmentIds: () => [],
-  useEnvironment: () => ({ label: "Living room host", serverConfig: linkedTestConfig }),
+  useEnvironment: () => ({
+    label: "Living room host",
+    serverConfig: linkedTestConfig,
+    connection: { phase: "connected" },
+  }),
   useEnvironmentIdentities: () => [{ environmentId: tvTestId, label: "Living room host" }],
   useEnvironmentProviders: () => new Map([[tvTestId, [tvTestProvider]]]),
 }));

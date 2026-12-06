@@ -23,6 +23,7 @@ function activateLocale(locale: string): void {
   if (snapshot.locale === locale && snapshot.formattingLocale === formattingLocale) return;
   snapshot = { locale, formattingLocale };
   setActiveLocale(locale);
+  document.documentElement.lang = locale;
   for (const listener of listeners) listener();
 }
 

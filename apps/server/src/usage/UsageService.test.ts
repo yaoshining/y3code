@@ -140,7 +140,9 @@ const WINDOW: UsageSummaryInput = {
 
 const setup = Effect.gen(function* () {
   const home = yield* Effect.promise(() =>
-    NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "usage-service-test-")),
+    NodeFSP.realpath(NodeOS.tmpdir()).then((tmp) =>
+      NodeFSP.mkdtemp(NodePath.join(tmp, "usage-service-test-")),
+    ),
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(() => NodeFSP.rm(home, { recursive: true, force: true })),
@@ -1048,7 +1050,7 @@ describe("UsageService", () => {
             settings: {
               ...settings,
               providerInstances: {
-                ...settings.providerInstances,
+                ...withDefaultInstances(settings, "pi", "codey").providerInstances,
                 [ProviderInstanceId.make("codey-profile")]: {
                   driver: ProviderDriverKind.make("codey"),
                   config: { homePath: "~/codey-profile" },

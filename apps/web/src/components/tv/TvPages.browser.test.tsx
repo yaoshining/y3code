@@ -1170,7 +1170,7 @@ it("switches the TV display language immediately and saves it as a client settin
         <TvSettingsPage />
       </TvShell>
     </I18nProvider>,
-    { router: "/tv/settings" },
+    { router: "/tv/settings", locale: false },
   );
   await userEvent.click(screen.getByRole("button", { name: "TV display and appearance" }));
   const language = screen.getByRole("group", { name: "Language" });
