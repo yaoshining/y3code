@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 
 import {
@@ -30,6 +31,16 @@ export function SettingsBreadcrumb({ pathname }: { pathname: string }) {
       {sectionLabel ? (
         <>
           <WorkspaceBreadcrumbItem>{m(SETTINGS_LABEL)}</WorkspaceBreadcrumbItem>
+          <WorkspaceBreadcrumbSeparator />
+        </>
+      ) : null}
+      {sectionLabel && pathname.replace(/\/+$/, "") === "/settings/worktree-audit" ? (
+        <>
+          <WorkspaceBreadcrumbItem>
+            <Link to="/settings/maintenance" className="hover:text-foreground">
+              {m(SETTINGS_SECTION_LABELS["/settings/maintenance"])}
+            </Link>
+          </WorkspaceBreadcrumbItem>
           <WorkspaceBreadcrumbSeparator />
         </>
       ) : null}

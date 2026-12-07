@@ -450,6 +450,15 @@ import {
   TextGeneratorError,
 } from "./settings.ts";
 import {
+  InspectWorktreeInput,
+  InspectWorktreeResult,
+  ListWorktreeAuditInput,
+  ListWorktreeAuditResult,
+  RemoveWorktreesInput,
+  RemoveWorktreesResult,
+  WorktreeAuditError,
+} from "./worktreeAudit.ts";
+import {
   WorkflowAnswerInput,
   WorkflowRequestError,
   WorkflowDefinitionChangeResult,
@@ -632,6 +641,9 @@ export const WS_METHODS = {
   serverCommitDesktopUpdate: "server.commitDesktopUpdate",
   serverUpsertKeybinding: "server.upsertKeybinding",
   serverRemoveKeybinding: "server.removeKeybinding",
+  serverListWorktreeAudit: "server.listWorktreeAudit",
+  serverInspectWorktree: "server.inspectWorktree",
+  serverRemoveWorktrees: "server.removeWorktrees",
   serverRunStorageCleanup: "server.runStorageCleanup",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
@@ -1002,6 +1014,23 @@ const WsToolsAgentMcpServersRpc = Rpc.make(WS_METHODS.toolsAgentMcpServers, {
   payload: Schema.Struct({}),
   success: AgentMcpServers,
   error: EnvironmentAuthorizationError,
+});
+
+const WorktreeAuditRpcError = Schema.Union([WorktreeAuditError, EnvironmentAuthorizationError]);
+const WsServerListWorktreeAuditRpc = Rpc.make(WS_METHODS.serverListWorktreeAudit, {
+  payload: ListWorktreeAuditInput,
+  success: ListWorktreeAuditResult,
+  error: WorktreeAuditRpcError,
+});
+const WsServerInspectWorktreeRpc = Rpc.make(WS_METHODS.serverInspectWorktree, {
+  payload: InspectWorktreeInput,
+  success: InspectWorktreeResult,
+  error: WorktreeAuditRpcError,
+});
+const WsServerRemoveWorktreesRpc = Rpc.make(WS_METHODS.serverRemoveWorktrees, {
+  payload: RemoveWorktreesInput,
+  success: RemoveWorktreesResult,
+  error: WorktreeAuditRpcError,
 });
 
 const WsServerRunStorageCleanupRpc = Rpc.make(WS_METHODS.serverRunStorageCleanup, {
@@ -2713,6 +2742,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCommitDesktopUpdateRpc,
   WsServerUpsertKeybindingRpc,
   WsServerRemoveKeybindingRpc,
+  WsServerListWorktreeAuditRpc,
+  WsServerInspectWorktreeRpc,
+  WsServerRemoveWorktreesRpc,
   WsServerRunStorageCleanupRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,

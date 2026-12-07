@@ -29,8 +29,8 @@ export const withWorkspaceLease = <A, E, R>(
 // Kept apart from withWorkspaceLease because that lease is non-reentrant and
 // restores call Git work that leases the project root.
 interface Reservation {
-  readonly cwd: string;
-  readonly kind: "restore" | "turn-start";
+  readonly paths: ReadonlyArray<string>;
+  readonly kind: "restore" | "turn-start" | "audit-remove" | "workspace-use";
 }
 
 const reservations = new Set<Reservation>();
@@ -47,8 +47,14 @@ const contains = (path: Path.Path, parent: string, child: string) => {
 };
 
 const conflicts = (path: Path.Path, a: Reservation, b: Reservation) =>
-  (a.kind === "restore" || b.kind === "restore") &&
-  (contains(path, a.cwd, b.cwd) || contains(path, b.cwd, a.cwd));
+  (a.kind === "audit-remove" ||
+    b.kind === "audit-remove" ||
+    (a.kind !== "workspace-use" &&
+      b.kind !== "workspace-use" &&
+      (a.kind === "restore" || b.kind === "restore"))) &&
+  a.paths.some((left) =>
+    b.paths.some((right) => contains(path, left, right) || contains(path, right, left)),
+  );
 
 const reserve = (path: Path.Path, reservation: Reservation): Effect.Effect<void> =>
   Effect.suspend(() => {
@@ -94,12 +100,14 @@ const withReservation =
   <A, E, R>(
     fileSystem: FileSystem.FileSystem,
     path: Path.Path,
-    cwd: string,
+    cwd: string | ReadonlyArray<string>,
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E, R> =>
-    canonicalize(fileSystem, path, cwd).pipe(
-      Effect.flatMap((canonical) => {
-        const reservation: Reservation = { cwd: canonical, kind };
+    Effect.forEach(typeof cwd === "string" ? [cwd] : cwd, (target) =>
+      canonicalize(fileSystem, path, path.resolve(target)),
+    ).pipe(
+      Effect.flatMap((paths) => {
+        const reservation: Reservation = { paths, kind };
         return reserve(path, reservation).pipe(
           Effect.andThen(effect),
           Effect.ensuring(release(reservation)),
@@ -112,3 +120,7 @@ export const withCheckpointRestoreReservation = withReservation("restore");
 
 /** Waits out overlapping restores; turn startups never wait on each other. */
 export const withTurnStartReservation = withReservation("turn-start");
+
+// The string lease protects the registered spelling; reservations also cover alias and nested cwd launches.
+export const withWorktreeAuditRemovalReservation = withReservation("audit-remove");
+export const withWorkspaceUseReservation = withReservation("workspace-use");

@@ -66,6 +66,7 @@ import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import { makeWorktreeId } from "./workspace/WorktreeInspection.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -345,6 +346,7 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const worktreeId = yield* makeWorktreeId;
   const orphanSizes = new Map<string, number | null>();
 
   const isWindows = yield* HostProcess.isWindows;
@@ -1388,6 +1390,34 @@ const make = Effect.gen(function* () {
       canonicalPaths.set(resolved, key);
       return key;
     });
+    const auditRegistrations = new Map<string, ReadonlyMap<string, string>>();
+    const registeredCheckouts = Effect.fn("StorageCleanup.registeredCheckouts")(function* (
+      cwd: string,
+    ) {
+      const key = pathKey(cwd);
+      const cached = auditRegistrations.get(key);
+      if (cached !== undefined) return cached;
+      const checkouts = yield* Effect.gen(function* () {
+        const registered = yield* git.listWorktreeRegistrations(cwd);
+        if (registered === null) return new Map<string, string>();
+        const commonDir = pathKey(registered.commonDir);
+        const entries = yield* Effect.forEach(
+          registered.entries,
+          (entry) =>
+            fs.realPath(entry.path).pipe(
+              Effect.map((checkout) => [pathKey(checkout), commonDir] as const),
+              Effect.option,
+            ),
+          { concurrency: 8 },
+        );
+        return new Map(entries.flatMap((entry) => (entry._tag === "Some" ? [entry.value] : [])));
+      }).pipe(
+        Effect.timeout("2 seconds"),
+        Effect.orElseSucceed(() => new Map<string, string>()),
+      );
+      auditRegistrations.set(key, checkouts);
+      return checkouts;
+    });
     const deletedRows = yield* sql<{ payload_json: string; workspaceRoot: string }>`
           SELECT t.payload_json, p.workspace_root AS "workspaceRoot"
           FROM orchestration_v2_projection_threads t
@@ -1488,12 +1518,21 @@ const make = Effect.gen(function* () {
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
         : snapshot.projects.find((entry) => entry.id === thread.projectId);
+      const commonDir = scratch
+        ? undefined
+        : ((project === undefined
+            ? undefined
+            : (yield* registeredCheckouts(project.workspaceRoot)).get(worktreeKey)) ??
+          (yield* registeredCheckouts(worktreePath)).get(worktreeKey));
       const entry: StorageCleanupReportEntry = {
         kind: "worktree",
         outcome: "kept",
         reason: "",
         path: worktreePath,
         projectPath: project?.workspaceRoot ?? null,
+        ...(commonDir === undefined
+          ? {}
+          : { worktreeId: yield* worktreeId(commonDir, worktreeKey) }),
         threadId: thread.id,
         threadTitle: thread.title,
         bytes: null,

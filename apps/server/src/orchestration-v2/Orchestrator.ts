@@ -131,6 +131,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import { withWorkspaceUseReservation } from "../workspace/workspaceLease.ts";
 import {
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
@@ -17842,7 +17843,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
-    const committed = yield* eventSink
+    const commit = eventSink
       .commitCommand({
         commandId: command.commandId,
         threadId: commandThreadId(command),
@@ -17879,6 +17880,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+
+    const boundPaths = plan.events.flatMap((event) =>
+      event.type === "thread.created" && event.payload.worktreePath !== null
+        ? [event.payload.worktreePath]
+        : [],
+    );
+    if (
+      (command.type === "thread.metadata.update" || command.type === "thread.workspace.move") &&
+      command.worktreePath
+    ) {
+      boundPaths.push(command.worktreePath);
+    }
+    const committed = yield* boundPaths.length === 0
+      ? commit
+      : withWorkspaceUseReservation(fileSystem, path, boundPaths, commit);
 
     if (committed.receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({

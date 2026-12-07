@@ -2464,6 +2464,31 @@ export function MaintenanceSettingsPanel() {
 
       <StorageCleanupSections />
 
+      <SettingsSection id="worktree-audit-section" title={gt`Worktree management`}>
+        <SettingsRow
+          {...setting("worktree-audit")}
+          description={gt`Review worktrees across environments and safely remove eligible worktrees.`}
+          control={
+            <Button
+              render={
+                <Link
+                  to="/settings/worktree-audit"
+                  search={{
+                    machine: scope.kind === "environment" ? scope.environmentId : undefined,
+                    project: undefined,
+                    checkout: undefined,
+                  }}
+                />
+              }
+              size="sm"
+              variant="outline"
+            >
+              <T>View worktree management</T>
+            </Button>
+          }
+        />
+      </SettingsSection>
+
       <SettingsSection id="diagnostics-section" title={gt`Diagnostics`}>
         <SettingsRow
           {...setting("diagnostics")}

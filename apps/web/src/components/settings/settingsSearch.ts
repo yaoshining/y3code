@@ -21,6 +21,7 @@ export type SettingsPath =
   | "/settings/projects"
   | "/settings/general"
   | "/settings/diagnostics"
+  | "/settings/worktree-audit"
   | "/settings/voice"
   | "/settings/appearance"
   | "/settings/chat"
@@ -102,6 +103,7 @@ export interface SettingsSearchAvailability {
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
+  "/settings/worktree-audit": msg("Worktree management"),
   "/settings/projects": msg("Projects"),
   "/settings/general": msg("General"),
   "/settings/appearance": msg("Appearance"),
@@ -1083,6 +1085,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("OTel OTLP telemetry export endpoints logs traces metrics Grafana")],
   },
   {
+    id: "worktree-audit",
+    title: msg("Worktree management"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("worktree audit disk space safe cleanup manual removal")],
+  },
+  {
     id: "diagnostics",
     title: msg("Diagnostics"),
     to: "/settings/maintenance",
@@ -1640,6 +1649,7 @@ const SEARCH_ITEMS_BY_ID = new Map(SETTINGS_SEARCH_ITEMS.map((item) => [item.id,
 
 const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScope | null>> = {
   "/settings/diagnostics": "environment",
+  "/settings/worktree-audit": "environment-defaults",
   "/settings/projects": "project",
   "/settings/general": null,
   "/settings/voice": null,

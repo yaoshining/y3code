@@ -32,6 +32,11 @@ vi.mock(import("../../state/server"), async (original) => {
     },
   };
 });
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentsWithScope: (environments) =>
+    new Set(environments.map(({ environmentId }) => environmentId)),
+}));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: (() => state.run) as never,
@@ -49,6 +54,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
             storageCleanup: true,
             storageCleanupRun: true,
             settledWorktreeCleanup: true,
+            worktreeAudit: true,
           },
         },
       },
@@ -225,4 +231,45 @@ it("saves a stepped first age only once it is committed", async () => {
   expect(state.update).not.toHaveBeenCalled();
   await userEvent.keyboard("{Enter}");
   expect(saves()).toEqual([{ browserArtifactsAfterDays: 10 }]);
+});
+
+it("links a kept worktree on the reporting environment without putting its path in the URL", async () => {
+  setup();
+  const worktreeId = "a".repeat(64);
+  const path = "/private/local/worktrees/code";
+  state.report = {
+    trigger: "automatic",
+    startedAt: "2026-05-01T00:00:00.000Z",
+    finishedAt: "2026-05-01T00:00:00.000Z",
+    counts: { removed: 0, kept: 1, failed: 0 },
+    omittedCount: 0,
+    bytesFreed: 0,
+    entries: [
+      {
+        kind: "worktree",
+        outcome: "kept",
+        reason: "Has local changes",
+        path,
+        projectPath: null,
+        threadId: null,
+        threadTitle: null,
+        bytes: null,
+        files: null,
+        worktreeId,
+      },
+    ],
+  };
+  await using screen = await render(panel(), {
+    router: "/settings/maintenance?project=old&checkout=old",
+  });
+  await screen.getByRole("button", { name: /Last run/ }).click();
+  const link = screen.getByRole("link", { name: "View in worktree management" }).nth(1);
+  await expect.element(link).toBeVisible();
+  const url = new URL(link.element().getAttribute("href") ?? "", window.location.origin);
+  expect(url.pathname).toBe("/settings/worktree-audit");
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    machine: "env-b",
+    focusWorktree: worktreeId,
+  });
+  expect(url.href).not.toContain(path);
 });

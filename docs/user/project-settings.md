@@ -35,6 +35,14 @@ Configure worktrees in **Settings → Worktrees** (environment default or projec
 - **Worktree location** (per machine): Set an absolute path (e.g. `D:\worktrees` or `~/worktrees`) to store new worktrees elsewhere. Existing worktrees stay where they are; cleanup covers both folders.
 - **Fast worktree checkout (macOS beta)**: Enable **Settings → Labs → Fast worktree checkout** (Git 2.42+) to clone new worktrees via APFS copy-on-write from a local cache. Falls back to normal checkout for cross-drive paths, sparse checkouts, or Git LFS/filter repos.
 
+### Worktree management
+
+Open **Settings → Maintenance → Worktree management** to see worktrees and estimated disk usage across connected environments. Select a worktree to see related threads, open terminals, local changes, and reasons it may be unsafe to remove. You can open associated threads directly from the list or inspector (archived threads can be unarchived and opened in one click) to review their conversations before deleting the thread or worktree. A cleanup report can take you back to a kept or failed worktree when the environment supports the overview.
+
+Select eligible worktrees and review their full paths before confirming. Y3 Code rechecks each target and uses non-forced Git removal for the directory and its registration, keeping the local branch, commit history, and main checkout. Some targets may be kept even when others are removed.
+
+Automatic cleanup rules remain unchanged and are still configured in **Settings → Code → Worktrees**. Worktree management is for inspection and explicit removal only.
+
 ### Storage cleanup
 
 Enable automatic cleanup in **Settings → Worktrees → Cleanup** (off by default; runs on startup, on change, and hourly). Projects can set **Automatic worktree cleanup** to **Inherit**, **Off**, or **Custom**.

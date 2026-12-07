@@ -62,6 +62,13 @@ import {
 } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
+import {
+  inspectStrictWorktreeFiles,
+  readStrictWorktreeFilterOverrides,
+  strictWorktreeGitArgs,
+  strictWorktreeGitEnv,
+  walkStrictWorktree,
+} from "./strictWorktreeFiles.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   parseRemoteNames,
@@ -1718,9 +1725,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ...options,
       allowNonZeroExit: true,
     });
-    if (result.exitCode === 0) return result;
+    if (result.exitCode === 0) return { ...result, nulDelimited: true };
     const lineResult = yield* executeGit(operation, cwd, args, options);
-    return { ...lineResult, stdout: lineResult.stdout.replaceAll("\n", "\0") };
+    return { ...lineResult, stdout: lineResult.stdout.replaceAll("\n", "\0"), nulDelimited: false };
   });
 
   const readWorktreeBranchPaths = Effect.fn("GitVcsDriver.readWorktreeBranchPaths")(function* (
@@ -8687,6 +8694,325 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return valid.map(({ worktree }) => worktree);
   });
 
+  const listWorktreeRegistrations = Effect.fn("GitVcsDriver.listWorktreeRegistrations")(function* (
+    cwd: string,
+  ) {
+    const common = yield* readGitCommonDir(cwd);
+    if (common === null) return null;
+    const commonDir = yield* fileSystem.realPath(common).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GitCommandError({
+            operation: "GitVcsDriver.listWorktreeRegistrations",
+            command: "git worktree list",
+            cwd,
+            detail: "The Git common directory could not be verified.",
+            cause,
+          }),
+      ),
+    );
+    const result = yield* executeWorktreeList(
+      "GitVcsDriver.listWorktreeRegistrations",
+      cwd,
+      ["--git-dir", commonDir],
+      { timeoutMs: 5_000, maxOutputBytes: 1024 * 1024 },
+    );
+    const unreadable = new GitCommandError({
+      operation: "GitVcsDriver.listWorktreeRegistrations",
+      command: "git worktree list",
+      cwd,
+      detail: "A complete Git worktree listing is unavailable.",
+    });
+    if (result.exitCode !== 0 || result.stdoutTruncated || !result.stdout.endsWith("\0\0"))
+      return yield* unreadable;
+    const entries: GitVcsDriver.GitWorktreeRegistration[] = [];
+    for (const record of result.stdout.slice(0, -2).split("\0\0")) {
+      const [header, ...fields] = record.split("\0");
+      if (!header?.startsWith("worktree ") || !path.isAbsolute(header.slice(9)))
+        return yield* unreadable;
+      const headSha = fields.find((field) => field.startsWith("HEAD "))?.slice(5);
+      const branch = fields.find((field) => field.startsWith("branch refs/heads/"))?.slice(18);
+      entries.push({
+        path: path.normalize(header.slice(9)),
+        headSha:
+          headSha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha) && !/^0+$/.test(headSha)
+            ? headSha
+            : null,
+        branch: branch ?? null,
+        detached: fields.includes("detached"),
+        locked: fields.some((field) => field === "locked" || field.startsWith("locked ")),
+        main: entries.length === 0,
+        bare: fields.includes("bare"),
+        prunable: fields.some((field) => field === "prunable" || field.startsWith("prunable ")),
+      });
+    }
+    return { commonDir, entries, nulDelimited: result.nulDelimited };
+  });
+
+  const supportsStrictWorktreeRemoval = Effect.fn("GitVcsDriver.supportsStrictWorktreeRemoval")(
+    function* (cwd: string) {
+      if (!(yield* HostProcess.isWindows)) return true;
+      // Older Git for Windows can recurse into NTFS junctions when removing a checkout.
+      const { stdout } = yield* executeGit(
+        "GitVcsDriver.supportsStrictWorktreeRemoval",
+        cwd,
+        ["--version"],
+        { timeoutMs: 5_000 },
+      );
+      const version = /^git version (\d+)\.(\d+)\.\d+\.windows\.\d+\s*$/.exec(stdout);
+      return (
+        version !== null &&
+        (Number(version[1]) > 2 || (Number(version[1]) === 2 && Number(version[2]) >= 54))
+      );
+    },
+  );
+
+  const readWorktreeRegistrationIdentity: GitVcsDriver.GitVcsDriver["Service"]["readWorktreeRegistrationIdentity"] =
+    Effect.fn("GitVcsDriver.readWorktreeRegistrationIdentity")(
+      function* ({ commonDir, path: target }) {
+        const operation = "GitVcsDriver.readWorktreeRegistrationIdentity";
+        const unsafe = new GitCommandError({
+          operation,
+          command: "git rev-parse",
+          cwd: target,
+          detail: "Worktree registration identity could not be verified.",
+        });
+        if (
+          !path.isAbsolute(target) ||
+          path.relative(target, yield* fileSystem.realPath(target)) !== ""
+        )
+          return yield* unsafe;
+        const dotGit = path.join(target, ".git");
+        if ((yield* fileSystem.lstat(dotGit)).type !== "File") return yield* unsafe;
+        const result = yield* executeGit(
+          operation,
+          target,
+          ["rev-parse", "--absolute-git-dir", "--git-common-dir", "--show-toplevel"],
+          { timeoutMs: 5_000 },
+        );
+        const [gitDir, common, top, ...rest] = result.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+        if (result.stdoutTruncated || !gitDir || !common || !top || rest.length > 0)
+          return yield* unsafe;
+        const adminDir = path.resolve(target, gitDir);
+        if (
+          !path.isAbsolute(gitDir) ||
+          path.relative(path.join(commonDir, "worktrees"), path.dirname(adminDir)) !== "" ||
+          path.relative(adminDir, yield* fileSystem.realPath(adminDir)) !== "" ||
+          path.relative(commonDir, yield* fileSystem.realPath(path.resolve(target, common))) !==
+            "" ||
+          path.relative(target, yield* fileSystem.realPath(top)) !== ""
+        )
+          return yield* unsafe;
+        const backlink = path.resolve(
+          adminDir,
+          (yield* fileSystem.readFileString(path.join(adminDir, "gitdir"))).replace(/\r?\n$/, ""),
+        );
+        if (path.relative(dotGit, backlink) !== "") return yield* unsafe;
+        const fingerprint = yield* Effect.forEach([commonDir, adminDir, target, dotGit], (entry) =>
+          fileSystem.lstat(entry).pipe(
+            Effect.flatMap((info) => {
+              const ino = Option.getOrNull(info.ino);
+              const birthtime = Option.getOrNull(info.birthtime)?.getTime();
+              if (ino === null && !birthtime) return Effect.fail(unsafe);
+              return Effect.succeed([
+                String(info.dev),
+                String(ino),
+                birthtime,
+                entry === adminDir || !birthtime ? Option.getOrNull(info.mtime)?.getTime() : null,
+              ]);
+            }),
+          ),
+        );
+        return [adminDir, ...fingerprint.flat()].join("\0");
+      },
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          Effect.fail(
+            new GitCommandError({
+              operation: "GitVcsDriver.readWorktreeRegistrationIdentity",
+              command: "git rev-parse",
+              cwd: "",
+              detail: "Worktree registration identity could not be verified.",
+              cause,
+            }),
+          ),
+      }),
+    );
+
+  const removeWorktreeStrict: GitVcsDriver.GitVcsDriver["Service"]["removeWorktreeStrict"] =
+    Effect.fn("GitVcsDriver.removeWorktreeStrict")(function* (input) {
+      const operation = "GitVcsDriver.removeWorktreeStrict";
+      const refuse = (detail: string, cause?: unknown) =>
+        new GitCommandError({
+          operation,
+          command: "git worktree remove",
+          cwd: input.cwd,
+          detail,
+          ...(cause === undefined ? {} : { cause }),
+        });
+      if (!path.isAbsolute(input.path) || !(yield* supportsStrictWorktreeRemoval(input.cwd)))
+        return yield* refuse("Strict worktree removal is not supported for this Git or path.");
+      const target = path.normalize(input.path);
+      const commandCwd = yield* fileSystem
+        .realPath(input.cwd)
+        .pipe(
+          Effect.mapError((cause) =>
+            refuse("The repository directory could not be verified.", cause),
+          ),
+        );
+      const relativeCwd = path.relative(target, commandCwd);
+      if (
+        !path.isAbsolute(relativeCwd) &&
+        relativeCwd !== ".." &&
+        !relativeCwd.startsWith(`..${path.sep}`)
+      )
+        return yield* refuse("Git removal must run outside the target worktree.");
+      const confirmation = input.confirmation;
+      const registrations = yield* listWorktreeRegistrations(commandCwd);
+      const registration = registrations?.entries.find(
+        (entry) => path.relative(entry.path, target) === "",
+      );
+      if (
+        !registrations?.nulDelimited ||
+        !registration ||
+        registration.main ||
+        registration.bare ||
+        registration.prunable ||
+        registration.locked
+      ) {
+        if (confirmation) return "stale";
+        return yield* refuse("The path is not an unlocked, registered linked worktree.");
+      }
+      const identityInput = { commonDir: registrations.commonDir, path: target };
+      const expected = confirmation ?? {
+        ...registration,
+        commonDir: registrations.commonDir,
+        identity: yield* readWorktreeRegistrationIdentity(identityInput),
+      };
+      const gitDirArgs = ["--git-dir", registrations.commonDir];
+      const walkResult = yield* walkStrictWorktree(target).pipe(
+        Effect.timeout("15 seconds"),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.result,
+      );
+      if (confirmation !== undefined && !(yield* confirmation.baseStillMatches)) return "stale";
+      const latest = yield* listWorktreeRegistrations(commandCwd);
+      const exact = latest?.entries.find((entry) => path.relative(entry.path, target) === "");
+      if (
+        !latest?.nulDelimited ||
+        latest.commonDir !== expected.commonDir ||
+        !exact ||
+        exact.main ||
+        exact.bare ||
+        exact.locked ||
+        exact.prunable ||
+        exact.headSha !== expected.headSha ||
+        exact.branch !== expected.branch ||
+        exact.detached !== expected.detached ||
+        (yield* readWorktreeRegistrationIdentity(identityInput).pipe(
+          Effect.orElseSucceed(() => null),
+        )) !== expected.identity ||
+        (confirmation !== undefined && confirmation.expiresAtMs <= (yield* Clock.currentTimeMillis))
+      ) {
+        if (confirmation) return "stale";
+        return yield* refuse("The worktree registration changed before Git removal.");
+      }
+      if (walkResult._tag === "Failure")
+        return yield* refuse(
+          "The worktree files could not be fully inspected.",
+          walkResult.failure,
+        );
+      if (walkResult.success.nestedRepository)
+        return yield* refuse("The worktree contains files that strict removal must preserve.");
+      const finalCheck = yield* Effect.gen(function* () {
+        const commandFilters = yield* readStrictWorktreeFilterOverrides(
+          execute,
+          commandCwd,
+          gitDirArgs,
+        );
+        const files = yield* inspectStrictWorktreeFiles(execute, target);
+        return { commandFilters, files };
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.result,
+      );
+      if (finalCheck._tag === "Failure")
+        return yield* refuse(
+          "The worktree files could not be fully inspected.",
+          finalCheck.failure,
+        );
+      const { files, commandFilters } = finalCheck.success;
+      if (files.blockers.length > 0)
+        return yield* refuse("The worktree contains files that strict removal must preserve.");
+      if (
+        confirmation !== undefined &&
+        confirmation.expiresAtMs <= (yield* Clock.currentTimeMillis)
+      )
+        return "stale";
+
+      // Git can remove only one of the directory and registration even if the command fails.
+      const { removed, remaining, exists } = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const removed = yield* Effect.exit(
+            restore(
+              executeGit(
+                operation,
+                commandCwd,
+                [
+                  ...strictWorktreeGitArgs,
+                  ...commandFilters,
+                  ...files.overrides,
+                  "-c",
+                  "status.showUntrackedFiles=normal",
+                  ...gitDirArgs,
+                  "worktree",
+                  "remove",
+                  "--",
+                  target,
+                ],
+                { timeoutMs: 60_000, env: strictWorktreeGitEnv },
+              ),
+            ),
+          );
+          const [remaining, exists] = yield* Effect.all(
+            [
+              Effect.exit(listWorktreeRegistrations(commandCwd)),
+              Effect.exit(
+                fileSystem.lstat(target).pipe(
+                  Effect.as(true),
+                  Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+                ),
+              ),
+            ],
+            { concurrency: 2 },
+          );
+          return { removed, remaining, exists };
+        }),
+      );
+      if (removed._tag === "Failure")
+        return yield* refuse("Git could not remove the worktree.", removed.cause);
+      if (remaining._tag === "Failure")
+        return yield* refuse(
+          "The Git registration could not be checked after removal.",
+          remaining.cause,
+        );
+      if (exists._tag === "Failure")
+        return yield* refuse(
+          "The worktree directory could not be checked after removal.",
+          exists.cause,
+        );
+      if (
+        exists.value ||
+        !remaining.value?.nulDelimited ||
+        remaining.value.commonDir !== registrations.commonDir ||
+        remaining.value.entries.some((entry) => path.relative(entry.path, target) === "")
+      )
+        return yield* refuse("The worktree directory or registration remains after Git removal.");
+      return "removed";
+    });
+
   const withListRefsInvalidation = <A, E>(
     cwd: string,
     effect: Effect.Effect<A, E>,
@@ -8847,5 +9173,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     listLocalBranchNames,
     listWorktreePaths,
+    listWorktreeRegistrations,
+    supportsStrictWorktreeRemoval,
+    readWorktreeRegistrationIdentity,
+    removeWorktreeStrict: Effect.fnUntraced(function* (input) {
+      return yield* withListRefsInvalidation(input.cwd, removeWorktreeStrict(input)).pipe(
+        Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
+      );
+    }),
   });
 });

@@ -98,6 +98,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
 > = {
   "/settings/general": Settings2Icon,
   "/settings/diagnostics": WrenchIcon,
+  "/settings/worktree-audit": FolderTreeIcon,
   "/settings/voice": MicIcon,
   "/settings/appearance": PaletteIcon,
   "/settings/chat": MessageSquareTextIcon,
@@ -125,6 +126,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
 // Detail pages without a nav entry highlight the page that links to them.
 const SETTINGS_DETAIL_PAGE_PARENTS: Readonly<Record<string, SettingsPath>> = {
   "/settings/diagnostics": "/settings/maintenance",
+  "/settings/worktree-audit": "/settings/maintenance",
   "/settings/open-source-licenses": "/settings/about",
 };
 
