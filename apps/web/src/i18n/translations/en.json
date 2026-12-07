@@ -21223,6 +21223,7 @@
   "7406dc4f0eb29411": "Contains tracked files Git may omit from status.",
   "feb695d8d3a22562": "Contains initialized submodules.",
   "c201c5643208bb52": "Contains a nested repository.",
+  "b47828f21ad46b65": "A Git operation (such as rebase, merge, or bisect) is in progress.",
   "4379f93bee744b73": "Safety checks did not finish.",
   "fe9cabbbe42f9dab": "This Git version cannot safely perform the removal.",
   "0325345a208bc875": "Active",

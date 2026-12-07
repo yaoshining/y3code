@@ -21487,6 +21487,7 @@
   "7406dc4f0eb29411": "Contiene archivos con seguimiento que Git puede omitir del estado.",
   "feb695d8d3a22562": "Contiene submódulos inicializados.",
   "c201c5643208bb52": "Contiene un repositorio anidado.",
+  "b47828f21ad46b65": "Hay una operación de Git en curso (como rebase, merge o bisect).",
   "4379f93bee744b73": "Las comprobaciones de seguridad no finalizaron.",
   "fe9cabbbe42f9dab": "Esta versión de Git no puede realizar la eliminación de forma segura.",
   "0325345a208bc875": "Activo",

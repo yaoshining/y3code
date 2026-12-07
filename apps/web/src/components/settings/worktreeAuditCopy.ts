@@ -65,6 +65,9 @@ export const auditBlockerLabels = {
   hidden_tracked_changes: msg("Contains tracked files Git may omit from status."),
   submodules: msg("Contains initialized submodules."),
   nested_repository: msg("Contains a nested repository."),
+  git_operation_in_progress: msg(
+    "A Git operation (such as rebase, merge, or bisect) is in progress.",
+  ),
   inspection_incomplete: msg("Safety checks did not finish."),
   unsupported_git: msg("This Git version cannot safely perform the removal."),
 } satisfies Record<WorktreeAuditBlockerCode, string | Msg>;

@@ -21560,6 +21560,7 @@
   "7406dc4f0eb29411": "Enthält verfolgte Dateien, die Git im Status möglicherweise ausblendet.",
   "feb695d8d3a22562": "Enthält initialisierte Submodule.",
   "c201c5643208bb52": "Enthält ein verschachteltes Repository.",
+  "b47828f21ad46b65": "Ein Git-Vorgang (z. B. Rebase, Merge oder Bisect) läuft gerade.",
   "4379f93bee744b73": "Die Sicherheitsprüfungen wurden nicht abgeschlossen.",
   "fe9cabbbe42f9dab": "Diese Git-Version kann das Entfernen nicht sicher ausführen.",
   "0325345a208bc875": "Aktiv",

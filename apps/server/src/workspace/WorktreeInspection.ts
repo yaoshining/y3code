@@ -97,7 +97,7 @@ export const makeWorktreeInspection = Effect.gen(function* () {
       remotesResult.value.stdoutTruncated
     )
       return unknown;
-    const remotes = remotesResult.value.stdout.trim().split("\n").filter(Boolean);
+    const remotes = remotesResult.value.stdout.split(/\r?\n/).filter((name) => name.length > 0);
     const remote = remotes.includes("origin")
       ? "origin"
       : remotes.length === 1
@@ -108,8 +108,13 @@ export const makeWorktreeInspection = Effect.gen(function* () {
     const symbolic = yield* read(["symbolic-ref", "--no-recurse", "--quiet", `${prefix}HEAD`]);
     if (symbolic._tag === "None" || symbolic.value.exitCode !== 0 || symbolic.value.stdoutTruncated)
       return unknown;
-    const baseRef = symbolic.value.stdout.trim();
-    if (!baseRef.startsWith(prefix) || baseRef === `${prefix}HEAD` || baseRef.includes("\n"))
+    const baseRef = symbolic.value.stdout.replace(/\r?\n$/, "");
+    if (
+      !baseRef.startsWith(prefix) ||
+      baseRef === `${prefix}HEAD` ||
+      baseRef.includes("\n") ||
+      baseRef.includes("\r")
+    )
       return unknown;
     const direct = yield* read(["symbolic-ref", "--quiet", baseRef]);
     if (direct._tag === "None" || direct.value.exitCode !== 1) return { ...unknown, baseRef };

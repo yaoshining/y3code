@@ -21382,6 +21382,7 @@
   "7406dc4f0eb29411": "Innehåller spårade filer som Git kan utelämna från status.",
   "feb695d8d3a22562": "Innehåller initierade submoduler.",
   "c201c5643208bb52": "Innehåller ett nästlat repository.",
+  "b47828f21ad46b65": "En Git-åtgärd (till exempel rebase, merge eller bisect) pågår.",
   "4379f93bee744b73": "Säkerhetskontrollerna slutfördes inte.",
   "fe9cabbbe42f9dab": "Den här Git-versionen kan inte utföra borttagningen säkert.",
   "0325345a208bc875": "Aktiv",

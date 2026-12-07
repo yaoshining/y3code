@@ -8896,25 +8896,32 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         Effect.provideService(Path.Path, path),
         Effect.result,
       );
-      if (confirmation !== undefined && !(yield* confirmation.baseStillMatches)) return "stale";
-      const latest = yield* listWorktreeRegistrations(commandCwd);
-      const exact = latest?.entries.find((entry) => path.relative(entry.path, target) === "");
-      if (
-        !latest?.nulDelimited ||
-        latest.commonDir !== expected.commonDir ||
-        !exact ||
-        exact.main ||
-        exact.bare ||
-        exact.locked ||
-        exact.prunable ||
-        exact.headSha !== expected.headSha ||
-        exact.branch !== expected.branch ||
-        exact.detached !== expected.detached ||
-        (yield* readWorktreeRegistrationIdentity(identityInput).pipe(
-          Effect.orElseSucceed(() => null),
-        )) !== expected.identity ||
-        (confirmation !== undefined && confirmation.expiresAtMs <= (yield* Clock.currentTimeMillis))
-      ) {
+      const verifyRegistration = Effect.gen(function* () {
+        if (confirmation !== undefined && !(yield* confirmation.baseStillMatches)) return false;
+        const latest = yield* listWorktreeRegistrations(commandCwd);
+        const exact = latest?.entries.find((entry) => path.relative(entry.path, target) === "");
+        if (
+          !latest?.nulDelimited ||
+          latest.commonDir !== expected.commonDir ||
+          !exact ||
+          exact.main ||
+          exact.bare ||
+          exact.locked ||
+          exact.prunable ||
+          exact.headSha !== expected.headSha ||
+          exact.branch !== expected.branch ||
+          exact.detached !== expected.detached ||
+          (yield* readWorktreeRegistrationIdentity(identityInput).pipe(
+            Effect.orElseSucceed(() => null),
+          )) !== expected.identity ||
+          (confirmation !== undefined &&
+            confirmation.expiresAtMs <= (yield* Clock.currentTimeMillis))
+        ) {
+          return false;
+        }
+        return true;
+      });
+      if (!(yield* verifyRegistration)) {
         if (confirmation) return "stale";
         return yield* refuse("The worktree registration changed before Git removal.");
       }
@@ -8946,11 +8953,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const { files, commandFilters } = finalCheck.success;
       if (files.blockers.length > 0)
         return yield* refuse("The worktree contains files that strict removal must preserve.");
-      if (
-        confirmation !== undefined &&
-        confirmation.expiresAtMs <= (yield* Clock.currentTimeMillis)
-      )
-        return "stale";
+      if (!(yield* verifyRegistration)) {
+        if (confirmation) return "stale";
+        return yield* refuse("The worktree registration changed before Git removal.");
+      }
 
       // Git can remove only one of the directory and registration even if the command fails.
       const { removed, remaining, exists } = yield* Effect.uninterruptibleMask((restore) =>

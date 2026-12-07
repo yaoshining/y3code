@@ -149,6 +149,16 @@ export const walkStrictWorktree = Effect.fn("GitVcsDriver.walkStrictWorktree")(f
   };
 });
 
+const pausedGitOperationMarkers = [
+  "rebase-merge",
+  "rebase-apply",
+  "MERGE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "BISECT_LOG",
+  "sequencer",
+] as const;
+
 export const inspectStrictWorktreeFiles = Effect.fn("GitVcsDriver.inspectStrictWorktreeFiles")(
   function* (execute: GitVcsDriver["Service"]["execute"], cwd: string) {
     const fs = yield* FileSystem.FileSystem;
@@ -189,6 +199,21 @@ export const inspectStrictWorktreeFiles = Effect.fn("GitVcsDriver.inspectStrictW
         break;
       }
     }
+
+    const worktreeGitDir = path.resolve(
+      cwd,
+      (yield* read(execute, cwd, ["rev-parse", "--git-dir"])).replace(/\r?\n$/, ""),
+    );
+    const hasPausedOperation = (yield* Effect.forEach(
+      pausedGitOperationMarkers,
+      (marker) =>
+        fs.lstat(path.join(worktreeGitDir, marker)).pipe(
+          Effect.as(true),
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+        ),
+      { concurrency: 4 },
+    )).some(Boolean);
+    if (hasPausedOperation) blockers.push("git_operation_in_progress");
 
     const overrides =
       submodules.length === 0

@@ -21603,6 +21603,7 @@
   "7406dc4f0eb29411": "Contient des fichiers suivis que Git peut omettre du statut.",
   "feb695d8d3a22562": "Contient des sous-modules initialisés.",
   "c201c5643208bb52": "Contient un dépôt imbriqué.",
+  "b47828f21ad46b65": "Une opération Git (telle que rebase, merge ou bisect) est en cours.",
   "4379f93bee744b73": "Les vérifications de sécurité ne sont pas terminées.",
   "fe9cabbbe42f9dab": "Cette version de Git ne peut pas effectuer la suppression en toute sécurité.",
   "0325345a208bc875": "Actif",

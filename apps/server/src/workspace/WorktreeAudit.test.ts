@@ -563,4 +563,45 @@ describe("WorktreeAudit", () => {
       });
     }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect("blocks removal while a per-worktree Git operation is paused", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      if (!(yield* f.driver.supportsStrictWorktreeRemoval(f.repo))) return;
+      const target = yield* f.add("paused-rebase", { detached: true });
+      const confirmation = yield* f.preview(target);
+      const worktreeGitDir = f.path.resolve(
+        target,
+        yield* f.git(["rev-parse", "--git-dir"], target),
+      );
+      yield* f.fs.makeDirectory(f.path.join(worktreeGitDir, "rebase-merge"), { recursive: true });
+      expect(yield* f.row(target)).toMatchObject({
+        state: "blocked",
+        blockers: ["git_operation_in_progress"],
+        confirmationToken: null,
+      });
+      expect((yield* f.audit.remove({ targets: [confirmation] })).results[0]).toMatchObject({
+        outcome: "stale",
+      });
+      expect(
+        (yield* Effect.exit(f.driver.removeWorktreeStrict({ cwd: f.repo, path: target })))._tag,
+      ).toBe("Failure");
+      expect(yield* f.fs.exists(target)).toBe(true);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("preserves trailing non-breaking spaces in remote HEAD symbolic-ref names", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      if (!(yield* f.driver.supportsStrictWorktreeRemoval(f.repo))) return;
+      const target = yield* f.add("nbsp-ref", { detached: true });
+      yield* f.git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main\u00a0"]);
+      expect(yield* f.row(target)).toMatchObject({
+        state: "blocked",
+        merge: { state: "unknown", baseRef: "refs/remotes/origin/main\u00a0", baseSha: null },
+        blockers: ["unknown_merge"],
+        confirmationToken: null,
+      });
+    }).pipe(Effect.provide(testLayer)),
+  );
 });

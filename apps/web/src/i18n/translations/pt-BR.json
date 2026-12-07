@@ -21510,6 +21510,7 @@
   "7406dc4f0eb29411": "Contém arquivos rastreados que o Git pode omitir do status.",
   "feb695d8d3a22562": "Contém submódulos inicializados.",
   "c201c5643208bb52": "Contém um repositório aninhado.",
+  "b47828f21ad46b65": "Uma operação do Git (como rebase, merge ou bisect) está em andamento.",
   "4379f93bee744b73": "As verificações de segurança não foram concluídas.",
   "fe9cabbbe42f9dab": "Esta versão do Git não pode realizar a remoção com segurança.",
   "0325345a208bc875": "Ativo",

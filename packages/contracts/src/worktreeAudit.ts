@@ -26,6 +26,7 @@ export const WorktreeAuditBlockerCode = Schema.Literals([
   "hidden_tracked_changes",
   "submodules",
   "nested_repository",
+  "git_operation_in_progress",
   "inspection_incomplete",
   "unsupported_git",
 ]);

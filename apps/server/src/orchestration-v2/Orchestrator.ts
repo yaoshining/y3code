@@ -17881,20 +17881,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
-    const boundPaths = plan.events.flatMap((event) =>
-      event.type === "thread.created" && event.payload.worktreePath !== null
-        ? [event.payload.worktreePath]
-        : [],
-    );
-    if (
-      (command.type === "thread.metadata.update" || command.type === "thread.workspace.move") &&
-      command.worktreePath
-    ) {
-      boundPaths.push(command.worktreePath);
-    }
-    const committed = yield* boundPaths.length === 0
-      ? commit
-      : withWorkspaceUseReservation(fileSystem, path, boundPaths, commit);
+    const committed = yield* commit;
 
     if (committed.receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({
@@ -17986,6 +17973,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  // Acquire workspace reservations before thread dispatch locks so lock order matches rollback and audit removal.
+  const dispatchWithWorkspaceReservation = <A, E, R>(
+    paths: ReadonlyArray<string>,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    paths.length === 0 ? effect : withWorkspaceUseReservation(fileSystem, path, paths, effect);
+
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
@@ -18003,18 +17997,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* awaitLaunchWorktree(command.threadId);
     }
+    const reservedPaths: string[] = [];
+    if (
+      (command.type === "thread.create" ||
+        command.type === "thread.metadata.update" ||
+        command.type === "thread.workspace.move") &&
+      command.worktreePath
+    ) {
+      reservedPaths.push(command.worktreePath);
+    } else if (
+      command.type === "delegated_task.request" &&
+      command.workspaceStrategy === undefined
+    ) {
+      const parent = yield* findThread(command.parentThreadId);
+      if (parent?.worktreePath) reservedPaths.push(parent.worktreePath);
+    }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
-      return yield* nativeImportLocks.withLock(
-        nativeImportProviderThreadId(
-          command.modelSelection.instanceId,
-          command.importedNativeThread.ref,
+      return yield* dispatchWithWorkspaceReservation(
+        reservedPaths,
+        nativeImportLocks.withLock(
+          nativeImportProviderThreadId(
+            command.modelSelection.instanceId,
+            command.importedNativeThread.ref,
+          ),
+          dispatch,
         ),
-        dispatch,
       );
     }
     // A fork holds its source's lock, so a source deletion and its fork never interleave. A
@@ -18023,13 +18035,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.fork" && command.sourceThreadId !== command.targetThreadId) {
       const source = yield* findThread(command.sourceThreadId);
       const target = yield* findThread(command.targetThreadId);
+      const forkReservedPaths = source?.worktreePath ? [source.worktreePath] : [];
       const skipsSourceLock =
         source === null ||
         target !== null ||
         (command.sideChat === true && source.lineage.sideChat === true);
-      return yield* skipsSourceLock
-        ? dispatch
-        : threadDispatch.withLock(command.sourceThreadId, dispatch);
+      return yield* dispatchWithWorkspaceReservation(
+        forkReservedPaths,
+        skipsSourceLock ? dispatch : threadDispatch.withLock(command.sourceThreadId, dispatch),
+      );
     }
     if (
       command.type === "thread.delete" ||
@@ -18060,16 +18074,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const message =
       command.type === "thread.metadata.update" ? metadataUpdateContinuation(command) : command;
     if (message?.type === "message.dispatch")
-      return yield* messageIntake.withLock(
-        message.threadId,
-        mayStartSubagentFollowup(message)
-          ? withSubagentParentLock(message.threadId, dispatch)
-          : dispatch,
+      return yield* dispatchWithWorkspaceReservation(
+        reservedPaths,
+        messageIntake.withLock(
+          message.threadId,
+          mayStartSubagentFollowup(message)
+            ? withSubagentParentLock(message.threadId, dispatch)
+            : dispatch,
+        ),
       );
     // Answering a message-mode question can also start a follow-up.
-    return yield* command.type === "runtime-request.respond"
-      ? withSubagentParentLock(command.threadId, dispatch)
-      : dispatch;
+    return yield* dispatchWithWorkspaceReservation(
+      reservedPaths,
+      command.type === "runtime-request.respond"
+        ? withSubagentParentLock(command.threadId, dispatch)
+        : dispatch,
+    );
   });
 
   const interruptRunFollowingRestart: OrchestratorV2Shape["interruptRunFollowingRestart"] =

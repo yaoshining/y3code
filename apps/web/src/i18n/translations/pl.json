@@ -23008,6 +23008,7 @@
   "7406dc4f0eb29411": "Zawiera śledzone pliki, które Git może pomijać w statusie.",
   "feb695d8d3a22562": "Zawiera zainicjalizowane submoduły.",
   "c201c5643208bb52": "Zawiera zagnieżdżone repozytorium.",
+  "b47828f21ad46b65": "Trwa operacja Git (np. rebase, merge lub bisect).",
   "4379f93bee744b73": "Kontrole bezpieczeństwa nie zostały ukończone.",
   "fe9cabbbe42f9dab": "Ta wersja Git nie może bezpiecznie wykonać usunięcia.",
   "0325345a208bc875": "Active",
