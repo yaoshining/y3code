@@ -28,6 +28,9 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
+import * as WorktreeAudit from "./workspace/WorktreeAudit.ts";
+import { ServerEnvironmentIdentity } from "./environment/ServerEnvironment.ts";
 import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -45,6 +48,7 @@ import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
+  EnvironmentId,
   EventId,
   ProjectId,
   ProviderDriverKind,
@@ -894,6 +898,63 @@ const submoduleCleanupFixture = () =>
     yield* recordSubmodules();
     return { ...fixture, submodule, child, recordSubmodules };
   });
+
+it.live("reports the same registered worktree ID as WorktreeAudit.list", () =>
+  Effect.gen(function* () {
+    const { service, fs, repo, worktree, setPolicy } = yield* cleanupFixture();
+    setPolicy("tracked-changes");
+    yield* fs.writeFileString(`${worktree}/tracked.txt`, "local edit\n");
+    const report = yield* service.runNow;
+    const list = yield* Effect.gen(function* () {
+      return yield* (yield* WorktreeAudit.WorktreeAudit).list();
+    }).pipe(
+      Effect.provide(
+        WorktreeAudit.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Settings.layerTest(),
+              PendingSettleScripts.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
+              Layer.mock(TaskFolderStore.TaskFolderStore)({ list: Effect.succeed([]) }),
+              Layer.mock(TerminalManager.TerminalManager)({ listMetadata: Effect.succeed([]) }),
+              Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+                isLive: () => Effect.succeed(false),
+              }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getThreadShell: () => Effect.succeed(null),
+              }),
+              Layer.succeed(ServerEnvironmentIdentity, {
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("cleanup-audit")),
+              }),
+              Layer.mock(ProjectStore.ProjectStoreV2)({
+                listShells: () =>
+                  Effect.succeed([
+                    {
+                      id: ProjectId.make("project-1"),
+                      title: "Cleanup test",
+                      workspaceRoot: repo,
+                      defaultModelSelection: null,
+                      scripts: [],
+                      createdAt: DateTime.formatIso(at(0)),
+                      updatedAt: DateTime.formatIso(at(0)),
+                    },
+                  ]),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    const canonical = yield* fs.realPath(worktree);
+    const worktreeId = list.rows.find((row) => row.path === canonical)?.worktreeId;
+    expect(worktreeId).toBeDefined();
+    expect(
+      report.entries.find((entry) => entry.kind === "worktree" && entry.path === worktree),
+    ).toMatchObject({
+      worktreeId,
+      outcome: "kept",
+    });
+  }).pipe(Effect.provide(cleanupTestLayer)),
+);
 
 it.live("removes a task folder's clean worktrees and keeps the one with uncommitted work", () =>
   runCleanupTest(

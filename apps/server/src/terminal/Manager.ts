@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- an aborted executable probe must not wait for the child to exit a stalled mount.
 import * as NodeChildProcess from "node:child_process";
 
-import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { withWorkspaceLease, withWorkspaceUseReservation } from "../workspace/workspaceLease.ts";
 import {
   DEFAULT_TERMINAL_ID,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
@@ -3765,17 +3765,28 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return liveSession;
   });
 
-  const openLocked = (
+  const openLocked = Effect.fnUntraced(function* (
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     supportsSnapshotSequenceState?: boolean,
-  ) =>
-    withWorkspaceLease(
-      path.resolve(input.worktreePath ?? input.cwd),
-      openWithWorkspaceLease(input).pipe(
-        Effect.scoped,
-        Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
+  ) {
+    const existing = Option.getOrUndefined(yield* getSession(input.threadId, input.terminalId));
+    const effectiveWorktreePath =
+      input.worktreePath !== undefined
+        ? (input.worktreePath ?? null)
+        : (existing?.worktreePath ?? null);
+    return yield* withWorkspaceUseReservation(
+      fileSystem,
+      path,
+      effectiveWorktreePath ? [input.cwd, effectiveWorktreePath] : [input.cwd],
+      withWorkspaceLease(
+        path.resolve(effectiveWorktreePath ?? input.cwd),
+        openWithWorkspaceLease(input).pipe(
+          Effect.scoped,
+          Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
+        ),
       ),
     );
+  });
 
   const open: TerminalManager["Service"]["open"] = (input, options) =>
     withThreadLock(

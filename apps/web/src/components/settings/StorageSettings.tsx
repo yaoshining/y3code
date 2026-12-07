@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router";
+import { AuthOrchestrationReadScope, type EnvironmentId } from "@t3tools/contracts";
 import type {
   StorageCleanupReport,
   StorageCleanupSettings,
@@ -14,6 +16,7 @@ import {
 import { formatBytes } from "../../lib/formatBytes";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -320,9 +323,11 @@ function lastRunSummary(
 function CleanupResults({
   report,
   environmentLabel,
+  auditEnvironmentId,
 }: {
   report: StorageCleanupReport;
   environmentLabel: string;
+  auditEnvironmentId: EnvironmentId | null;
 }) {
   const gt = useGT();
   return (
@@ -375,6 +380,20 @@ function CleanupResults({
                     </>
                   )}
                 </span>
+                {auditEnvironmentId && entry.kind === "worktree" && entry.outcome !== "removed" && (
+                  <Link
+                    to="/settings/worktree-audit"
+                    search={{
+                      machine: auditEnvironmentId,
+                      project: undefined,
+                      checkout: undefined,
+                      focusWorktree: entry.worktreeId,
+                    }}
+                    className="inline-block font-medium text-foreground underline underline-offset-2"
+                  >
+                    <T>View in worktree management</T>
+                  </Link>
+                )}
               </span>
             }
             control={
@@ -444,6 +463,7 @@ function CleanupSection() {
   const supported = connectedEnvironments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.storageCleanupRun === true,
   );
+  const auditReadable = useEnvironmentsWithScope(supported, AuthOrchestrationReadScope);
   const supportedIds = supported.map(({ environmentId }) => environmentId);
   const reports = useAtomValue(storageCleanupReportsAtom(environmentIdsKey(supportedIds)));
   const permissions = useAtomValue(storageCleanupPermissionsAtom(environmentIdsKey(supportedIds)));
@@ -581,6 +601,12 @@ function CleanupSection() {
                   key={environment.environmentId}
                   report={report}
                   environmentLabel={label}
+                  auditEnvironmentId={
+                    environment.serverConfig?.environment.capabilities.worktreeAudit === true &&
+                    auditReadable.has(environment.environmentId)
+                      ? environment.environmentId
+                      : null
+                  }
                 />
               ),
           )}

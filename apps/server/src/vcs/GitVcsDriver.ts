@@ -54,6 +54,23 @@ import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
+export interface GitWorktreeRegistration {
+  readonly path: string;
+  readonly headSha: string | null;
+  readonly branch: string | null;
+  readonly detached: boolean;
+  readonly locked: boolean;
+  readonly main: boolean;
+  readonly bare: boolean;
+  readonly prunable: boolean;
+}
+
+export interface GitWorktreeRegistrations {
+  readonly commonDir: string;
+  readonly nulDelimited: boolean;
+  readonly entries: ReadonlyArray<GitWorktreeRegistration>;
+}
+
 export interface ExecuteGitInput {
   readonly operation: string;
   readonly cwd: string;
@@ -592,6 +609,29 @@ export class GitVcsDriver extends Context.Service<
       readonly cwd: string;
     }) => Effect.Effect<void, GitCommandError>;
     readonly listWorktreePaths: (cwd: string) => Effect.Effect<string[], GitCommandError>;
+    readonly listWorktreeRegistrations: (
+      cwd: string,
+    ) => Effect.Effect<GitWorktreeRegistrations | null, GitCommandError>;
+    readonly supportsStrictWorktreeRemoval: (
+      cwd: string,
+    ) => Effect.Effect<boolean, GitCommandError>;
+    readonly readWorktreeRegistrationIdentity: (input: {
+      readonly commonDir: string;
+      readonly path: string;
+    }) => Effect.Effect<string, GitCommandError>;
+    readonly removeWorktreeStrict: (input: {
+      readonly cwd: string;
+      readonly path: string;
+      readonly confirmation?: {
+        readonly commonDir: string;
+        readonly identity: string;
+        readonly headSha: string | null;
+        readonly branch: string | null;
+        readonly detached: boolean;
+        readonly expiresAtMs: number;
+        readonly baseStillMatches: Effect.Effect<boolean>;
+      };
+    }) => Effect.Effect<"removed" | "stale", GitCommandError>;
     readonly deleteLocalBranch: (
       input: GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;

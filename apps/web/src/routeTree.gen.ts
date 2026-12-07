@@ -35,6 +35,7 @@ import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
 import { Route as TvEnvironmentIdThreadIdRouteImport } from './routes/tv.$environmentId.$threadId'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
+import { Route as ChatSettingsWorktreeAuditRouteImport } from './routes/_chat.settings.worktree-audit'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
 import { Route as ChatSettingsToolsRouteImport } from './routes/_chat.settings.tools'
 import { Route as ChatSettingsThreadsRouteImport } from './routes/_chat.settings.threads'
@@ -196,6 +197,12 @@ const ChatSettingsWorktreesRoute = ChatSettingsWorktreesRouteImport.update({
   path: '/worktrees',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsWorktreeAuditRoute =
+  ChatSettingsWorktreeAuditRouteImport.update({
+    id: '/worktree-audit',
+    path: '/worktree-audit',
+    getParentRoute: () => ChatSettingsRoute,
+  } as any)
 const ChatSettingsVoiceRoute = ChatSettingsVoiceRouteImport.update({
   id: '/voice',
   path: '/voice',
@@ -407,6 +414,7 @@ export interface FileRoutesByFullPath {
   '/settings/threads': typeof ChatSettingsThreadsRoute
   '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
+  '/settings/worktree-audit': typeof ChatSettingsWorktreeAuditRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/tv/$environmentId/$threadId': typeof TvEnvironmentIdThreadIdRoute
@@ -463,6 +471,7 @@ export interface FileRoutesByTo {
   '/settings/threads': typeof ChatSettingsThreadsRoute
   '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
+  '/settings/worktree-audit': typeof ChatSettingsWorktreeAuditRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/tv/$environmentId/$threadId': typeof TvEnvironmentIdThreadIdRoute
@@ -522,6 +531,7 @@ export interface FileRoutesById {
   '/_chat/settings/threads': typeof ChatSettingsThreadsRoute
   '/_chat/settings/tools': typeof ChatSettingsToolsRoute
   '/_chat/settings/voice': typeof ChatSettingsVoiceRoute
+  '/_chat/settings/worktree-audit': typeof ChatSettingsWorktreeAuditRoute
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/tv/$environmentId/$threadId': typeof TvEnvironmentIdThreadIdRoute
@@ -581,6 +591,7 @@ export interface FileRouteTypes {
     | '/settings/threads'
     | '/settings/tools'
     | '/settings/voice'
+    | '/settings/worktree-audit'
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/tv/$environmentId/$threadId'
@@ -637,6 +648,7 @@ export interface FileRouteTypes {
     | '/settings/threads'
     | '/settings/tools'
     | '/settings/voice'
+    | '/settings/worktree-audit'
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/tv/$environmentId/$threadId'
@@ -695,6 +707,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/threads'
     | '/_chat/settings/tools'
     | '/_chat/settings/voice'
+    | '/_chat/settings/worktree-audit'
     | '/_chat/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/tv/$environmentId/$threadId'
@@ -897,6 +910,13 @@ declare module '@tanstack/react-router' {
       path: '/worktrees'
       fullPath: '/settings/worktrees'
       preLoaderRoute: typeof ChatSettingsWorktreesRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
+    '/_chat/settings/worktree-audit': {
+      id: '/_chat/settings/worktree-audit'
+      path: '/worktree-audit'
+      fullPath: '/settings/worktree-audit'
+      preLoaderRoute: typeof ChatSettingsWorktreeAuditRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
     '/_chat/settings/voice': {
@@ -1140,6 +1160,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsThreadsRoute: typeof ChatSettingsThreadsRoute
   ChatSettingsToolsRoute: typeof ChatSettingsToolsRoute
   ChatSettingsVoiceRoute: typeof ChatSettingsVoiceRoute
+  ChatSettingsWorktreeAuditRoute: typeof ChatSettingsWorktreeAuditRoute
   ChatSettingsWorktreesRoute: typeof ChatSettingsWorktreesRoute
 }
 
@@ -1171,6 +1192,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsThreadsRoute: ChatSettingsThreadsRoute,
   ChatSettingsToolsRoute: ChatSettingsToolsRoute,
   ChatSettingsVoiceRoute: ChatSettingsVoiceRoute,
+  ChatSettingsWorktreeAuditRoute: ChatSettingsWorktreeAuditRoute,
   ChatSettingsWorktreesRoute: ChatSettingsWorktreesRoute,
 }
 

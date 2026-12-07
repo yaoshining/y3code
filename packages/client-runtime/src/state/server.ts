@@ -1641,8 +1641,37 @@ export function createServerEnvironmentAtoms<R, E>(
     concurrency: configConcurrency,
   });
 
+  const worktreeAuditRevision = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(0).pipe(
+      Atom.withLabel(`environment-data:server:worktree-audit-revision:${environmentId}`),
+    ),
+  );
+  const serverListWorktreeAudit = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:list-worktree-audit",
+    tag: WS_METHODS.serverListWorktreeAudit,
+    idleTtlMs: 0,
+    refreshTrigger: ({ environmentId }) => worktreeAuditRevision(environmentId),
+  });
+  const serverInspectWorktree = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:inspect-worktree",
+    tag: WS_METHODS.serverInspectWorktree,
+    idleTtlMs: 0,
+    refreshTrigger: ({ environmentId }) => worktreeAuditRevision(environmentId),
+  });
+
   return {
     configValueAtom,
+    serverListWorktreeAudit,
+    serverInspectWorktree,
+    serverRemoveWorktrees: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:remove-worktrees",
+      tag: WS_METHODS.serverRemoveWorktrees,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+      onSettled: ({ environmentId }, registry) =>
+        Effect.sync(() =>
+          registry.update(worktreeAuditRevision(environmentId), (current) => current + 1),
+        ),
+    }),
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",
       tag: WS_METHODS.serverRunStorageCleanup,
