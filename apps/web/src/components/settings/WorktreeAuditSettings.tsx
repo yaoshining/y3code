@@ -14,6 +14,7 @@ import {
   type WorktreeAuditId,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
 import { T, Var, useGT, useMessages } from "gt-react";
 import { FolderTreeIcon, RefreshCwIcon } from "lucide-react";
 import { useContext, useRef, useState } from "react";
@@ -68,6 +69,7 @@ const canRemoveAtom = environmentAtomList(
   "web-worktree-audit-removal-permissions",
   serverEnvironment.serverRemoveWorktrees.permissionAtom,
 );
+const noInspectionAtom = Atom.make(null);
 const states = ["all", ...worktreeAuditStates] as const;
 const sorts = ["size", "idle", "name"] as const;
 const ALL_ENVIRONMENTS = "__all__";
@@ -225,7 +227,10 @@ export function WorktreeAuditSettings({
   const [inspection, setInspection] = useState<{ key: string; focus: string | undefined } | null>(
     null,
   );
-  const [snapshot, setSnapshot] = useState<readonly AuditRemoval[] | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    readonly source: "list" | "inspect";
+    readonly items: readonly AuditRemoval[];
+  } | null>(null);
   const [results, setResults] = useState<readonly AuditRemovalResult[]>([]);
   const [pending, setPending] = useState(false);
   const [openingThreadKey, setOpeningThreadKey] = useState<string | null>(null);
@@ -313,7 +318,30 @@ export function WorktreeAuditSettings({
   const inspectedKey =
     inspection && inspection.focus === focusWorktree ? inspection.key : focused?.key;
   const inspected = rows.find(({ key }) => key === inspectedKey) ?? visible[0] ?? rows[0] ?? null;
-  const dialogCurrent = snapshot !== null && isWorktreeConfirmationCurrent(snapshot, removable);
+  const inspectedDetails = useAtomValue(
+    inspected
+      ? serverEnvironment.serverInspectWorktree({
+          environmentId: inspected.environmentId,
+          input: { worktreeId: inspected.row.worktreeId },
+        })
+      : noInspectionAtom,
+  );
+  const inspectedRemoval =
+    inspected !== null &&
+    writable.has(inspected.environmentId) &&
+    inspectedDetails !== null &&
+    inspectedDetails._tag === "Success" &&
+    !inspectedDetails.waiting
+      ? worktreeRemoval({ ...inspected, row: inspectedDetails.value.row })
+      : null;
+  const dialogCurrent =
+    snapshot !== null &&
+    isWorktreeConfirmationCurrent(
+      snapshot.items,
+      snapshot.source === "inspect"
+        ? new Map(inspectedRemoval ? [[inspectedRemoval.key, inspectedRemoval] as const] : [])
+        : removable,
+    );
 
   const handleFilter = useStableCallback((next: WorktreeAuditFilter) => {
     setFilter(next);
@@ -380,22 +408,26 @@ export function WorktreeAuditSettings({
     },
   );
   const handleRemove = useStableCallback(() =>
-    setSnapshot([...removable.values()].filter(({ key }) => selected.has(key))),
+    setSnapshot({
+      source: "list",
+      items: [...removable.values()].filter(({ key }) => selected.has(key)),
+    }),
   );
   const handleRemoveOne = useStableCallback((key: string) => {
-    const item = removable.get(key);
-    if (item) setSnapshot([item]);
+    if (inspectedRemoval?.key === key) {
+      setSnapshot({ source: "inspect", items: [inspectedRemoval] });
+    }
   });
   const handleClose = useStableCallback(() => setSnapshot(null));
   const handleDismiss = useStableCallback(() => setResults([]));
   const handleConfirm = useStableCallback(async () => {
-    if (!snapshot?.length || !dialogCurrent || running.current) return;
+    if (!snapshot?.items.length || !dialogCurrent || running.current) return;
     running.current = true;
     setPending(true);
     setSnapshot(null);
     setChecked(new Map());
     const outcomes = await Promise.all(
-      planWorktreeRemoval(snapshot).map(async ({ environmentId, batches }) => {
+      planWorktreeRemoval(snapshot.items).map(async ({ environmentId, batches }) => {
         const outcomes: AuditRemovalResult[] = [];
         let stopped = false;
         for (const batch of batches) {
@@ -630,7 +662,7 @@ export function WorktreeAuditSettings({
             <WorktreeAuditInspector
               entry={inspected}
               nowMs={nowMs}
-              canRemove={inspected !== null && removable.has(inspected.key)}
+              canRemove={inspectedRemoval !== null}
               canOperate={inspected !== null && operable.has(inspected.environmentId)}
               openingThreadKey={openingThreadKey}
               onOpenArchivedThread={handleOpenArchivedThread}
@@ -640,7 +672,7 @@ export function WorktreeAuditSettings({
         </div>
       </div>
       <WorktreeAuditRemoveDialog
-        snapshot={snapshot}
+        snapshot={snapshot?.items ?? null}
         current={dialogCurrent}
         onClose={handleClose}
         onConfirm={handleConfirm}

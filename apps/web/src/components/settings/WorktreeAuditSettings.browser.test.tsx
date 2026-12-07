@@ -256,3 +256,53 @@ it("lets users open associated threads directly and unarchive archived threads b
   await openLinks.first().click();
   expect(screen.router?.state.location.pathname).toBe(`/local/${activeThreadId}`);
 });
+
+it("allows removing a worktree from the inspector when inspection succeeds after an incomplete list scan", async () => {
+  setup();
+  const timedOutRow = auditFixture(5, {
+    path: "/local/fix-5",
+    state: "blocked",
+    blockers: ["inspection_incomplete"],
+    confirmationToken: null,
+  });
+  const inspectedToken = `99.${timedOutRow.worktreeId}`;
+  const eligibleRow = auditFixture(5, {
+    path: "/local/fix-5",
+    state: "eligible",
+    blockers: [],
+    confirmationToken: inspectedToken,
+  });
+  state.listRows = () => [timedOutRow];
+  state.inspectResult = () => ({
+    row: eligibleRow,
+    threads: [],
+    omittedThreads: 0,
+  });
+  state.run.mockResolvedValue({
+    _tag: "Success",
+    value: {
+      results: [
+        {
+          worktreeId: timedOutRow.worktreeId,
+          outcome: "removed",
+          blockers: [],
+          estimatedReclaimedBytes: eligibleRow.sizeBytes,
+        },
+      ],
+    },
+  });
+
+  await using screen = await render(panel());
+  const removeOne = screen.getByRole("button", { name: "Remove this worktree" });
+  await expect.element(removeOne).toBeEnabled();
+  await removeOne.click();
+  const confirmation = page.getByRole("alertdialog");
+  await expect.element(confirmation.getByText("/local/fix-5")).toBeVisible();
+  await confirmation.getByRole("button", { name: "Remove worktrees" }).click();
+  expect(state.run).toHaveBeenCalledExactlyOnceWith({
+    environmentId: local,
+    input: {
+      targets: [{ worktreeId: timedOutRow.worktreeId, confirmationToken: inspectedToken }],
+    },
+  });
+});
