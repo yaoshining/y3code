@@ -3,6 +3,7 @@
 // the upstream's token on the last hop (McpGatewayHttp).
 import {
   type McpHttpTransport,
+  type McpStdioTransport,
   type ProviderInstanceId,
   type ResolvedMcpServer,
   type ThreadId,
@@ -26,12 +27,19 @@ export interface McpGatewayUpstream {
   readonly transport: McpHttpTransport;
 }
 
+export type McpGatewayTarget =
+  | McpGatewayUpstream
+  | {
+      readonly name: ResolvedMcpServer["name"];
+      readonly transport: McpStdioTransport;
+    };
+
 interface ThreadBinding {
   /** The provider session credential the routed URLs were issued with. */
   readonly credentialId: string;
   readonly providerInstanceId: ProviderInstanceId;
-  /** HTTP servers the gateway may sign in to, as configured, secrets materialized. */
-  readonly candidates: ReadonlyMap<string, McpGatewayUpstream>;
+  /** Resolved servers, with secrets kept on the host. */
+  readonly candidates: ReadonlyMap<string, McpGatewayTarget>;
   /** The subset the session was pointed at the gateway for. */
   readonly routed: ReadonlySet<string>;
   /** Upstream MCP session ids each routed server issued to this credential. */
@@ -44,6 +52,7 @@ interface ThreadBinding {
 
 export interface McpGatewayRouteInput {
   readonly enabled: boolean;
+  readonly allowLocalStdio?: boolean;
   readonly providerInstanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
   readonly credentialId: string;
@@ -54,7 +63,7 @@ export interface McpGatewayRouteInput {
 }
 
 export interface McpGatewayRoute {
-  readonly upstream: McpGatewayUpstream;
+  readonly upstream: McpGatewayTarget;
   /** Completes when the route stops being authorized: revoked, replaced, or settings changed. */
   readonly ended: Effect.Effect<void>;
   /** False once `ended` has completed. */
@@ -156,10 +165,23 @@ const make = Effect.gen(function* () {
       yield* removeWhere((threadId) => threadId === input.threadId);
       return input.tools;
     }
-    const candidates = new Map<string, McpGatewayUpstream>();
+    const candidates = new Map<string, McpGatewayTarget>();
     const routed = new Set<string>();
     const servers: Array<ResolvedMcpServer> = [];
     for (const server of input.tools.servers) {
+      if (input.allowLocalStdio && server.transport.type === "stdio") {
+        candidates.set(server.name, { name: server.name, transport: server.transport });
+        routed.add(server.name);
+        servers.push({
+          name: server.name,
+          transport: {
+            type: "http",
+            url: `${input.endpoint}/up/${server.name}`,
+            headers: [{ name: "Authorization", value: input.authorizationHeader, sensitive: true }],
+          },
+        });
+        continue;
+      }
       const upstream = asUpstream(server);
       if (upstream === undefined) {
         servers.push(withoutConfiguredSecret(server));
@@ -211,7 +233,10 @@ const make = Effect.gen(function* () {
     const binding = (yield* Ref.get(bindings)).get(threadId);
     if (binding === undefined || binding.providerInstanceId !== providerInstanceId)
       return undefined;
-    return binding.candidates.get(name);
+    const candidate = binding.candidates.get(name);
+    return candidate?.transport.type === "http"
+      ? { name: candidate.name, transport: candidate.transport }
+      : undefined;
   });
 
   const upstream = Effect.fn("McpGateway.upstream")(function* (
@@ -294,7 +319,7 @@ const make = Effect.gen(function* () {
 
 function sameUpstreams(
   binding: ThreadBinding,
-  candidates: ReadonlyMap<string, McpGatewayUpstream>,
+  candidates: ReadonlyMap<string, McpGatewayTarget>,
   routed: ReadonlySet<string>,
 ) {
   if (binding.routed.size !== routed.size || binding.candidates.size !== candidates.size) {

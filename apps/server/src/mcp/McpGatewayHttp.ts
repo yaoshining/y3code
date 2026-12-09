@@ -23,6 +23,8 @@ import { requestUrl } from "../requestUrl.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
+import { makeLocalStdioGateway } from "./McpGatewayStdio.ts";
+import { isDirectLoopbackRequest } from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
@@ -100,7 +102,7 @@ const makeHandler = Effect.gen(function* () {
    * recorded when a session is prepared; settings or the thread's switches may have changed since.
    */
   const stillAllowed = Effect.fn("McpGatewayHttp.stillAllowed")(
-    function* (threadId: ThreadId, upstream: McpGateway.McpGatewayUpstream) {
+    function* (threadId: ThreadId, upstream: McpGateway.McpGatewayTarget) {
       return gatewayStillAllows(
         yield* settings.getSettings,
         yield* projections.getThreadShell(threadId),
@@ -111,6 +113,7 @@ const makeHandler = Effect.gen(function* () {
   );
 
   const notices = yield* McpSignInNotices.McpSignInNotices;
+  const localStdio = makeLocalStdioGateway();
 
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -177,6 +180,28 @@ const makeHandler = Effect.gen(function* () {
       body = read.value;
     }
 
+    if (upstream.transport.type === "stdio") {
+      if (
+        !isDirectLoopbackRequest(request) ||
+        scope.thread.computerUseEligible !== true ||
+        scope.thread.subagent === true
+      )
+        return HttpServerResponse.empty({ status: 404 });
+      if (method !== "POST" || body === undefined) {
+        return HttpServerResponse.empty({ status: 405, headers: { allow: "POST" } });
+      }
+      const authorized = Effect.gen(function* () {
+        const current = yield* registry.resolve(bearer);
+        return (
+          current?.thread.providerSessionId === scope.thread.providerSessionId &&
+          (yield* route.active) &&
+          (yield* stillAllowed(scope.thread.threadId, upstream))
+        );
+      });
+      return yield* localStdio(route, upstream.transport, body, authorized);
+    }
+    const httpUpstream = { name: upstream.name, transport: upstream.transport };
+
     const forwarded: Record<string, string> = {};
     for (const [header, value] of Object.entries(request.headers)) {
       if (value !== undefined && isForwardedRequestHeader(header)) forwarded[header] = value;
@@ -184,14 +209,14 @@ const makeHandler = Effect.gen(function* () {
     if (sessionId !== undefined) forwarded[SESSION_HEADER] = sessionId;
     // Header names are case-insensitive; the configured Authorization must not outlive the token.
     const configured = Object.fromEntries(
-      Object.entries(mcpServerVariableRecord(upstream.transport.headers)).filter(
+      Object.entries(mcpServerVariableRecord(httpUpstream.transport.headers)).filter(
         ([header]) => header.toLowerCase() !== "authorization",
       ),
     );
     // Scoped to this request, so an agent that hangs up cancels the upstream call too.
     const http = HttpClient.withScope(client);
     const send = (token: string) => {
-      let outgoing = HttpClientRequest.make(method)(upstream.transport.url).pipe(
+      let outgoing = HttpClientRequest.make(method)(httpUpstream.transport.url).pipe(
         HttpClientRequest.setHeaders({ ...configured, ...forwarded }),
         HttpClientRequest.bearerToken(token),
       );
@@ -241,7 +266,7 @@ const makeHandler = Effect.gen(function* () {
         route.ended.pipe(Effect.as(undefined)),
       );
 
-    const token = yield* whileRouted(oauth.accessToken(upstream));
+    const token = yield* whileRouted(oauth.accessToken(httpUpstream));
     if (token === undefined) return revokedResponse;
     if (token.value === undefined) return yield* signInRequired;
     if (!(yield* authorized)) return revokedResponse;
@@ -250,7 +275,7 @@ const makeHandler = Effect.gen(function* () {
     let response = sent.value;
     if (response.status === 401) {
       // The upstream may have revoked it early: refresh once, then ask for a new sign-in.
-      const next = yield* whileRouted(oauth.accessToken(upstream, token.value));
+      const next = yield* whileRouted(oauth.accessToken(httpUpstream, token.value));
       if (next === undefined) return revokedResponse;
       if (next.value === undefined || next.value === token.value) return yield* signInRequired;
       // Anything may have changed while the refresh waited.

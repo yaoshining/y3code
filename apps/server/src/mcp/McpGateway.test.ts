@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeHttp from "node:http";
 
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -20,7 +21,13 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import { HttpRouter } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServer,
+} from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -219,6 +226,17 @@ const scopeOf = (threadId: ThreadId, providerSessionId: string): McpThreadInvoca
 /** Session bearers as the registry would resolve them. */
 const sessions = new Map<string, McpThreadInvocationScope>([
   ["session-a", scopeOf(threadA, "credential-a")],
+  [
+    "session-local-codey",
+    {
+      ...scopeOf(threadA, "credential-local"),
+      thread: {
+        ...scopeOf(threadA, "credential-local").thread,
+        providerInstanceId: ProviderInstanceId.make("codey"),
+        computerUseEligible: true,
+      },
+    },
+  ],
   ["session-b", scopeOf(threadB, "credential-b")],
   // Still resolves, but thread A has since been given credential-a.
   ["session-a-old", scopeOf(threadA, "credential-a-old")],
@@ -747,4 +765,112 @@ it.live("asks for a sign-in when a routed grant is lost, and recovers without a 
     assert.strictEqual(recovered.status, 200);
     assert.isFalse(yield* gateway.signInRequired(threadA, "logs"));
   }).pipe(Effect.scoped),
+);
+
+it.live("forwards local Codey stdio only from loopback and denies stale credentials", () =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(shared);
+    const gateway = Context.get(services, McpGateway.McpGateway);
+    const stdio: ResolvedMcpServer = {
+      name: "local-fixture",
+      transport: {
+        type: "stdio",
+        command: process.execPath,
+        args: [
+          "-e",
+          `
+        const r = require("node:readline").createInterface({input:process.stdin});
+        r.on("line",line => {
+          const m = JSON.parse(line);
+          if (m.id === undefined) return;
+          const result = m.method === "initialize"
+            ? {protocolVersion:m.params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:"fixture",version:"1"}}
+            : m.method === "tools/list"
+              ? {tools:[{name:"echo",inputSchema:{type:"object"}}]}
+              : {content:[{type:"text",text:m.params.arguments.text}]};
+          process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result})+"\\n");
+        });`,
+        ],
+        env: [],
+      },
+    };
+    const localHttp = McpGatewayHttp.layer.pipe(
+      Layer.provide(Layer.succeedContext(services)),
+      Layer.provide(registry),
+      Layer.provide(projections),
+      Layer.provide(
+        McpSignInNotices.layer.pipe(Layer.provide(Layer.mergeAll(projections, eventSink, ids))),
+      ),
+      Layer.provide(
+        ServerSettings.ServerSettingsService.layerTest({
+          mcpGatewayEnabled: true,
+          mcpServers: { "local-fixture": { enabled: true, transport: stdio.transport } },
+        }),
+      ),
+    );
+    const { address } = yield* HttpServer.HttpServer;
+    if (!("port" in address)) return yield* Effect.die("expected TCP address");
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`;
+    yield* Layer.build(
+      HttpRouter.serve(localHttp, { disableListenLog: true, disableLogger: true }),
+    );
+    const routed = yield* gateway.route({
+      enabled: true,
+      allowLocalStdio: true,
+      providerInstanceId: ProviderInstanceId.make("codey"),
+      threadId: threadA,
+      credentialId: "credential-local",
+      endpoint,
+      authorizationHeader: "Bearer session-local-codey",
+      tools: agentTools([stdio], []),
+    });
+    assert.deepStrictEqual(routed.servers[0]?.transport, {
+      type: "http",
+      url: endpoint + "/up/local-fixture",
+      headers: [{ name: "Authorization", value: "Bearer session-local-codey", sensitive: true }],
+    });
+    assert.isUndefined(
+      yield* gateway.signInTarget(threadA, ProviderInstanceId.make("codey"), "local-fixture"),
+    );
+    const client = yield* HttpClient.HttpClient;
+    const rpcCall = (
+      method: string,
+      params = {},
+      forwarded = false,
+      bearer = "session-local-codey",
+    ) =>
+      client.execute(
+        HttpClientRequest.post(endpoint + "/up/local-fixture").pipe(
+          HttpClientRequest.setHeaders({
+            authorization: "Bearer " + bearer,
+            ...(forwarded ? { "x-forwarded-for": "127.0.0.1" } : {}),
+          }),
+          HttpClientRequest.bodyText(rpc(method, 2, params), "application/json"),
+        ),
+      );
+    try {
+      assert.strictEqual((yield* rpcCall("tools/list", {}, true)).status, 404);
+      assert.strictEqual((yield* rpcCall("tools/list", {}, false, "session-a")).status, 404);
+      const listed = yield* rpcCall("tools/list");
+      assert.strictEqual(listed.status, 200);
+      assert.deepInclude(yield* listed.json, {
+        result: { tools: [{ name: "echo", inputSchema: { type: "object" } }] },
+      });
+      const invoked = yield* rpcCall("tools/call", {
+        name: "echo",
+        arguments: { text: "on-host" },
+      });
+      assert.deepInclude(yield* invoked.json, {
+        result: { content: [{ type: "text", text: "on-host" }] },
+      });
+      yield* gateway.revokeCredential("credential-local");
+      assert.strictEqual((yield* rpcCall("tools/call", { name: "echo" })).status, 404);
+    } finally {
+      yield* gateway.forgetThread(threadA);
+    }
+  }).pipe(
+    Effect.provide(NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 })),
+    Effect.provide(FetchHttpClient.layer),
+    Effect.scoped,
+  ),
 );

@@ -89,8 +89,14 @@ new Codey session. These servers stay subject to the session's existing tool app
 Disabling or revoking a server blocks future calls even from an older session; reopen the
 session to refresh its tool list.
 
-This does not inject direct HTTP or stdio entries into Codey, and does not change Codey's
-own MCP configuration. Sandboxed Auto, standalone Codey, and Pi are unchanged.
+With MCP Gateway enabled, an interactive native Codey session can also discover local
+stdio servers enabled for its thread. Y3 launches the configured command on the same
+host and keeps it available across calls until the route is revoked. Existing approval
+and OS permission checks still apply. Start a fresh session to pick up the tool list.
+
+Direct HTTP entries are not added by this bridge. Codey's own MCP configuration is
+unchanged, as are sandboxed Auto, standalone Codey, and Pi. The local stdio bridge is
+not available to unattended subagents or connections through an external proxy.
 
 ## Skills
 
