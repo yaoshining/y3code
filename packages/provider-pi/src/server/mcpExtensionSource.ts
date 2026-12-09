@@ -249,11 +249,15 @@ function isComputerUseTool(name: string) {
   return name.startsWith("computer_use_");
 }
 
+class McpSessionExpired extends Error {}
+
+type McpConnection = { sessionId?: string };
+
 function createMcpClient(endpoint: string, token: string, gateway = false) {
   let nextId = 1;
-  let sessionId: string | undefined;
+  let connection: McpConnection | undefined;
 
-  const headers = (): Record<string, string> => {
+  const headers = (sessionId?: string): Record<string, string> => {
     const next: Record<string, string> = {
       accept: "application/json, text/event-stream",
       authorization: token.startsWith("Bearer ") ? token : \`Bearer \${token}\`,
@@ -267,21 +271,32 @@ function createMcpClient(endpoint: string, token: string, gateway = false) {
     return next;
   };
 
-  const request = async (method: string, params?: unknown, signal?: AbortSignal) => {
+  const request = async (
+    method: string,
+    params: unknown,
+    signal?: AbortSignal,
+    active = connection,
+  ) => {
     const id = nextId++;
+    const sessionId = active?.sessionId;
     const response = await fetch(endpoint, {
       method: "POST",
       ...(gateway ? { redirect: "error" } : {}),
-      headers: headers(),
+      headers: headers(sessionId),
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       signal,
     });
-    const nextSession = response.headers.get("mcp-session-id");
-    if (nextSession) sessionId = nextSession;
     const body = await response.text();
     if (!response.ok) {
+      if (gateway && method === "tools/call" && sessionId !== undefined && response.status === 404) {
+        // A late 404 from a parallel call must not discard a replacement session.
+        if (active === connection && active?.sessionId === sessionId) connection = undefined;
+        throw new McpSessionExpired("MCP session expired");
+      }
       throw new Error(\`MCP \${method} failed (\${response.status}): \${body.slice(0, 400)}\`);
     }
+    const nextSession = response.headers.get("mcp-session-id");
+    if (active && nextSession) active.sessionId = nextSession;
     if (body.length === 0) return undefined;
     const parsed = parseSseOrJson(body, response.headers.get("content-type") ?? "");
     if (parsed.error) {
@@ -290,29 +305,32 @@ function createMcpClient(endpoint: string, token: string, gateway = false) {
     return parsed.result;
   };
 
-  const notify = async (method: string, params?: unknown, signal?: AbortSignal) => {
+  const connect = async (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    const active: McpConnection = gateway ? {} : (connection ?? {});
+    await request(
+      "initialize",
+      {
+        protocolVersion: PROTOCOL,
+        capabilities: {},
+        clientInfo: { name: "t3-pi-mcp", version: "1.0.0" },
+      },
+      signal,
+      active,
+    );
     await fetch(endpoint, {
       method: "POST",
       ...(gateway ? { redirect: "error" } : {}),
-      headers: headers(),
-      body: JSON.stringify({ jsonrpc: "2.0", method, params }),
+      headers: headers(active.sessionId),
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
       signal,
-    });
+    }).catch(() => undefined);
+    signal?.throwIfAborted();
+    return (connection ??= active);
   };
 
   return {
-    async connect(signal?: AbortSignal) {
-      await request(
-        "initialize",
-        {
-          protocolVersion: PROTOCOL,
-          capabilities: {},
-          clientInfo: { name: "t3-pi-mcp", version: "1.0.0" },
-        },
-        signal,
-      );
-      await notify("notifications/initialized", {}, signal).catch(() => undefined);
-    },
+    connect,
     async listTools(signal?: AbortSignal) {
       const tools: McpTool[] = [];
       let cursor: string | undefined;
@@ -328,7 +346,19 @@ function createMcpClient(endpoint: string, token: string, gateway = false) {
       return tools;
     },
     async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
-      const response = request("tools/call", { name, arguments: args }, signal);
+      const params = { name, arguments: args };
+      if (gateway) {
+        const active = connection ?? (await connect(signal));
+        try {
+          return await request("tools/call", params, signal, active);
+        } catch (error) {
+          if (!(error instanceof McpSessionExpired)) throw error;
+          signal?.throwIfAborted();
+          const recovered = connection ?? (await connect(signal));
+          return request("tools/call", params, signal, recovered);
+        }
+      }
+      const response = request("tools/call", params, signal);
       if (!isComputerUseTool(name)) return response;
       return response.catch(() => {
         throw new Error("Computer Use MCP request failed.");

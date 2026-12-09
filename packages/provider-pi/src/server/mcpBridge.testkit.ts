@@ -57,7 +57,13 @@ export async function loadMcpBridge(
     readonly modern?: boolean;
     readonly gatewayServers?: string;
     readonly codey?: boolean;
-    readonly gatewayUnavailable?: (url: string, method: string) => boolean;
+    readonly gatewayResponse?: (request: {
+      readonly url: string;
+      readonly method: string;
+      readonly id: number | undefined;
+      readonly sessionId: string | undefined;
+      readonly signal: AbortSignal | undefined;
+    }) => Response | undefined;
     readonly includeSecretRequest?: boolean;
     readonly additionalTools?: ReadonlyArray<{
       readonly name: string;
@@ -143,13 +149,20 @@ export async function loadMcpBridge(
         signal: transport.signal,
       });
       const request = JSON.parse(transport.body) as {
-        id: number;
+        id?: number;
         method: string;
         params?: unknown;
       };
       requests.push(request);
-      if (options.gatewayUnavailable?.(url, request.method)) {
-        return new Response("fixture credential must not appear in errors", { status: 404 });
+      if (url.includes("/mcp/up/")) {
+        const response = options.gatewayResponse?.({
+          url,
+          method: request.method,
+          id: request.id,
+          sessionId: transport.headers["mcp-session-id"],
+          signal: transport.signal,
+        });
+        if (response !== undefined) return response;
       }
       const result =
         request.method === "tools/list"
@@ -230,7 +243,11 @@ export async function loadMcpBridge(
     tools,
     declaredTools,
     callableTools: () => callableTools().map((tool) => tool.name),
-    callModelTool: async (requestedName: string, args: Record<string, unknown>) => {
+    callModelTool: async (
+      requestedName: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ) => {
       // Pi executes the tool calls of the message its message_end handlers return.
       const message = { role: "assistant", content: [{ type: "toolCall", name: requestedName }] };
       const messageEnd = handlers.get("message_end") as unknown as
@@ -241,7 +258,7 @@ export async function loadMcpBridge(
       if (tool === undefined) {
         return { content: [{ type: "text", text: `Tool ${name} not found` }], isError: true };
       }
-      return tool.execute("model-call", args);
+      return tool.execute("model-call", args, signal);
     },
     setBridgeSourcePath: (path: string) => {
       bridgeSourcePath = path;
