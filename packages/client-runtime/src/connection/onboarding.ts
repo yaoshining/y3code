@@ -64,8 +64,8 @@ export interface SshConnectionInput {
 }
 
 export interface BearerConnectionUpdateInput {
+  readonly label?: string;
   readonly environmentId: EnvironmentId;
-  readonly label: string;
   readonly httpBaseUrl: string;
 }
 
@@ -274,7 +274,7 @@ const updateBearerConnection = Effect.fn(
     entry: Option.fromUndefinedOr(entry),
     credential,
   });
-  yield* registry.register(registration, { useRegistrationLabel: true });
+  yield* registry.register(registration);
 });
 
 export const prepareBearerConnectionUpdate = Effect.fn(
@@ -306,7 +306,7 @@ export const prepareBearerConnectionUpdate = Effect.fn(
     });
   }
 
-  const label = options.input.label.trim();
+  const label = options.input.label?.trim() ?? entry.target.label;
   if (label === "") {
     return yield* new ConnectionBlockedError({
       reason: "configuration",

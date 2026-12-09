@@ -4,7 +4,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { providerClients, quotaProviderBrand } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
-  collectStandaloneQuotaSources,
+  collectHttpQuotaSources,
   collectDashboardLimitPools,
   displayLimitWindows,
   paceRemainingPercent,
@@ -477,7 +477,7 @@ export function UsageLimitsSection({
       ? presentations
       : new Map([...presentations].filter(([id]) => selectedEnvironmentIds.has(id)));
   const pools = collectDashboardLimitPools(selected, now);
-  const quotaSources = collectStandaloneQuotaSources(selected, "http");
+  const quotaSources = collectHttpQuotaSources(selected);
   const m = useMessages();
   const notices = collectLimitNotices(selected, m);
   const externalLinks = collectExternalUsageLinks(selected, m);

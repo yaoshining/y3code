@@ -483,7 +483,7 @@ export function UsageProviderChart({
   const unpricedLabel = gt`Unpriced`;
   const format: ValueFormatter =
     metric === "tokens"
-      ? formatTokens
+      ? (value) => formatTokens(value, locale)
       : (value, unpriced) => (unpriced ? unpricedLabel : formatUsd(value, locale));
   const formatPeriod = (period: string) =>
     resolution === "hour"
