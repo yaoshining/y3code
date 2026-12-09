@@ -325,7 +325,7 @@ export interface LimitAccount {
   readonly limits: ServerProviderUsageLimits;
 }
 
-export function collectStandaloneQuotaSources(
+function collectStandaloneQuotaSources(
   presentations: LimitPresentations,
   kind: "http" | "antigravityCli" | "copilotCli",
 ) {
