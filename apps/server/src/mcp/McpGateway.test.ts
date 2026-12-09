@@ -647,7 +647,7 @@ it.live("ends open streams when the credential is revoked or settings change", (
     yield* route();
     yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
     const changed = yield* openHeldStream(handler);
-    yield* gateway.policyChanged;
+    yield* gateway.policyChanged(() => Effect.succeed(true));
     assert.isTrue((yield* Effect.promise(() => changed.reader.read())).done);
 
     // A sign-out ends only that server's relays.
@@ -780,6 +780,7 @@ it.live("forwards local Codey stdio only from loopback and denies stale credenti
           "-e",
           `
         const r = require("node:readline").createInterface({input:process.stdin});
+        let calls = 0;
         r.on("line",line => {
           const m = JSON.parse(line);
           if (m.id === undefined) return;
@@ -787,7 +788,7 @@ it.live("forwards local Codey stdio only from loopback and denies stale credenti
             ? {protocolVersion:m.params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:"fixture",version:"1"}}
             : m.method === "tools/list"
               ? {tools:[{name:"echo",inputSchema:{type:"object"}}]}
-              : {content:[{type:"text",text:m.params.arguments.text}]};
+              : {content:[{type:"text",text:m.params.arguments.text + ":" + ++calls}]};
           process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result})+"\\n");
         });`,
         ],
@@ -861,7 +862,23 @@ it.live("forwards local Codey stdio only from loopback and denies stale credenti
         arguments: { text: "on-host" },
       });
       assert.deepInclude(yield* invoked.json, {
-        result: { content: [{ type: "text", text: "on-host" }] },
+        result: { content: [{ type: "text", text: "on-host:1" }] },
+      });
+      yield* gateway.policyChanged(() => Effect.succeed(true));
+      const retained = yield* rpcCall("tools/call", {
+        name: "echo",
+        arguments: { text: "on-host" },
+      });
+      assert.deepInclude(yield* retained.json, {
+        result: { content: [{ type: "text", text: "on-host:2" }] },
+      });
+      yield* gateway.policyChanged(() => Effect.succeed(false));
+      const restarted = yield* rpcCall("tools/call", {
+        name: "echo",
+        arguments: { text: "on-host" },
+      });
+      assert.deepInclude(yield* restarted.json, {
+        result: { content: [{ type: "text", text: "on-host:1" }] },
       });
       yield* gateway.revokeCredential("credential-local");
       assert.strictEqual((yield* rpcCall("tools/call", { name: "echo" })).status, 404);
@@ -869,8 +886,12 @@ it.live("forwards local Codey stdio only from loopback and denies stale credenti
       yield* gateway.forgetThread(threadA);
     }
   }).pipe(
-    Effect.provide(NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 })),
-    Effect.provide(FetchHttpClient.layer),
+    Effect.provide(
+      Layer.mergeAll(
+        NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
+        FetchHttpClient.layer,
+      ),
+    ),
     Effect.scoped,
   ),
 );

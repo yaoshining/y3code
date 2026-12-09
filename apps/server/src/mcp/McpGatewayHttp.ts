@@ -23,7 +23,6 @@ import { requestUrl } from "../requestUrl.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
-import { makeLocalStdioGateway } from "./McpGatewayStdio.ts";
 import { isDirectLoopbackRequest } from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
@@ -113,7 +112,6 @@ const makeHandler = Effect.gen(function* () {
   );
 
   const notices = yield* McpSignInNotices.McpSignInNotices;
-  const localStdio = makeLocalStdioGateway();
 
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -198,7 +196,7 @@ const makeHandler = Effect.gen(function* () {
           (yield* stillAllowed(scope.thread.threadId, upstream))
         );
       });
-      return yield* localStdio(route, upstream.transport, body, authorized);
+      return yield* gateway.forwardStdio(route, upstream.transport, body, authorized);
     }
     const httpUpstream = { name: upstream.name, transport: upstream.transport };
 
@@ -327,13 +325,21 @@ const makeHandler = Effect.gen(function* () {
   );
 });
 
-/** Settings changes end open relays; their next request is checked against the new settings. */
+/** Settings changes interrupt HTTP relays but keep still-authorized local processes. */
 const layerPolicyWatch = Layer.effectDiscard(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const gateway = yield* McpGateway.McpGateway;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
     yield* settings.streamChanges.pipe(
-      Stream.runForEach(() => gateway.policyChanged),
+      Stream.runForEach((snapshot) =>
+        gateway.policyChanged((threadId, target) =>
+          projections.getThreadShell(threadId).pipe(
+            Effect.map((thread) => gatewayStillAllows(snapshot, thread, target)),
+            Effect.orElseSucceed(() => false),
+          ),
+        ),
+      ),
       Effect.forkScoped,
     );
   }),
