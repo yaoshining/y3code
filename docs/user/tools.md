@@ -80,6 +80,18 @@ T3 Code signed in to through the MCP gateway. OpenCode 1.x gets
 them only when T3 Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.
 
+### Codey native provider
+
+For Codey launched inside Y3 in Full access, Supervised, or Auto-accept edits, the native
+provider can also use OAuth HTTP servers already signed in through the MCP gateway. Enable
+**Settings → Labs → MCP gateway**, authorize the server in **Settings → Tools**, then start a
+new Codey session. These servers stay subject to the session's existing tool approval mode.
+Disabling or revoking a server blocks future calls even from an older session; reopen the
+session to refresh its tool list.
+
+This does not inject direct HTTP or stdio entries into Codey, and does not change Codey's
+own MCP configuration. Sandboxed Auto, standalone Codey, and Pi are unchanged.
+
 ## Skills
 
 `"disabledSkills": ["grill-me"]` hides those skills from agents on the environment. Use each skill's

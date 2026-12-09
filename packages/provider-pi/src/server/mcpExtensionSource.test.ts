@@ -1075,3 +1075,52 @@ describe("Pi skill references", () => {
     }
   });
 });
+
+describe("Codey managed MCP gateway", () => {
+  it("declares and calls gateway tools without replacing the Y3 tool namespace", async () => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      codey: true,
+      gatewayServers: JSON.stringify(["docs", "../outside", "docs", "dead"]),
+      gatewayUnavailable: (url) => url.endsWith("/dead"),
+      activatesOnRegistration: true,
+    });
+    const tool = bridge
+      .declaredTools()
+      .find((name) => name.startsWith("mcp__y3_docs__task_status_"))!;
+    assert.isString(tool);
+    assert.isAtMost(tool.length, 64);
+    assert.include(bridge.declaredTools(), "mcp__t3-code__task_status");
+    assert.isFalse(bridge.transports.some(({ url }) => url.includes("outside")));
+    assert.lengthOf(
+      bridge.transports.filter(({ url }) => url.endsWith("/docs")),
+      3,
+    );
+    const result = await bridge.callModelTool(tool, { value: "test" });
+    assert.equal(result.content[0]?.text, "browser snapshot");
+    assert.deepEqual(bridge.requests.at(-1)?.params, {
+      name: "task_status",
+      arguments: { value: "test" },
+    });
+    assert.equal(bridge.transports.at(-1)?.url, "http://fixture.invalid/mcp/up/docs");
+    assert.equal(bridge.transports.at(-1)?.authorization, "Bearer fixture-token");
+  });
+
+  it("fails closed when a previously discovered server is revoked", async () => {
+    const bridge = await loadMcpBridge({
+      codey: true,
+      gatewayServers: '["docs"]',
+      activatesOnRegistration: true,
+      gatewayUnavailable: (url, method) => url.endsWith("/docs") && method === "tools/call",
+    });
+    const tool = bridge.declaredTools().find((name) => name.startsWith("mcp__y3_docs__"))!;
+    const result = await bridge.callModelTool(tool, {});
+    assert.isTrue(result.isError);
+    assert.notInclude(result.content[0]?.text ?? "", "fixture credential");
+  });
+
+  it("never connects a Pi session to Codey's managed routes", async () => {
+    const bridge = await loadMcpBridge({ gatewayServers: '["docs"]' });
+    assert.isFalse(bridge.transports.some(({ url }) => url.includes("/up/")));
+  });
+});

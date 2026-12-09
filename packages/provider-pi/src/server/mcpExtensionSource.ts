@@ -10,6 +10,7 @@ import {
 
 export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
 
+export const T3_CODEY_MCP_GATEWAY_SERVERS_ENV = "T3_CODEY_MCP_GATEWAY_SERVERS";
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_PROVIDER_FAMILY_ENV = "T3_PI_PROVIDER_FAMILY";
@@ -29,6 +30,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { Type } from "typebox";
 
+const GATEWAY_SERVERS_ENV = ${JSON.stringify(T3_CODEY_MCP_GATEWAY_SERVERS_ENV)};
 const URL_ENV = ${JSON.stringify(T3_MCP_URL_ENV)};
 const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
 const PROVIDER_FAMILY_ENV = ${JSON.stringify(T3_PI_PROVIDER_FAMILY_ENV)};
@@ -247,7 +249,7 @@ function isComputerUseTool(name: string) {
   return name.startsWith("computer_use_");
 }
 
-function createMcpClient(endpoint: string, token: string) {
+function createMcpClient(endpoint: string, token: string, gateway = false) {
   let nextId = 1;
   let sessionId: string | undefined;
 
@@ -269,6 +271,7 @@ function createMcpClient(endpoint: string, token: string) {
     const id = nextId++;
     const response = await fetch(endpoint, {
       method: "POST",
+      ...(gateway ? { redirect: "error" } : {}),
       headers: headers(),
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       signal,
@@ -290,6 +293,7 @@ function createMcpClient(endpoint: string, token: string) {
   const notify = async (method: string, params?: unknown, signal?: AbortSignal) => {
     await fetch(endpoint, {
       method: "POST",
+      ...(gateway ? { redirect: "error" } : {}),
       headers: headers(),
       body: JSON.stringify({ jsonrpc: "2.0", method, params }),
       signal,
@@ -628,6 +632,71 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   // mcp.json configures it; retry a failed connection at session_start.
   await ensureStarted().catch(() => undefined);
 
+  // Available only in the normal Codey RPC lane. The OS-sandboxed Auto lane
+  // does not load this extension, and local Codey/Pi MCP settings are untouched.
+  const unavailableGatewayServers = new Set<string>();
+  const gatewayNames = (() => {
+    if (env(PROVIDER_FAMILY_ENV) !== "codey") return [];
+    try {
+      const value: unknown = JSON.parse(env(GATEWAY_SERVERS_ENV) ?? "[]");
+      return Array.isArray(value)
+        ? [...new Set(value.filter((name): name is string =>
+            typeof name === "string" && /^[a-z][a-z0-9_-]{0,47}$/.test(name)))]
+        : [];
+    } catch {
+      return [];
+    }
+  })();
+  // A slow or broken upstream must not prevent the other servers or the Y3
+  // orchestration tools from being registered. Keep raw errors out of notices.
+  const gatewayCatalogs = await Promise.all(gatewayNames.map(async (server) => {
+    const gateway = createMcpClient(endpoint + "/up/" + server, token, true);
+    try {
+      const signal = AbortSignal.timeout(5_000);
+      await gateway.connect(signal);
+      return { server, gateway, tools: await gateway.listTools(signal) };
+    } catch {
+      unavailableGatewayServers.add(server);
+      return undefined;
+    }
+  }));
+  for (const entry of gatewayCatalogs) {
+    if (entry === undefined) continue;
+    const { server, gateway, tools } = entry;
+    for (const tool of tools) {
+      if (typeof tool?.name !== "string" || tool.name.length === 0) continue;
+      const slug = (name: string, length: number) => name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, length);
+      const hash = NodeCrypto.createHash("sha256").update(JSON.stringify([server, tool.name])).digest("hex").slice(0, 12);
+      const name = "mcp__y3_" + slug(server, 16) + "__" + slug(tool.name, 24) + "_" + hash;
+      // Do not trust third-party readOnlyHint to bypass Y3's approval hook.
+      pi.registerTool({
+        name,
+        label: server + ": " + tool.name,
+        description: "[" + server + "] " + (tool.description ?? tool.name),
+        parameters: jsonSchemaToTypebox(tool.inputSchema),
+        ...(supportsExposure ? { outputSchema: mcpOutputSchema(tool) } : {}),
+        async execute(_toolCallId, params, signal) {
+          try {
+            const result = await gateway.callTool(tool.name, (params ?? {}) as Record<string, unknown>, signal);
+            return {
+              content: mcpModelContent(result),
+              structuredContent: mcpScriptResult(result),
+              details: { server, tool: tool.name },
+              ...(isMcpToolError(result) ? { isError: true } : {}),
+            };
+          } catch (error) {
+            if (signal?.aborted) throw error;
+            return {
+              content: [{ type: "text", text: "Y3 MCP call failed for " + server + ". Check Settings → Tools and reopen the session if the server changed." }],
+              details: { server, tool: tool.name },
+              isError: true,
+            };
+          }
+        },
+      });
+    }
+  }
+
   const refreshComputerUse = async () => {
     const listed = await ensureStarted()
       .then(() => client.listTools(AbortSignal.timeout(10_000)))
@@ -723,9 +792,15 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     }
   });
 
+  let showedGatewayNotice = false;
+
   // Keep guidance in the system prompt so leading slash commands still expand.
   pi.on("before_agent_start", async (event, ctx) => {
     if (env(PROVIDER_FAMILY_ENV) === "codey") await refreshComputerUse();
+    if (!showedGatewayNotice && unavailableGatewayServers.size > 0) {
+      showedGatewayNotice = true;
+      ctx.ui.notify("Y3 MCP unavailable: " + [...unavailableGatewayServers].join(", ") + ". Check Settings → Tools and reopen the session.", "warning");
+    }
     reconcileDiscovery(ctx);
     const instructions = ORCHESTRATION_INSTRUCTIONS + "\\n\\n" + PULL_REQUEST_LINKING_INSTRUCTIONS;
     const sections = event.systemPromptOptions?.sections;

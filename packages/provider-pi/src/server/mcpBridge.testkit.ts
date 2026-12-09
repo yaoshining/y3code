@@ -55,6 +55,9 @@ function activatesOnRegistration(tool: RegisteredTool) {
 export async function loadMcpBridge(
   options: {
     readonly modern?: boolean;
+    readonly gatewayServers?: string;
+    readonly codey?: boolean;
+    readonly gatewayUnavailable?: (url: string, method: string) => boolean;
     readonly includeSecretRequest?: boolean;
     readonly additionalTools?: ReadonlyArray<{
       readonly name: string;
@@ -117,6 +120,8 @@ export async function loadMcpBridge(
   await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
     process: {
       env: {
+        T3_CODEY_MCP_GATEWAY_SERVERS: options.gatewayServers,
+        T3_PI_PROVIDER_FAMILY: options.codey ? "codey" : undefined,
         T3_MCP_URL: "http://fixture.invalid/mcp",
         T3_MCP_BEARER_TOKEN: "fixture-token",
         T3_PI_MCP_EXTENSION_PATH: "/fixture/pi-t3-extension.ts",
@@ -143,6 +148,9 @@ export async function loadMcpBridge(
         params?: unknown;
       };
       requests.push(request);
+      if (options.gatewayUnavailable?.(url, request.method)) {
+        return new Response("fixture credential must not appear in errors", { status: 404 });
+      }
       const result =
         request.method === "tools/list"
           ? { tools: catalog }
