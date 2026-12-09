@@ -2,7 +2,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { mcpServerVariableRecord, type McpStdioTransport } from "@t3tools/contracts";
-import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -21,7 +20,7 @@ const Request = Schema.decodeUnknownOption(
   ),
 );
 
-class LocalMcpFailed extends Data.TaggedError("LocalMcpFailed")<{}> {}
+class LocalMcpFailed extends Schema.TaggedError<LocalMcpFailed>()("LocalMcpFailed", {}) {}
 
 const START_TIMEOUT_MS = 4_000;
 const TOOL_TIMEOUT_MS = 60_000;
