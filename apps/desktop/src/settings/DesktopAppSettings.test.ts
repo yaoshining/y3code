@@ -66,10 +66,7 @@ const withSettings = <A, E, R>(
   effect: Effect.Effect<
     A,
     E,
-    | R
-    | DesktopAppSettings.DesktopAppSettings
-    | DesktopAppSettings.DesktopComputerUsePreference
-    | DesktopEnvironment.DesktopEnvironment
+    R | DesktopAppSettings.DesktopAppSettings | DesktopEnvironment.DesktopEnvironment
   >,
   options?: { readonly appVersion?: string },
 ) =>
@@ -99,28 +96,6 @@ function writeSettingsPatch(patch: typeof DesktopSettingsPatch.Type) {
 }
 
 describe("DesktopSettings", () => {
-  it.effect("persists only the Computer Use opt-in and defaults to off", () =>
-    withSettings(
-      Effect.gen(function* () {
-        const settings = yield* DesktopAppSettings.DesktopAppSettings;
-        const preference = yield* DesktopAppSettings.DesktopComputerUsePreference;
-        const environment = yield* DesktopEnvironment.DesktopEnvironment;
-        const fileSystem = yield* FileSystem.FileSystem;
-        assert.isFalse((yield* settings.load).computerUseEnabled);
-        yield* preference.setEnabled(true);
-        assert.deepEqual(
-          JSON.parse(yield* fileSystem.readFileString(environment.desktopSettingsPath)),
-          {
-            computerUseEnabled: true,
-          },
-        );
-        assert.isTrue((yield* settings.load).computerUseEnabled);
-        yield* preference.setEnabled(false);
-        assert.isFalse((yield* settings.load).computerUseEnabled);
-      }),
-    ),
-  );
-
   it.effect(
     "persists disabling and re-enabling local execution without clearing backend settings",
     () =>
@@ -260,7 +235,6 @@ describe("DesktopSettings", () => {
         assert.deepEqual(yield* settings.load, {
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
-          computerUseEnabled: false,
           mainWindowBounds: null,
           mainWindowMaximized: false,
           serverExposureMode: "local-only",
@@ -290,7 +264,6 @@ describe("DesktopSettings", () => {
         assert.deepEqual(yield* settings.load, {
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
-          computerUseEnabled: false,
           mainWindowBounds: null,
           mainWindowMaximized: false,
           serverExposureMode: "local-only",

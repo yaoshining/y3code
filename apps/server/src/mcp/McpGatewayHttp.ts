@@ -181,7 +181,7 @@ const makeHandler = Effect.gen(function* () {
     if (upstream.transport.type === "stdio") {
       if (
         !isDirectLoopbackRequest(request) ||
-        scope.thread.computerUseEligible !== true ||
+        scope.thread.localStdioEligible !== true ||
         scope.thread.subagent === true
       )
         return HttpServerResponse.empty({ status: 404 });

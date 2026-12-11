@@ -1,7 +1,6 @@
 import {
   DesktopServerExposureModeSchema,
   DesktopUpdateChannelSchema,
-  type DesktopComputerUseSettings,
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
 } from "@t3tools/contracts";
@@ -28,7 +27,7 @@ import {
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { isValidDistroName } from "../wsl/wslPathParsing.ts";
 
-export interface DesktopSettings extends DesktopComputerUseSettings {
+export interface DesktopSettings {
   readonly localEnvironmentEnabled: boolean;
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
   readonly mainWindowBounds: DesktopWindowBounds | null;
@@ -71,7 +70,6 @@ export const DEFAULT_MAIN_WINDOW_SIZE = {
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   localEnvironmentEnabled: true,
-  computerUseEnabled: false,
   linuxPasswordStore: DEFAULT_LINUX_PASSWORD_STORE,
   mainWindowBounds: null,
   mainWindowMaximized: false,
@@ -99,7 +97,6 @@ const optionalReadableKey = <S extends Schema.Top>(schema: S) =>
 
 const DesktopSettingsDocument = Schema.Struct({
   localEnvironmentEnabled: optionalReadableKey(Schema.Boolean),
-  computerUseEnabled: optionalReadableKey(Schema.Boolean),
   linuxPasswordStore: optionalReadableKey(Schema.Unknown),
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
   mainWindowMaximized: optionalReadableKey(Schema.Boolean),
@@ -190,15 +187,6 @@ export class DesktopAppSettings extends Context.Service<
   }
 >()("@t3tools/desktop/settings/DesktopAppSettings") {}
 
-export class DesktopComputerUsePreference extends Context.Service<
-  DesktopComputerUsePreference,
-  {
-    readonly setEnabled: (
-      enabled: boolean,
-    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
-  }
->()("@t3tools/desktop/settings/DesktopAppSettings/DesktopComputerUsePreference") {}
-
 export function resolveDefaultDesktopSettings(appVersion: string): DesktopSettings {
   return {
     ...DEFAULT_DESKTOP_SETTINGS,
@@ -238,7 +226,6 @@ function normalizeDesktopSettingsDocument(
 
   return {
     localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
-    computerUseEnabled: parsed.computerUseEnabled === true,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
@@ -261,7 +248,6 @@ function toDesktopSettingsDocument(
   defaults: DesktopSettings,
 ): DesktopSettingsDocument {
   const document: Mutable<DesktopSettingsDocument> = {};
-  if (settings.computerUseEnabled) document.computerUseEnabled = true;
 
   if (settings.localEnvironmentEnabled !== defaults.localEnvironmentEnabled) {
     document.localEnvironmentEnabled = settings.localEnvironmentEnabled;
@@ -390,12 +376,6 @@ function setWslOnly(settings: DesktopSettings, enabled: boolean): DesktopSetting
       };
 }
 
-function setComputerUseEnabled(settings: DesktopSettings, enabled: boolean): DesktopSettings {
-  return settings.computerUseEnabled === enabled
-    ? settings
-    : { ...settings, computerUseEnabled: enabled };
-}
-
 function setLocalEnvironmentEnabled(settings: DesktopSettings, enabled: boolean): DesktopSettings {
   return settings.localEnvironmentEnabled === enabled
     ? settings
@@ -501,7 +481,8 @@ const writeSettings = Effect.fn("desktop.settings.writeSettings")(function* (inp
   }).pipe(Effect.ensuring(input.fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)));
 });
 
-const makeServices = Effect.gen(function* () {
+/** @public */
+export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -625,24 +606,10 @@ const makeServices = Effect.gen(function* () {
       Effect.withSpan("desktop.settings.applyWslWindowsFallbackInMemory"),
     ),
   });
-  const computerUse = DesktopComputerUsePreference.of({
-    setEnabled: Effect.fn("desktop.settings.setComputerUseEnabled")((enabled) =>
-      persist((settings) => setComputerUseEnabled(settings, enabled)),
-    ),
-  });
-  return { settings, computerUse };
+  return settings;
 });
 
-/** @public */
-export const make = Effect.map(makeServices, ({ settings }) => settings);
-
-export const layer = Layer.effectContext(
-  Effect.map(makeServices, ({ settings, computerUse }) =>
-    Context.make(DesktopAppSettings, settings).pipe(
-      Context.add(DesktopComputerUsePreference, computerUse),
-    ),
-  ),
-);
+export const layer = Layer.effect(DesktopAppSettings, make);
 
 export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SETTINGS) =>
   Layer.effect(

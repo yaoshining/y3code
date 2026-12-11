@@ -98,6 +98,12 @@ Direct HTTP entries are not added by this bridge. Codey's own MCP configuration 
 unchanged, as are sandboxed Auto, standalone Codey, and Pi. The local stdio bridge is
 not available to unattended subagents or connections through an external proxy.
 
+To automate macOS apps, add [Cua Driver](https://github.com/trycua/cua) as a local stdio
+MCP server in **Settings → Tools**, with the installed `cua-driver` executable and `mcp`
+as its argument. Enable the MCP gateway and open a new local Codey session. Grant macOS
+permissions to Cua Driver as needed; permissions for the former Y3 Computer Use Host do
+not transfer. The driver’s own permissions apply, not Y3 Code’s former window approval.
+
 ## Skills
 
 `"disabledSkills": ["grill-me"]` hides those skills from agents on the environment. Use each skill's
