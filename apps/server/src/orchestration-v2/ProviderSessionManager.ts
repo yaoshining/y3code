@@ -719,10 +719,12 @@ export const layerWithOptions = (
             readonly authorizationHeader: string;
           },
           tools: McpProviderSessionTools,
+          allowLocalStdio: boolean,
         ) {
           if (Option.isNone(mcpGateway)) return tools;
           return yield* mcpGateway.value.route({
             enabled: yield* mcpGatewayEnabled,
+            allowLocalStdio,
             providerInstanceId,
             threadId,
             credentialId: credential.providerSessionId,
@@ -820,6 +822,7 @@ export const layerWithOptions = (
                           providerInstanceId,
                           existing,
                           tools,
+                          computerUseEligible,
                         ),
                       });
                     }).pipe(
@@ -861,6 +864,7 @@ export const layerWithOptions = (
                     providerInstanceId,
                     credential.config,
                     tools,
+                    computerUseEligible,
                   ),
                   hasPendingWake: projectionStore
                     .getThreadRecords(threadId, ["runs", "subagents"])

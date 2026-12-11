@@ -4,6 +4,7 @@ import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts"
 import { CODEY_TASK_LIST_ENV } from "./codeyTaskList.ts";
 import {
   T3_MCP_BEARER_ENV,
+  T3_CODEY_MCP_GATEWAY_SERVERS_ENV,
   T3_MCP_URL_ENV,
   T3_PI_PROVIDER_FAMILY_ENV,
   T3_PI_RUNTIME_MODE_ENV,
@@ -220,4 +221,46 @@ describe("materializePiT3McpExtension", () => {
       expect(anomalies).toEqual([]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+});
+
+it("passes only Codey's same-session gateway route names to the extension", () => {
+  const http = (name: string, url: string) => ({
+    name,
+    transport: {
+      type: "http" as const,
+      url,
+      headers: [{ name: "X-Secret", value: "never-copy", sensitive: true }],
+    },
+  });
+  const input = {
+    launchArgs: [],
+    environment: { [T3_CODEY_MCP_GATEWAY_SERVERS_ENV]: '["inherited"]' },
+    extensionPath: "/tmp/owned-extension.ts",
+    family: "codey" as const,
+    mcpSession: {
+      ...mcpSession,
+      tools: {
+        servers: [
+          http("docs", mcpSession.endpoint + "/up/docs"),
+          http("direct", "https://example.invalid/mcp"),
+          http("wrong", mcpSession.endpoint + "/up/different"),
+        ],
+        disabledSkills: [],
+        fingerprint: "fixture",
+      },
+    },
+  };
+  assert.equal(buildPiRpcLaunch(input).env[T3_CODEY_MCP_GATEWAY_SERVERS_ENV], '["docs"]');
+  for (const mode of [
+    { family: "pi" as const },
+    { disableExtensions: true },
+    { disableTools: true },
+    { shortLived: true },
+    { launchArgs: ["--no-mcp"] },
+    { extensionPath: undefined },
+  ]) {
+    assert.isUndefined(
+      buildPiRpcLaunch({ ...input, ...mode }).env[T3_CODEY_MCP_GATEWAY_SERVERS_ENV],
+    );
+  }
 });

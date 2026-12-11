@@ -11,6 +11,7 @@ import {
   PI_T3_MCP_EXTENSION_FILENAME,
   PI_T3_MCP_EXTENSION_SOURCE,
   T3_MCP_BEARER_ENV,
+  T3_CODEY_MCP_GATEWAY_SERVERS_ENV,
   T3_MCP_URL_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
   T3_PI_PROVIDER_FAMILY_ENV,
@@ -336,15 +337,38 @@ export function buildPiRpcLaunch(input: {
   // MCP credentials belong to this T3 session; discard inherited server/parent credentials.
   delete environment[T3_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
+  delete environment[T3_CODEY_MCP_GATEWAY_SERVERS_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
   delete environment[CODEY_TASK_LIST_ENV];
   delete environment[CODEY_NATIVE_QUESTION_ENV];
   delete environment[T3_PI_PROVIDER_FAMILY_ENV];
 
+  // Pass only names for routes already rewritten by Y3's gateway. The extension
+  // derives the URL from the existing session endpoint and never receives upstream credentials.
+  const session = input.mcpSession;
+  const gatewayServers =
+    hasT3Mcp &&
+    input.family === "codey" &&
+    !input.shortLived &&
+    !input.disableTools &&
+    !launchArgs.includes("--no-mcp") &&
+    session !== undefined
+      ? (session.tools?.servers ?? []).flatMap(({ name, transport }) =>
+          /^[a-z][a-z0-9_-]{0,47}$/.test(name) &&
+          transport.type === "http" &&
+          transport.url === `${session.endpoint}/up/${name}`
+            ? [name]
+            : [],
+        )
+      : [];
+
   return {
     args,
     env: {
       ...environment,
+      ...(gatewayServers.length === 0
+        ? {}
+        : { [T3_CODEY_MCP_GATEWAY_SERVERS_ENV]: JSON.stringify(gatewayServers) }),
       ...(hasT3Extension && input.extensionPath !== undefined
         ? { [T3_PI_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
         : {}),

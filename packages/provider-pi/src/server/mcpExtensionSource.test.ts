@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
@@ -1073,5 +1073,104 @@ describe("Pi skill references", () => {
     ]) {
       assert.isUndefined(await hook({ text }, { ui: { notify: assert.fail } }));
     }
+  });
+});
+
+describe("Codey managed MCP gateway", () => {
+  it("declares and calls gateway tools without replacing the Y3 tool namespace", async () => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      codey: true,
+      gatewayServers: JSON.stringify(["docs", "../outside", "docs", "dead"]),
+      gatewayResponse: ({ url }) =>
+        url.endsWith("/dead") ? new Response(null, { status: 404 }) : undefined,
+      activatesOnRegistration: true,
+    });
+    const tool = bridge
+      .declaredTools()
+      .find((name) => name.startsWith("mcp__y3_docs__task_status_"))!;
+    assert.isString(tool);
+    assert.isAtMost(tool.length, 64);
+    assert.include(bridge.declaredTools(), "mcp__t3-code__task_status");
+    assert.isFalse(bridge.transports.some(({ url }) => url.includes("outside")));
+    assert.lengthOf(
+      bridge.transports.filter(({ url }) => url.endsWith("/docs")),
+      3,
+    );
+    const result = await bridge.callModelTool(tool, { value: "test" });
+    assert.equal(result.content[0]?.text, "browser snapshot");
+    assert.deepEqual(bridge.requests.at(-1)?.params, {
+      name: "task_status",
+      arguments: { value: "test" },
+    });
+    assert.equal(bridge.transports.at(-1)?.url, "http://fixture.invalid/mcp/up/docs");
+    assert.equal(bridge.transports.at(-1)?.authorization, "Bearer fixture-token");
+  });
+
+  it.each(["renewed", "revoked", "expired again", "cancelled"] as const)(
+    "bounds recovery of an expired gateway session: %s",
+    async (outcome) => {
+      const controller = new AbortController();
+      const exchanges: Array<[string, string | undefined]> = [];
+      const bridge = await loadMcpBridge({
+        codey: true,
+        gatewayServers: '["docs"]',
+        activatesOnRegistration: true,
+        gatewayResponse: ({ method, id, sessionId, signal }) => {
+          if (exchanges.length >= 3) assert.equal(signal, controller.signal);
+          exchanges.push([method, sessionId]);
+          const refused = () => new Response("fixture credential", { status: 404 });
+          if (method === "initialize") {
+            const recovering = exchanges.length > 1;
+            if (recovering && outcome === "revoked") return refused();
+            if (recovering && outcome === "cancelled") controller.abort();
+            return Response.json(
+              {
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  protocolVersion: "2025-06-18",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "fixture", version: "1.0.0" },
+                },
+              },
+              { headers: { "mcp-session-id": recovering ? "fresh" : "stale" } },
+            );
+          }
+          if (method === "tools/call" && (sessionId === "stale" || outcome === "expired again")) {
+            return refused();
+          }
+          return undefined;
+        },
+      });
+      const tool = bridge.declaredTools().find((name) => name.startsWith("mcp__y3_docs__"))!;
+      const call = bridge.callModelTool(tool, {}, controller.signal);
+      if (outcome === "cancelled") {
+        await expect(call).rejects.toMatchObject({ name: "AbortError" });
+      } else {
+        const result = await call;
+        if (outcome === "renewed") {
+          assert.equal(result.content[0]?.text, "browser snapshot");
+        } else {
+          assert.isTrue(result.isError);
+          assert.notInclude(result.content[0]?.text ?? "", "fixture credential");
+        }
+      }
+      assert.deepEqual(exchanges.slice(3), [
+        ["tools/call", "stale"],
+        ["initialize", undefined],
+        ...(outcome === "renewed" || outcome === "expired again"
+          ? [
+              ["notifications/initialized", "fresh"],
+              ["tools/call", "fresh"],
+            ]
+          : []),
+      ]);
+    },
+  );
+
+  it("never connects a Pi session to Codey's managed routes", async () => {
+    const bridge = await loadMcpBridge({ gatewayServers: '["docs"]' });
+    assert.isFalse(bridge.transports.some(({ url }) => url.includes("/up/")));
   });
 });

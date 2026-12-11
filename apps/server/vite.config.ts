@@ -100,6 +100,24 @@ export default mergeConfig(
     pack: {
       plugins: [
         {
+          // Zod stays on disk for Cursor; a SEA can only load those imports through createRequire.
+          name: "t3code:mcp-sdk-sea-zod",
+          transform(code, id) {
+            if (
+              !packExecutable ||
+              !/\/node_modules\/(?:@modelcontextprotocol\/sdk|zod-to-json-schema)\//.test(id)
+            )
+              return;
+            const rewritten = code.replace(
+              /^import (?:\* as )?(\w+|\{[\w,\s]+\}) from ['"](zod\/v[\w-]+)['"];$/gm,
+              (_, local: string, specifier: string) =>
+                `const ${local} = requireMcpZod(${JSON.stringify(specifier)});`,
+            );
+            if (rewritten === code) return;
+            return `import { createRequire } from "node:module";\nconst requireMcpZod = createRequire(import.meta.url);\n${rewritten}`;
+          },
+        },
+        {
           // Every server module reads its version from this manifest import.
           name: "t3code:build-version",
           load(id) {
