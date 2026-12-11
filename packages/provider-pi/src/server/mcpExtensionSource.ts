@@ -633,10 +633,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     }
   };
 
-  const ensureStarted = () => {
+  const ensureStarted = (timeoutMs = 10_000) => {
     if (started !== undefined) return started;
     const attempt = (async () => {
-      const signal = AbortSignal.timeout(10_000);
+      const signal = AbortSignal.timeout(timeoutMs);
       await client.connect(signal);
       catalog = await client.listTools(signal);
       registerTools();
@@ -792,6 +792,9 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
 
   // Keep guidance in the system prompt so leading slash commands still expand.
   pi.on("before_agent_start", async (event, ctx) => {
+    if (started === undefined && env(PROVIDER_FAMILY_ENV) === "codey") {
+      await ensureStarted(2_000).catch(() => undefined);
+    }
     if (!showedGatewayNotice && unavailableGatewayServers.size > 0) {
       showedGatewayNotice = true;
       ctx.ui.notify("Y3 MCP unavailable: " + [...unavailableGatewayServers].join(", ") + ". Check Settings → Tools and reopen the session.", "warning");

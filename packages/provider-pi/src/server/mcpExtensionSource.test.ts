@@ -296,6 +296,30 @@ describe("Pi MCP tool exposure", () => {
     ui: { notify: () => undefined },
   };
 
+  it("recovers the canonical catalog on a prompt after two failed startup attempts", async () => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      codey: true,
+      activatesOnRegistration: true,
+      initializationFailures: 2,
+    });
+    const tool = "mcp__t3-code__orchestrator_capabilities";
+    const event = { systemPrompt: "" };
+    await bridge.handlers.get("session_start")!(event, discoveryContext);
+    assert.notInclude(bridge.declaredTools(), tool);
+
+    const start = bridge.handlers.get("before_agent_start")!;
+    await start(event, discoveryContext);
+    assert.include(bridge.declaredTools(), tool);
+    assert.equal((await bridge.callModelTool(tool, {})).content[0]?.text, "browser snapshot");
+
+    await start(event, discoveryContext);
+    assert.lengthOf(
+      bridge.requests.filter(({ method }) => method === "initialize"),
+      3,
+    );
+  });
+
   it("keeps orchestration direct and optional bridge tools discoverable on modern Pi", async () => {
     const bridge = await loadMcpBridge({
       modern: true,

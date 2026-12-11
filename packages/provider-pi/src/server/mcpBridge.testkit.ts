@@ -64,6 +64,7 @@ export async function loadMcpBridge(
       readonly sessionId: string | undefined;
       readonly signal: AbortSignal | undefined;
     }) => Response | undefined;
+    readonly initializationFailures?: number;
     readonly includeSecretRequest?: boolean;
     readonly additionalTools?: ReadonlyArray<{
       readonly name: string;
@@ -82,6 +83,7 @@ export async function loadMcpBridge(
   const handlers = new Map<string, AgentStartHook>();
   const tools: RegisteredTool[] = [];
   const requests: Array<{ readonly method: string; readonly params?: unknown }> = [];
+  let initializationFailures = options.initializationFailures ?? 0;
   let activeTools = ["read"];
   let bridgeSourcePath = "/fixture/pi-t3-extension.ts";
   const transports: Array<{
@@ -163,6 +165,9 @@ export async function loadMcpBridge(
           signal: transport.signal,
         });
         if (response !== undefined) return response;
+      } else if (request.method === "initialize" && initializationFailures > 0) {
+        initializationFailures--;
+        return new Response(null, { status: 503 });
       }
       const result =
         request.method === "tools/list"

@@ -59,9 +59,7 @@ Packaged macOS builds disable Electron's `RunAsNode` fuse. The local backend and
 
 The macOS packager signs the runtime and sidecar before hashing them, seals the backend manifest into `app.asar`, and updates `ElectronAsarIntegrity` before signing the outer app. Ad hoc builds protect integrity but do not verify the publisher or provide notarization.
 
-Verify revocation on Host socket loss, watchdog ping timeout, and unexpected peer exit. A watchdog pong does not extend AX/Cua operation deadlines or substitute for the worker Stop acknowledgment and verified Host exit.
-
-Desktop Main and the primary local backend exchange NDJSON over an inherited duplex FD. The separately launched helper and Desktop Main authenticate each other over their Unix connection using `LOCAL_PEERTOKEN`, exact signing identifiers, bundle code hashes, and executable paths; the Node sidecar is not Main. The helper uses native `AXPress` and `AXValue` with readback and no synthetic input fallback. Neither unit tests nor ad hoc staging substitute for the Developer ID dual-build upgrade or real TCC and background-window checks.
+Smoke-test the signed, notarized DMG by launching it and opening an existing thread after upgrading. This exercises the packaged backend, not just the Electron shell.
 
 ### Azure Trusted Signing (Windows)
 
