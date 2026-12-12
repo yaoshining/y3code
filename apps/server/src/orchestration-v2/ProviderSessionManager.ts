@@ -71,7 +71,7 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import { isInteractiveComputerUseThread } from "../mcp/McpInvocationContext.ts";
+import { isInteractiveLocalMcpThread } from "../mcp/McpInvocationContext.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -777,10 +777,10 @@ export const layerWithOptions = (
                 const thread = yield* projectionStore.getThread(threadId).pipe(Effect.option);
                 const subagent =
                   Option.isSome(thread) && thread.value.lineage.relationshipToParent === "subagent";
-                const computerUseEligible =
+                const localStdioEligible =
                   driverKind === "codey" &&
                   Option.isSome(thread) &&
-                  isInteractiveComputerUseThread(thread.value);
+                  isInteractiveLocalMcpThread(thread.value);
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -807,7 +807,7 @@ export const layerWithOptions = (
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // A credential issued while the lineage read failed is replaced once it works.
                     (resolved.thread.subagent === true) === subagent &&
-                    (resolved.thread.computerUseEligible === true) === computerUseEligible
+                    (resolved.thread.localStdioEligible === true) === localStdioEligible
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit. Routing reads the
@@ -822,7 +822,7 @@ export const layerWithOptions = (
                           providerInstanceId,
                           existing,
                           tools,
-                          computerUseEligible,
+                          localStdioEligible,
                         ),
                       });
                     }).pipe(
@@ -854,7 +854,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
-                  ...(computerUseEligible ? { computerUseEligible } : {}),
+                  ...(localStdioEligible ? { localStdioEligible } : {}),
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
@@ -864,7 +864,7 @@ export const layerWithOptions = (
                     providerInstanceId,
                     credential.config,
                     tools,
-                    computerUseEligible,
+                    localStdioEligible,
                   ),
                   hasPendingWake: projectionStore
                     .getThreadRecords(threadId, ["runs", "subagents"])
@@ -3132,11 +3132,6 @@ export const layerWithOptions = (
               }),
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
-              Effect.andThen(
-                runtime.driver === "codey"
-                  ? (mcpSessionRegistry.computerUse?.clearLocalTurns(input.threadId) ?? Effect.void)
-                  : Effect.void,
-              ),
               Effect.andThen(runtime.steerTurn(input).pipe(turnMetrics("steer"))),
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.

@@ -2,8 +2,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
-import * as NodeModule from "node:module";
-import * as NodeUtil from "node:util";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
@@ -18,11 +16,9 @@ import { expect, it } from "vite-plus/test";
 import {
   backendManifestPath,
   createClosureManifest,
-  hostBundlePath,
-  hostManifestKey,
-  signAndSealMacClosures,
+  signAndSealMacBackend,
   verifyAsarArchiveIntegrity,
-} from "./computerUseManifest.ts";
+} from "./macBackendManifest.ts";
 
 async function fixture() {
   const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "y3-manifests-"));
@@ -59,55 +55,12 @@ it("hashes the full sorted closure and refuses symlinks, including ancestor comp
 
 // oxlint-disable-next-line t3code/no-global-process-runtime -- The fixture requires the native signing toolchain.
 if (NodeOS.platform() === "darwin") {
-  it("uses physical ASAR metadata for the desktop installation check", async () => {
-    await using f = await fixture();
-    const resources = NodePath.join(f.root, "Fixture.app/Contents/Resources");
-    await NodeFSP.mkdir(resources, { recursive: true });
-    await f.write("archive/package.json", '{"name":"fixture"}');
-    const archive = NodePath.join(resources, "app.asar");
-    await createPackageWithOptions(NodePath.join(f.root, "archive"), archive, {});
-    const { uid, mode, size } = await NodeFSP.lstat(archive);
-
-    const desktopRequire = NodeModule.createRequire(
-      new URL("../apps/desktop/package.json", import.meta.url),
-    );
-    const electron = NodePath.join(
-      NodePath.dirname(desktopRequire.resolve("electron/package.json")),
-      "dist/Electron.app/Contents/MacOS/Electron",
-    );
-    const check = new URL(
-      "../apps/desktop/src/computerUse/protectedHostInstall.ts",
-      import.meta.url,
-    );
-    await NodeUtil.promisify(NodeChildProcess.execFile)(
-      electron,
-      [
-        "--input-type=module",
-        "-e",
-        `import assert from "node:assert/strict";
-         import { lstat } from "node:fs/promises";
-         import { physicalInstallFs } from ${JSON.stringify(check.href)};
-         const [archive, expected] = process.argv.slice(1);
-         assert.ok(process.versions.electron);
-         assert.ok((await lstat(archive)).isDirectory(), "fixture exercises Electron's ASAR view");
-         const stat = await physicalInstallFs.lstat(archive);
-         assert.ok(stat.isFile(), "installation checks must see the physical ASAR file");
-         const { uid, mode, size } = stat;
-         assert.deepEqual({ uid, mode, size }, JSON.parse(expected));`,
-        archive,
-        JSON.stringify({ uid, mode, size }),
-      ],
-      { env: { ELECTRON_RUN_AS_NODE: "1", HOME: f.root, TMPDIR: f.root }, timeout: 5_000 },
-    );
-  });
-
   it.each(["none", "sidecar", "package.json", "large"] as const)(
     "verifies the signed closure and every packed ASAR block (mutation: %s)",
     async (mutate) => {
       await using f = await fixture();
       const app = NodePath.join(f.root, "Fixture.app");
       const contents = NodePath.join(app, "Contents");
-      const host = NodePath.join(contents, hostBundlePath);
       const resourceBase = "Fixture.app/Contents/Resources";
       const runtime = await f.write(`${resourceBase}/runtime/node`, "");
       const backendEntry = await f.write(
@@ -115,34 +68,16 @@ if (NodeOS.platform() === "darwin") {
         "// entry",
       );
       const sidecar = await f.write(`${resourceBase}/node-sidecar/addons/helper`, "");
-      const hostEntry = await f.write(
-        `Fixture.app/Contents/${hostBundlePath}/Contents/Resources/host.cjs`,
-        "// host",
-      );
-      const addon = await f.write(
-        `Fixture.app/Contents/${hostBundlePath}/Contents/Resources/native.node`,
-        "",
-      );
       const mainExe = await f.write("Fixture.app/Contents/MacOS/fixture", "");
-      const hostExe = await f.write(
-        `Fixture.app/Contents/${hostBundlePath}/Contents/MacOS/fixture`,
-        "",
+      for (const file of [runtime, sidecar, mainExe]) await NodeFSP.copyFile("/usr/bin/true", file);
+      await NodeFSP.writeFile(
+        NodePath.join(contents, "Info.plist"),
+        Plist.build({
+          CFBundleExecutable: "fixture",
+          CFBundleIdentifier: "com.example.fixture",
+          CFBundlePackageType: "APPL",
+        }),
       );
-      for (const file of [runtime, sidecar, addon, mainExe, hostExe])
-        await NodeFSP.copyFile("/usr/bin/true", file);
-      for (const [folder, identifier] of [
-        [contents, "com.example.fixture"],
-        [NodePath.join(host, "Contents"), "com.example.fixture.host"],
-      ] as const) {
-        await NodeFSP.writeFile(
-          NodePath.join(folder, "Info.plist"),
-          Plist.build({
-            CFBundleExecutable: "fixture",
-            CFBundleIdentifier: identifier,
-            CFBundlePackageType: "APPL",
-          }),
-        );
-      }
       await f.write("archive/apps/desktop/dist-electron/a.js", "console.log('fixture')");
       const packageJson = JSON.stringify({
         name: "fixture",
@@ -178,15 +113,10 @@ if (NodeOS.platform() === "darwin") {
           .update(await NodeFSP.readFile(file))
           .digest("hex");
       const before = await digest(runtime);
-      const result = signAndSealMacClosures({
+      const result = signAndSealMacBackend({
         contents,
-        hasHost: true,
         signInner: async (file) => {
           sign(file);
-        },
-        signHost: async (file) => {
-          sign(file);
-          verify(file);
         },
         signOuter: async () => {
           sign(app);
@@ -237,19 +167,6 @@ if (NodeOS.platform() === "darwin") {
           "node-sidecar/addons/helper": await digest(sidecar),
         },
       });
-      const hostManifest = NodeChildProcess.execFileSync(
-        "/usr/bin/plutil",
-        ["-extract", hostManifestKey, "raw", "-o", "-", NodePath.join(host, "Contents/Info.plist")],
-        { encoding: "utf8" },
-      );
-      expect(JSON.parse(hostManifest)).toEqual({
-        version: 1,
-        entries: {
-          "Resources/runtime/node": await digest(runtime),
-          [`${hostBundlePath}/Contents/Resources/host.cjs`]: await digest(hostEntry),
-          [`${hostBundlePath}/Contents/Resources/native.node`]: await digest(addon),
-        },
-      });
       const hash = NodeCrypto.createHash("sha256")
         .update(getRawHeader(archive).headerString)
         .digest("hex");
@@ -283,15 +200,10 @@ if (NodeOS.platform() === "darwin") {
 
       // Re-sealing the same bundle replaces backend-manifest.json idempotently.
       await NodeFSP.writeFile(backendEntry, "// updated entry");
-      await signAndSealMacClosures({
+      await signAndSealMacBackend({
         contents,
-        hasHost: true,
         signInner: async (file) => {
           sign(file);
-        },
-        signHost: async (file) => {
-          sign(file);
-          verify(file);
         },
         signOuter: async () => {
           sign(app);

@@ -31,7 +31,7 @@ import {
   updateReleasePackageVersions,
 } from "./update-release-package-versions.ts";
 import { applyWebBrandAssets } from "./apply-web-brand-assets.ts";
-import { backendManifestPath, macElectronFuses } from "./computerUseManifest.ts";
+import { backendManifestPath, macElectronFuses } from "./macBackendManifest.ts";
 import {
   BRAND_ASSET_PATHS,
   resolveWebAssetBrandForChannel,
@@ -1017,8 +1017,6 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz.sha256",
   "!apps/desktop/gnome-extension",
   "!apps/desktop/gnome-extension/**/*",
-  "!apps/desktop/computer-use-host",
-  "!apps/desktop/computer-use-host/**/*",
 ] as const;
 // Windows terminal helpers cannot run on macOS and slow signing and notarization.
 export const MAC_FILE_EXCLUSIONS = [
@@ -2935,14 +2933,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
   };
-  const computerUseArchive = yield* Config.String("Y3_COMPUTER_USE_WORKER_ARCHIVE").pipe(
-    Config.withDefault(""),
-  );
-  if (computerUseArchive && (platform !== "mac" || arch !== "arm64")) {
-    yield* Effect.log(
-      "[desktop-artifact] Skipping Computer Use qualification helper (requires macOS arm64).",
-    );
-  }
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;

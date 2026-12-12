@@ -1,33 +1,18 @@
 import { sign as signApplication, type SignOptions } from "@electron/osx-sign";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { hostBundlePath, signAndSealMacClosures } from "./computerUseManifest.ts";
-import { compileComputerUseHost, runMacTool } from "./mac-after-pack.ts";
+import { signAndSealMacBackend } from "./macBackendManifest.ts";
+import { runMacTool } from "./mac-after-pack.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E, NodeServices.NodeServices>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.runPromise);
-
-const readSignedTeam = Effect.fn("MacSigning.readSignedTeam")(function* (file: string) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  return yield* spawner.string(
-    ChildProcess.make("/usr/bin/codesign", ["--display", "--verbose=4", file], {
-      extendEnv: true,
-      stderr: "pipe",
-    }),
-    { includeStderr: true },
-  );
-});
 
 export default async function sign(options: SignOptions): Promise<void> {
   const { identity } = options;
   if (!identity || identity === "-") throw new Error("Expected a Developer ID signing identity");
   const contents = `${options.app}/Contents`;
-  const host = `${contents}/${hostBundlePath}`;
   const runtime = `${contents}/Resources/runtime/node`;
   const sidecar = `${contents}/Resources/node-sidecar`;
-  const hasHost = await run(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(host)));
   const codesign = (file: string, args: string[] = []) =>
     run(
       runMacTool("/usr/bin/codesign", [
@@ -43,10 +28,9 @@ export default async function sign(options: SignOptions): Promise<void> {
       ]),
     );
   const originalIgnore = options.ignore;
-  const sealed = [host, runtime, sidecar];
-  await signAndSealMacClosures({
+  const sealed = [runtime, sidecar];
+  await signAndSealMacBackend({
     contents,
-    hasHost,
     signInner: async (file, isRuntime) => {
       await codesign(
         file,
@@ -56,14 +40,7 @@ export default async function sign(options: SignOptions): Promise<void> {
             ? ["--entitlements", `${import.meta.dirname}/entitlements.mac-native.plist`]
             : [],
       );
-      if (isRuntime && hasHost) {
-        const signature = await run(readSignedTeam(file));
-        const team = /^TeamIdentifier=([A-Z0-9]{10})$/m.exec(signature)?.[1];
-        if (!team) throw new Error("Could not determine Team ID from signed Node runtime");
-        await run(compileComputerUseHost(host, team));
-      }
     },
-    signHost: (file) => codesign(file),
     signOuter: () =>
       signApplication({
         ...options,
