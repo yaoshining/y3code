@@ -194,6 +194,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
       title={props.title}
       titleContent={props.titleContent}
       subtitle={props.subtitle}
+      subtitleAccent={props.subtitleAccent}
       onBack={props.onClose ? undefined : props.onBack}
       leading={
         (props.onClose ? (
@@ -253,6 +254,10 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
       </>
     );
   }
+  const hasLeadingSearchControl = Boolean(!inline || props.onClose || props.onBack);
+  const hasTrailingSearchControl = Boolean(
+    (inBottomSheet && props.refresh) || menuView?.length || (inline && confirmButton),
+  );
   return (
     <>
       {options}
@@ -263,11 +268,12 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
               ? "border-b border-header-border/40"
               : "border-b border-header-border bg-header"
           }
-          // Match Material TopAppBar's 4dp icon inset so buttons stay where the bar drew them.
+          // Match Material TopAppBar's 4dp icon inset on sides with an action button; pad bare field sides to 16dp.
           style={{
             paddingTop,
             paddingBottom,
-            paddingHorizontal: 4,
+            paddingStart: hasLeadingSearchControl ? 4 : 16,
+            paddingEnd: hasTrailingSearchControl ? 4 : 16,
             borderBottomWidth: props.hideBottomBorder ? 0 : undefined,
           }}
         >
@@ -302,7 +308,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
                 onPress={props.refresh.onPress}
               />
             ) : null}
-            {inline ? menuView : null}
+            {menuView}
             {inline ? confirmButton : null}
           </View>
         </View>

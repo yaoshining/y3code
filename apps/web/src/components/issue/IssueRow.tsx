@@ -51,7 +51,7 @@ function IssueRowImpl({
         // The browser anchors scrolling on the selected row; a write that moves it to the top
         // would drag the list there with it.
         selected
-          ? "bg-accent [overflow-anchor:none] stock-dark:bg-(--silk-surface-selected)"
+          ? "bg-accent [overflow-anchor:none] forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2 stock-dark:bg-(--silk-surface-selected)"
           : "hover:bg-accent/60",
       )}
     >

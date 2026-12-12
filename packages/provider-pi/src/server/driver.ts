@@ -14,6 +14,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type { ProviderUsageReader } from "@t3tools/provider-core/server/usage";
 import { codeyUsageReader, piUsageReader } from "./usage.ts";
+import { PiMaintenanceResolver } from "./maintenance.ts";
 import { makePiTextGeneration } from "./textGeneration.ts";
 import { makePiAdapterV2, type PiAdapterV2DriverEnv } from "./adapter.ts";
 import { codeyEnvironment, PI_FAMILY, type PiFamily } from "./family.ts";
@@ -35,7 +36,6 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import {
   makeCachedProviderMaintenanceResolution,
   makeManualOnlyProviderMaintenanceCapabilities,
-  makePackageManagedProviderMaintenanceResolver,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
@@ -43,13 +43,6 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
-
-const UPDATE_PI = makePackageManagedProviderMaintenanceResolver({
-  provider: PI_FAMILY.pi.driver,
-  npmPackageName: "@earendil-works/pi-coding-agent",
-  mise: { tool: "pi" },
-  nativeUpdate: { args: ["update", "--self"] },
-});
 
 export type PiDriverEnv =
   | PiAdapterV2DriverEnv
@@ -126,7 +119,7 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                 packageName: null,
               }),
             )
-          : resolveProviderMaintenanceCapabilitiesEffect(UPDATE_PI, {
+          : resolveProviderMaintenanceCapabilitiesEffect(PiMaintenanceResolver, {
               binaryPath: effectiveConfig.binaryPath,
               env: processEnv,
               npmCacheDir: path.join(host.paths.providerStatusCacheDir, "npm"),

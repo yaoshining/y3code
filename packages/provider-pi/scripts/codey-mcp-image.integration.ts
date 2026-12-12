@@ -1,5 +1,7 @@
+/* oxlint-disable effecttsgo/node-builtin-import -- Standalone Node fixture owns the child process and loopback test server. */
 import * as NodeAssert from "node:assert/strict";
-import * as NodeEvents from "node:events";
+// oxlint-disable-next-line t3code/namespace-node-imports -- Node types expose once as a named export.
+import { once } from "node:events";
 import * as NodeHttp from "node:http";
 import { withCodeyMcpFixture } from "./codey-mcp-fixture.ts";
 
@@ -61,7 +63,7 @@ const mcp = NodeHttp.createServer(async (req, res) => {
 
 try {
   mcp.listen(0, "127.0.0.1");
-  await NodeEvents.once(mcp, "listening");
+  await once(mcp, "listening");
   const address = mcp.address();
   NodeAssert.ok(address && typeof address !== "string");
   await withCodeyMcpFixture(
