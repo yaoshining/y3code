@@ -644,6 +644,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta mcp server gateway sign in oauth token claude codex connector proxy")],
   },
   {
+    id: "codey-low-memory",
+    title: msg("Codey low-memory mode"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("codey idle process memory cache performance resume")],
+  },
+  {
     id: "simlock-hosts",
     title: msg("Simlock device hosts (alpha)"),
     to: "/settings/labs",

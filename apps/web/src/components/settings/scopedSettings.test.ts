@@ -108,6 +108,19 @@ describe("scoped settings targets", () => {
     expect(selected.environment).toBe(server);
   });
 
+  it("writes Codey low-memory mode only on the selected environment", () => {
+    expect(DEFAULT_SERVER_SETTINGS.codeyLowMemoryMode).toBe(false);
+    expect(
+      planScopedSettingsPatch(named, environments, { enableProviderUpdateChecks: false })
+        .serverWrites.length,
+    ).toBe(1);
+    expect(
+      planScopedSettingsPatch(named, environments, { codeyLowMemoryMode: true }),
+    ).toMatchObject({
+      serverWrites: [{ environmentId: server.environmentId, patch: { codeyLowMemoryMode: true } }],
+    });
+  });
+
   it("keeps an offline named environment selected without falling back to primary", () => {
     const scope = resolveSettingsScope({ machine: offline.environmentId }, [], environments);
     const selected = selectScopedSettingsEnvironments(scope, environments, laptop.environmentId);

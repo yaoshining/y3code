@@ -13991,5 +13991,7 @@
   "1ab119761e56e578": "Définit les apparences claire et sombre",
   "24acaf6376f08666": ["Thème ", ["theme"]],
   "fc81bc22e1922b68": ["Apparence ", ["mode"]],
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
+  "8396a5a0c236bc24": "Mode économie de mémoire de Codey",
+  "fbe405d7a18b2be9": "Ferme les sessions natives de Codey qui peuvent être reprises après 2 minutes d’inactivité, au lieu de les garder ouvertes pendant 30 minutes. S’applique au démarrage du prochain délai d’inactivité. Les tâches en cours et les approbations en attente restent ouvertes. La reprise peut prendre plus de temps."
 }

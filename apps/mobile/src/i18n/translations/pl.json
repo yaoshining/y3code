@@ -15033,5 +15033,7 @@
   "1ab119761e56e578": "Ustawia zarówno jasny, jak i ciemny wygląd",
   "24acaf6376f08666": ["Motyw ", ["theme"]],
   "fc81bc22e1922b68": ["Wygląd ", ["mode"]],
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "8396a5a0c236bc24": "Tryb oszczędzania pamięci Codey",
+  "fbe405d7a18b2be9": "Zamyka natywne sesje Codey, które można wznowić, po 2 minutach bezczynności, zamiast utrzymywać je przez 30 minut. Ustawienie zaczyna obowiązywać przy następnym uruchomieniu licznika bezczynności. Trwające zadania i oczekujące prośby o zatwierdzenie pozostają otwarte. Wznowienie może potrwać dłużej."
 }

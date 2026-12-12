@@ -24,7 +24,10 @@ interface LabsEnvironment {
   readonly config: EnvironmentServerConfig;
 }
 
-type MachineBetaSetting = "linkedEnvironmentsEnabled" | "fastWorktreeCheckout";
+type MachineBetaSetting =
+  | "linkedEnvironmentsEnabled"
+  | "fastWorktreeCheckout"
+  | "codeyLowMemoryMode";
 
 const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
   readonly mode: AgentFeedbackMode;
@@ -74,6 +77,9 @@ export function LabsScreen() {
   const peerLinks = environments.filter((entry) => entry.config.environment.capabilities.peerLinks);
   const fastCheckout = environments.filter(
     (entry) => entry.config.environment.capabilities.fastWorktreeCheckout === true,
+  );
+  const lowMemory = environments.filter(
+    (entry) => entry.config.environment.capabilities.codeyLowMemoryMode === true,
   );
   const feedback = environments.filter(
     (entry) => entry.config.environment.capabilities.agentFeedback === true,
@@ -133,6 +139,25 @@ export function LabsScreen() {
           ))}
         </GroupedSection>
       )}
+      {lowMemory.length === 0 ? null : (
+        <GroupedSection
+          key="codey-low-memory"
+          title={m(msg`Beta: ${{ feature: m(msg("Codey low-memory mode")) }}`)}
+          footer={m(
+            msg(
+              "Release resumable native Codey sessions after 2 minutes idle instead of keeping them warm for 30 minutes. Applies when the next idle timer starts. Running work and pending approvals stay open. Continuing may take longer.",
+            ),
+          )}
+        >
+          {lowMemory.map((entry) => (
+            <MachineBetaRow
+              key={entry.environmentId}
+              environment={entry}
+              setting="codeyLowMemoryMode"
+            />
+          ))}
+        </GroupedSection>
+      )}
       {feedback.map((entry) => (
         <AgentFeedbackSection
           key={`feedback:${entry.environmentId}`}
@@ -149,7 +174,7 @@ export function LabsScreen() {
           )}
         </Note>
       )}
-      {peerLinks.length + fastCheckout.length + feedback.length === 0 ? (
+      {peerLinks.length + fastCheckout.length + lowMemory.length + feedback.length === 0 ? (
         <Note key="empty">{m(msg("Connect an environment to try its betas."))}</Note>
       ) : null}
     </SettingsPage>
@@ -175,14 +200,7 @@ function MachineBetaRow(props: {
         : {})}
       value={environment.config.settings[setting] === true}
       disabled={managed || !writable}
-      onChange={(value) =>
-        updateSettings(
-          environment.environmentId,
-          setting === "linkedEnvironmentsEnabled"
-            ? { linkedEnvironmentsEnabled: value }
-            : { fastWorktreeCheckout: value },
-        )
-      }
+      onChange={(value) => updateSettings(environment.environmentId, { [setting]: value })}
     />
   );
 }

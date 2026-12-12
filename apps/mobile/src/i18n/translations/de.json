@@ -13985,5 +13985,7 @@
   "1ab119761e56e578": "Legt helle und dunkle Darstellung fest",
   "24acaf6376f08666": ["Design ", ["theme"]],
   "fc81bc22e1922b68": ["Darstellung ", ["mode"]],
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
+  "8396a5a0c236bc24": "Codey-Speichersparmodus",
+  "fbe405d7a18b2be9": "Beendet fortsetzbare native Codey-Sitzungen nach 2 Minuten Inaktivität, statt sie 30 Minuten lang bereitzuhalten. Gilt ab dem Start des nächsten Leerlauftimers. Laufende Aufgaben und ausstehende Freigaben bleiben offen. Das Fortsetzen kann länger dauern."
 }

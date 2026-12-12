@@ -46,6 +46,7 @@ export function LabsSettingsPanel() {
         <WorkflowSkippedRunsRow />
         <PromptSuggestionsRow />
         <McpGatewayRow />
+        <CodeyLowMemoryRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
         <AgentFeedbackRow />
@@ -322,6 +323,40 @@ function McpGatewayRow() {
           checked={settings.mcpGatewayEnabled}
           onCheckedChange={(checked) => updateSettings({ mcpGatewayEnabled: Boolean(checked) })}
           aria-label={gt`MCP gateway`}
+        />
+      }
+    />
+  );
+}
+
+function CodeyLowMemoryRow() {
+  const searchableSetting = useSearchableSetting();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    connectedEnvironments.length === 0 ||
+    connectedEnvironments.some(
+      (environment) =>
+        environment.serverConfig?.environment.capabilities.codeyLowMemoryMode !== true,
+    )
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("codey-low-memory")}
+      settingKeys={["codeyLowMemoryMode"]}
+      description={gt`Release resumable native Codey sessions after 2 minutes idle instead of keeping them warm for 30 minutes. Applies when the next idle timer starts. Running work and pending approvals stay open. Continuing may take longer.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["codeyLowMemoryMode"]}
+          checked={settings.codeyLowMemoryMode}
+          onCheckedChange={(checked) => updateSettings({ codeyLowMemoryMode: Boolean(checked) })}
+          aria-label={gt`Codey low-memory mode`}
         />
       }
     />
