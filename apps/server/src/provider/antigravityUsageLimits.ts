@@ -115,6 +115,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   readonly profileDirectory: string;
   readonly authMethod: AntigravitySettings["authMethod"];
   readonly environment: NodeJS.ProcessEnv;
+  readonly allowSharedCliSignIn?: boolean;
   /** The executable sessions use, held for the duration of the read. */
   readonly executable: Effect.Effect<
     { readonly executablePath: string; readonly version: string | null },
@@ -138,7 +139,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     "antigravity-oauth-token",
   );
 
-  const read = Effect.gen(function* () {
+  const read = Effect.fn("AntigravityUsage.read")(function* (authenticated: boolean) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     // API-key and Agent Platform sign-ins have no account quota.
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
@@ -148,7 +149,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (!hasToken) {
       yield* fs.remove(usageTokenPath, { force: true });
       // Enterprise quota can come from a shared pool that the CLI does not report.
-      if (input.authMethod !== "oauth-personal") {
+      if (input.authMethod !== "oauth-personal" || !input.allowSharedCliSignIn || !authenticated) {
         return makeUnavailableUsageLimits({
           checkedAt,
           reason: "unsupported",
@@ -221,19 +222,20 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   });
 
   return {
-    probe: read.pipe(
-      Effect.scoped,
-      Effect.timeout("30 seconds"),
-      Effect.catch(() =>
-        Effect.map(DateTime.now, (now) =>
-          makeUnavailableUsageLimits({
-            checkedAt: DateTime.formatIso(now),
-            reason: "probeFailed",
-            message: FAILED_MESSAGE,
-          }),
+    probe: (authenticated: boolean) =>
+      read(authenticated).pipe(
+        Effect.scoped,
+        Effect.timeout("30 seconds"),
+        Effect.catch(() =>
+          Effect.map(DateTime.now, (now) =>
+            makeUnavailableUsageLimits({
+              checkedAt: DateTime.formatIso(now),
+              reason: "probeFailed",
+              message: FAILED_MESSAGE,
+            }),
+          ),
         ),
       ),
-    ),
     // Sign-out removes the copied credential with the instance's own.
     clear: fs.remove(usageTokenPath, { force: true }).pipe(Effect.ignore),
   };

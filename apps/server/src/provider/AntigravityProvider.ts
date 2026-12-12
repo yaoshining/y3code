@@ -216,7 +216,7 @@ interface AntigravityProviderOptions {
     EffectAcpErrors.AcpError | ProviderSetupError | AntigravityProbeIncompatibility
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
-  readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+  readonly probeUsage?: (authenticated: boolean) => Effect.Effect<ServerProviderUsageLimits>;
   readonly clearUsage?: Effect.Effect<void>;
   readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
   /** Republishes the snapshot when something `stampIdentity` reads besides the draft changes. */
@@ -341,10 +341,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     ) {
       return;
     }
+    const { draft } = yield* SubscriptionRef.get(metadata);
     lastUsageReadAt = now;
     yield* FiberHandle.run(
       usageRead,
-      options.probeUsage.pipe(
+      options.probeUsage(draft.auth.status === "authenticated").pipe(
         Effect.flatMap((probed) =>
           SubscriptionRef.update(metadata, (state) => ({
             ...state,

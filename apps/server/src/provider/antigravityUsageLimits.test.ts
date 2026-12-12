@@ -60,6 +60,9 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
+  readonly allowSharedCliSignIn?: boolean;
+  readonly authenticated?: boolean;
+  readonly mustNotAcquire?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -79,12 +82,13 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
     profileDirectory,
     authMethod: "oauth-personal",
     environment: { PATH: "/usr/bin:/bin", HOME: USER_HOME },
-    executable: Effect.succeed({
-      executablePath,
-      version: input.version === undefined ? "1.5.22" : input.version,
+    ...(input.allowSharedCliSignIn ? { allowSharedCliSignIn: true } : {}),
+    executable: Effect.sync(() => {
+      if (input.mustNotAcquire) throw new Error("unexpected executable acquisition");
+      return { executablePath, version: input.version === undefined ? "1.5.22" : input.version };
     }),
   });
-  return yield* usage.probe;
+  return yield* usage.probe(input.authenticated ?? false);
 });
 
 // The fake agy is a POSIX shell script.
@@ -134,6 +138,8 @@ describe("Antigravity usage limits", () => {
         if (yield* HostProcess.isWindows) return;
         const limits = yield* probeWith({
           signedIn: false,
+          allowSharedCliSignIn: true,
+          authenticated: true,
           script: [
             `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
@@ -141,6 +147,29 @@ describe("Antigravity usage limits", () => {
         });
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toHaveLength(3);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect.each([
+      { name: "a secondary instance", allowSharedCliSignIn: false, authenticated: true },
+      {
+        name: "an unverified or signed-out default instance",
+        allowSharedCliSignIn: true,
+        authenticated: false,
+      },
+    ])("does not fall back to the user's home for $name", (input) =>
+      Effect.gen(function* () {
+        const limits = yield* probeWith({
+          ...input,
+          signedIn: false,
+          mustNotAcquire: true,
+          script: "exit 9",
+        });
+        expect(limits.windows).toEqual([]);
+        expect(limits.unavailable).toMatchObject({
+          reason: "unsupported",
+          message: expect.stringContaining("Sign in"),
+        });
       }).pipe(Effect.scoped),
     );
 
