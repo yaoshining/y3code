@@ -31,10 +31,11 @@ import {
   databaseMigrationProgress,
   isRunningDatabaseMigrations,
 } from "@t3tools/shared/databaseMigrationLog";
+import * as NetService from "@t3tools/shared/Net";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
+import { manageTailscaleServe } from "@t3tools/tailscale";
 
 import * as DesktopObservability from "../app/DesktopObservability.ts";
-import { getPrimaryChannelFactory } from "../computerUse/DesktopComputerUseManager.ts";
 import {
   verifyPackagedMacBackendManifest,
   type PackagedMacBackendLocation,
@@ -66,7 +67,10 @@ const STARTUP_FAILURE_OUTPUT_CHARS = 4_000;
 const { logWarning: logBackendProcessWarning } =
   DesktopObservability.makeComponentLogger("desktop-backend-process");
 
-type BackendProcessLayerServices = ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient;
+type BackendProcessLayerServices =
+  | ChildProcessSpawner.ChildProcessSpawner
+  | HttpClient.HttpClient
+  | NetService.NetService;
 
 type BackendProcessRunRequirements = BackendProcessLayerServices | Scope.Scope;
 
@@ -100,6 +104,10 @@ export interface DesktopBackendStartConfig extends BackendProcessContext {
   readonly preflightFailure: Option.Option<PreflightFailure>;
   /** Set for a backend without a control channel; each evaluation yields a fresh probe. */
   readonly readinessProbe?: Effect.Effect<BackendReadinessProbe>;
+  readonly hostTailscaleServe?: {
+    readonly tailscaleServeEnabled: boolean;
+    readonly tailscaleServePort: number;
+  };
   readonly runningDistro?: string;
   readonly wslRuntimeId?: string;
   readonly wslT3Home?: string | null;
@@ -229,7 +237,6 @@ interface RunBackendProcessOptions extends DesktopBackendStartConfig {
   readonly onStarted?: (pid: number) => Effect.Effect<void>;
   readonly onExitObserved?: () => Effect.Effect<void>;
   readonly onReady?: (pid: number) => Effect.Effect<void>;
-  readonly attachComputerUse?: boolean;
   readonly onReadinessFailure?: (error: BackendReadinessTimeoutError) => Effect.Effect<void>;
   readonly onOutput?: (
     streamName: BackendProcessOutputStream,
@@ -512,31 +519,9 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
       additionalFds[`fd${options.bootstrap.desktopBrowserControlFd}`] = { type: "output" };
     }
   }
-  const computerUseFd =
-    options.attachComputerUse && options.bootstrapDelivery === "fd3" ? 8 : undefined;
-  const prepareComputerUse = computerUseFd !== undefined && getPrimaryChannelFactory();
-  const computerUse = prepareComputerUse
-    ? yield* Effect.acquireRelease(Effect.sync(prepareComputerUse), (launch) =>
-        Effect.promise(async () => launch?.close()),
-      )
-    : undefined;
-  if (computerUse && computerUseFd !== undefined) {
-    additionalFds[`fd${computerUseFd}`] = {
-      type: "duplex",
-      stream: Stream.fromAsyncIterable<Uint8Array, undefined>(
-        computerUse.transport,
-        () => undefined,
-      ).pipe(Stream.catch(() => Stream.empty)),
-    };
-  }
   const command = ChildProcess.make(options.executablePath, options.args, {
     cwd: options.cwd,
-    env: {
-      ...options.env,
-      T3_COMPUTER_USE_DESKTOP_SOCKET: undefined,
-      T3_COMPUTER_USE_DESKTOP_TOKEN: undefined,
-      T3_COMPUTER_USE_DESKTOP_FD: computerUse ? String(computerUseFd) : undefined,
-    },
+    env: options.env,
     extendEnv: options.extendEnv,
     stdin: options.bootstrapDelivery === "stdin" ? bootstrapStream : "ignore",
     stdout: options.captureOutput ? "pipe" : "inherit",
@@ -563,21 +548,6 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   const tracking = options.trackProcess
     ? yield* options.trackProcess(handle.pid).pipe(Effect.forkScoped)
     : undefined;
-  if (computerUse && computerUseFd !== undefined) {
-    yield* handle.getOutputFd(computerUseFd).pipe(
-      Stream.runForEach((chunk) =>
-        Effect.sync(() => {
-          const transport = computerUse.transport;
-          if (transport.writableLength > 128 * 1024) transport.destroy();
-          if (!transport.destroyed) transport.write(chunk);
-        }),
-      ),
-      Effect.ignore,
-      Effect.ensuring(Effect.sync(() => computerUse.transport.destroy())),
-      Effect.forkScoped,
-    );
-    yield* Effect.addFinalizer(() => Effect.promise(() => computerUse.close()));
-  }
 
   const outputFibers: Array<Fiber.Fiber<void, never>> = [];
   const serverReady = yield* Deferred.make<void>();
@@ -702,7 +672,6 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   // Cold WSL boots across /mnt/c can exceed one probe budget; retry while the backend is alive.
   const probeReadiness = Effect.fn("desktop.backendProcess.probeReadiness")(() =>
     awaitReady.pipe(
-      Effect.tap(() => Effect.sync(() => computerUse?.ready())),
       Effect.flatMap(() => options.onReady?.(handle.pid) ?? Effect.void),
       Effect.as(true),
       Effect.catchTags({
@@ -712,7 +681,52 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ),
   );
 
-  yield* probeReadiness().pipe(Effect.repeat({ while: (ready) => !ready }), Effect.forkScoped);
+  const hostServe = options.hostTailscaleServe?.tailscaleServeEnabled
+    ? options.hostTailscaleServe
+    : undefined;
+  const hostServeScope = hostServe === undefined ? undefined : yield* Scope.make("sequential");
+  const publishHostServe =
+    hostServe === undefined || hostServeScope === undefined
+      ? Effect.void
+      : Effect.gen(function* () {
+          const loopbackReady = waitForHttpReady({
+            ...readinessContext,
+            ...(options.readinessProbe === undefined
+              ? {}
+              : { readinessProbe: options.readinessProbe }),
+            httpBaseUrl: new URL(`http://127.0.0.1:${options.bootstrap.port}`),
+            timeout: Duration.seconds(10),
+          });
+          // Tailscale Serve proxies to Windows loopback, which WSL can forward after the distro IP is ready.
+          yield* loopbackReady.pipe(
+            Effect.catchTags({
+              BackendReadinessTimeoutError: () =>
+                logBackendProcessWarning(
+                  "WSL localhost forwarding is not yet reachable; waiting before enabling Tailscale HTTPS",
+                  { localPort: options.bootstrap.port, servePort: hostServe.tailscaleServePort },
+                ).pipe(Effect.andThen(loopbackReady.pipe(Effect.retry({ while: () => true })))),
+            }),
+          );
+          yield* manageTailscaleServe({
+            localPort: options.bootstrap.port,
+            servePort: hostServe.tailscaleServePort,
+          }).pipe(Scope.provide(hostServeScope));
+        });
+
+  const readinessFiber = yield* probeReadiness().pipe(
+    Effect.repeat({ while: (ready) => !ready }),
+    Effect.andThen(publishHostServe),
+    Effect.forkScoped,
+  );
+  const stopHostServe =
+    hostServeScope === undefined
+      ? Effect.void
+      : Fiber.interrupt(readinessFiber).pipe(
+          Effect.andThen(Scope.close(hostServeScope, Exit.void)),
+        );
+  if (hostServeScope !== undefined) {
+    yield* Effect.addFinalizer(() => stopHostServe);
+  }
 
   const exit = yield* handle.exitCode.pipe(
     Effect.withSpan("desktop.backendProcess.awaitExit"),
@@ -745,7 +759,8 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     Effect.exit,
   );
   yield* options.onExitObserved?.() ?? Effect.void;
-  if (computerUse) yield* Effect.promise(() => computerUse.close(false));
+  // Retire the host Serve route before the supervisor can start the next launch.
+  yield* stopHostServe;
   // A cancelled run may leave a survivor. Only forget after observing a real exit.
   if (tracking && Exit.isSuccess(exit)) {
     const forgetProcess = yield* Fiber.join(tracking);
@@ -773,6 +788,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   | FileSystem.FileSystem
   | ChildProcessSpawner.ChildProcessSpawner
   | HttpClient.HttpClient
+  | NetService.NetService
   | DesktopObservability.DesktopBackendOutputLogFactory
   | DesktopTelemetryPublisher.DesktopTelemetryPublisher
   | DesktopBrowserHost.DesktopBrowserHost
@@ -788,6 +804,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
+  const net = yield* NetService.NetService;
   const state = yield* SubscriptionRef.make(initialState);
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
@@ -1070,7 +1087,6 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
 
         const program = runBackendProcess({
           ...config.value,
-          attachComputerUse: spec.id === PRIMARY_INSTANCE_ID && packagedMacBackend !== undefined,
           ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
           desktopTelemetryStream: desktopTelemetryPublisher.encoded,
           desktopBrowserStream: desktopBrowserHost.events,
@@ -1178,6 +1194,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
         }).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(HttpClient.HttpClient, httpClient),
+          Effect.provideService(NetService.NetService, net),
           Scope.provide(runScope),
           Effect.matchEffect({
             onFailure: (error) => finalizeRun(error.message),

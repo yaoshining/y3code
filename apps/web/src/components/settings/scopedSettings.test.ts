@@ -108,6 +108,19 @@ describe("scoped settings targets", () => {
     expect(selected.environment).toBe(server);
   });
 
+  it("writes Codey low-memory mode only on the selected environment", () => {
+    expect(DEFAULT_SERVER_SETTINGS.codeyLowMemoryMode).toBe(false);
+    expect(
+      planScopedSettingsPatch(named, environments, { enableProviderUpdateChecks: false })
+        .serverWrites.length,
+    ).toBe(1);
+    expect(
+      planScopedSettingsPatch(named, environments, { codeyLowMemoryMode: true }),
+    ).toMatchObject({
+      serverWrites: [{ environmentId: server.environmentId, patch: { codeyLowMemoryMode: true } }],
+    });
+  });
+
   it("keeps an offline named environment selected without falling back to primary", () => {
     const scope = resolveSettingsScope({ machine: offline.environmentId }, [], environments);
     const selected = selectScopedSettingsEnvironments(scope, environments, laptop.environmentId);
@@ -535,6 +548,67 @@ describe("scoped settings writes", () => {
       expect(host.stored().projectSettingsOverrides[projectId]).toEqual({
         defaultAutoPull: true,
         removeAgentCreditsOnMerge: true,
+        defaultThreadEnvMode: "worktree",
+      });
+    });
+
+    it("keeps a state another client restores once its own saves have come back", async () => {
+      let copy: ServerSettings = DEFAULT_SERVER_SETTINGS;
+      const host = saving(copy);
+      const write = createScopedSettingsWriter(() => copy);
+      const edit = async (patch: ServerSettingsPatch) => {
+        await write(
+          [environment("Server", { settings: copy })],
+          (current) => planScopedSettingsPatch(checkout, current, patch),
+          host.persistServer,
+          vi.fn(),
+        );
+        copy = host.stored();
+      };
+      await edit({ defaultAutoPull: true });
+      const restored = host.stored().projectSettingsOverrides[projectId]!;
+      await edit({ removeAgentCreditsOnMerge: true });
+      // Another client restores the first save's override, and its push reaches this client.
+      await host.persistServer({
+        input: { patch: { projectSettingsOverrides: { [projectId]: restored } } },
+      });
+      copy = host.stored();
+      await edit({ defaultThreadEnvMode: "worktree" });
+      expect(host.stored().projectSettingsOverrides[projectId]).toEqual({
+        defaultAutoPull: true,
+        defaultThreadEnvMode: "worktree",
+      });
+    });
+
+    it("keeps later saves when a repeated response's first echo arrives", async () => {
+      let copy: ServerSettings = DEFAULT_SERVER_SETTINGS;
+      const host = saving(copy);
+      const write = createScopedSettingsWriter(() => copy);
+      const edit = (patch: ServerSettingsPatch) =>
+        write(
+          [environment("Server", { settings: copy })],
+          (current) => planScopedSettingsPatch(checkout, current, patch),
+          host.persistServer,
+          vi.fn(),
+        );
+      const responses = async () =>
+        Promise.all(
+          host.persistServer.mock.results.map(async (result) => (await result.value).value),
+        );
+      await edit({ defaultAutoPull: true });
+      await edit({ defaultAutoPull: false });
+      await edit({ defaultAutoPull: true });
+      const [first, second] = await responses();
+      copy = first!;
+      await edit({ removeAgentCreditsOnMerge: true });
+      // The same copy is still current for the next edit.
+      await edit({ enableAgentBrowserAccess: true });
+      copy = second!;
+      await edit({ defaultThreadEnvMode: "worktree" });
+      expect(host.stored().projectSettingsOverrides[projectId]).toEqual({
+        defaultAutoPull: true,
+        removeAgentCreditsOnMerge: true,
+        enableAgentBrowserAccess: true,
         defaultThreadEnvMode: "worktree",
       });
     });

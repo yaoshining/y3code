@@ -179,10 +179,12 @@ function layerPairingOnboarding(
     Layer.mock(Persistence.ConnectionTargetStore)({
       list: Effect.succeed([]),
       listDisabled: Effect.succeed([]),
+      listPinned: Effect.succeed([]),
     }),
     Layer.mock(Persistence.ConnectionRegistrationStore)({
       register: () => Effect.void,
       setEnabled: () => Effect.void,
+      setPinned: () => Effect.void,
     }),
     Layer.mock(Persistence.EnvironmentCacheStore)({}),
     Layer.mock(ConnectionProfileStore.ConnectionProfileStore)({}),
@@ -327,29 +329,31 @@ describe("connection onboarding", () => {
     }),
   );
 
-  it.effect("turns a switched-off environment back on, keeping its label, when paired again", () =>
-    Effect.gen(function* () {
-      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-      const onboarding = yield* Onboarding.ConnectionOnboarding;
-      yield* registerSwitchedOffEnvironment;
+  it.effect(
+    "turns a switched-off environment back on, with the server’s name, when paired again",
+    () =>
+      Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const onboarding = yield* Onboarding.ConnectionOnboarding;
+        yield* registerSwitchedOffEnvironment;
 
-      const environmentId = yield* onboarding.registerPairing(PAIRING_INPUT);
+        const environmentId = yield* onboarding.registerPairing(PAIRING_INPUT);
 
-      expect(environmentId).toBe(PAIRED_ENVIRONMENT_ID);
-      const entries = yield* SubscriptionRef.get(registry.entries);
-      const entry = entries.get(environmentId);
-      expect(entries.size).toBe(1);
-      expect(entry?.enabled).toBe(true);
-      expect(entry?.unsupportedReason).toBeUndefined();
-      expect(entry?.profile).toEqual(Option.some(PAIRED_PROFILE));
-      expect(entry?.target).toEqual(
-        new BearerConnectionTarget({
-          environmentId,
-          connectionId: PAIRED_PROFILE.connectionId,
-          label: "Old label",
-        }),
-      );
-    }).pipe(Effect.provide(layerPairingOnboarding())),
+        expect(environmentId).toBe(PAIRED_ENVIRONMENT_ID);
+        const entries = yield* SubscriptionRef.get(registry.entries);
+        const entry = entries.get(environmentId);
+        expect(entries.size).toBe(1);
+        expect(entry?.enabled).toBe(true);
+        expect(entry?.unsupportedReason).toBeUndefined();
+        expect(entry?.profile).toEqual(Option.some(PAIRED_PROFILE));
+        expect(entry?.target).toEqual(
+          new BearerConnectionTarget({
+            environmentId,
+            connectionId: PAIRED_PROFILE.connectionId,
+            label: "Paired environment",
+          }),
+        );
+      }).pipe(Effect.provide(layerPairingOnboarding())),
   );
 
   it.effect("refuses a pairing link that claims a saved environment from a new address", () => {
@@ -438,7 +442,7 @@ describe("connection onboarding", () => {
       const entry = (yield* SubscriptionRef.get(registry.entries)).get(environmentId);
       expect(entry?.enabled).toBe(true);
       expect(entry?.unsupportedReason).toBeUndefined();
-      expect(entry?.target.label).toBe("Old label");
+      expect(entry?.target.label).toBe("Remote development box");
       expect(settlements).toEqual([true]);
     }).pipe(
       Effect.provide(
@@ -665,50 +669,52 @@ describe("connection onboarding", () => {
     }),
   );
 
-  it.effect("updates bearer metadata while preserving the credential and identity", () =>
-    Effect.gen(function* () {
-      const environmentId = EnvironmentId.make("environment-paired");
-      const registration = yield* prepareBearerConnectionUpdate({
-        input: {
-          environmentId,
-          label: "  Renamed environment  ",
-          httpBaseUrl: "http://old.example.test/path",
-        },
-        entry: Option.some({
-          target: new BearerConnectionTarget({
+  it.effect(
+    "renames a bearer environment while preserving its address, credential and identity",
+    () =>
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("environment-paired");
+        const registration = yield* prepareBearerConnectionUpdate({
+          input: {
             environmentId,
-            label: "Old label",
-            connectionId: "bearer:environment-paired",
-          }),
-          profile: Option.some(
-            new BearerConnectionProfile({
-              connectionId: "bearer:environment-paired",
+            label: "  Renamed environment  ",
+            httpBaseUrl: "http://old.example.test/path",
+          },
+          entry: Option.some({
+            target: new BearerConnectionTarget({
               environmentId,
               label: "Old label",
-              httpBaseUrl: "http://old.example.test/",
-              wsBaseUrl: "ws://old.example.test/",
+              connectionId: "bearer:environment-paired",
             }),
-          ),
-          enabled: true,
-        }),
-        credential: Option.some(new BearerConnectionCredential({ token: "bearer-token" })),
-      });
+            profile: Option.some(
+              new BearerConnectionProfile({
+                connectionId: "bearer:environment-paired",
+                environmentId,
+                label: "Old label",
+                httpBaseUrl: "http://old.example.test/",
+                wsBaseUrl: "ws://old.example.test/",
+              }),
+            ),
+            enabled: true,
+          }),
+          credential: Option.some(new BearerConnectionCredential({ token: "bearer-token" })),
+        });
 
-      expect(registration).toMatchObject({
-        target: {
-          environmentId,
-          label: "Renamed environment",
-          connectionId: "bearer:environment-paired",
-        },
-        profile: {
-          environmentId,
-          label: "Renamed environment",
-          httpBaseUrl: "http://old.example.test/",
-          wsBaseUrl: "ws://old.example.test/",
-        },
-        credential: { token: "bearer-token" },
-      });
-    }),
+        expect(registration).toMatchObject({
+          target: {
+            environmentId,
+            label: "Renamed environment",
+            connectionId: "bearer:environment-paired",
+          },
+          profile: {
+            environmentId,
+            label: "Renamed environment",
+            httpBaseUrl: "http://old.example.test/",
+            wsBaseUrl: "ws://old.example.test/",
+          },
+          credential: { token: "bearer-token" },
+        });
+      }),
   );
 
   it.effect("requires a new pairing code to change a saved scoped address", () =>

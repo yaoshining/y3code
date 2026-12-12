@@ -7,6 +7,7 @@ export const SET_THEME_CHANNEL = "desktop:set-theme";
 export const CONTEXT_MENU_CHANNEL = "desktop:context-menu";
 export const OPEN_EXTERNAL_CHANNEL = "desktop:open-external";
 export const READ_MEDIA_CHANNEL = "desktop:read-media";
+export const WRITE_CLIPBOARD_PNG_CHANNEL = "desktop:write-clipboard-png";
 export const OPEN_SYSTEM_SETTINGS_CHANNEL = "desktop:open-system-settings";
 export const PROBE_REMOTE_EDITORS_CHANNEL = "desktop:probe-remote-editors";
 export const MENU_ACTION_CHANNEL = "desktop:menu-action";
@@ -138,20 +139,6 @@ export const PORT_FORWARD_STOP_CHANNEL = "desktop:port-forward-stop";
 export const PORT_FORWARD_LIST_CHANNEL = "desktop:port-forward-list";
 export const PORT_FORWARD_CHANGE_CHANNEL = "desktop:port-forward-change";
 export const PORT_FORWARD_SHARES_LOOPBACK_CHANNEL = "desktop:port-forward-shares-loopback";
-
-export const COMPUTER_USE_CHANNELS = {
-  getState: "desktop:computer-use:get-state",
-  setEnabled: "desktop:computer-use:set-enabled",
-  refreshPermissions: "desktop:computer-use:refresh-permissions",
-  openPermissionSettings: "desktop:computer-use:open-permission-settings",
-  listEligibleWindows: "desktop:computer-use:list-eligible-windows",
-  approveRequest: "desktop:computer-use:approve-request",
-  denyRequest: "desktop:computer-use:deny-request",
-  stop: "desktop:computer-use:stop",
-  mintExternalPairing: "desktop:computer-use:mint-external-pairing",
-  revokeExternalSession: "desktop:computer-use:revoke-external-session",
-  stateChanged: "desktop:computer-use:state-changed",
-} as const;
 
 export const MAC_PERMISSION_HELPER_CHANNEL = "desktop:mac-permission-helper";
 

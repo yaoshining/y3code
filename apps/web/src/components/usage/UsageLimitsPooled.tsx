@@ -1,6 +1,6 @@
 import {
   CHATGPT_USAGE_URL,
-  collectStandaloneQuotaSources,
+  collectHttpQuotaSources,
   collectDashboardLimitPools,
   type LimitPresentations,
   displayLimitWindows,
@@ -713,7 +713,7 @@ export function UsageLimitsPooled({
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
   const pools = collectDashboardLimitPools(presentations, now);
-  const quotaSources = collectStandaloneQuotaSources(presentations, "http");
+  const quotaSources = collectHttpQuotaSources(presentations);
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
   return (

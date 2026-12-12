@@ -1,7 +1,5 @@
 import { startFileDrag } from "./methods/fileDrag.ts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import { DesktopComputerUse } from "../computerUse/DesktopComputerUseManager.ts";
 
 import { receiveProviderAuthCallback, cancelProviderAuthCallback } from "./methods/providerAuth.ts";
 import {
@@ -55,6 +53,7 @@ import {
   getWindowFullscreenState,
   openExternal,
   readMedia,
+  writeClipboardPng,
   restartAudioService,
   openSystemSettings,
   checkSystemPermission,
@@ -84,7 +83,6 @@ import {
   setSnapShotShortcutSuppressed,
 } from "./methods/snapShot.ts";
 import * as PreviewIpc from "./methods/preview.ts";
-import * as ComputerUseIpc from "./methods/computerUse.ts";
 import * as AppActivationIpc from "./methods/appActivation.ts";
 import * as WebLinksIpc from "./methods/webLinks.ts";
 import {
@@ -103,12 +101,6 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   const ipc = yield* DesktopIpc.DesktopIpc;
   yield* installNotificationBadge();
   yield* PreviewIpc.installPreviewEventForwarding();
-  const computerUse = yield* Effect.serviceOption(DesktopComputerUse);
-  if (Option.isSome(computerUse)) {
-    for (const method of ComputerUseIpc.methods) {
-      yield* ipc.handle(method).pipe(Effect.provideService(DesktopComputerUse, computerUse.value));
-    }
-  }
 
   yield* ipc.handle(AppActivationIpc.setReady);
   yield* ipc.handle(AppActivationIpc.complete);
@@ -178,6 +170,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(showContextMenu);
   yield* ipc.handle(openExternal);
   yield* ipc.handle(readMedia);
+  yield* ipc.handle(writeClipboardPng);
   yield* ipc.handle(receiveProviderAuthCallback);
   yield* ipc.handle(cancelProviderAuthCallback);
   yield* ipc.handle(openSystemSettings);

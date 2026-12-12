@@ -233,7 +233,7 @@ const sessions = new Map<string, McpThreadInvocationScope>([
       thread: {
         ...scopeOf(threadA, "credential-local").thread,
         providerInstanceId: ProviderInstanceId.make("codey"),
-        computerUseEligible: true,
+        localStdioEligible: true,
       },
     },
   ],

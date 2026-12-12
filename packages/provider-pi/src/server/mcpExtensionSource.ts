@@ -245,10 +245,6 @@ function isMcpToolError(result: unknown): boolean {
   );
 }
 
-function isComputerUseTool(name: string) {
-  return name.startsWith("computer_use_");
-}
-
 class McpSessionExpired extends Error {}
 
 type McpConnection = { sessionId?: string };
@@ -358,11 +354,7 @@ function createMcpClient(endpoint: string, token: string, gateway = false) {
           return request("tools/call", params, signal, recovered);
         }
       }
-      const response = request("tools/call", params, signal);
-      if (!isComputerUseTool(name)) return response;
-      return response.catch(() => {
-        throw new Error("Computer Use MCP request failed.");
-      });
+      return request("tools/call", params, signal);
     },
   };
 }
@@ -592,15 +584,15 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
 
   // The alias reserves Pi's native MCP name without appearing in codemode or declarations.
   const prefixes = supportsExposure ? ["mcp__t3-code__", ALIAS_PREFIX] : ["mcp__t3-code__"];
-  const registerTools = (tools = catalog, available = true) => {
-    for (const tool of tools) {
+  const registerTools = () => {
+    for (const tool of catalog) {
       const name = tool.name;
       for (const prefix of prefixes) {
         const toolName = \`\${prefix}\${name}\`;
-        if (available && tool.annotations?.readOnlyHint === true) readOnlyMcpTools.add(toolName);
+        if (tool.annotations?.readOnlyHint === true) readOnlyMcpTools.add(toolName);
         else readOnlyMcpTools.delete(toolName);
         const isAlias = prefix === ALIAS_PREFIX;
-        const exposure = !available ? "hidden" : isAlias ? "model-only" : isDeferred(name) ? "deferred" : "direct";
+        const exposure = isAlias ? "model-only" : isDeferred(name) ? "deferred" : "direct";
         pi.registerTool({
           name: toolName,
           label: name,
@@ -615,7 +607,6 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
           async execute(_toolCallId, params, signal) {
             // Another extension may switch the public tool off after reconciliation.
             if (
-              (isComputerUseTool(name) && (!available || !catalog.some((tool) => tool.name === name))) ||
               (isAlias &&
                 !followsPublicTool(name, new Set(pi.getAllTools().map((tool) => tool.name)), pi.getActiveTools()))
             ) {
@@ -642,10 +633,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     }
   };
 
-  const ensureStarted = () => {
+  const ensureStarted = (timeoutMs = 10_000) => {
     if (started !== undefined) return started;
     const attempt = (async () => {
-      const signal = AbortSignal.timeout(10_000);
+      const signal = AbortSignal.timeout(timeoutMs);
       await client.connect(signal);
       catalog = await client.listTools(signal);
       registerTools();
@@ -727,31 +718,6 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     }
   }
 
-  const refreshComputerUse = async () => {
-    const listed = await ensureStarted()
-      .then(() => client.listTools(AbortSignal.timeout(10_000)))
-      .catch(() => []);
-    const previous = catalog.filter((tool) => isComputerUseTool(tool.name));
-    const next = listed.filter((tool) => isComputerUseTool(tool.name));
-    const removed = previous.filter((tool) => !next.some(({ name }) => name === tool.name));
-    const added = next.filter((tool) => !previous.some(({ name }) => name === tool.name));
-    if (removed.length === 0 && added.length === 0) return;
-    catalog = [...catalog.filter((tool) => !isComputerUseTool(tool.name)), ...next];
-    // Pi has no unregisterTool; inactive deferred tools remain searchable unless hidden.
-    registerTools(removed, false);
-    registerTools(added);
-    if (!supportsExposure) {
-      const removedNames = new Set(removed.map((tool) => "mcp__t3-code__" + tool.name));
-      const registered = new Set(pi.getAllTools().map((tool) => tool.name));
-      const active = new Set(pi.getActiveTools().filter((name) => !removedNames.has(name)));
-      for (const tool of added) {
-        const name = "mcp__t3-code__" + tool.name;
-        if (registered.has(name)) active.add(name);
-      }
-      pi.setActiveTools([...active]);
-    }
-  };
-
   const reconcileDiscovery = (ctx: Pick<ExtensionContext, "model">) => {
     if (!supportsExposure) return;
     // A disabled or replaced search builtin cannot discover deferred tools.
@@ -826,7 +792,9 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
 
   // Keep guidance in the system prompt so leading slash commands still expand.
   pi.on("before_agent_start", async (event, ctx) => {
-    if (env(PROVIDER_FAMILY_ENV) === "codey") await refreshComputerUse();
+    if (started === undefined && env(PROVIDER_FAMILY_ENV) === "codey") {
+      await ensureStarted(2_000).catch(() => undefined);
+    }
     if (!showedGatewayNotice && unavailableGatewayServers.size > 0) {
       showedGatewayNotice = true;
       ctx.ui.notify("Y3 MCP unavailable: " + [...unavailableGatewayServers].join(", ") + ". Check Settings → Tools and reopen the session.", "warning");

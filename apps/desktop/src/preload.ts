@@ -1,6 +1,5 @@
 import type {
   DesktopBridge,
-  DesktopComputerUseBridge,
   DesktopPreviewAnnotationVoiceEvent,
   DesktopPreviewFindResultEvent,
   DesktopPreviewOpenLinkEvent,
@@ -104,40 +103,10 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
   return result as Awaited<ReturnType<DesktopBridge["ensureSshEnvironment"]>>;
 }
 
-const computerUseBridge = {
-  computerUseGetState: () => ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.getState),
-  computerUseSetEnabled: (enabled) =>
-    ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.setEnabled, enabled),
-  computerUseRefreshPermissions: () =>
-    ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.refreshPermissions),
-  computerUseOpenSystemPermissionSettings: (kind) =>
-    ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.openPermissionSettings, kind),
-  computerUseListEligibleWindows: () =>
-    ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.listEligibleWindows),
-  computerUseApproveRequest: (input) =>
-    ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.approveRequest, input),
-  computerUseDenyRequest: (input) =>
-    ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.denyRequest, input),
-  computerUseStop: () => ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.stop),
-  computerUseMintExternalPairing: () =>
-    ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.mintExternalPairing),
-  computerUseRevokeExternalSession: (sessionId) =>
-    ipcRenderer.invoke(IpcChannels.COMPUTER_USE_CHANNELS.revokeExternalSession, sessionId),
-  onComputerUseStateChanged: (listener) => {
-    const channel = IpcChannels.COMPUTER_USE_CHANNELS.stateChanged;
-    const onSnapshot = (
-      _event: Electron.IpcRendererEvent,
-      snapshot: Parameters<typeof listener>[0],
-    ) => listener(snapshot);
-    ipcRenderer.on(channel, onSnapshot);
-    return () => {
-      ipcRenderer.removeListener(channel, onSnapshot);
-    };
-  },
-} satisfies DesktopComputerUseBridge;
+// Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
+let cachedLocalEnvironmentEnabled: boolean | undefined;
 
 contextBridge.exposeInMainWorld("desktopBridge", {
-  ...computerUseBridge,
   getDatabaseMigrationProgress: () =>
     ipcRenderer.invoke(IpcChannels.GET_DATABASE_MIGRATION_PROGRESS_CHANNEL),
   getAppBranding: () => {
@@ -192,10 +161,15 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   getLocalEnvironmentBearerToken: () =>
     ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL),
-  getLocalEnvironmentEnabled: () =>
-    ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL) !== false,
-  setLocalEnvironmentEnabled: (enabled) =>
-    ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled),
+  getLocalEnvironmentEnabled: () => {
+    cachedLocalEnvironmentEnabled ??=
+      ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL) !== false;
+    return cachedLocalEnvironmentEnabled;
+  },
+  setLocalEnvironmentEnabled: (enabled) => {
+    cachedLocalEnvironmentEnabled = undefined;
+    return ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled);
+  },
   getHostEnvironmentId: () => ipcRenderer.invoke(IpcChannels.GET_HOST_ENVIRONMENT_ID_CHANNEL),
   getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),
   setClientSettings: (settings) =>
@@ -303,6 +277,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   startFileDrag: (input) => ipcRenderer.invoke(IpcChannels.START_FILE_DRAG_CHANNEL, input),
   openExternal: (url: string) => ipcRenderer.invoke(IpcChannels.OPEN_EXTERNAL_CHANNEL, url),
   readMedia: (url: string) => ipcRenderer.invoke(IpcChannels.READ_MEDIA_CHANNEL, url),
+  writeClipboardPng: (png: Uint8Array) =>
+    ipcRenderer.invoke(IpcChannels.WRITE_CLIPBOARD_PNG_CHANNEL, png),
   checkSystemPermission: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.CHECK_SYSTEM_PERMISSION_CHANNEL, pane),
   appleSpeech: {

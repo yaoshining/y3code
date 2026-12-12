@@ -356,7 +356,10 @@ function TvGit({
   const gt = useGT();
   const [changes, setChanges] = useState(false);
   const { data: status } = useEnvironmentQuery(
-    vcsEnvironment.status({ environmentId: thread.environmentId, input: { cwd: path } }),
+    vcsEnvironment.status({
+      environmentId: thread.environmentId,
+      input: { cwd: path, omitWorkingTreeFiles: false },
+    }),
   );
   return (
     <TvDetail title={gt`Git actions`}>

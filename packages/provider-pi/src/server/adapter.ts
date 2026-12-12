@@ -122,6 +122,8 @@ const worktreeTrustProbe = [
   "--offline",
 ] as const;
 const CODEY_SERVICE_TIER_COMMAND = "codey-service-tier";
+/** pi refreshes an idle prompt cache only while it runs: first after 270 s, then for up to 30 minutes. */
+const PI_IDLE_CACHE_WARMING_MS = 30 * 60_000;
 const MAX_EXTENSION_STATUSES = 32;
 const MAX_EXTENSION_STATUS_KEY_LENGTH = 256;
 const MAX_EXTENSION_STATUS_TEXT_LENGTH = 4096;
@@ -4199,6 +4201,7 @@ Trust lets Codey load this worktree's project settings, extensions, skills, prom
           return sessionEntity;
         },
         canResumeAfterRestart: true,
+        idleTimeoutMs: PI_IDLE_CACHE_WARMING_MS,
         events: Stream.fromQueue(events),
         backgroundTasksEndWithProcess: true,
         // An async pi-subagents run dies with the Pi process, so the session stays loaded for it.

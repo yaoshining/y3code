@@ -141,7 +141,10 @@ function TvWorkbenchCheckout({
 }) {
   const cwd = shell.worktreePath ?? project.workspaceRoot;
   const status = useEnvironmentQuery(
-    vcsEnvironment.status({ environmentId: thread.environmentId, input: { cwd } }),
+    vcsEnvironment.status({
+      environmentId: thread.environmentId,
+      input: { cwd, omitWorkingTreeFiles: false },
+    }),
   );
   const root = status.data?.workingTree.rootPath ?? cwd;
   if (status.isPending && !status.data) {

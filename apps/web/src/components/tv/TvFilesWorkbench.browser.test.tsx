@@ -137,7 +137,14 @@ vi.mock("~/state/vcs", async (original) => {
     ...actual,
     vcsEnvironment: {
       ...actual.vcsEnvironment,
-      status: () => Atom.make(AsyncResult.success(status)),
+      status: ({ input }: Parameters<typeof actual.vcsEnvironment.status>[0]) =>
+        Atom.make(
+          AsyncResult.success(
+            input.omitWorkingTreeFiles === false
+              ? status
+              : { ...status, workingTree: { ...status.workingTree, files: [] } },
+          ),
+        ),
       listRefs: () =>
         Atom.make(
           AsyncResult.success({

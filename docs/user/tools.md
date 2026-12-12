@@ -8,7 +8,7 @@ never into settings.json. You can also edit the environment's `<t3-home>/userdat
 Agent sessions get the change when they next start.
 
 **Found in your agents** in Settings → Tools lists the servers Claude, Codex, Grok Build, Kiro,
-Antigravity and fx load from their own config files on that environment. **Add to T3 Code** copies one
+Antigravity and fx load from their own config files on that environment. **Add** copies one
 into T3 Code's list, so every agent gets it. `${NAME}` references come along; keys and other values
 written into the agent's config don't, so the form asks for them again. T3 Code never changes those
 files. A server that signs in with OAuth needs signing in again in T3 Code.
@@ -97,6 +97,12 @@ and OS permission checks still apply. Start a fresh session to pick up the tool 
 Direct HTTP entries are not added by this bridge. Codey's own MCP configuration is
 unchanged, as are sandboxed Auto, standalone Codey, and Pi. The local stdio bridge is
 not available to unattended subagents or connections through an external proxy.
+
+To automate macOS apps, add [Cua Driver](https://github.com/trycua/cua) as a local stdio
+MCP server in **Settings → Tools**, with the installed `cua-driver` executable and `mcp`
+as its argument. Enable the MCP gateway and open a new local Codey session. Grant macOS
+permissions to Cua Driver as needed; permissions for the former Y3 Computer Use Host do
+not transfer. The driver’s own permissions apply, not Y3 Code’s former window approval.
 
 ## Skills
 

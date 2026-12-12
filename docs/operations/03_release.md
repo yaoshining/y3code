@@ -57,13 +57,9 @@ Configure `t3` on npm with GitHub Actions Trusted Publishing for `.github/workfl
 
 Packaged macOS builds disable Electron's `RunAsNode` fuse. The local backend and Node workers use the pinned standalone Node binary at `Contents/Resources/runtime/node`. Developer ID builds sign with hardened runtime and library validation: Electron Main and Node retain the JIT entitlement as needed; native libraries and addons do not inherit it.
 
-Keep Computer Use out of public builds until [real-machine qualification](./macos-computer-use-qualification.md) is complete. Internal arm64 builds can opt in with `Y3_COMPUTER_USE_WORKER_ARCHIVE` (the pinned Cua Driver archive) and `Y3_COMPUTER_USE_NODE_HEADERS` (the directory containing `node_api.h`). The packager keeps Cua's native assets and license notices outside ASAR. It signs the backend and Host execution closures before hashing them, seals the backend manifest into `app.asar` and updates `ElectronAsarIntegrity`, and seals the Host manifest into the helper's `Info.plist`. It then signs the LSUIElement helper (`Contents/Helpers/Y3 Computer Use Host.app`) and the outer app with the Desktop Developer ID and hardened runtime, verifies both manifests and the full static signature, and notarizes the app. Ad hoc builds finish fuse changes and recursive re-signing before sealing and do not establish publisher identity. See the [manifest formats and runtime checks](../../apps/desktop/computer-use-host/README.md#sha-256-manifest).
+The macOS packager signs the runtime and sidecar before hashing them, seals the backend manifest into `app.asar`, and updates `ElectronAsarIntegrity` before signing the outer app. Ad hoc builds protect integrity but do not verify the publisher or provide notarization.
 
-For a qualification install under `/Applications`, [make the app root-owned and non-writable, then lock the bundle with `chflags uchg`](../user/computer-use.md#protect-the-installation). Quit the app and clear `uchg` before replacing it; restore protection on the new app before launching. Leave `/Applications` itself unchanged.
-
-Verify revocation on Host socket loss, watchdog ping timeout, and unexpected peer exit. A watchdog pong does not extend AX/Cua operation deadlines or substitute for the worker Stop acknowledgment and verified Host exit.
-
-Desktop Main and the primary local backend exchange NDJSON over an inherited duplex FD. The separately launched helper and Desktop Main authenticate each other over their Unix connection using `LOCAL_PEERTOKEN`, exact signing identifiers, bundle code hashes, and executable paths; the Node sidecar is not Main. The helper uses native `AXPress` and `AXValue` with readback and no synthetic input fallback. Neither unit tests nor ad hoc staging substitute for the Developer ID dual-build upgrade or real TCC and background-window checks.
+Smoke-test the signed, notarized DMG by launching it and opening an existing thread after upgrading. This exercises the packaged backend, not just the Electron shell.
 
 ### Azure Trusted Signing (Windows)
 

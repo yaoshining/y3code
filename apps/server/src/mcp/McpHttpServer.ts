@@ -37,9 +37,6 @@ import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as ComputerUse from "../computerUse/ComputerUseService.ts";
-import * as ComputerUseHandlers from "./toolkits/computerUse/handlers.ts";
-import { requiresControl, toolsForHost } from "./toolkits/computerUse/tools.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
@@ -73,6 +70,8 @@ import {
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
+  CODEX_DIRECT_ONLY_T3_TOOL_SET,
+  MCP_DIRECT_TOOLS_HEADER,
   MCP_TOOL_EXPOSURE_HEADER,
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
@@ -297,6 +296,27 @@ const withSenderThread = (
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
 
+/** Same bound as a client name at registration (`McpOAuth`). */
+const LINK_LABEL_MAX_LENGTH = 100;
+
+/** Names a linked environment as it is called now; a malformed header keeps the paired name. */
+const withLinkLabel = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope => {
+  const header = request.headers[McpInvocationContext.LINK_LABEL_HEADER];
+  if (header === undefined || invocation.client?.linked !== true) return invocation;
+  let label: string;
+  try {
+    label = Array.from(decodeURIComponent(header).trim()).slice(0, LINK_LABEL_MAX_LENGTH).join("");
+  } catch {
+    return invocation;
+  }
+  return label.length === 0
+    ? invocation
+    : { ...invocation, client: { ...invocation.client, label } };
+};
+
 // The Linked environments beta is off here: links wait until it is on again.
 const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   {
@@ -311,9 +331,6 @@ const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
-  const computerUse = Option.getOrUndefined(
-    yield* Effect.serviceOption(ComputerUse.ComputerUseService),
-  );
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const proxySecret = Option.getOrUndefined(config)?.y3ConnectProxySecret;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
@@ -401,7 +418,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const asked = withModeLimit(withSenderThread(invocation, request), request);
+    const asked = withModeLimit(
+      withLinkLabel(withSenderThread(invocation, request), request),
+      request,
+    );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
@@ -418,94 +438,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.timeoutOption(FORGE_LOOKUP_WAIT),
             Effect.map(Option.getOrUndefined),
           );
-    const thread = limited.thread;
-    const localTurns = registry.computerUse;
-    const projection = Option.getOrUndefined(projections);
-    const computerUseScope =
-      thread?.computerUseEligible === true &&
-      thread.subagent !== true &&
-      limited.client === undefined &&
-      McpInvocationContext.isDirectLoopbackRequest(request) &&
-      computerUse &&
-      localTurns &&
-      projection
-        ? yield* Effect.gen(function* () {
-            const caller = {
-              kind: "native-codey" as const,
-              sessionId: thread.providerSessionId,
-              threadId: thread.threadId,
-              label: "Codey",
-            };
-            // A launch-time tools/list can arrive before Codey starts processing the prompt.
-            const localRun = Effect.fnUntraced(
-              function* (discovery: boolean) {
-                if (!(yield* computerUse.isObservationAvailable)) return undefined;
-                const shell = yield* projection.getThreadShell(thread.threadId);
-                const runId = shell?.activeRunId;
-                if (
-                  !shell ||
-                  !runId ||
-                  !localTurns.hasLocalTurn(runId) ||
-                  shell.latestRunStopRequested ||
-                  !McpInvocationContext.isInteractiveComputerUseThread(shell)
-                )
-                  return undefined;
-                const { runs } = yield* projection.getThreadRecords(thread.threadId, ["runs"], {
-                  runIds: [runId],
-                });
-                const run = runs.find((entry) => entry.id === runId);
-                if (
-                  !run ||
-                  run.providerInstanceId !== thread.providerInstanceId ||
-                  (run.status !== "running" && !(discovery && run.status === "starting")) ||
-                  run.delegatedTaskId !== undefined ||
-                  run.restartContinuationOfRunId !== undefined ||
-                  run.manualContinuationOfRunId !== undefined ||
-                  run.usageLimitContinuationOfRunId !== undefined
-                )
-                  return undefined;
-                const messages = yield* projection.getMessagesById(thread.threadId, [
-                  run.userMessageId,
-                ]);
-                const message = messages.get(run.userMessageId);
-                return !!message &&
-                  message.createdBy === "user" &&
-                  message.creationSource === "web" &&
-                  message.scheduledTaskId === undefined &&
-                  message.senderThreadId === undefined &&
-                  message.linkedSender === undefined &&
-                  !message.workflowScript &&
-                  !message.idleCompaction &&
-                  localTurns.isLocalTurn(runId, message) &&
-                  localTurns.isCurrent(invocation)
-                  ? runId
-                  : undefined;
-              },
-              Effect.orElseSucceed(() => undefined),
-            );
-            const runId = yield* localRun(true);
-            const snapshot = runId === undefined ? undefined : yield* computerUse.getState();
-            return {
-              caller: {
-                ...caller,
-                isAuthorized: () =>
-                  runId !== undefined &&
-                  localTurns.hasLocalTurn(runId) &&
-                  localTurns.isCurrent(invocation),
-              },
-              available: snapshot?.supportsObserve === true,
-              supportsControl: snapshot?.supportsControl === true,
-              recheck:
-                runId === undefined
-                  ? Effect.succeed(false)
-                  : localRun(false).pipe(Effect.map((latest) => latest === runId)),
-            };
-          })
-        : undefined;
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
-      ...(computerUseScope ? { computerUse: computerUseScope } : {}),
       linkedEnvironments,
       agentFeedback,
       workflows,
@@ -1932,6 +1867,13 @@ const layerDeferredListing = McpServer.visibility(
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      if (
+        providerSessionId !== undefined &&
+        headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
+        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target)
+      ) {
+        return false;
+      }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
@@ -2010,54 +1952,8 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
-export const layerComputerUseToolkit = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const service = Option.getOrUndefined(
-      yield* Effect.serviceOption(ComputerUse.ComputerUseService),
-    );
-    if (!service) return;
-    for (const tool of toolsForHost(true)) {
-      const annotations = Context.make(McpSchema.EnabledWhen, () => {
-        const admission = McpInvocationContext.computerUseAdmission();
-        return (
-          admission?.available === true &&
-          (!requiresControl(tool.name) || admission.supportsControl === true)
-        );
-      });
-      yield* server.addTool({
-        tool: new McpSchema.Tool(tool),
-        annotations,
-        // Do not wrap this handler in any tool instrumentation: content and arguments are private.
-        handle: Effect.fnUntraced(function* (args: unknown) {
-          const admission = McpInvocationContext.computerUseAdmission();
-          const caller =
-            admission?.available && (yield* admission.recheck) ? admission.caller : undefined;
-          const result = yield* ComputerUseHandlers.call(service, caller, tool.name, args);
-          if (!result.isError && admission && !(yield* admission.recheck)) {
-            return new McpSchema.CallToolResult({
-              isError: true,
-              content: [
-                { type: "text", text: "Computer Use is no longer available for this session." },
-              ],
-            });
-          }
-          return new McpSchema.CallToolResult({
-            isError: result.isError,
-            content: result.content.map((block) =>
-              block.type === "image"
-                ? { ...block, data: new Uint8Array(Buffer.from(block.data, "base64")) }
-                : block,
-            ),
-          });
-        }, Effect.withTracerEnabled(false)),
-      });
-    }
-  }),
-);
-
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents, layerComputerUseToolkit).pipe(
+  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
     Layer.provide(ToolFailures.layer),
   ),
 );
