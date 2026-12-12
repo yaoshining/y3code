@@ -4,7 +4,7 @@ import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
-  collectStandaloneQuotaSources,
+  collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
@@ -287,6 +287,7 @@ function PoolWindowCard(props: {
                 fontWeight="medium"
                 color={theme.foreground}
                 numberOfLines={1}
+                iosRenderer="label"
                 layout={{ flex: 1 }}
               >
                 {accountName(account, m)}
@@ -345,7 +346,7 @@ export function UsageLimitsSection(props: {
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const selected = selectPresentations(presentations, selectedEnvironmentIds);
   const pools = collectLimitPools(collectLimitAccounts(selected), now);
-  const quotaSources = collectStandaloneQuotaSources(selected, "http");
+  const quotaSources = collectHttpQuotaSources(selected);
   const notices = collectLimitNotices(selected, m);
   const externalLinks = collectExternalUsageLinks(selected, m);
   const empty =

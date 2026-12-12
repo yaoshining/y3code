@@ -26,6 +26,7 @@ import { usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useEnvironmentScope } from "../../state/session";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
@@ -303,6 +304,7 @@ export function ComposerTelemetryStrip({
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
+  const formattingLocale = useFormattingLocale();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
 
@@ -312,11 +314,11 @@ export function ComposerTelemetryStrip({
     maxTokens !== null && ctx?.usedPercentage != null
       ? Math.round(Math.max(0, Math.min(100, ctx.usedPercentage)))
       : null;
-  const usedTokens = ctx ? formatContextWindowTokens(ctx.usedTokens) : null;
+  const usedTokens = ctx ? formatContextWindowTokens(ctx.usedTokens, formattingLocale) : null;
   const tokenSummary =
     usedTokens !== null
       ? maxTokens !== null
-        ? `${usedTokens}/${formatContextWindowTokens(maxTokens)}`
+        ? `${usedTokens}/${formatContextWindowTokens(maxTokens, formattingLocale)}`
         : usedTokens
       : null;
   const threshold = ctx?.autoCompactThreshold ?? null;
@@ -516,9 +518,12 @@ export function ThreadDetailsContext({
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
-  const usedTokens = usage ? formatContextWindowTokens(usage.usedTokens) : null;
+  const formattingLocale = useFormattingLocale();
+  const usedTokens = usage ? formatContextWindowTokens(usage.usedTokens, formattingLocale) : null;
   const tokenCount =
-    maxTokens !== null ? `${usedTokens} / ${formatContextWindowTokens(maxTokens)}` : usedTokens;
+    maxTokens !== null
+      ? `${usedTokens} / ${formatContextWindowTokens(maxTokens, formattingLocale)}`
+      : usedTokens;
   const compactionMessage =
     threshold !== null && threshold > 0 ? formatContextWindowCompactionMessage(threshold, m) : null;
   if (spotlight) {
