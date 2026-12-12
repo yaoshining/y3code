@@ -23862,5 +23862,8 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "8396a5a0c236bc24": "Mode économie de mémoire de Codey",
+  "fbe405d7a18b2be9": "Ferme les sessions natives de Codey qui peuvent être reprises après 2 minutes d’inactivité, au lieu de les garder ouvertes pendant 30 minutes. S’applique au démarrage du prochain délai d’inactivité. Les tâches en cours et les approbations en attente restent ouvertes. La reprise peut prendre plus de temps.",
+  "06b197b36f303578": "Codey inactivité processus mémoire cache performances reprise"
 }

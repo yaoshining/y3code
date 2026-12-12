@@ -13946,5 +13946,7 @@
   "1ab119761e56e578": "Define las apariencias clara y oscura",
   "24acaf6376f08666": ["Tema ", ["theme"]],
   "fc81bc22e1922b68": ["Apariencia ", ["mode"]],
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
+  "8396a5a0c236bc24": "Modo de bajo consumo de memoria de Codey",
+  "fbe405d7a18b2be9": "Cierra las sesiones nativas de Codey que se pueden reanudar tras 2 minutos de inactividad, en vez de mantenerlas activas durante 30 minutos. Se aplica cuando se inicia el próximo temporizador de inactividad. Las tareas en curso y las aprobaciones pendientes siguen abiertas. Reanudar la sesión puede tardar más."
 }

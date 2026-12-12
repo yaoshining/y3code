@@ -756,6 +756,11 @@ function layerTest(input: {
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
+  readonly managerProjectionStoreLayer?: Layer.Layer<
+    ProjectionStore.ProjectionStoreV2,
+    never,
+    ProjectionStore.ProjectionStoreV2
+  >;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -871,7 +876,8 @@ function layerTest(input: {
           IdAllocator.layer,
           layerProviderEventIngestorTest,
           layerConfiguredMcpRegistry,
-          layerTestStores,
+          input.managerProjectionStoreLayer?.pipe(Layer.provide(layerTestStores)) ??
+            layerTestStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
@@ -1896,15 +1902,25 @@ it.effect.each([
 it.effect.each([
   { driver: "codey", enabled: true, resumable: true, minutes: 2, pendingApproval: false },
   { driver: "codey", enabled: true, resumable: true, minutes: 2, pendingApproval: true },
+  {
+    driver: "codey",
+    enabled: true,
+    resumable: true,
+    minutes: 2,
+    pendingApproval: true,
+    disableWhileIdle: true,
+  },
   { driver: "codey", enabled: false, resumable: true, minutes: 30, pendingApproval: false },
   { driver: "codey", enabled: true, resumable: false, minutes: 30, pendingApproval: false },
   { driver: "pi", enabled: true, resumable: true, minutes: 30, pendingApproval: false },
 ])(
-  "Codey low-memory: $driver, on=$enabled, resumable=$resumable, pending=$pendingApproval",
-  ({ driver, enabled, resumable, minutes, pendingApproval }) =>
+  "Codey low-memory: $driver, on=$enabled, resumable=$resumable, pending=$pendingApproval, disable while idle=$disableWhileIdle",
+  ({ driver, enabled, resumable, minutes, pendingApproval, disableWhileIdle }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
+      const serverSettingsLayer = ServerSettings.layerTest({ codeyLowMemoryMode: enabled });
       yield* Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
         const sink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -1929,12 +1945,17 @@ it.effect.each([
             })
           : undefined;
         if (approval !== undefined) yield* sink.write({ events: approval.events });
+        if (disableWhileIdle) yield* settings.updateSettings({ codeyLowMemoryMode: false });
 
         yield* TestClock.adjust(minutes * 60_000 - 1_000);
         assert.isTrue(yield* manager.isLive(providerSessionId));
         yield* TestClock.adjust("1 second");
         if (approval !== undefined) {
           assert.isTrue(yield* manager.isLive(providerSessionId));
+          if (disableWhileIdle) {
+            yield* TestClock.adjust("2 minutes");
+            assert.isTrue(yield* manager.isLive(providerSessionId));
+          }
           const resolvedAt = yield* DateTime.now;
           const event = approval.events.find((event) => event.type === "runtime-request.updated")!;
           yield* sink.write({
@@ -1954,19 +1975,87 @@ it.effect.each([
           yield* open;
           assert.isTrue(yield* manager.isLive(providerSessionId));
           assert.equal((yield* Ref.get(state)).openCount, 2);
+          if (disableWhileIdle) {
+            yield* TestClock.adjust("2 minutes");
+            assert.isTrue(yield* manager.isLive(providerSessionId));
+            yield* TestClock.adjust("28 minutes");
+            assert.isFalse(yield* manager.isLive(providerSessionId));
+          }
         }
       }).pipe(
-        Effect.provide(
+        Effect.provide([
           layerTest({
             state,
             driverKind: ProviderDriverKind.make(driver),
             runtimeIdleTimeoutMs: 30 * 60_000,
             canResumeAfterRestart: resumable,
-            serverSettingsLayer: ServerSettings.layerTest({ codeyLowMemoryMode: enabled }),
+            serverSettingsLayer,
           }),
-        ),
+          serverSettingsLayer,
+        ]),
       );
     }),
+);
+
+it.effect("Codey low-memory retries when the final approval read fails", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const reads = yield* Ref.make(0);
+    const managerProjectionStoreLayer = Layer.effect(
+      ProjectionStore.ProjectionStoreV2,
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        return ProjectionStore.ProjectionStoreV2.of({
+          ...store,
+          getThreadRecords: (threadId, fields, filter) => {
+            const records = store.getThreadRecords(threadId, fields, filter);
+            return filter?.runtimeRequestStatuses === undefined
+              ? records
+              : Ref.updateAndGet(reads, (count) => count + 1).pipe(
+                  Effect.flatMap((count) =>
+                    count === 2
+                      ? Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }))
+                      : records,
+                  ),
+                );
+          },
+        });
+      }),
+    );
+
+    yield* Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make("low-memory-final-request-read");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* sink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+      yield* TestClock.adjust("2 minutes");
+      assert.equal(yield* Ref.get(reads), 2);
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+      yield* TestClock.adjust("2 minutes");
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          driverKind: ProviderDriverKind.make("codey"),
+          canResumeAfterRestart: true,
+          managerProjectionStoreLayer,
+          serverSettingsLayer: ServerSettings.layerTest({ codeyLowMemoryMode: true }),
+        }),
+      ),
+    );
+  }),
 );
 
 const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn") =>

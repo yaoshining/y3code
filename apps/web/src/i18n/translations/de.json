@@ -23821,5 +23821,8 @@
   "8a7fde7c3ead39fc": "Review-Leitfaden bereit",
   "6d7f7e9d1c304fbf": "Review-Leitfaden fehlgeschlagen",
   "3c0251c48f1b09b1": "Leitfaden öffnen",
-  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden"
+  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden",
+  "8396a5a0c236bc24": "Codey-Speichersparmodus",
+  "fbe405d7a18b2be9": "Beendet fortsetzbare native Codey-Sitzungen nach 2 Minuten Inaktivität, statt sie 30 Minuten lang bereitzuhalten. Gilt ab dem Start des nächsten Leerlauftimers. Laufende Aufgaben und ausstehende Freigaben bleiben offen. Das Fortsetzen kann länger dauern.",
+  "06b197b36f303578": "Codey Leerlauf Prozess Speicher Cache Leistung Fortsetzen"
 }

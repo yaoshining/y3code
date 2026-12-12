@@ -43,7 +43,7 @@ Older Codey builds show an update prompt when you submit the command.
 
 ## Low-memory mode
 
-In **Settings → Labs**, select the environment running Codey and enable **Codey low-memory mode**.
+In **Settings → Labs**, enable **Codey low-memory mode** for the environment running Codey.
 It is off by default. When enabled, Y3 releases a resumable native Codey process after 2 minutes
 idle instead of keeping it warm for 30 minutes. The setting applies when the next idle timer starts;
 toggling it does not restart a running process. Pending approvals and background work still keep the

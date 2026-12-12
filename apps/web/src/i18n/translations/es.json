@@ -23755,5 +23755,8 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
+  "8396a5a0c236bc24": "Modo de bajo consumo de memoria de Codey",
+  "fbe405d7a18b2be9": "Cierra las sesiones nativas de Codey que se pueden reanudar tras 2 minutos de inactividad, en vez de mantenerlas activas durante 30 minutos. Se aplica cuando se inicia el próximo temporizador de inactividad. Las tareas en curso y las aprobaciones pendientes siguen abiertas. Reanudar la sesión puede tardar más.",
+  "06b197b36f303578": "Codey inactividad proceso memoria caché rendimiento reanudar"
 }

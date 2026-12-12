@@ -110,7 +110,10 @@ describe("scoped settings targets", () => {
 
   it("writes Codey low-memory mode only on the selected environment", () => {
     expect(DEFAULT_SERVER_SETTINGS.codeyLowMemoryMode).toBe(false);
-    expect(planScopedSettingsPatch(named, environments, { enableProviderUpdateChecks: false }).serverWrites.length).toBe(1);
+    expect(
+      planScopedSettingsPatch(named, environments, { enableProviderUpdateChecks: false })
+        .serverWrites.length,
+    ).toBe(1);
     expect(
       planScopedSettingsPatch(named, environments, { codeyLowMemoryMode: true }),
     ).toMatchObject({

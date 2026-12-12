@@ -23766,5 +23766,8 @@
   "8a7fde7c3ead39fc": "Guia de revisão pronto",
   "6d7f7e9d1c304fbf": "O guia de revisão falhou",
   "3c0251c48f1b09b1": "Abrir guia",
-  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão"
+  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão",
+  "8396a5a0c236bc24": "Modo de economia de memória do Codey",
+  "fbe405d7a18b2be9": "Encerra sessões nativas retomáveis do Codey após 2 minutos de inatividade em vez de mantê-las abertas por 30 minutos. Entra em vigor quando o próximo temporizador de inatividade começar. Tarefas em andamento e aprovações pendentes permanecem abertas. Retomar a sessão pode levar mais tempo.",
+  "06b197b36f303578": "Codey inatividade processo memória cache desempenho retomar"
 }

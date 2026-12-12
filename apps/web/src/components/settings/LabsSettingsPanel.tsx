@@ -331,9 +331,20 @@ function McpGatewayRow() {
 
 function CodeyLowMemoryRow() {
   const searchableSetting = useSearchableSetting();
+  const { scope, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const gt = useGT();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    connectedEnvironments.length === 0 ||
+    connectedEnvironments.some(
+      (environment) =>
+        environment.serverConfig?.environment.capabilities.codeyLowMemoryMode !== true,
+    )
+  )
+    return null;
   return (
     <SettingsRow
       serverScoped

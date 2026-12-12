@@ -23474,5 +23474,8 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "8396a5a0c236bc24": "Codey low-memory mode",
+  "fbe405d7a18b2be9": "Release resumable native Codey sessions after 2 minutes idle instead of keeping them warm for 30 minutes. Applies when the next idle timer starts. Running work and pending approvals stay open. Continuing may take longer.",
+  "06b197b36f303578": "codey idle process memory cache performance resume"
 }

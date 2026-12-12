@@ -13795,5 +13795,7 @@
   "1ab119761e56e578": "Anger både ljust och mörkt utseende",
   "24acaf6376f08666": ["Temat ", ["theme"]],
   "fc81bc22e1922b68": ["Utseende ", ["mode"]],
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "8396a5a0c236bc24": "Minnessparläge för Codey",
+  "fbe405d7a18b2be9": "Stänger återupptagningsbara inbyggda Codey-sessioner efter 2 minuters inaktivitet i stället för att hålla dem öppna i 30 minuter. Gäller när nästa inaktivitetstimer startar. Pågående arbete och väntande godkännanden hålls öppna. Det kan ta längre tid att återuppta sessionen."
 }

@@ -25393,5 +25393,8 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
+  "8396a5a0c236bc24": "Tryb oszczędzania pamięci Codey",
+  "fbe405d7a18b2be9": "Zamyka natywne sesje Codey, które można wznowić, po 2 minutach bezczynności, zamiast utrzymywać je przez 30 minut. Ustawienie zaczyna obowiązywać przy następnym uruchomieniu licznika bezczynności. Trwające zadania i oczekujące prośby o zatwierdzenie pozostają otwarte. Wznowienie może potrwać dłużej.",
+  "06b197b36f303578": "Codey bezczynność proces pamięć pamięć podręczna wydajność wznawianie"
 }
