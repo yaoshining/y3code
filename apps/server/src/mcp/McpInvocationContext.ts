@@ -20,8 +20,6 @@ import * as Fiber from "effect/Fiber";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
-import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
-import type { ComputerUseTransportCaller } from "../computerUse/ComputerUseService.ts";
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -40,7 +38,7 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
-  readonly computerUseEligible?: boolean;
+  readonly localStdioEligible?: boolean;
 }
 
 export function isDirectLoopbackRequest(request: HttpServerRequest.HttpServerRequest): boolean {
@@ -59,12 +57,7 @@ export function isDirectLoopbackRequest(request: HttpServerRequest.HttpServerReq
   );
 }
 
-export const isDesktopComputerUseSession = (
-  session: AuthenticatedSession,
-  request: HttpServerRequest.HttpServerRequest,
-) => session.desktopBootstrap === true && isDirectLoopbackRequest(request);
-
-export function isInteractiveComputerUseThread(
+export function isInteractiveLocalMcpThread(
   thread: Pick<
     OrchestrationV2AppThread,
     "createdBy" | "lineage" | "linkOrigin" | "delegatedFrom" | "workflowRun"
@@ -205,12 +198,6 @@ export interface McpInvocationScope {
   readonly requestNamespace: string;
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
-  readonly computerUse?: {
-    readonly caller: ComputerUseTransportCaller;
-    readonly available: boolean;
-    readonly supportsControl?: boolean;
-    readonly recheck: Effect.Effect<boolean>;
-  };
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
@@ -251,11 +238,6 @@ export class McpInvocationContext extends Context.Service<
   McpInvocationContext,
   McpInvocationScope
 >()("t3/mcp/McpInvocationContext") {}
-
-export const computerUseAdmission = () => {
-  const fiber = Fiber.getCurrent();
-  return fiber && Context.getOrUndefined(fiber.context, McpInvocationContext)?.computerUse;
-};
 
 export const pendingUploadOwner = (scope: McpInvocationScope): string =>
   scope.thread?.threadId ?? scope.requestNamespace;

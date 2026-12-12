@@ -2473,13 +2473,13 @@ it.effect(
 );
 
 it.effect.each([
-  { driver: "codex", relationshipToParent: null, subagent: false, computerUse: false },
-  { driver: "codex", relationshipToParent: "subagent", subagent: true, computerUse: false },
-  { driver: "codey", relationshipToParent: null, subagent: false, computerUse: true },
-  { driver: "codey", relationshipToParent: "subagent", subagent: true, computerUse: false },
+  { driver: "codex", relationshipToParent: null, subagent: false, localStdioEligible: false },
+  { driver: "codex", relationshipToParent: "subagent", subagent: true, localStdioEligible: false },
+  { driver: "codey", relationshipToParent: null, subagent: false, localStdioEligible: true },
+  { driver: "codey", relationshipToParent: "subagent", subagent: true, localStdioEligible: false },
 ] as const)(
   "ProviderSessionManagerV2 marks MCP credentials from the resolved driver and lineage ($driver, $relationshipToParent)",
-  ({ driver, relationshipToParent, subagent, computerUse }) =>
+  ({ driver, relationshipToParent, subagent, localStdioEligible }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const mcpConfigs = yield* Ref.make<
@@ -2521,7 +2521,7 @@ it.effect.each([
         assert.isDefined(token);
         const scope = yield* registry.resolve(token!);
         assert.equal(scope?.thread.subagent, subagent);
-        assert.equal(scope?.thread.computerUseEligible === true, computerUse);
+        assert.equal(scope?.thread.localStdioEligible === true, localStdioEligible);
         yield* manager.close(providerSessionId);
       });
 

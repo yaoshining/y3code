@@ -15,14 +15,6 @@ import { AdvertisedEndpoint } from "./remoteAccess.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import type { Y3ConnectChange, Y3ConnectChangeResult, Y3ConnectState } from "./y3Connect.ts";
 import { type ClientSettings, type QuitConfirmationMode, SnapShotShortcut } from "./settings.ts";
-import type {
-  ComputerUseApproveRequestInput,
-  ComputerUseDenyRequestInput,
-  ComputerUseMintExternalPairingResult,
-  ComputerUsePermissionKind,
-  ComputerUseSnapshot,
-  ComputerUseWindowCandidate,
-} from "./computerUse.ts";
 import type { EditorId } from "./editor.ts";
 import { KeybindingShortcut, type PreviewForwardedShortcut } from "./keybindings.ts";
 
@@ -1132,23 +1124,7 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
-export interface DesktopComputerUseBridge {
-  computerUseGetState: () => Promise<ComputerUseSnapshot>;
-  computerUseSetEnabled: (enabled: boolean) => Promise<ComputerUseSnapshot>;
-  computerUseRefreshPermissions: () => Promise<ComputerUseSnapshot>;
-  computerUseOpenSystemPermissionSettings: (kind: ComputerUsePermissionKind) => Promise<void>;
-  computerUseListEligibleWindows: () => Promise<ComputerUseWindowCandidate[]>;
-  computerUseApproveRequest: (
-    input: ComputerUseApproveRequestInput,
-  ) => Promise<ComputerUseSnapshot>;
-  computerUseDenyRequest: (input: ComputerUseDenyRequestInput) => Promise<ComputerUseSnapshot>;
-  computerUseStop: () => Promise<ComputerUseSnapshot>;
-  computerUseMintExternalPairing: () => Promise<ComputerUseMintExternalPairingResult>;
-  computerUseRevokeExternalSession: (sessionId: string) => Promise<ComputerUseSnapshot>;
-  onComputerUseStateChanged: (listener: (snapshot: ComputerUseSnapshot) => void) => () => void;
-}
-
-export interface DesktopBridge extends Partial<DesktopComputerUseBridge> {
+export interface DesktopBridge {
   getAppBranding: () => DesktopAppBranding | null;
   getDatabaseMigrationProgress?: () => Promise<DatabaseMigrationProgress | null>;
   /** `null` until the desktop host has read the login shell's environment; ask again later. */

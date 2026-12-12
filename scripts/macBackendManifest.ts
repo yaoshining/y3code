@@ -8,8 +8,6 @@ import * as NodeStreamPromises from "node:stream/promises";
 import * as NodeUtil from "node:util";
 import { getRawHeader, uncache } from "@electron/asar";
 
-export const hostBundlePath = "Helpers/Y3 Computer Use Host.app";
-export const hostManifestKey = "Y3ComputerUseManifest";
 export const backendManifestPath = "apps/desktop/dist-electron/backend-manifest.json";
 export const macElectronFuses = {
   runAsNode: false,
@@ -68,8 +66,6 @@ export async function createClosureManifest(
 }
 
 const backendClosure = ["runtime/node", "node-sidecar"];
-const hostResources = `${hostBundlePath}/Contents/Resources`;
-const hostClosure = ["Resources/runtime/node", hostResources];
 
 export async function isMachO(file: string): Promise<boolean> {
   const fd = await NodeFSP.open(file, "r");
@@ -290,29 +286,19 @@ export async function verifyAsarArchiveIntegrity(appPath: string) {
   return { headerHash, backendManifest };
 }
 
-export async function signAndSealMacClosures(input: {
+export async function signAndSealMacBackend(input: {
   readonly contents: string;
-  readonly hasHost: boolean;
   readonly signInner: (file: string, runtime: boolean) => Promise<void>;
-  readonly signHost: (host: string) => Promise<void>;
   readonly signOuter: () => Promise<void>;
 }) {
-  const { contents, hasHost, signInner, signHost, signOuter } = input;
+  const { contents, signInner, signOuter } = input;
   const resources = NodePath.join(contents, "Resources");
   const archive = NodePath.join(resources, "app.asar");
   const mainPlist = NodePath.join(contents, "Info.plist");
-  const host = NodePath.join(contents, hostBundlePath);
-  const hostPlist = NodePath.join(host, "Contents/Info.plist");
 
   for (const relative of await closureFiles(resources, backendClosure)) {
     const file = NodePath.join(resources, relative);
     if (await isMachO(file)) await signInner(file, relative === "runtime/node");
-  }
-  if (hasHost) {
-    for (const relative of await closureFiles(contents, [hostResources])) {
-      const file = NodePath.join(contents, relative);
-      if (await isMachO(file)) await signInner(file, false);
-    }
   }
   const backend = await createClosureManifest(resources, backendClosure);
   if (
@@ -340,29 +326,13 @@ export async function signAndSealMacClosures(input: {
       mainPlist,
     ]);
   }
-  const hostManifest = hasHost
-    ? JSON.stringify(await createClosureManifest(contents, hostClosure))
-    : undefined;
-  if (hostManifest) {
-    await run("/usr/bin/plutil", ["-replace", hostManifestKey, "-string", hostManifest, hostPlist]);
-    await signHost(host);
-  }
   await signOuter();
   const verified = await verifyAsarArchiveIntegrity(NodePath.dirname(contents));
 
-  const readPlist = async (file: string, key: string) =>
-    (
-      await run("/usr/bin/plutil", ["-extract", key, "raw", "-n", "-o", "-", file], {
-        maxBuffer: 8_000_000,
-      })
-    ).stdout;
   if (
     backendManifest !== verified.backendManifest ||
     backendManifest !== JSON.stringify(await createClosureManifest(resources, backendClosure)) ||
-    hash !== verified.headerHash ||
-    (hostManifest !== undefined &&
-      (hostManifest !== (await readPlist(hostPlist, hostManifestKey)) ||
-        hostManifest !== JSON.stringify(await createClosureManifest(contents, hostClosure))))
+    hash !== verified.headerHash
   ) {
     throw new Error(
       "MANIFEST_INTEGRITY_FAILED: a sealed macOS execution closure changed during signing",

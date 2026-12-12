@@ -11,7 +11,6 @@ import * as CliError from "effect/cli/CliError";
 import * as NetService from "@t3tools/shared/Net";
 import packageJson from "../package.json" with { type: "json" };
 import { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
-import { computerUseCommand, rejectsComputerUseArguments } from "./cli/computerUseMcp.ts";
 import { authCommand } from "./cli/auth.ts";
 import { environmentCommand } from "./cli/environment.ts";
 import { appCommand } from "./cli/app.ts";
@@ -85,7 +84,6 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       ),
       acpMcpBridgeCommand,
       acpMcpCallCommand,
-      computerUseCommand,
       startCommand,
       serveCommand,
       appCommand,
@@ -126,20 +124,12 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
 export const cli = makeCli();
 
 export function runCli() {
-  if (rejectsComputerUseArguments(process.argv.slice(2))) {
-    process.stderr.write("Computer Use MCP does not accept command-line arguments.\n");
-    process.exitCode = 1;
-    return;
-  }
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
   offerCliInstall({
     args: process.argv.slice(2),
     // A child started over IPC (a service launcher) has no one to answer.
-    interactive:
-      process.argv[2] !== "computer-use" &&
-      Boolean(process.stdin.isTTY && process.stdout.isTTY) &&
-      process.send === undefined,
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY) && process.send === undefined,
     foreground: inTerminalForeground,
     confirm: confirmCliInstall,
   }).pipe(

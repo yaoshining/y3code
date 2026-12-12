@@ -13,7 +13,7 @@ export type BackendIntegrityResult =
   | { readonly ok: true; readonly checkedFiles: number }
   | { readonly ok: false; readonly reason: string; readonly failedPath?: string };
 
-// Mirrors scripts/computerUseManifest.ts; never read a copy from the sidecar or app.asar.unpacked.
+// Mirrors scripts/macBackendManifest.ts; never read a copy from the sidecar or app.asar.unpacked.
 const manifestPath = "apps/desktop/dist-electron/backend-manifest.json";
 const requiredPaths = ["runtime/node", "node-sidecar/apps/server/dist/bin.mjs"];
 const isObject = (value: unknown): value is Record<string, unknown> =>

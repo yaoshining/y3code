@@ -131,8 +131,6 @@ import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
-import * as ComputerUseDesktopTransport from "./computerUse/DesktopTransport.ts";
-import * as ComputerUseLocalStdio from "./computerUse/LocalStdioTransport.ts";
 import * as ServerBrowserStream from "./preview/ServerBrowserStream.ts";
 import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
 import * as ProcessRunner from "./processRunner.ts";
@@ -1047,22 +1045,9 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(ServerHttp.layerHttpCompression),
 );
 
-// The process-launcher takes its environment before the application layers build.
-const computerUseDesktopFd = ComputerUseDesktopTransport.takeLaunchConfig(process.env);
-
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
-    const platform = yield* HostProcess.Platform;
-    const architecture = yield* HostProcess.Architecture;
-    // Adopt the inherited socket before fixPath or application layers can exec a child.
-    const computerUseChannel =
-      computerUseDesktopFd !== undefined &&
-      config.mode === "desktop" &&
-      platform === "darwin" &&
-      architecture === "arm64"
-        ? yield* ComputerUseDesktopTransport.acquireInheritedChannel(computerUseDesktopFd)
-        : undefined;
     // Before anything opens the database: one server per T3 home.
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
     const activation = yield* Deferred.make<void>();
@@ -1383,7 +1368,6 @@ const layerMakeServer = Layer.unwrap(
     );
     const layerServerApplication = Layer.mergeAll(
       layerRoutes,
-      ComputerUseLocalStdio.layer(config.stateDir),
       layerHttpListening,
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
@@ -1404,7 +1388,6 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(AgentMcpServers.layer),
       Layer.provideMerge(McpServerIcons.layer),
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
-      Layer.provide(ComputerUseDesktopTransport.layer(computerUseChannel)),
       Layer.provide(layerActivation),
       Layer.provideMerge(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),

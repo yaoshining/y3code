@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
@@ -290,171 +290,35 @@ describe("Pi MCP tool results", () => {
   });
 });
 
-describe("Codey Computer Use MCP catalog", () => {
-  const toolNames = [
-    "computer_use_request_access",
-    "computer_use_get_window_state",
-    "computer_use_click_control",
-    "computer_use_enter_text",
-  ];
-  const stateTool = "mcp__t3-code__computer_use_get_window_state";
-  const regularTool = "mcp__t3-code__preview_snapshot";
-
-  async function loadComputerUseBridge(result?: unknown, api = "openai-completions") {
-    type Tool = Awaited<ReturnType<typeof loadMcpBridge>>["tools"][number];
-    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-    const tools = new Map<string, Tool>();
-    const diagnostics: unknown[][] = [];
-    const log = (...args: unknown[]) => diagnostics.push(args);
-    const calls: string[] = [];
-    let active = new Set<string>();
-    let availability: "disabled" | "eligible" | "failed" = "disabled";
-    const source = NodeModule.stripTypeScriptTypes(
-      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
-        "export default async function",
-        "async function",
-      ),
-    );
-    await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
-      process: {
-        env: {
-          T3_MCP_URL: "http://fixture.invalid/mcp",
-          T3_MCP_BEARER_TOKEN: "fixture-token",
-          [T3_PI_PROVIDER_FAMILY_ENV]: "codey",
-        },
-      },
-      AbortSignal,
-      Type: { Unsafe: (schema: unknown) => schema },
-      console: { log, info: log, debug: log, warn: log, error: log },
-      fetch: async (_url: string, transport: { body: string }) => {
-        const request = JSON.parse(transport.body) as {
-          id?: number;
-          method: string;
-          params?: { name: string };
-        };
-        let output: unknown = {};
-        if (request.method === "tools/list") {
-          if (availability === "failed") return new Response("temporary outage", { status: 503 });
-          output = {
-            tools: ["preview_snapshot", ...(availability === "eligible" ? toolNames : [])].map(
-              (name) => ({ name, inputSchema: { type: "object" } }),
-            ),
-          };
-        } else if (request.method === "tools/call") {
-          const name = request.params!.name;
-          calls.push(name);
-          if (name === "computer_use_get_window_state" && result instanceof Response) return result;
-          output = name === "computer_use_get_window_state" ? result : { content: [] };
-        }
-        return Response.json({ jsonrpc: "2.0", id: request.id, result: output });
-      },
-      pi: {
-        on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) =>
-          handlers.set(name, handler),
-        registerCommand: () => {},
-        registerMcpServer: () => {},
-        registerTool: (tool: Tool) => {
-          const autoActive = (entry: Tool | undefined) =>
-            entry?.exposure === "direct" || entry?.exposure === "model-only";
-          if (tool.exposure === "hidden") active.delete(tool.name);
-          if (autoActive(tool) && !autoActive(tools.get(tool.name))) active.add(tool.name);
-          tools.set(tool.name, tool);
-        },
-        getAllTools: () => [
-          ...tools.values(),
-          { name: "tool_search", sourceInfo: { path: "builtin:tool-search" } },
-        ],
-        getActiveTools: () => [...active],
-        setActiveTools: (names: string[]) => {
-          active = new Set(names.filter((name) => tools.get(name)?.exposure !== "hidden"));
-        },
-      },
-    });
-    const context = { model: { api }, ui: { notify: log } };
-    const event = { systemPrompt: "base" };
-    await handlers.get("session_start")!(event, context);
-    return {
-      tools,
-      calls,
-      diagnostics,
-      active: () => [...active],
-      searchable: () =>
-        [...tools.values()].filter((tool) => tool.exposure === "deferred").map((tool) => tool.name),
-      turn: async (next: typeof availability) => {
-        availability = next;
-        await handlers.get("before_agent_start")!(event, context);
-      },
-    };
-  }
-
-  it("discovers Computer Use on the first eligible turn of an existing session", async () => {
-    const bridge = await loadComputerUseBridge();
-    assert.deepEqual(bridge.searchable(), [regularTool]);
-    assert.isFalse(bridge.active().some((name) => name.includes("__computer_use_")));
-    await bridge.turn("eligible");
-    const publicNames = toolNames.map((name) => "mcp__t3-code__" + name);
-    assert.includeMembers(bridge.active(), publicNames);
-    assert.sameMembers(bridge.searchable(), [regularTool, ...publicNames]);
-  });
-
-  it.each([
-    { availability: "disabled", api: "openai-completions" },
-    { availability: "failed", api: "anthropic-messages" },
-  ] as const)(
-    "deactivates both names and removes search exposure when the catalog is $availability",
-    async ({ availability, api }) => {
-      const bridge = await loadComputerUseBridge(undefined, api);
-      await bridge.turn("eligible");
-      const previouslyLoaded = bridge.tools.get(stateTool)!;
-      const alias = "mcp__t3_code__computer_use_get_window_state";
-      const previouslyActive = api === "openai-completions" ? stateTool : alias;
-      assert.include(bridge.active(), previouslyActive);
-      await bridge.turn(availability);
-      assert.isFalse(bridge.active().some((name) => name.includes("__computer_use_")));
-      assert.deepEqual(bridge.searchable(), [regularTool]);
-      assert.equal(bridge.tools.get(alias)?.exposure, "hidden");
-      assert.isTrue((await previouslyLoaded.execute("stale", {})).isError);
-      assert.deepEqual(bridge.calls, []);
-      assert.notExists((await bridge.tools.get(regularTool)!.execute("regular", {})).isError);
-      await bridge.turn("eligible");
-      assert.include(bridge.active(), previouslyActive);
-      assert.include(bridge.searchable(), stateTool);
-    },
-  );
-
-  it("forwards window state and PNG content without including payloads in diagnostics", async () => {
-    const content = [
-      { type: "text", text: "private-computer-use-model-ax-26f1a4" },
-      {
-        type: "image",
-        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGN4ftH7PwAHqQMDf6TyagAAAABJRU5ErkJggg==",
-        mimeType: "image/png",
-      },
-    ];
-    const bridge = await loadComputerUseBridge({ content });
-    await bridge.turn("eligible");
-    const output = await bridge.tools.get(stateTool)!.execute("screenshot", {});
-    assert.deepEqual(output.content, content);
-    assert.deepEqual(bridge.diagnostics, []);
-  });
-
-  it("does not expose private response bodies in Computer Use transport errors", async () => {
-    const bridge = await loadComputerUseBridge(new Response("private AX text", { status: 502 }));
-    await bridge.turn("eligible");
-    const error: unknown = await bridge.tools
-      .get(stateTool)!
-      .execute("screenshot", {})
-      .catch((err: unknown) => err);
-    assert.equal(String(error), "Error: Computer Use MCP request failed.");
-    assert.deepEqual(bridge.diagnostics, []);
-  });
-});
-
 describe("Pi MCP tool exposure", () => {
   const discoveryContext = {
     model: { api: "anthropic-messages" },
     ui: { notify: () => undefined },
   };
+
+  it("recovers the canonical catalog on a prompt after two failed startup attempts", async () => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      codey: true,
+      activatesOnRegistration: true,
+      initializationFailures: 2,
+    });
+    const tool = "mcp__t3-code__orchestrator_capabilities";
+    const event = { systemPrompt: "" };
+    await bridge.handlers.get("session_start")!(event, discoveryContext);
+    assert.notInclude(bridge.declaredTools(), tool);
+
+    const start = bridge.handlers.get("before_agent_start")!;
+    await start(event, discoveryContext);
+    assert.include(bridge.declaredTools(), tool);
+    assert.equal((await bridge.callModelTool(tool, {})).content[0]?.text, "browser snapshot");
+
+    await start(event, discoveryContext);
+    assert.lengthOf(
+      bridge.requests.filter(({ method }) => method === "initialize"),
+      3,
+    );
+  });
 
   it("keeps orchestration direct and optional bridge tools discoverable on modern Pi", async () => {
     const bridge = await loadMcpBridge({
@@ -1073,5 +937,104 @@ describe("Pi skill references", () => {
     ]) {
       assert.isUndefined(await hook({ text }, { ui: { notify: assert.fail } }));
     }
+  });
+});
+
+describe("Codey managed MCP gateway", () => {
+  it("declares and calls gateway tools without replacing the Y3 tool namespace", async () => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      codey: true,
+      gatewayServers: JSON.stringify(["docs", "../outside", "docs", "dead"]),
+      gatewayResponse: ({ url }) =>
+        url.endsWith("/dead") ? new Response(null, { status: 404 }) : undefined,
+      activatesOnRegistration: true,
+    });
+    const tool = bridge
+      .declaredTools()
+      .find((name) => name.startsWith("mcp__y3_docs__task_status_"))!;
+    assert.isString(tool);
+    assert.isAtMost(tool.length, 64);
+    assert.include(bridge.declaredTools(), "mcp__t3-code__task_status");
+    assert.isFalse(bridge.transports.some(({ url }) => url.includes("outside")));
+    assert.lengthOf(
+      bridge.transports.filter(({ url }) => url.endsWith("/docs")),
+      3,
+    );
+    const result = await bridge.callModelTool(tool, { value: "test" });
+    assert.equal(result.content[0]?.text, "browser snapshot");
+    assert.deepEqual(bridge.requests.at(-1)?.params, {
+      name: "task_status",
+      arguments: { value: "test" },
+    });
+    assert.equal(bridge.transports.at(-1)?.url, "http://fixture.invalid/mcp/up/docs");
+    assert.equal(bridge.transports.at(-1)?.authorization, "Bearer fixture-token");
+  });
+
+  it.each(["renewed", "revoked", "expired again", "cancelled"] as const)(
+    "bounds recovery of an expired gateway session: %s",
+    async (outcome) => {
+      const controller = new AbortController();
+      const exchanges: Array<[string, string | undefined]> = [];
+      const bridge = await loadMcpBridge({
+        codey: true,
+        gatewayServers: '["docs"]',
+        activatesOnRegistration: true,
+        gatewayResponse: ({ method, id, sessionId, signal }) => {
+          if (exchanges.length >= 3) assert.equal(signal, controller.signal);
+          exchanges.push([method, sessionId]);
+          const refused = () => new Response("fixture credential", { status: 404 });
+          if (method === "initialize") {
+            const recovering = exchanges.length > 1;
+            if (recovering && outcome === "revoked") return refused();
+            if (recovering && outcome === "cancelled") controller.abort();
+            return Response.json(
+              {
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  protocolVersion: "2025-06-18",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "fixture", version: "1.0.0" },
+                },
+              },
+              { headers: { "mcp-session-id": recovering ? "fresh" : "stale" } },
+            );
+          }
+          if (method === "tools/call" && (sessionId === "stale" || outcome === "expired again")) {
+            return refused();
+          }
+          return undefined;
+        },
+      });
+      const tool = bridge.declaredTools().find((name) => name.startsWith("mcp__y3_docs__"))!;
+      const call = bridge.callModelTool(tool, {}, controller.signal);
+      if (outcome === "cancelled") {
+        await expect(call).rejects.toMatchObject({ name: "AbortError" });
+      } else {
+        const result = await call;
+        if (outcome === "renewed") {
+          assert.equal(result.content[0]?.text, "browser snapshot");
+        } else {
+          assert.isTrue(result.isError);
+          assert.notInclude(result.content[0]?.text ?? "", "fixture credential");
+        }
+      }
+      assert.deepEqual(exchanges.slice(3), [
+        ["tools/call", "stale"],
+        ["initialize", undefined],
+        ...(outcome === "renewed" || outcome === "expired again"
+          ? [
+              ["notifications/initialized", "fresh"],
+              ["tools/call", "fresh"],
+            ]
+          : []),
+      ]);
+    },
+  );
+
+  it("never connects a Pi session to Codey's managed routes", async () => {
+    const bridge = await loadMcpBridge({ gatewayServers: '["docs"]' });
+    assert.isFalse(bridge.transports.some(({ url }) => url.includes("/up/")));
   });
 });

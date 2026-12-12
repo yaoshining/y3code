@@ -36,7 +36,6 @@ import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/http
 import { manageTailscaleServe } from "@t3tools/tailscale";
 
 import * as DesktopObservability from "../app/DesktopObservability.ts";
-import { getPrimaryChannelFactory } from "../computerUse/DesktopComputerUseManager.ts";
 import {
   verifyPackagedMacBackendManifest,
   type PackagedMacBackendLocation,
@@ -238,7 +237,6 @@ interface RunBackendProcessOptions extends DesktopBackendStartConfig {
   readonly onStarted?: (pid: number) => Effect.Effect<void>;
   readonly onExitObserved?: () => Effect.Effect<void>;
   readonly onReady?: (pid: number) => Effect.Effect<void>;
-  readonly attachComputerUse?: boolean;
   readonly onReadinessFailure?: (error: BackendReadinessTimeoutError) => Effect.Effect<void>;
   readonly onOutput?: (
     streamName: BackendProcessOutputStream,
@@ -521,31 +519,9 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
       additionalFds[`fd${options.bootstrap.desktopBrowserControlFd}`] = { type: "output" };
     }
   }
-  const computerUseFd =
-    options.attachComputerUse && options.bootstrapDelivery === "fd3" ? 8 : undefined;
-  const prepareComputerUse = computerUseFd !== undefined && getPrimaryChannelFactory();
-  const computerUse = prepareComputerUse
-    ? yield* Effect.acquireRelease(Effect.sync(prepareComputerUse), (launch) =>
-        Effect.promise(async () => launch?.close()),
-      )
-    : undefined;
-  if (computerUse && computerUseFd !== undefined) {
-    additionalFds[`fd${computerUseFd}`] = {
-      type: "duplex",
-      stream: Stream.fromAsyncIterable<Uint8Array, undefined>(
-        computerUse.transport,
-        () => undefined,
-      ).pipe(Stream.catch(() => Stream.empty)),
-    };
-  }
   const command = ChildProcess.make(options.executablePath, options.args, {
     cwd: options.cwd,
-    env: {
-      ...options.env,
-      T3_COMPUTER_USE_DESKTOP_SOCKET: undefined,
-      T3_COMPUTER_USE_DESKTOP_TOKEN: undefined,
-      T3_COMPUTER_USE_DESKTOP_FD: computerUse ? String(computerUseFd) : undefined,
-    },
+    env: options.env,
     extendEnv: options.extendEnv,
     stdin: options.bootstrapDelivery === "stdin" ? bootstrapStream : "ignore",
     stdout: options.captureOutput ? "pipe" : "inherit",
@@ -572,21 +548,6 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   const tracking = options.trackProcess
     ? yield* options.trackProcess(handle.pid).pipe(Effect.forkScoped)
     : undefined;
-  if (computerUse && computerUseFd !== undefined) {
-    yield* handle.getOutputFd(computerUseFd).pipe(
-      Stream.runForEach((chunk) =>
-        Effect.sync(() => {
-          const transport = computerUse.transport;
-          if (transport.writableLength > 128 * 1024) transport.destroy();
-          if (!transport.destroyed) transport.write(chunk);
-        }),
-      ),
-      Effect.ignore,
-      Effect.ensuring(Effect.sync(() => computerUse.transport.destroy())),
-      Effect.forkScoped,
-    );
-    yield* Effect.addFinalizer(() => Effect.promise(() => computerUse.close()));
-  }
 
   const outputFibers: Array<Fiber.Fiber<void, never>> = [];
   const serverReady = yield* Deferred.make<void>();
@@ -711,7 +672,6 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   // Cold WSL boots across /mnt/c can exceed one probe budget; retry while the backend is alive.
   const probeReadiness = Effect.fn("desktop.backendProcess.probeReadiness")(() =>
     awaitReady.pipe(
-      Effect.tap(() => Effect.sync(() => computerUse?.ready())),
       Effect.flatMap(() => options.onReady?.(handle.pid) ?? Effect.void),
       Effect.as(true),
       Effect.catchTags({
@@ -799,7 +759,6 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     Effect.exit,
   );
   yield* options.onExitObserved?.() ?? Effect.void;
-  if (computerUse) yield* Effect.promise(() => computerUse.close(false));
   // Retire the host Serve route before the supervisor can start the next launch.
   yield* stopHostServe;
   // A cancelled run may leave a survivor. Only forget after observing a real exit.
@@ -1128,7 +1087,6 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
 
         const program = runBackendProcess({
           ...config.value,
-          attachComputerUse: spec.id === PRIMARY_INSTANCE_ID && packagedMacBackend !== undefined,
           ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
           desktopTelemetryStream: desktopTelemetryPublisher.encoded,
           desktopBrowserStream: desktopBrowserHost.events,

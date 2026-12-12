@@ -62,9 +62,6 @@ export function make(input: {
         });
         if (env.ELECTRON_RUN_AS_NODE === undefined) {
           env[LEGACY_ELECTRON_EXECUTABLE] = process.execPath;
-          delete env.T3_COMPUTER_USE_DESKTOP_FD;
-          delete env.T3_COMPUTER_USE_DESKTOP_SOCKET;
-          delete env.T3_COMPUTER_USE_DESKTOP_TOKEN;
         } else {
           delete env[LEGACY_ELECTRON_EXECUTABLE];
         }
