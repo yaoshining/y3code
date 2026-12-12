@@ -70,6 +70,74 @@ function request(url: URL, options: NodeHttp.RequestOptions, body?: string) {
   });
 }
 
+it("replaces an expired tunnel before its heartbeat cleanup runs", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.defer(() => {
+    vi.useRealTimers();
+  });
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const origin = NodeHttp.createServer((_req, res) => res.writeHead(200).end());
+  cleanup.defer(() => new Promise<void>((resolve) => origin.close(() => resolve())));
+  const upstream = await listen(origin);
+  const hostname = "host.example.test";
+  const host = { environmentId: EnvironmentId.make("host") };
+  const hostToken = "a".repeat(64);
+  const heartbeat = Promise.withResolvers<typeof host>();
+  const checkStarted = Promise.withResolvers<void>();
+  let authorizations = 0;
+  const gateway = createGateway({
+    routes: new Map([
+      [
+        hostname,
+        { ...host, origin: new URL(`https://${hostname}`), publicBaseUrl: `https://${hostname}` },
+      ],
+    ]),
+    authorize: async (token) => {
+      if (token !== hostToken) return null;
+      if (++authorizations === 2) {
+        checkStarted.resolve();
+        return heartbeat.promise;
+      }
+      return host;
+    },
+    control: (_req, res) => res.writeHead(404).end(),
+  });
+  cleanup.defer(gateway.close);
+  const gatewayOrigin = await listen(gateway.server);
+  const connect = (token = hostToken) => {
+    const socket = openConnector({
+      serverOrigin: gatewayOrigin,
+      localPort: Number(upstream.port),
+      hostToken: token,
+    });
+    cleanup.defer(() => socket.terminate());
+    return socket;
+  };
+  const initial = connect();
+  await NodeEvents.EventEmitter.once(initial, "open");
+  const initialClosed = NodeEvents.EventEmitter.once(initial, "close");
+  const probe = () =>
+    request(new URL("/api/environment", gatewayOrigin), { headers: { host: hostname } });
+
+  clock.mockReturnValue(5_000);
+  vi.advanceTimersByTime(5_000);
+  await checkStarted.promise;
+  expect((await probe()).status).toBe(200);
+  clock.mockReturnValue(10_000);
+  const unauthorized = connect("b".repeat(64));
+  await expect(NodeEvents.EventEmitter.once(unauthorized, "open")).rejects.toThrow(/401/u);
+  expect(initial.readyState).toBe(NodeWS.WebSocket.OPEN);
+
+  const statusBeforeReconnect = (await probe()).status;
+  const replacement = connect();
+  await NodeEvents.EventEmitter.once(replacement, "open");
+  expect(statusBeforeReconnect).toBe(503);
+  await initialClosed;
+  heartbeat.resolve(host);
+  expect((await probe()).status).toBe(200);
+});
+
 it("forwards HTTP and live WebSockets only to the mapped host and closes them with the connector", async () => {
   const echo = new NodeWS.WebSocketServer({ noServer: true });
   const releaseAssets = Promise.withResolvers<void>();
