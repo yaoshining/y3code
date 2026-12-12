@@ -33,11 +33,23 @@ const pendingRequestTimeoutMs = 10_000;
 export type { GatewayRoute } from "./routing.ts";
 
 type Tunnel = {
-  session: NodeHttp2.ClientHttp2Session;
+  readonly session: NodeHttp2.ClientHttp2Session;
+  readonly ws: NodeWS.WebSocket;
   readonly scopedRoutes: boolean;
+  readonly retire: () => void;
+  heartbeatDeadline: number | null;
   active: number;
   readonly pending: Set<() => void>;
 };
+
+function isUsable(tunnel: Tunnel): boolean {
+  return (
+    tunnel.ws.readyState === NodeWS.WebSocket.OPEN &&
+    !tunnel.session.closed &&
+    !tunnel.session.destroyed &&
+    (tunnel.heartbeatDeadline === null || performance.now() < tunnel.heartbeatDeadline)
+  );
+}
 
 export function createGateway(input: {
   routes: ReadonlyMap<string, GatewayRoute>;
@@ -61,10 +73,7 @@ export function createGateway(input: {
   }
   function tunnelFor(route: GatewayRoute) {
     const tunnel = live.get(route.environmentId);
-    return tunnel &&
-      (route.routeId === undefined || tunnel.scopedRoutes) &&
-      !tunnel.session.closed &&
-      !tunnel.session.destroyed
+    return tunnel && isUsable(tunnel) && (route.routeId === undefined || tunnel.scopedRoutes)
       ? tunnel
       : undefined;
   }
@@ -87,49 +96,54 @@ export function createGateway(input: {
       createConnection: () => socket,
       maxSessionMemory: 16,
     });
-    const tunnel: Tunnel = { session, scopedRoutes, active: 0, pending: new Set() };
-    live.set(route.environmentId, tunnel);
-    const forget = () => {
-      if (live.get(route.environmentId) === tunnel) live.delete(route.environmentId);
+    const tunnel: Tunnel = {
+      session,
+      ws,
+      scopedRoutes,
+      retire,
+      heartbeatDeadline: null,
+      active: 0,
+      pending: new Set(),
     };
-    let awaitingCheck = false;
+    function retire() {
+      if (live.get(route.environmentId) !== tunnel) return;
+      live.delete(route.environmentId);
+      clearInterval(timer);
+      session.destroy();
+      ws.terminate();
+      for (const resume of tunnel.pending) resume();
+    }
     // @effect-diagnostics-next-line globalTimers:off -- This native heartbeat closes with its HTTP/2 session.
     const timer = setInterval(() => {
-      if (awaitingCheck) {
-        session.destroy();
+      if (!isUsable(tunnel)) {
+        retire();
         return;
       }
-      awaitingCheck = true;
+      if (tunnel.heartbeatDeadline !== null) return;
+      // A reconnect can arrive after the deadline but before the next timer callback.
+      tunnel.heartbeatDeadline = performance.now() + heartbeatMs;
       void input
         .authorize(credential)
         .then((current) => {
           if (
             current?.environmentId !== route.environmentId ||
             !isBound(current, route) ||
-            session.closed ||
-            session.destroyed
+            !isUsable(tunnel)
           ) {
-            session.destroy();
+            retire();
             return;
           }
           session.ping((error) => {
-            if (error) session.destroy();
-            else awaitingCheck = false;
+            if (error || !isUsable(tunnel)) retire();
+            else tunnel.heartbeatDeadline = null;
           });
         })
-        .catch(() => session.destroy());
+        .catch(retire);
     }, heartbeatMs);
-    session.on("error", () => session.destroy());
-    session.once("close", () => {
-      clearInterval(timer);
-      forget();
-      for (const resume of tunnel.pending) resume();
-      ws.terminate();
-    });
-    ws.once("close", () => {
-      forget();
-      session.destroy();
-    });
+    live.set(route.environmentId, tunnel);
+    session.on("error", retire);
+    session.once("close", retire);
+    ws.once("close", retire);
   }
 
   async function acceptTunnel(
@@ -154,10 +168,13 @@ export function createGateway(input: {
       rejectUpgrade(socket, 401);
       return;
     }
-    const existing = live.get(host.environmentId)?.session;
-    if (existing && !existing.closed && !existing.destroyed) {
-      rejectUpgrade(socket, 409);
-      return;
+    const existing = live.get(host.environmentId);
+    if (existing) {
+      if (isUsable(existing)) {
+        rejectUpgrade(socket, 409);
+        return;
+      }
+      existing.retire();
     }
     const advertised = req.headers["x-y3-connect-capabilities"];
     const scopedRoutes =
@@ -167,13 +184,7 @@ export function createGateway(input: {
   }
 
   function reserve(tunnel: Tunnel | undefined) {
-    if (
-      !tunnel ||
-      tunnel.session.closed ||
-      tunnel.session.destroyed ||
-      tunnel.active >= maxActiveRequestsPerHost
-    )
-      return null;
+    if (!tunnel || !isUsable(tunnel) || tunnel.active >= maxActiveRequestsPerHost) return null;
     tunnel.active++;
     return {
       session: tunnel.session,
@@ -201,8 +212,7 @@ export function createGateway(input: {
     // Browser module preloads can exceed the tunnel's stream limit in a single burst.
     if (
       !tunnel ||
-      tunnel.session.closed ||
-      tunnel.session.destroyed ||
+      !isUsable(tunnel) ||
       tunnel.pending.size >= maxPendingRequestsPerHost ||
       (req.method !== "GET" && req.method !== "HEAD") ||
       (req.headers["content-length"] && req.headers["content-length"] !== "0") ||
@@ -292,7 +302,7 @@ export function createGateway(input: {
     server,
     close: () => {
       closed = true;
-      for (const { session } of live.values()) session.destroy();
+      for (const tunnel of live.values()) tunnel.retire();
       for (const socket of acceptedSockets) socket.destroy();
       wss.close();
       return new Promise<void>((resolve) => server.close(() => resolve()));
