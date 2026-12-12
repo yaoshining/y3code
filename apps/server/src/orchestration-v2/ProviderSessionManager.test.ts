@@ -1893,6 +1893,82 @@ it.effect.each([
     }),
 );
 
+it.effect.each([
+  { driver: "codey", enabled: true, resumable: true, minutes: 2, pendingApproval: false },
+  { driver: "codey", enabled: true, resumable: true, minutes: 2, pendingApproval: true },
+  { driver: "codey", enabled: false, resumable: true, minutes: 30, pendingApproval: false },
+  { driver: "codey", enabled: true, resumable: false, minutes: 30, pendingApproval: false },
+  { driver: "pi", enabled: true, resumable: true, minutes: 30, pendingApproval: false },
+])(
+  "Codey low-memory: $driver, on=$enabled, resumable=$resumable, pending=$pendingApproval",
+  ({ driver, enabled, resumable, minutes, pendingApproval }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("low-memory-test-thread");
+        const now = yield* DateTime.now;
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* sink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        yield* open;
+        const approval = pendingApproval
+          ? yield* makePendingRuntimeRequestEvents({
+              idAllocator,
+              threadId,
+              providerSessionId,
+              now,
+              providerThread: makeProviderThread({ idAllocator, threadId, providerSessionId, now }),
+            })
+          : undefined;
+        if (approval !== undefined) yield* sink.write({ events: approval.events });
+
+        yield* TestClock.adjust(minutes * 60_000 - 1_000);
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        yield* TestClock.adjust("1 second");
+        if (approval !== undefined) {
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+          const resolvedAt = yield* DateTime.now;
+          const event = approval.events.find((event) => event.type === "runtime-request.updated")!;
+          yield* sink.write({
+            events: [
+              {
+                ...event,
+                id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
+                occurredAt: resolvedAt,
+                payload: { ...event.payload, status: "resolved", resolvedAt },
+              },
+            ],
+          });
+          yield* TestClock.adjust("2 minutes");
+        }
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        if (resumable) {
+          yield* open;
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+          assert.equal((yield* Ref.get(state)).openCount, 2);
+        }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driverKind: ProviderDriverKind.make(driver),
+            runtimeIdleTimeoutMs: 30 * 60_000,
+            canResumeAfterRestart: resumable,
+            serverSettingsLayer: ServerSettings.layerTest({ codeyLowMemoryMode: enabled }),
+          }),
+        ),
+      );
+    }),
+);
+
 const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn") =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

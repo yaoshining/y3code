@@ -686,6 +686,25 @@ export const layerWithOptions = (
               ? DEFAULT_IDLE_TIMEOUT_MS
               : NO_RESUME_IDLE_TIMEOUT_MS),
         );
+      // Keep this outside provider instance config: changing instance settings retires
+      // its running processes. This setting only changes future idle timers.
+      const readCodeyLowMemory = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
+        runtime.driver === "codey" &&
+        runtime.canResumeAfterRestart === true &&
+        Option.isSome(serverSettings)
+          ? serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => settings.codeyLowMemoryMode),
+              Effect.orElseSucceed(() => false),
+            )
+          : Effect.succeed(false);
+      const sessionIdleTimeoutFor = Effect.fnUntraced(function* (
+        runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      ) {
+        if (options.idleTimeoutMs === undefined && (yield* readCodeyLowMemory(runtime))) {
+          return DEFAULT_IDLE_TIMEOUT_MS;
+        }
+        return idleTimeoutFor(runtime);
+      });
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
@@ -1876,6 +1895,25 @@ export const layerWithOptions = (
           ),
         );
 
+      const hasLiveRuntimeRequests = (entry: LiveSessionEntry) =>
+        Effect.forEach(entry.attachedThreadIds, (threadId) =>
+          projectionStore.getThreadRecords(threadId, ["runtimeRequests"], {
+            runtimeRequestStatuses: ["pending"],
+          }),
+        ).pipe(
+          Effect.map((records) =>
+            records.some((record) =>
+              record.runtimeRequests.some(
+                (request) =>
+                  request.responseCapability.type === "live" &&
+                  request.responseCapability.providerSessionId === entry.runtime.providerSessionId,
+              ),
+            ),
+          ),
+          // A failed read cannot prove that the session is safe to stop.
+          Effect.orElseSucceed(() => true),
+        );
+
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
@@ -1906,7 +1944,10 @@ export const layerWithOptions = (
           const hasListeningAgentServer = runtimeProcessBound
             ? false
             : yield* hasListeningAgentServerFor(entry.attachedThreadIds);
+          const lowMemory = yield* readCodeyLowMemory(probedRuntime);
+          const hasPendingApproval = lowMemory && (yield* hasLiveRuntimeRequests(entry));
           const hasPendingWork =
+            hasPendingApproval ||
             hasPendingRuntimeWork ||
             hasListeningAgentServer ||
             // Closing now would skip the archive of a child whose parent has not taken its result.
@@ -1921,7 +1962,8 @@ export const layerWithOptions = (
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
             // Closing the process would kill work that ends with it, so only cap pins it would survive.
-            const processBound = runtimeProcessBound || hasListeningAgentServer;
+            const processBound =
+              hasPendingApproval || runtimeProcessBound || hasListeningAgentServer;
             if (processBound || now - pinnedSinceMs < maxIdlePinMs) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
@@ -1946,7 +1988,7 @@ export const layerWithOptions = (
                 ...(hasListeningAgentServer ? { listeningAgentServer: true } : {}),
               });
               // Recheck on this fiber; scheduleIdleReleaseInternal would interrupt it and self-deadlock.
-              yield* Effect.sleep(Duration.millis(idleTimeoutFor(probedRuntime)));
+              yield* Effect.sleep(Duration.millis(yield* sessionIdleTimeoutFor(probedRuntime)));
               return yield* releaseIfStillIdle(input);
             }
             yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
@@ -1973,6 +2015,7 @@ export const layerWithOptions = (
             reason: "idle_timeout",
             cancelIdleFiber: false,
             onlyIfIdleGeneration: input.generation,
+            ...(lowMemory ? { keepIf: hasLiveRuntimeRequests(entry) } : {}),
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("orchestration-v2.driver-session.idle-release-failed", {
@@ -2016,7 +2059,9 @@ export const layerWithOptions = (
 
         yield* cancelIdleFiber(entry.idleFiber);
         const generation = entry.idleGeneration + 1;
-        const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutFor(entry.runtime))).pipe(
+        const idleFiber = yield* Effect.sleep(
+          Duration.millis(yield* sessionIdleTimeoutFor(entry.runtime)),
+        ).pipe(
           Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
           Effect.forkIn(layerScope),
         );
