@@ -220,7 +220,7 @@ interface AntigravityProviderOptions {
     EffectAcpErrors.AcpError | ProviderSetupError | AntigravityProbeIncompatibility
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
-  readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+  readonly probeUsage?: (authenticated: boolean) => Effect.Effect<ServerProviderUsageLimits>;
   /** Whether the user lets `probeUsage` read the sign-in. Absent means not allowed. */
   readonly usageAccess?: Effect.Effect<boolean>;
   readonly clearUsage?: Effect.Effect<void>;
@@ -355,10 +355,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     ) {
       return;
     }
+    const { draft } = yield* SubscriptionRef.get(metadata);
     lastUsageReadAt = now;
     yield* FiberHandle.run(
       usageRead,
-      withUsageAccess(usageAccess, options.probeUsage).pipe(
+      withUsageAccess(usageAccess, options.probeUsage(draft.auth.status === "authenticated")).pipe(
         Effect.flatMap((probed) =>
           SubscriptionRef.update(metadata, (state) => ({
             ...state,

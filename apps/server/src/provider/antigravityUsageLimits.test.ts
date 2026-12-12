@@ -52,12 +52,17 @@ const USAGE_OUTPUT = {
   },
 };
 
+const USER_HOME = "/t3-test-user-home";
+
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
+  readonly allowSharedCliSignIn?: boolean;
+  readonly authenticated?: boolean;
+  readonly mustNotAcquire?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -76,13 +81,14 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   const usage = yield* makeAntigravityUsageProbe({
     profileDirectory,
     authMethod: "oauth-personal",
-    environment: { PATH: "/usr/bin:/bin" },
-    executable: Effect.succeed({
-      executablePath,
-      version: input.version === undefined ? "1.5.22" : input.version,
+    environment: { PATH: "/usr/bin:/bin", HOME: USER_HOME },
+    ...(input.allowSharedCliSignIn ? { allowSharedCliSignIn: true } : {}),
+    executable: Effect.sync(() => {
+      if (input.mustNotAcquire) throw new Error("unexpected executable acquisition");
+      return { executablePath, version: input.version === undefined ? "1.5.22" : input.version };
     }),
   });
-  return yield* usage.probe;
+  return yield* usage.probe(input.authenticated ?? false);
 });
 
 // The fake agy is a POSIX shell script.
@@ -169,6 +175,46 @@ describe("Antigravity usage limits", () => {
           ["3p-5h", "Claude and GPT models · 5-hour"],
           ["3p-weekly", "Claude and GPT models · Weekly"],
         ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("reads the CLI's own sign-in from the user's home without a profile token", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          signedIn: false,
+          allowSharedCliSignIn: true,
+          authenticated: true,
+          script: [
+            `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows).toHaveLength(3);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect.each([
+      { name: "a secondary instance", allowSharedCliSignIn: false, authenticated: true },
+      {
+        name: "an unverified or signed-out default instance",
+        allowSharedCliSignIn: true,
+        authenticated: false,
+      },
+    ])("does not fall back to the user's home for $name", (input) =>
+      Effect.gen(function* () {
+        const limits = yield* probeWith({
+          ...input,
+          signedIn: false,
+          mustNotAcquire: true,
+          script: "exit 9",
+        });
+        expect(limits.windows).toEqual([]);
+        expect(limits.unavailable).toMatchObject({
+          reason: "unsupported",
+          message: expect.stringContaining("Sign in"),
+        });
       }).pipe(Effect.scoped),
     );
 
