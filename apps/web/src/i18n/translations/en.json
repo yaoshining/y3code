@@ -1,4 +1,8 @@
 {
+  "04162b3891d00923": "Finish read-only Plan?",
+  "87b85496483b5fa0": "Confirmation returns to Auto. Send a separate new message to start execution.",
+  "63515560fe5a64e4": "Return to Auto",
+  "5100a69da1e006d2": "Stay in Plan",
   "58340a699c9ec941": "Side chat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread on ", ["machine"]],

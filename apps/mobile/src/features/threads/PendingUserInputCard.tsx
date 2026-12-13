@@ -1,4 +1,5 @@
 import { Button } from "../../components/ui/Button";
+import { localizeCodeyPlanQuestion } from "@t3tools/client-runtime/contract-labels";
 import { QuestionAttachments } from "./QuestionAttachments";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
@@ -8,7 +9,7 @@ import {
   type TextDirection,
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
-import { Plural, T, useGT, Var, plural, part } from "gt-react-native";
+import { Plural, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { useRef } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
@@ -124,12 +125,16 @@ function QuestionText(props: {
 
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
-  const questionCount = props.pendingUserInput.questions.length;
+  const m = useMessages();
+  const questions = props.pendingUserInput.questions.map((question) =>
+    localizeCodeyPlanQuestion(question, m),
+  );
+  const questionCount = questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
   const setDirection = markdownProseDirection(
-    props.pendingUserInput.questions
+    questions
       .flatMap((question) => [
         question.header,
         question.question,
@@ -259,7 +264,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             </T>
           </Text>
         ) : null}
-        {props.pendingUserInput.questions.map((question) => {
+        {questions.map((question) => {
           const draft = props.drafts[question.id];
           return (
             <View key={question.id} className="gap-2 pt-1">

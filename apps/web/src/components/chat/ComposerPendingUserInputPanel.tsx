@@ -1,6 +1,7 @@
 import { type RuntimeRequestId, type ScopedThreadRef } from "@t3tools/contracts";
 import { markdownProseDirection, textDirection } from "~/textDirection";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
+import { localizeCodeyPlanQuestion } from "@t3tools/client-runtime/contract-labels";
 import {
   memo,
   use,
@@ -96,6 +97,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onDismiss: (requestId: RuntimeRequestId) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   // Message-mode requests remain answerable after their provider turn ends.
   const canRespond = prompt.responseCapability !== "not_resumable";
   const responseDisabled = disabled || isResponding || !canRespond;
@@ -217,6 +219,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     return null;
   }
 
+  const displayQuestion = localizeCodeyPlanQuestion(activeQuestion, m);
   const promptDirection = markdownProseDirection(
     prompt.questions
       .flatMap((question) => [
@@ -253,18 +256,18 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               "min-w-0 text-muted-foreground",
               isCollapsed ? "max-w-1/2 truncate" : "wrap-anywhere",
             )}
-            dir={textDirection(activeQuestion.header)}
+            dir={textDirection(displayQuestion.header)}
           >
-            {activeQuestion.header}
+            {displayQuestion.header}
           </span>
           {isCollapsed ? (
             <>
               <ComposerBanner.Separator />
               <span
                 className={cn("min-w-0 flex-1 truncate text-secondary-label", questionTextAlign)}
-                dir={markdownProseDirection(activeQuestion.question)}
+                dir={markdownProseDirection(displayQuestion.question)}
               >
-                {activeQuestion.question}
+                {displayQuestion.question}
               </span>
             </>
           ) : null}
@@ -302,7 +305,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         <ComposerBanner.Scroll>
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
             <ChatMarkdown
-              text={activeQuestion.question}
+              text={displayQuestion.question}
               cwd={cwd}
               threadRef={threadRef}
               lineBreaks
@@ -310,7 +313,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             />
             {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
             <div className="-ms-2 mt-1.5 sm:-ms-1.5">
-              {activeQuestion.options.map((option, index) => {
+              {displayQuestion.options.map((option, index) => {
                 const optionValue = option.value ?? option.label;
                 const isOptimisticallySelected =
                   optimisticSingleSelect?.questionId === activeQuestion.id &&
