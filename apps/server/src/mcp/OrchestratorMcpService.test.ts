@@ -2000,11 +2000,11 @@ describe("OrchestratorMcpService provider resolution", () => {
       },
     ];
 
-    const capabilitiesWith = (search?: string, providers = catalog) =>
-      Effect.gen(function* () {
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.capabilities(scope, search === undefined ? {} : { search });
-      }).pipe(
+    const withCatalog = <A, E>(
+      effect: Effect.Effect<A, E, OrchestratorMcpService.OrchestratorMcpService>,
+      providers = catalog,
+    ) =>
+      effect.pipe(
         Effect.provide(
           layerOrchestratorService.pipe(
             Layer.provide(
@@ -2018,6 +2018,12 @@ describe("OrchestratorMcpService provider resolution", () => {
                     ),
                 }),
                 ServerSettings.layerTest({
+                  providerInstances: {
+                    [opencodeInstanceId]: {
+                      driver: ProviderDriverKind.make("opencode"),
+                      enabled: true,
+                    },
+                  },
                   favorites: [
                     { provider: codexInstanceId, model: "gpt-4" },
                     { provider: opencodeInstanceId, model: "oc/m10-previous" },
@@ -2036,6 +2042,15 @@ describe("OrchestratorMcpService provider resolution", () => {
             ),
           ),
         ),
+      );
+
+    const capabilitiesWith = (search?: string, providers = catalog) =>
+      withCatalog(
+        Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.capabilities(scope, search === undefined ? {} : { search });
+        }),
+        providers,
       );
 
     const listing = (capabilities: OrchestratorMcpCapabilitiesResult) =>
@@ -2125,6 +2140,92 @@ describe("OrchestratorMcpService provider resolution", () => {
           });
         }
       }),
+    );
+
+    it.effect("walks the full provider catalog without a query or duplicate IDs", () => {
+      const [codex, opencode] = catalog;
+      return withCatalog(
+        Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const ids: string[] = [];
+          let cursor = 0;
+          while (true) {
+            const page = yield* service.listProviderModels(scope, {
+              providerInstanceId: opencodeInstanceId,
+              cursor,
+              limit: 5,
+            });
+            assert.equal(page.total, 15);
+            assert.lengthOf(page.models, 5);
+            ids.push(...page.models.map(({ id }) => id));
+            if (page.nextCursor === null) break;
+            assert.equal(page.nextCursor, cursor + page.models.length);
+            assert.isBelow(page.nextCursor, page.total);
+            cursor = page.nextCursor;
+          }
+          assert.sameMembers(ids, [
+            ...opencodeSlugs,
+            "oc-custom",
+            "openai/sol",
+            "openai-codex/sol",
+          ]);
+          const query = { providerInstanceId: opencodeInstanceId, query: "SOL OPENAI", limit: 1 };
+          const filtered = yield* service.listProviderModels(scope, query);
+          assert.deepEqual(filtered, {
+            models: [{ id: "openai-codex/sol", label: "Sol", options: [] }],
+            total: 2,
+            nextCursor: 1,
+          });
+          const last = yield* service.listProviderModels(scope, {
+            ...query,
+            cursor: filtered.nextCursor!,
+          });
+          assert.deepEqual(last, {
+            models: [{ id: "openai/sol", label: "Sol", options: [] }],
+            total: 2,
+            nextCursor: null,
+          });
+        }),
+        [
+          codex!,
+          {
+            ...opencode!,
+            models: [
+              ...opencode!.models,
+              model("oc/m10"),
+              model("openai/sol", { name: "Sol" }),
+              model("openai-codex/sol", { name: "Sol" }),
+            ],
+          },
+        ],
+      );
+    });
+
+    it.effect("returns labeled option values and only known defaults in the catalog", () =>
+      withCatalog(
+        Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const page = yield* service.listProviderModels(scope, {
+            providerInstanceId: codexInstanceId,
+            query: "sol",
+          });
+          assert.deepEqual(page, {
+            models: [
+              {
+                id: "gpt-6",
+                label: "Sol",
+                options: [
+                  { id: "effort", label: "Reasoning", values: ["low", "high"], default: "high" },
+                  { id: "fastMode", label: "Fast", values: [false, true] },
+                  { id: "agent", label: "Agent", values: ["build"], default: "build" },
+                ],
+              },
+            ],
+            total: 1,
+            nextCursor: null,
+          });
+        }),
+      ),
     );
 
     it.effect("describes models by id, distinct label, and option values", () =>

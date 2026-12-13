@@ -20,6 +20,8 @@ import {
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpModelOption,
+  type OrchestratorMcpListProviderModelsInput,
+  type OrchestratorMcpListProviderModelsResult,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
   type OrchestratorMcpCreatedThread,
@@ -214,6 +216,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input?: OrchestratorMcpCapabilitiesInput,
   ) => Effect.Effect<OrchestratorMcpCapabilitiesResult, OrchestratorMcpFailure>;
+  readonly listProviderModels: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpListProviderModelsInput,
+  ) => Effect.Effect<OrchestratorMcpListProviderModelsResult, OrchestratorMcpFailure>;
   readonly delegateTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpDelegateTaskInput,
@@ -369,6 +375,12 @@ function visibleModels(provider: ServerProvider, preferences: ModelPreferences) 
     .toSorted((a, b) => rankOf(a) - rankOf(b));
 }
 
+const modelSearchTerms = (query: string | undefined) =>
+  query?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+
+const modelSearchText = (model: ServerProviderModel) =>
+  `${model.slug} ${model.name} ${model.subProvider ?? ""}`.normalize("NFD").toLowerCase();
+
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
@@ -389,17 +401,16 @@ function listCapabilityModels(input: {
     ...providerText.split(/\s+/),
     ...providerText.split(/[^\p{L}\p{N}\p{M}]+/u),
   ]);
-  const modelText = (model: ServerProviderModel) =>
-    `${model.slug} ${model.name} ${model.subProvider ?? ""}`.normalize("NFD").toLowerCase();
   // Part of a provider word ("agent" in "claudeAgent") names the provider unless a model matches it.
   const modelTerms = input.searchTerms.filter(
     (term) =>
       !providerWords.has(term) &&
-      (!providerText.includes(term) || visible.some((model) => modelText(model).includes(term))),
+      (!providerText.includes(term) ||
+        visible.some((model) => modelSearchText(model).includes(term))),
   );
   if (modelTerms.length > 0) {
     const matches = visible.filter((model) => {
-      const text = modelText(model);
+      const text = modelSearchText(model);
       return modelTerms.every((term) => text.includes(term));
     });
     const listed = matches.slice(0, LISTED_MODEL_LIMIT);
@@ -431,7 +442,7 @@ function advertisedModelsHint(models: ReadonlyArray<ServerProviderModel>, reques
     .slice(0, LISTED_MODEL_LIMIT);
   const omitted = models.length - listed.length;
   return `Advertised models: ${listed.map((model) => model.slug).join(", ")}${
-    omitted > 0 ? ` and ${omitted} more; orchestrator_capabilities with search finds them` : ""
+    omitted > 0 ? ` and ${omitted} more; list_provider_models lists them` : ""
   }.`;
 }
 
@@ -1832,6 +1843,70 @@ const make = Effect.gen(function* () {
   const loadOrchestrationCapableInstanceIds = () =>
     providerAdapters.list().pipe(Effect.map((instanceIds) => new Set(instanceIds)));
 
+  const loadProviderCatalogs = Effect.fn("OrchestratorMcpService.loadProviderCatalogs")(function* (
+    scope: McpInvocationScope,
+    instanceId?: ServerProvider["instanceId"],
+  ) {
+    const { parent, limits } = yield* loadCaller(scope, []);
+    const cwd = parent === undefined ? undefined : yield* parentWorkspaceCwd(parent);
+    const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    );
+    const enabledForCaller = (provider: ServerProvider) =>
+      parent === undefined ||
+      resolveProjectProviderInstanceEnabled(settings, parent.thread.projectId, provider.instanceId);
+    const targetProviders = (providers: ReadonlyArray<ServerProvider>) =>
+      instanceId === undefined
+        ? providers
+        : providers.filter((provider) => provider.instanceId === instanceId);
+    const cachedProviders = targetProviders(yield* loadProviders);
+    // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
+    const unhealthy = cachedProviders.filter(
+      (provider) =>
+        provider.enabled &&
+        provider.installed &&
+        (provider.status === "error" || provider.auth.status === "unauthenticated") &&
+        enabledForCaller(provider) &&
+        orchestrationCapableInstanceIds.has(provider.instanceId),
+    );
+    yield* Effect.forEach(
+      unhealthy,
+      (provider) => providerRegistry.refreshInstance(provider.instanceId),
+      { concurrency: "unbounded", discard: true },
+    );
+    const machineProviders =
+      unhealthy.length > 0 ? targetProviders(yield* loadProviders) : cachedProviders;
+    const unscanned =
+      cwd === undefined
+        ? []
+        : machineProviders.filter(
+            (provider) =>
+              provider.enabled &&
+              (instanceId === undefined ||
+                (enabledForCaller(provider) && orchestrationCapableInstanceIds.has(instanceId))) &&
+              !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd),
+          );
+    if (cwd !== undefined && unscanned.length > 0) {
+      yield* Effect.forEach(unscanned, (provider) => scanWorkspace(provider.instanceId, cwd), {
+        concurrency: "unbounded",
+        discard: true,
+      });
+    }
+    const providers = withWorkspaceModels(
+      unscanned.length > 0 ? targetProviders(yield* loadProviders) : machineProviders,
+      cwd,
+    );
+    return {
+      parent,
+      limits,
+      settings,
+      providers,
+      enabledForCaller,
+      orchestrationCapableInstanceIds,
+    };
+  });
+
   /** Background agents miss foreground-only health probes; re-probe once before refusing. */
   const assertTargetEnabledForProject = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread">,
@@ -3069,57 +3144,66 @@ const make = Effect.gen(function* () {
       return { status, secretRef: secretRef.value };
     }),
 
-    capabilities: Effect.fn("OrchestratorMcpService.capabilities")(function* (scope, input = {}) {
-      const { parent, limits } = yield* loadCaller(scope, []);
-      const cwd = parent === undefined ? undefined : yield* parentWorkspaceCwd(parent);
-      const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-      );
-      const enabledForCaller = (provider: ServerProvider) =>
-        parent === undefined ||
-        resolveProjectProviderInstanceEnabled(
-          settings,
-          parent.thread.projectId,
-          provider.instanceId,
+    listProviderModels: Effect.fn("OrchestratorMcpService.listProviderModels")(
+      function* (scope, input) {
+        const { providerInstanceId, cursor = 0, limit = LISTED_MODEL_LIMIT, query } = input;
+        const { providers, enabledForCaller, orchestrationCapableInstanceIds } =
+          yield* loadProviderCatalogs(scope, providerInstanceId);
+        const provider = providers[0];
+        if (provider === undefined || !enabledForCaller(provider)) {
+          return yield* failure(
+            "provider_unavailable",
+            "Provider instance is not enabled or registered.",
+          );
+        }
+        const constraints = providerConstraints(
+          provider,
+          orchestrationCapableInstanceIds.has(providerInstanceId),
         );
-      const cachedProviders = yield* loadProviders;
-      // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
-      const unhealthy = cachedProviders.filter(
-        (provider) =>
-          provider.enabled &&
-          provider.installed &&
-          (provider.status === "error" || provider.auth.status === "unauthenticated") &&
-          enabledForCaller(provider) &&
-          orchestrationCapableInstanceIds.has(provider.instanceId),
-      );
-      yield* Effect.forEach(
-        unhealthy,
-        (provider) => providerRegistry.refreshInstance(provider.instanceId),
-        { concurrency: "unbounded", discard: true },
-      );
-      const machineProviders = unhealthy.length > 0 ? yield* loadProviders : cachedProviders;
-      const unscanned =
-        cwd === undefined
-          ? []
-          : machineProviders.filter(
-              (provider) =>
-                provider.enabled &&
-                !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd),
-            );
-      if (cwd !== undefined && unscanned.length > 0) {
-        yield* Effect.forEach(unscanned, (provider) => scanWorkspace(provider.instanceId, cwd), {
-          concurrency: "unbounded",
-          discard: true,
-        });
-      }
-      const providers = withWorkspaceModels(
-        unscanned.length > 0 ? yield* loadProviders : machineProviders,
-        cwd,
-      );
+        if (constraints.length > 0) {
+          return yield* failure(
+            "provider_unavailable",
+            `Provider cannot run a child task: ${constraints.join(" ")}`,
+          );
+        }
+        const terms = modelSearchTerms(query);
+        const seen = new Set<string>();
+        const matched = provider.models
+          .filter((model) => {
+            if (seen.has(model.slug)) return false;
+            seen.add(model.slug);
+            if (terms.length === 0) return true;
+            const text = modelSearchText(model);
+            return terms.every((term) => text.includes(term));
+          })
+          .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+        const end = cursor + limit;
+        return {
+          models: matched.slice(cursor, end).map((model) => ({
+            id: model.slug,
+            label: model.name,
+            options: (model.capabilities?.optionDescriptors ?? []).map((descriptor) => ({
+              ...capabilityModelOption(descriptor),
+              label: descriptor.label,
+            })),
+          })),
+          total: matched.length,
+          nextCursor: end < matched.length ? end : null,
+        };
+      },
+    ),
+
+    capabilities: Effect.fn("OrchestratorMcpService.capabilities")(function* (scope, input = {}) {
+      const {
+        parent,
+        limits,
+        settings,
+        providers,
+        enabledForCaller,
+        orchestrationCapableInstanceIds,
+      } = yield* loadProviderCatalogs(scope);
       const inherited = parent?.thread.modelSelection;
-      const searchTerms =
-        input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const searchTerms = modelSearchTerms(input.search);
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
