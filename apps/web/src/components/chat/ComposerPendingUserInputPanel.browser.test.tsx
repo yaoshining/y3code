@@ -27,10 +27,13 @@ const prompt: PendingUserInput = {
   ],
 };
 
-function panel(onToggleOption: (questionId: string, optionValue: string) => boolean) {
+function panel(
+  onToggleOption: (questionId: string, optionValue: string) => boolean,
+  activePrompt = prompt,
+) {
   return (
     <ComposerPendingUserInputPanel
-      pendingUserInputs={[prompt]}
+      pendingUserInputs={[activePrompt]}
       cwd={undefined}
       threadRef={threadRef}
       respondingRequestIds={[]}
@@ -42,6 +45,43 @@ function panel(onToggleOption: (questionId: string, optionValue: string) => bool
     />
   );
 }
+
+it.each([
+  ["codey-plan-confirm:turn-1", "结束只读规划？", "返回自动模式", "继续规划"],
+  ["ordinary-provider-question", "Finish read-only Plan?", "Return to Auto", "Stay in Plan"],
+])(
+  "localizes only the Codey Plan card and preserves answer values (%s)",
+  async (id, header, accept, stay) => {
+    const onToggleOption = vi.fn(() => true);
+    await using screen = await render(
+      panel(onToggleOption, {
+        ...prompt,
+        questions: [
+          {
+            id,
+            header: "Finish read-only Plan?",
+            question:
+              "Confirmation returns to Auto. Send a separate new message to start execution.",
+            allowCustomAnswer: false,
+            multiSelect: false,
+            options: ["Return to Auto", "Stay in Plan"].map((value) => ({
+              label: value,
+              description: value,
+              value,
+            })),
+          },
+        ],
+      }),
+      { locale: "zh" },
+    );
+    await expect.element(screen.getByText(header)).toBeVisible();
+    const acceptOption = screen.getByRole("button", { name: new RegExp(accept) });
+    await expect.element(acceptOption).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: new RegExp(stay) })).toBeVisible();
+    await acceptOption.click();
+    expect(onToggleOption).toHaveBeenCalledExactlyOnceWith(id, "Return to Auto");
+  },
+);
 
 it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
   { focus: "a page button", control: <button type="button" aria-label="Focused" />, toggles: true },

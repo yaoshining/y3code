@@ -1,3 +1,4 @@
+import { localizeCodeyPlanQuestion } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { isPendingUserInputOptionSelected } from "@t3tools/client-runtime/state/pending-user-input";
 import {
@@ -365,7 +366,8 @@ export function PendingUserInputCard(props: {
         layout={{ flex: undefined, flexShrink: 1 }}
       >
         <ScrollViewContent layout={{ gap: 10 }}>
-          {request.questions.map((question) => {
+          {request.questions.map((original) => {
+            const question = localizeCodeyPlanQuestion(original, m);
             const draft = drafts[question.id];
             const hint = question.multiSelect ? m(msg("Select all that apply")) : null;
             return (

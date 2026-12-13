@@ -14,6 +14,7 @@ import {
   RUN_STOPPED_BY_PROVIDER_REASON,
   RUN_STOPPED_BY_USER_REASON,
   type RuntimeMode,
+  type UserInputQuestion,
   type WorktreeSetupStageId,
   worktreeSetupStageLabel as contractsWorktreeSetupStageLabel,
 } from "@t3tools/contracts";
@@ -262,4 +263,45 @@ const INSTALL_HINTS = [
 export function sourceControlInstallHintText(hint: string, resolve: M = mFallback): string {
   const known = INSTALL_HINTS.find((entry) => mFallback(entry) === hint);
   return known === undefined ? hint : resolve(known);
+}
+
+const CODEY_PLAN_HEADER = msg("Finish read-only Plan?");
+const CODEY_PLAN_DETAIL = msg(
+  "Confirmation returns to Auto. Send a separate new message to start execution.",
+);
+const CODEY_PLAN_RETURN = msg("Return to Auto");
+const CODEY_PLAN_STAY = msg("Stay in Plan");
+// A production compiler can encode GT metadata in msg() strings. Decode the English wire copy.
+const CODEY_PLAN_WIRE = {
+  header: mFallback(CODEY_PLAN_HEADER),
+  detail: mFallback(CODEY_PLAN_DETAIL),
+  returnToAuto: mFallback(CODEY_PLAN_RETURN),
+  stayInPlan: mFallback(CODEY_PLAN_STAY),
+};
+
+/** Localize the host-generated card without changing the values sent back to Codey. */
+export function localizeCodeyPlanQuestion<Q extends UserInputQuestion>(question: Q, resolve: M): Q {
+  // Only match the Y3 adapter's synthetic request, not arbitrary prompts from providers.
+  if (
+    !question.id.startsWith("codey-plan-confirm:") ||
+    question.allowCustomAnswer !== false ||
+    question.header !== CODEY_PLAN_WIRE.header ||
+    question.question !== CODEY_PLAN_WIRE.detail ||
+    question.options.length !== 2 ||
+    question.options[0]?.value !== CODEY_PLAN_WIRE.returnToAuto ||
+    question.options[1]?.value !== CODEY_PLAN_WIRE.stayInPlan
+  ) {
+    return question;
+  }
+  return {
+    ...question,
+    header: resolve(CODEY_PLAN_HEADER),
+    question: resolve(CODEY_PLAN_DETAIL),
+    options: question.options.map((option) => {
+      const label = resolve(
+        option.value === CODEY_PLAN_WIRE.returnToAuto ? CODEY_PLAN_RETURN : CODEY_PLAN_STAY,
+      );
+      return { ...option, label, description: label };
+    }),
+  };
 }
