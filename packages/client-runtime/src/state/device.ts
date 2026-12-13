@@ -87,6 +87,12 @@ export function createDeviceEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    harmonyAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:harmony-action",
+      tag: WS_METHODS.deviceHarmonyAction,
+      scheduler: createAtomCommandScheduler(),
+      concurrency,
+    }),
     action: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:device:action",
       tag: WS_METHODS.deviceAction,

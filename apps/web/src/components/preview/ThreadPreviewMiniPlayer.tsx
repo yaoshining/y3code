@@ -44,10 +44,11 @@ import {
   usePreviewMiniPlayerStore,
 } from "~/previewMiniPlayerStore";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { useDeviceState } from "~/state/device";
+import { useDeviceState, useLocalHarmonyDiscovery } from "~/state/device";
 
 import { deviceStreamScreenAtom } from "../device/deviceStreamScreen";
 import { DeviceStreamView } from "../device/DeviceStreamView";
+import { HarmonyMiniPreview } from "../device/HarmonyDeviceWorkspace";
 import { previewBridge } from "./previewBridge";
 import { PreviewUnreachable } from "./PreviewUnreachable";
 import { showPreviewPopup } from "./showPreviewPopup";
@@ -270,6 +271,11 @@ function DeviceMiniPlayer({
 }: Props & { readonly source: Extract<PreviewMiniPlayerSource, { kind: "device" }> }) {
   const gt = useGT();
   const { state: deviceState } = useDeviceState(threadRef.environmentId);
+  const localHarmony = useLocalHarmonyDiscovery(threadRef.environmentId, deviceState);
+  const harmony =
+    source.platform === "harmonyos"
+      ? localHarmony?.devices.find((device) => device.id === source.deviceId)
+      : undefined;
   const viewId = miniPlayerDeviceViewId(threadRef, source);
   const screen = useAtomValue(deviceStreamScreenAtom(viewId));
   const sourceSize = resolveDeviceMiniPlayerSourceSize(source.platform, screen);
@@ -305,17 +311,23 @@ function DeviceMiniPlayer({
           className="pointer-events-auto absolute inset-0 overflow-hidden rounded-[inherit]"
           style={{ zIndex: PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX }}
         >
-          <DeviceStreamView
-            environmentId={threadRef.environmentId}
-            platform={source.platform}
-            deviceId={source.deviceId}
-            hostId={source.hostId}
-            deviceName={device?.name ?? source.name}
-            deviceDescription={`${hostLabel} · ${device?.version ?? source.platform}`}
-            visible
-            viewId={viewId}
-            serveSimOnly={host?.kind === "simlock"}
-          />
+          {source.platform === "harmonyos" ? (
+            harmony ? (
+              <HarmonyMiniPreview environmentId={threadRef.environmentId} device={harmony} />
+            ) : null
+          ) : (
+            <DeviceStreamView
+              environmentId={threadRef.environmentId}
+              platform={source.platform}
+              deviceId={source.deviceId}
+              hostId={source.hostId}
+              deviceName={device?.name ?? source.name}
+              deviceDescription={`${hostLabel} · ${device?.version ?? source.platform}`}
+              visible
+              viewId={viewId}
+              serveSimOnly={host?.kind === "simlock"}
+            />
+          )}
         </div>
       )}
     </MiniPlayerShell>

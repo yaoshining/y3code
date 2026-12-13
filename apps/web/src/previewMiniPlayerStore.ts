@@ -1,5 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { DevicePlatform, ScopedThreadRef } from "@t3tools/contracts";
+import type { StreamingDevicePlatform, ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 
 export interface PreviewMiniPlayerPosition {
@@ -18,7 +18,7 @@ export type PreviewMiniPlayerSource =
       readonly kind: "device";
       readonly hostId: string;
       readonly deviceId: string;
-      readonly platform: DevicePlatform;
+      readonly platform: StreamingDevicePlatform | "harmonyos";
       readonly name: string;
     };
 
@@ -132,6 +132,13 @@ export const usePreviewMiniPlayerStore = create<PreviewMiniPlayerStoreState>()((
       return { byThreadKey };
     }),
 }));
+
+export function closeFloatingHarmonyDevice(ref: ScopedThreadRef, deviceId: string): void {
+  const store = usePreviewMiniPlayerStore.getState();
+  const source = store.byThreadKey[scopedThreadKey(ref)]?.source;
+  if (source?.kind === "device" && source.platform === "harmonyos" && source.deviceId === deviceId)
+    store.close(ref);
+}
 
 export function selectThreadPreviewMiniPlayer(
   byThreadKey: Record<string, PreviewMiniPlayerState>,

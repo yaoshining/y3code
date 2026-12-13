@@ -254,7 +254,7 @@ export function applyDeviceSnapshot(
   for (const [threadKey, entry] of Object.entries(miniPlayer.byThreadKey)) {
     if (entry.source.kind !== "device") continue;
     const ref = parseScopedThreadKey(threadKey);
-    if (ref?.environmentId === environmentId && !hasLiveSession(state, ref.threadId, entry.source))
+    if (ref?.environmentId === environmentId && !canFloatDevice(state, ref.threadId, entry.source))
       miniPlayer.close(ref);
   }
 
@@ -291,17 +291,27 @@ export function applyDeviceSnapshot(
   }
 }
 
-/**
- * Floats a device panel tab over chat. A tab whose device session already
- * ended has nothing to stream, so it only closes the panel. Before the first
- * device snapshot the tab floats, and that snapshot closes it if needed.
- */
+function canFloatDevice(
+  state: DeviceServiceState,
+  threadId: ThreadId,
+  source: Extract<PreviewMiniPlayerSource, { kind: "device" }>,
+) {
+  if (source.platform === "harmonyos") {
+    return (
+      state.harmonyos?.devices.some(
+        (device) => device.id === source.deviceId && device.status === "ready",
+      ) ?? false
+    );
+  }
+  return hasLiveSession(state, threadId, source);
+}
+
 function floatDeviceSurface(
   threadRef: ScopedThreadRef,
   source: Extract<PreviewMiniPlayerSource, { kind: "device" }>,
   state: DeviceServiceState | null,
 ): void {
-  if (state !== null && !hasLiveSession(state, threadRef.threadId, source)) return;
+  if (state !== null && !canFloatDevice(state, threadRef.threadId, source)) return;
   usePreviewMiniPlayerStore.getState().open(threadRef, source);
 }
 
@@ -323,7 +333,9 @@ export function panelSurfaceMiniPlayerSource(
   if (surface?.kind === "preview" && surface.resourceId) {
     return browserMiniPlayerSource(surface.resourceId);
   }
-  if (surface?.kind === "device" && surface.target) return { kind: "device", ...surface.target };
+  if (surface?.kind === "device" && surface.target) {
+    return { kind: "device", ...surface.target };
+  }
   return null;
 }
 

@@ -11,7 +11,7 @@ import {
   DeviceError,
   type DeviceHostId,
   DeviceOperationError,
-  type DevicePlatform,
+  type StreamingDevicePlatform,
   type DeviceSummary,
   EnvironmentId,
   LOCAL_DEVICE_HOST_ID,
@@ -570,7 +570,7 @@ const fakeHost = (
   const devices = world.devices.filter((device) => device.hostId === id);
   const discovery = world.deviceDiscoveryFailures?.[id];
   const booted = new Map(devices.map((device) => [device.id, device.booted]));
-  const availability = (platform: DevicePlatform) =>
+  const availability = (platform: StreamingDevicePlatform) =>
     devices.some((device) => device.platform === platform)
       ? { platform, available: true }
       : { platform, available: false, reason: `${label} has no ${PLATFORM_NAMES[platform]}.` };

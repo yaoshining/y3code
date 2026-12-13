@@ -1,4 +1,5 @@
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
+import { LOCAL_DEVICE_HOST_ID } from "@t3tools/contracts";
 import type {
   DevicePlatform,
   DeviceServiceState,
@@ -10,7 +11,7 @@ import { useAtomMount } from "@effect/atom-react";
 import { T, useGT, Var } from "gt-react";
 import { type ReactNode, useState } from "react";
 
-import { usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
+import { closeFloatingHarmonyDevice, usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import {
   rightPanelHostRef,
   selectThreadRightPanelState,
@@ -31,6 +32,7 @@ import {
   deviceHostProbeAtom,
   NO_DEVICE_PROBE_ATOM,
   useDeviceState,
+  useLocalHarmonyDiscovery,
 } from "~/state/device";
 import { formatEnvironmentQueryError } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -42,6 +44,8 @@ import {
   isAndroidDiscoveryUncertain,
 } from "./DeviceSetup";
 import { DeviceWorkspace } from "./DeviceWorkspace";
+import { HarmonyDeviceSection } from "./HarmonyDeviceSection";
+import { HarmonyDeviceWorkspace } from "./HarmonyDeviceWorkspace";
 import { trackUserDeviceOpen } from "../preview/agentOpenedPreviews";
 import { PreviewPanelShell, type PreviewPanelMode } from "../preview/PreviewPanelShell";
 
@@ -113,6 +117,11 @@ export function DevicePanel(props: {
     : undefined;
 
   const grouped = groupDevices(state);
+  const harmony = useLocalHarmonyDiscovery(environmentId, state);
+  const harmonyTarget =
+    props.surface.target?.platform === "harmonyos" ? props.surface.target : undefined;
+  const harmonyDevice =
+    harmonyTarget && harmony?.devices.find((device) => device.id === harmonyTarget.deviceId);
   const stoppable = state.devices.filter((device) => device.booted && !device.physical);
 
   const startOperation = (pending: DeviceSummary | null) => {
@@ -234,7 +243,7 @@ export function DevicePanel(props: {
   const bootingDevices =
     state.bootingDevices?.filter((device) => device.threadId === threadId) ?? [];
   const { ready: hostReady, busy: hostBusy } = deviceHubReadiness(state);
-  const loading = !activeDevice && (pendingDevice !== null || hostBusy || !loaded);
+  const loading = !activeDevice && (pendingDevice !== null || (hostBusy && !harmony) || !loaded);
   // Without a first snapshot a failed subscription never settles on its own.
   const loadError = loaded ? null : stateError;
   const diagnostics = state.hosts.flatMap((host) => {
@@ -269,6 +278,43 @@ export function DevicePanel(props: {
           <DeviceSetup environmentId={environmentId} state={state} />
         </WizardPopup>
       </Dialog>
+    );
+  }
+
+  if (harmonyTarget) {
+    return (
+      <PreviewPanelShell mode={props.mode}>
+        <div className="@container relative flex min-h-0 flex-1">
+          {harmonyDevice ? (
+            <HarmonyDeviceWorkspace
+              key={`${environmentId}:${harmonyDevice.id}`}
+              environmentId={environmentId}
+              device={harmonyDevice}
+              visible={props.visible}
+            />
+          ) : (
+            <DeviceLoadingView
+              name={harmonyTarget.name}
+              stage="opening"
+              message={loaded ? gt`Device unavailable` : (stateError ?? gt`Finding devices…`)}
+              error={loaded || stateError !== null}
+            >
+              {loaded || stateError !== null ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    refreshState();
+                    void list({ environmentId, input: {} });
+                  }}
+                >
+                  <T>Refresh devices</T>
+                </Button>
+              ) : null}
+            </DeviceLoadingView>
+          )}
+        </div>
+      </PreviewPanelShell>
     );
   }
 
@@ -356,10 +402,10 @@ export function DevicePanel(props: {
               <div
                 className={cn(
                   "mx-auto flex w-full max-w-xl flex-col gap-6",
-                  grouped.length === 0 && "my-auto items-center text-center",
+                  grouped.length === 0 && !harmony && "my-auto items-center text-center",
                 )}
               >
-                {grouped.length === 0 ? (
+                {grouped.length === 0 && !harmony ? (
                   <>
                     <Smartphone className="size-6 opacity-60" />
                     <p
@@ -371,6 +417,22 @@ export function DevicePanel(props: {
                         : gt`No simulators or emulators were found on this environment.`}
                     </p>
                   </>
+                ) : null}
+                {harmony ? (
+                  <HarmonyDeviceSection
+                    key={environmentId}
+                    discovery={harmony}
+                    environmentId={environmentId}
+                    onOpen={(device) => {
+                      useRightPanelStore.getState().openDevice(props.threadRef, {
+                        hostId: LOCAL_DEVICE_HOST_ID,
+                        deviceId: device.id,
+                        platform: "harmonyos",
+                        name: device.name,
+                      });
+                      closeFloatingHarmonyDevice(props.threadRef, device.id);
+                    }}
+                  />
                 ) : null}
                 {hostReady && grouped.length > 0 ? (
                   <div className="w-full space-y-6 text-left">
@@ -473,11 +535,11 @@ export function DevicePanel(props: {
                     </T>
                   </p>
                 ) : null}
-                {loaded && !hostBusy ? (
+                {loaded && (!hostBusy || harmony) ? (
                   <div
                     className={cn(
                       "flex flex-wrap gap-2",
-                      grouped.length > 0 ? "self-start" : "self-center",
+                      grouped.length > 0 || harmony ? "self-start" : "self-center",
                     )}
                   >
                     <Button

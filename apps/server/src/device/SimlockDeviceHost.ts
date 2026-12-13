@@ -10,6 +10,7 @@ import {
   DeviceHostUnavailableError,
   DeviceOperationError,
   type DevicePlatform,
+  type StreamingDevicePlatform,
   type DevicePlatformAvailability,
   type ServerSettingsError,
   type SettingsSecretValue,
@@ -121,7 +122,7 @@ const describeCliFailure = ({ error }: typeof CliFailure.Type) => {
 
 interface Lease {
   readonly leaseId: string;
-  readonly platform: DevicePlatform;
+  readonly platform: StreamingDevicePlatform;
   readonly physical: boolean;
   readonly name: string;
   readonly version: string;
@@ -134,19 +135,19 @@ interface Lease {
 }
 
 // An enrolled phone's id carries its OS version: two phones of one model can run different ones.
-const catalogId = (platform: DevicePlatform, model: string, osVersion?: string) =>
+const catalogId = (platform: StreamingDevicePlatform, model: string, osVersion?: string) =>
   `simlock:${platform}${osVersion === undefined ? "" : `@${encodeURIComponent(osVersion)}`}:${model}`;
 const parseCatalogId = (id: string) => {
   const match = /^simlock:(ios|android)(?:@([^:]*))?:(.+)$/.exec(id);
   return match
     ? {
-        platform: match[1] as DevicePlatform,
+        platform: match[1] as StreamingDevicePlatform,
         model: match[3]!,
         osVersion: match[2] === undefined ? undefined : decodeURIComponent(match[2]),
       }
     : null;
 };
-const platformVersion = (platform: DevicePlatform, runtime: string | undefined) =>
+const platformVersion = (platform: StreamingDevicePlatform, runtime: string | undefined) =>
   `${platform === "ios" ? "iOS" : "Android"}${runtime ? ` ${runtime}` : ""}`;
 
 const AGENT_DEVICE_PATH = "/v1/agent-device";
@@ -416,7 +417,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
         entry.virtualDevices === false
       )
         return null;
-      const platform: DevicePlatform = entry.platform;
+      const platform: StreamingDevicePlatform = entry.platform;
       return Object.entries(entry.modelRuntimes).flatMap(([model, runtimes]) => {
         const kind = entry.modelClasses?.[model];
         const workers = entry.modelWorkers?.[model];

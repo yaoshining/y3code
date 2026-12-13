@@ -36,6 +36,7 @@ export function resolveDeviceMiniPlayerSourceSize(
   screen: DeviceScreenSize | null,
 ): PreviewMiniPlayerSize {
   if (!screen) {
+    if (platform === "harmonyos") return { width: 1280, height: 720 };
     const width = 1_000;
     return { width, height: width / (platform === "ios" ? 9 / 19.5 : 9 / 20) };
   }

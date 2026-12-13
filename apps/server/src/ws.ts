@@ -46,6 +46,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  HarmonyDeviceError,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
@@ -4402,6 +4403,15 @@ export const layerWsRpc = (
         [WS_METHODS.deviceShutdown]: (input) => deviceService.shutdown(input),
         [WS_METHODS.deviceDetail]: (input) => deviceService.detail(input),
         [WS_METHODS.deviceAction]: (input) => deviceService.action(input),
+        [WS_METHODS.deviceHarmonyAction]: (input) =>
+          currentSession.desktopBootstrap === true
+            ? deviceService.harmonyAction(input)
+            : Effect.fail(
+                new HarmonyDeviceError({
+                  message:
+                    "HarmonyOS device actions are only available in the local Y3 Code desktop app.",
+                }),
+              ),
         [WS_METHODS.subscribeDeviceState]: (_input) => DeviceService.stateStream(deviceService),
         [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
         [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>

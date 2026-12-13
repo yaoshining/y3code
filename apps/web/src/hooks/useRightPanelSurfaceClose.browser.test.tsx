@@ -3,6 +3,10 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../test/render";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import {
+  selectThreadPreviewMiniPlayer,
+  usePreviewMiniPlayerStore,
+} from "../previewMiniPlayerStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useRightPanelSurfaceClose } from "./useRightPanelSurfaceClose";
 
@@ -109,6 +113,42 @@ function setup(mode: "single" | "all") {
   }
   return { original, other, Harness, resolve };
 }
+
+it("moves an active HarmonyOS device tab into the mini player on close", async () => {
+  const { original } = setup("single");
+  const target = {
+    hostId: "local",
+    deviceId: "tv",
+    platform: "harmonyos",
+    name: "MateTV Pro",
+  } as const;
+  useRightPanelStore.getState().openDevice(original, target);
+  const surface = selectThreadRightPanelState(
+    useRightPanelStore.getState().byThreadKey,
+    original,
+  ).surfaces.find((entry) => entry.kind === "device")!;
+  function Harness() {
+    const { closeSurface } = useRightPanelSurfaceClose({
+      threadRef: original,
+      terminalLabelsById: new Map(),
+      autoFloatHarmonyDevice: true,
+    });
+    return <button onClick={() => closeSurface(surface)}>Close TV tab</button>;
+  }
+  await using screen = await render(<Harness />);
+  try {
+    await screen.getByRole("button", { name: "Close TV tab" }).click();
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, original).surfaces,
+    ).not.toContainEqual(surface);
+    expect(
+      selectThreadPreviewMiniPlayer(usePreviewMiniPlayerStore.getState().byThreadKey, original)
+        ?.source,
+    ).toEqual({ kind: "device", ...target });
+  } finally {
+    usePreviewMiniPlayerStore.getState().close(original);
+  }
+});
 
 it.each([
   { mode: "single", failClose: false },

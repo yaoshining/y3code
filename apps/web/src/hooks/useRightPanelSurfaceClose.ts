@@ -9,6 +9,7 @@ import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { agentControlledBrowserCloseConfirmation } from "../components/ChatView.logic";
 import { useClosedViewStore } from "../closedViewStore";
 import { closePreviewSession } from "../components/preview/closePreviewSession";
+import { usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
 import { useThreadTerminalActions } from "../components/terminal/useThreadTerminalActions";
 import { m } from "../i18n/messages";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -37,6 +38,7 @@ import { useStableCallback } from "./useStableCallback";
 export function useRightPanelSurfaceClose(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly terminalLabelsById: ReadonlyMap<string, string>;
+  readonly autoFloatHarmonyDevice?: boolean;
 }) {
   const { threadRef, terminalLabelsById } = input;
   const view = useOwnerWindow();
@@ -128,6 +130,15 @@ export function useRightPanelSurfaceClose(input: {
     );
     for (const surface of releaseOrder) {
       releaseSurfaceResources(threadRef, surface);
+    }
+    const floater = closingSurfaces.find(
+      (surface) =>
+        surface.id === activeSurfaceId &&
+        surface.kind === "device" &&
+        surface.target?.platform === "harmonyos",
+    );
+    if (input.autoFloatHarmonyDevice && floater?.kind === "device" && floater.target) {
+      usePreviewMiniPlayerStore.getState().open(threadRef, { kind: "device", ...floater.target });
     }
     const nextActiveSurface = selectActiveRightPanelSurface(
       useRightPanelStore.getState().byThreadKey,

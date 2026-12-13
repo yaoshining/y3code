@@ -2,7 +2,7 @@ import {
   DeviceBootError,
   type DeviceHostId,
   DeviceOperationError,
-  type DevicePlatform,
+  StreamingDevicePlatform,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -55,7 +55,7 @@ const HubDevice = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   version: Schema.String,
-  platform: Schema.Literals(["ios", "android"]),
+  platform: StreamingDevicePlatform,
   booted: Schema.Boolean,
   physical: Schema.Boolean,
 });
@@ -96,7 +96,7 @@ const errorHead = (error: string) => {
     .join(" ");
 };
 
-const vendorPrefix = (platform: DevicePlatform) =>
+const vendorPrefix = (platform: StreamingDevicePlatform) =>
   platform === "ios" ? "/vendor/serve-sim" : "/vendor/serve-emu";
 
 /** Device operations for a host that runs expo-device-hub at `origin`. */
@@ -106,7 +106,7 @@ export const makeDeviceHubOperations = (options: {
   readonly token?: string | undefined;
   readonly http: HttpClient.HttpClient;
   readonly run: DeviceHostReady["run"];
-  readonly platformAvailable: (platform: DevicePlatform) => Effect.Effect<boolean>;
+  readonly platformAvailable: (platform: StreamingDevicePlatform) => Effect.Effect<boolean>;
   /** Gates listing AVDs, which the hub does not report until they boot. Phones need only adb. */
   readonly avdsAvailable?: Effect.Effect<boolean>;
 }): DeviceOperations => {

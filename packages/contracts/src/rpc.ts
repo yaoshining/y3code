@@ -375,6 +375,9 @@ import {
 } from "./preview.ts";
 import {
   DeviceActionInput,
+  HarmonyDeviceAction,
+  HarmonyDeviceActionResult,
+  HarmonyDeviceError,
   DeviceCloseInput,
   DeviceConfigureInput,
   DeviceDetail,
@@ -630,6 +633,7 @@ export const WS_METHODS = {
   deviceShutdown: "device.shutdown",
   deviceDetail: "device.detail",
   deviceAction: "device.action",
+  deviceHarmonyAction: "device.harmonyAction",
 
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
@@ -2333,6 +2337,12 @@ const WsDeviceActionRpc = Rpc.make(WS_METHODS.deviceAction, {
   error: Schema.Union([DeviceError, EnvironmentAuthorizationError]),
 });
 
+const WsDeviceHarmonyActionRpc = Rpc.make(WS_METHODS.deviceHarmonyAction, {
+  payload: HarmonyDeviceAction,
+  success: HarmonyDeviceActionResult,
+  error: Schema.Union([HarmonyDeviceError, DeviceError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeDeviceStateRpc = Rpc.make(WS_METHODS.subscribeDeviceState, {
   payload: Schema.Struct({}),
   success: DeviceServiceState,
@@ -2979,6 +2989,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsDeviceShutdownRpc,
   WsDeviceDetailRpc,
   WsDeviceActionRpc,
+  WsDeviceHarmonyActionRpc,
   WsSubscribeDeviceStateRpc,
   WsSubscribeServerConfigRpc,
   WsSubscribeServerLifecycleRpc,

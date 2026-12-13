@@ -5,6 +5,7 @@ import type {
   DeviceHostSummary,
   DeviceOperationError,
   DevicePlatform,
+  StreamingDevicePlatform,
   DevicePlatformAvailability,
   DeviceSummary,
 } from "@t3tools/contracts";
@@ -129,7 +130,7 @@ export interface DeviceOperations {
   readonly attach: (device: HostDevice) => Effect.Effect<void, DeviceOperationError>;
   readonly shutdown: (device: {
     readonly id: string;
-    readonly platform: DevicePlatform;
+    readonly platform: StreamingDevicePlatform;
   }) => Effect.Effect<void, DeviceOperationError>;
   readonly screenshot: (device: HostDevice) => Effect.Effect<Uint8Array, DeviceOperationError>;
   /**
@@ -196,7 +197,7 @@ export class DeviceHost extends Context.Service<
     readonly summary: Effect.Effect<DeviceHostSummary>;
     readonly inspect?: Effect.Effect<DeviceHostSummary, DeviceHostError>;
     readonly platformAvailability: (
-      platform: DevicePlatform,
+      platform: StreamingDevicePlatform,
     ) => Effect.Effect<DevicePlatformAvailability>;
     readonly ensureReady: (
       onPhase: (phase: "installing" | "starting", detail?: string) => Effect.Effect<void>,
