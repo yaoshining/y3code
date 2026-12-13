@@ -5780,6 +5780,7 @@
   "05c2fd21900a554a": "Unlink an issue",
   "659c3e2a86becef7": "Check linked issues",
   "355f11d151598dc4": "Get orchestration capabilities",
+  "991a50d487f80828": "List provider models",
   "11cedd35683a1ec6": "Delegate a child task",
   "0c5899baa4bdea45": "Get delegated task status",
   "0d9ec0d04adbe50c": "Cancel a delegated task",
