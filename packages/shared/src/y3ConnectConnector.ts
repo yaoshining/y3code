@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The connector proxies native HTTP/2 streams to a loopback HTTP origin.
+// oxlint-disable effecttsgo/node-builtin-import -- The connector proxies native HTTP/2 streams to a loopback HTTP origin.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import * as NodeHttp2 from "node:http2";
@@ -154,7 +154,7 @@ export function openConnector(input: ConnectorOptions): NodeWS.WebSocket {
     socket.on("pong", () => {
       awaitingPong = false;
     });
-    // @effect-diagnostics-next-line globalTimers:off -- The heartbeat follows the native socket lifecycle.
+    // oxlint-disable-next-line effecttsgo/global-timers -- The heartbeat follows the native socket lifecycle.
     const heartbeat = setInterval(() => {
       if (socket.readyState !== NodeWS.WebSocket.OPEN) return;
       if (awaitingPong) {

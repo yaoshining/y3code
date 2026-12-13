@@ -1,5 +1,5 @@
 import * as NodeEvents from "node:events";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The fixture captures the actual loopback request.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The fixture captures the actual loopback request.
 import * as NodeHttp from "node:http";
 import * as NodeHttp2 from "node:http2";
 

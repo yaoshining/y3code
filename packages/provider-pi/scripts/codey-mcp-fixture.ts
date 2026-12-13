@@ -1,6 +1,8 @@
+/* oxlint-disable effecttsgo/node-builtin-import -- Standalone Node fixture owns the child process and loopback test server. */
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
-import * as NodeEvents from "node:events";
+// oxlint-disable-next-line t3code/namespace-node-imports -- Node types expose once as a named export.
+import { once } from "node:events";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -97,7 +99,7 @@ export async function withCodeyMcpFixture(
   const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "y3-codey-mcp-"));
   try {
     server.listen(0, "127.0.0.1");
-    await NodeEvents.once(server, "listening");
+    await once(server, "listening");
     const address = server.address();
     NodeAssert.ok(address && typeof address !== "string");
     const agentDir = NodePath.join(home, "agent");
@@ -145,7 +147,7 @@ export async function withCodeyMcpFixture(
         signal: AbortSignal.timeout(15_000),
       });
       // Subscribe before reading stdout so an early exit cannot race the assertion below.
-      const exited = NodeEvents.once(child, "exit").then(
+      const exited = once(child, "exit").then(
         ([status]) => status,
         () => null,
       );

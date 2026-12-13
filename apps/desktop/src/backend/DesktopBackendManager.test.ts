@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Packaged launch fixtures exercise real files and duplex channels.
+// oxlint-disable effecttsgo/node-builtin-import -- Packaged launch fixtures exercise real files and duplex channels.
 import * as NodeFSP from "node:fs/promises";
 import {
   SERVER_EXIT_CODE_MANAGED_POLICY,

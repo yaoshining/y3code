@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercise real files and symlinks.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise real files and symlinks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";

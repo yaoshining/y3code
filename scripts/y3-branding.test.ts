@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - These assertions read static repository files synchronously.
+// oxlint-disable effecttsgo/node-builtin-import -- These assertions read static repository files synchronously.
 import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 

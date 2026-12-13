@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Forwarded URI verification is synchronous at the HTTP boundary.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Forwarded URI verification is synchronous at the HTTP boundary.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import { parseY3ConnectPublicBaseUrl } from "@t3tools/contracts/y3Connect";

@@ -1,3 +1,4 @@
+/* oxlint-disable effecttsgo/node-builtin-import, effecttsgo/effect-try-without-catch, effecttsgo/global-console, effecttsgo/global-console-in-effect, effecttsgo/global-json-in-effect, effecttsgo/process-env-in-effect -- Standalone Node fixture: subprocess, fake HTTP server and shell-test output; native errors fail the fixture. */
 // Run with Node and the absolute path to a pinned Codey installation.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
@@ -5,6 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -331,11 +333,11 @@ const layers = Layer.mergeAll(
     HttpClient.HttpClient,
     HttpClient.make(() => Effect.die("Unexpected background HTTP request")),
   ),
-).pipe(Layer.provideMerge(NodeServices.layer));
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const fixtureFile = NodePath.join(workspace, "auto-fixture.txt");
 const program = Effect.gen(function* () {
-  const driverOptions = { instanceId, environment: procEnv, enabled: true };
+  const driverOptions = { instanceId, displayName: "Codey", environment: procEnv, enabled: true };
   const instance = yield* CodeyDriver.create({
     ...driverOptions,
     config: { ...CodeyDriver.defaultConfig(), binaryPath: codey },
@@ -1011,6 +1013,7 @@ const program = Effect.gen(function* () {
   const pi = yield* PiDriver.create({
     ...driverOptions,
     instanceId: ProviderInstanceId.make("pi"),
+    displayName: "Pi",
     config: { ...PiDriver.defaultConfig(), binaryPath: stockPi },
   });
   const stock = yield* pi.snapshot.refresh;

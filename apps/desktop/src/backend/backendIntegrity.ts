@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Verify the ASAR manifest and hash files through no-follow descriptors.
+// oxlint-disable effecttsgo/node-builtin-import -- Verify the ASAR manifest and hash files through no-follow descriptors.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

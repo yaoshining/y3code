@@ -343,9 +343,7 @@ export const layer = Layer.effect(
         FiberHandle.run(worker, supervise(next, first)).pipe(
           Effect.andThen(restore(Deferred.await(first))),
           Effect.andThen(writeBinding(next)),
-          Effect.onExit((exit) =>
-            exit._tag === "Failure" ? FiberHandle.clear(worker) : Effect.void,
-          ),
+          Effect.onError(() => FiberHandle.clear(worker)),
         ),
       );
     }, lock.withPermit);

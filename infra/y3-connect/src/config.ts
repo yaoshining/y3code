@@ -23,6 +23,7 @@ export const parseRoutes = Effect.fn("Y3Connect.parseRoutes")(function* (raw: st
   const configured = yield* decodeRoutes(raw).pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- Schema errors can contain the unredacted route configuration.
         new InvalidRoutes({
           reason: "Expected a JSON map from HTTPS base URLs to environment IDs.",
         }),

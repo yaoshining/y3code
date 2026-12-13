@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- UUID namespacing uses a synchronous SHA-256 digest without I/O.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- UUID namespacing uses a synchronous SHA-256 digest without I/O.
 import * as NodeCrypto from "node:crypto";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";

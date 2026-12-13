@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The gateway owns native HTTP upgrades and the HTTP/2 tunnel.
+// oxlint-disable effecttsgo/node-builtin-import -- The gateway owns native HTTP upgrades and the HTTP/2 tunnel.
 import * as NodeHttp from "node:http";
 import * as NodeHttp2 from "node:http2";
 import type * as NodeNet from "node:net";
@@ -113,7 +113,7 @@ export function createGateway(input: {
       ws.terminate();
       for (const resume of tunnel.pending) resume();
     }
-    // @effect-diagnostics-next-line globalTimers:off -- This native heartbeat closes with its HTTP/2 session.
+    // oxlint-disable-next-line effecttsgo/global-timers -- This native heartbeat closes with its HTTP/2 session.
     const timer = setInterval(() => {
       if (!isUsable(tunnel)) {
         retire();
@@ -233,7 +233,7 @@ export function createGateway(input: {
       if (next) proxyHttp(next, req, res, route);
       else unavailable(res);
     }
-    // @effect-diagnostics-next-line globalTimers:off -- The queue deadline follows the native response lifecycle.
+    // oxlint-disable-next-line effecttsgo/global-timers -- The queue deadline follows the native response lifecycle.
     const timeout = setTimeout(() => {
       cancel();
       unavailable(res);

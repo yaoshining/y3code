@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The fixture drives native HTTP and WebSocket connections.
 import * as NodeEvents from "node:events";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -344,7 +343,7 @@ it.live(
         const connectorA = await gateway.connect(a, tokenA, routeA.publicBaseUrl);
         await gateway.connect(b, tokenB, routeB.publicBaseUrl);
         const paths = ["/e/a", "/e/b"] as const;
-        const clients = await Promise.all(paths.map((path) => register(gateway, path)));
+        const clients = [await register(gateway, paths[0]), await register(gateway, paths[1])];
         const sessions: Array<Awaited<ReturnType<typeof assertPairedSession>>> = [];
         for (const [index, path] of paths.entries()) {
           const other = 1 - index;

@@ -1,3 +1,4 @@
+import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
 import { T, useGT, msg, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import {
@@ -35,6 +36,7 @@ import {
 } from "./settings-scoped-server";
 
 export function SettingsLabsRouteScreen() {
+  const m = useMessages();
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -67,11 +69,11 @@ export function SettingsLabsRouteScreen() {
           </Text>
         </View>
         <MachineBetaSection
-          title={gt`Linked environments`}
-          icon="link"
-          capability="peerLinks"
-          setting="linkedEnvironmentsEnabled"
-          description={gt`Let agents on a machine work on your other machines, and theirs on it. Turn it on for each machine. While off, nothing new starts over a link; running tasks finish.`}
+          title={gt`Thread groups`}
+          icon="square.grid.2x2"
+          capability="threadGroups"
+          setting="threadGroupsEnabled"
+          description={gt`Keep a machine's related threads together in the thread list, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. Create and edit groups on web or desktop.`}
         />
         <MachineBetaSection
           title={gt`Fast worktree checkout`}
@@ -86,6 +88,12 @@ export function SettingsLabsRouteScreen() {
           capability="codeyLowMemoryMode"
           setting="codeyLowMemoryMode"
           description={gt`Release resumable native Codey sessions after 2 minutes idle instead of keeping them warm for 30 minutes. Applies when the next idle timer starts. Running work and pending approvals stay open. Continuing may take longer.`}
+        />
+        <MachineBetaSection
+          title={gt`Background compaction`}
+          icon="arrow.down.right.and.arrow.up.left"
+          setting="backgroundCompactionEnabled"
+          description={m(backgroundCompactionDescription)}
         />
         <AgentFeedbackSection />
       </ScrollView>
@@ -283,8 +291,9 @@ export function NewThreadSettingsSection() {
 }
 
 type MachineBetaSetting =
-  | "linkedEnvironmentsEnabled"
   | "fastWorktreeCheckout"
+  | "threadGroupsEnabled"
+  | "backgroundCompactionEnabled"
   | "codeyLowMemoryMode";
 
 const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
@@ -379,7 +388,7 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability: "peerLinks" | "fastWorktreeCheckout" | "codeyLowMemoryMode";
+  readonly capability?: "fastWorktreeCheckout" | "threadGroups" | "codeyLowMemoryMode";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {
@@ -388,7 +397,9 @@ function MachineBetaSection({
   const supported = environments.filter(
     (environment) =>
       environment.connection.phase === "connected" &&
-      environment.serverConfig?.environment.capabilities[capability] === true,
+      environment.serverConfig != null &&
+      (capability === undefined ||
+        environment.serverConfig.environment.capabilities[capability] === true),
   );
   const writable = useEnvironmentsWithScope(supported, AuthSettingsWriteScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
@@ -417,7 +428,9 @@ function MachineBetaSection({
               onValueChange={(value) =>
                 void updateSettings({
                   environmentId: environment.environmentId,
-                  input: { patch: { [setting]: value } },
+                  input: {
+                    patch: { [setting]: value },
+                  },
                 })
               }
             />

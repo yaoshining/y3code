@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercise real ASAR archives and ad hoc macOS signatures in a fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise real ASAR archives and ad hoc macOS signatures in a fixture.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
