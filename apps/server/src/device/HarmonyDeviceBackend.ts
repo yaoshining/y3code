@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The pure TV metadata parser hashes the hardware identity synchronously.
+import * as NodeCrypto from "node:crypto";
 import {
   DeviceId,
   HarmonyDeviceError,
@@ -143,17 +145,7 @@ function parseListeners(output: string) {
 
 const error = (message: string) => new HarmonyDeviceError({ message });
 
-const formatHdcFailure = (
-  type: HarmonyDeviceAction["type"],
-  stdout: string,
-  stderr: string,
-  code: number | null,
-) => {
-  const detail = stdout.trim() || stderr.trim() || `exit code ${code}`;
-  return type === "screen-gesture"
-    ? detail.split(/\r?\n/, 1)[0]?.slice(0, 240)
-    : detail.slice(0, 1500);
-};
+const hdcFailed = (output: string) => /^\s*\[Fail\]/im.test(output);
 const MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 512 * 1024;
 const TV_KEYS: Record<HarmonyTvKey, string> = {
@@ -168,6 +160,8 @@ const TV_KEYS: Record<HarmonyTvKey, string> = {
 };
 const TV_METADATA =
   "param get const.product.devicetype; param get const.product.model; param get const.product.name; param get const.ohos.fullname";
+const TV_NETWORK_MARKER = "__y3_tv_network__";
+const TV_LAN_METADATA = `${TV_METADATA}; echo ${TV_NETWORK_MARKER}; ifconfig eth0 2>/dev/null; ifconfig wlan0 2>/dev/null`;
 
 type DisplaySize = { readonly width: number; readonly height: number };
 const previewSize = (width: number, height: number): DisplaySize | undefined => {
@@ -181,7 +175,8 @@ const previewSize = (width: number, height: number): DisplaySize | undefined => 
 };
 
 export function readPhysicalTv(serial: string, output: string): HarmonyDevice | undefined {
-  const [deviceType, model, name, version] = output
+  const [metadata = "", interfaces] = output.split(TV_NETWORK_MARKER, 2);
+  const [deviceType, model, name, version] = metadata
     .trim()
     .split(/\r?\n/)
     .map((line) => line.trim());
@@ -194,12 +189,23 @@ export function readPhysicalTv(serial: string, output: string): HarmonyDevice | 
     name.includes("fail!")
   )
     return undefined;
+  const lan = isLanTarget(serial);
+  const mac = [
+    ...(interfaces ?? "").matchAll(/\b(?:HWaddr|ether)\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\b/gi),
+  ]
+    .map((match) => match[1]!.toLowerCase())
+    .find(
+      (value) =>
+        value !== "00:00:00:00:00:00" && (Number.parseInt(value.slice(0, 2), 16) & 3) === 0,
+    );
+  if (lan && !mac) return undefined;
+  const identity = mac ? `/${NodeCrypto.createHash("sha256").update(mac).digest("hex")}` : "";
   return {
-    id: DeviceId.make(`physical/${serial}/${model}`),
+    id: DeviceId.make(`physical/${serial}/${model}${identity}`),
     platform: "harmonyos",
     name,
     physical: true,
-    ...(isLanTarget(serial) ? { reconnectable: true } : {}),
+    ...(lan ? { reconnectable: true } : {}),
     deviceType,
     version: version && !version.includes("fail!") ? version : "HarmonyOS",
     status: "ready",
@@ -258,13 +264,16 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
   const hdcTool = resolveTool(env.T3_DEVECO_HDC, "Contents/sdk/default/openharmony/toolchains/hdc");
   const listHdc = (hdc: string) =>
     run(hdc, ["list", "targets", "-v"]).pipe(
-      Effect.map(({ code, stdout }) =>
-        code === 0 && !/^\s*\[Fail\]/im.test(stdout) ? stdout : undefined,
-      ),
+      Effect.map(({ code, stdout }) => (code === 0 && !hdcFailed(stdout) ? stdout : undefined)),
       Effect.orElseSucceed(() => undefined),
     );
   const inspectTv = (hdc: string, target: string) =>
-    run(hdc, ["-t", target, "shell", TV_METADATA], "3 seconds", 4096).pipe(
+    run(
+      hdc,
+      ["-t", target, "shell", isLanTarget(target) ? TV_LAN_METADATA : TV_METADATA],
+      "3 seconds",
+      4096,
+    ).pipe(
       Effect.map(({ code, stdout }) => (code === 0 ? readPhysicalTv(target, stdout) : undefined)),
       Effect.orElseSucceed(() => undefined),
     );
@@ -341,21 +350,24 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
   });
 
   const seenTvs = new Map<DeviceId, HarmonyDevice>();
+  let tvGeneration = 0;
   const stored = rememberedTvsPath
     ? yield* fs.readFileString(rememberedTvsPath).pipe(Effect.orElseSucceed(() => ""))
     : "";
   const rememberedTvs = decodeRememberedTvs(stored);
   if (rememberedTvs._tag === "Some") {
     for (const tv of rememberedTvs.value.slice(-MAX_REMEMBERED_TVS)) {
-      const [, serial, model] = tv.id.split("/");
+      const [, serial, model, identity] = tv.id.split("/");
       if (
         tv.physical &&
         tv.deviceType === "tv" &&
         serial &&
         model &&
         isLanTarget(serial) &&
-        tv.id === `physical/${serial}/${model}` &&
-        /^[A-Za-z0-9_.-]{1,64}$/.test(model)
+        tv.id === `physical/${serial}/${model}/${identity}` &&
+        /^[A-Za-z0-9_.-]{1,64}$/.test(model) &&
+        identity !== undefined &&
+        /^[a-f0-9]{64}$/.test(identity)
       ) {
         seenTvs.set(tv.id, { ...tv, reconnectable: true, status: "offline" });
       }
@@ -380,7 +392,7 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
           }).pipe(
             Effect.provideService(FileSystem.FileSystem, fs),
             Effect.provideService(Path.Path, path),
-            Effect.ignore,
+            Effect.mapError(() => error("Could not save the remembered HarmonyOS TVs.")),
           ),
         );
   const rememberTv = (tv: HarmonyDevice) => {
@@ -397,10 +409,16 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
     serial: string,
     afterRestart = false,
   ) {
+    const unavailable = Symbol();
+    let retryList = afterRestart;
     const readState = Effect.gen(function* () {
-      const targets = yield* listHdc(hdc);
-      if (targets === undefined)
-        return yield* error("Could not read HDC targets. Refresh devices and try again.");
+      let targets = yield* listHdc(hdc);
+      if (targets === undefined && retryList) {
+        retryList = false;
+        yield* Effect.sleep("1 second");
+        targets = yield* listHdc(hdc);
+      }
+      if (targets === undefined) return unavailable;
       const rows = targets
         .split(/\r?\n/)
         .map((line) => line.trim().split(/\s+/))
@@ -416,16 +434,17 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
       const tv = yield* inspectTv(hdc, serial);
       if (!tv)
         return yield* error(
-          "HDC connected, but could not verify a HarmonyOS TV at this address. Check debugging authorization on the TV.",
+          "HDC connected, but could not verify this HarmonyOS TV or its hardware identity. Check the address and debugging authorization.",
         );
       return tv;
     });
-    let state: string | undefined;
+    let state: string | typeof unavailable | undefined;
     const attempts = afterRestart ? 2 : 1;
     for (let attemptIndex = 0; attemptIndex < attempts; attemptIndex++) {
       if (attemptIndex > 0) yield* Effect.sleep("1 second");
       state = yield* readState;
       if (state === "Connected") return yield* verifyTv;
+      if (state === unavailable) continue;
 
       // HDC can return “already connected” for a stale Offline or Unknown TCP entry.
       if (state === "Offline" || state === "Unknown") {
@@ -434,17 +453,17 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
       const attempt = yield* run(hdc, ["tconn", serial], "10 seconds").pipe(Effect.option);
       state = yield* readState;
       const reportedSuccess =
-        attempt._tag === "Some" &&
-        attempt.value.code === 0 &&
-        !/^\s*\[Fail\]/im.test(attempt.value.stdout);
+        attempt._tag === "Some" && attempt.value.code === 0 && !hdcFailed(attempt.value.stdout);
       if (reportedSuccess) {
-        for (let retry = 0; state !== "Connected" && retry < 4; retry++) {
+        for (let retry = 0; state !== "Connected" && state !== unavailable && retry < 4; retry++) {
           yield* Effect.sleep("500 millis");
           state = yield* readState;
         }
       }
       if (state === "Connected") return yield* verifyTv;
     }
+    if (state === unavailable)
+      return yield* error("Could not read HDC targets. Refresh devices and try again.");
     return yield* error(
       `HDC did not finish connecting to the TV (${state ?? "target not listed"}). On the TV, turn wireless debugging off and back on, confirm any authorization prompt, and retry with the address and port now shown.`,
     );
@@ -473,11 +492,7 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
     }
     if (restart) {
       const result = yield* run(hdc, ["start", "-r"], "10 seconds").pipe(Effect.option);
-      if (
-        result._tag === "None" ||
-        result.value.code !== 0 ||
-        /^\\s*\\[Fail\\]/im.test(result.value.stdout)
-      ) {
+      if (result._tag === "None" || result.value.code !== 0 || hdcFailed(result.value.stdout)) {
         return yield* error("Could not restart local HDC. Check DevEco Studio and try again.");
       }
     }
@@ -488,6 +503,7 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
         return yield* error(
           "A different TV is using the saved address. Use Connect TV to verify it again.",
         );
+      tvGeneration++;
       rememberTv(tv);
       yield* persistTvs;
     });
@@ -499,24 +515,33 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
     return { type: "reconnect" } as const;
   });
   const list = Effect.gen(function* () {
+    const generation = ++tvGeneration;
     const hdc = yield* hdcTool;
     const output = hdc._tag === "Some" ? yield* listHdc(hdc.value) : undefined;
+    const connected = output === undefined ? new Set<string>() : connectedPhysicalTargets(output);
+    const remembered = [...seenTvs.keys()].flatMap((id) => {
+      const target = id.split("/")[1];
+      return target && connected.has(target) ? [target] : [];
+    });
+    const probed = [...new Set([...remembered, ...connected])].slice(0, 16);
     const [emulators, televisions] = yield* Effect.all(
       [
         discoverEmulators(output ?? ""),
         hdc._tag === "Some" && output !== undefined
-          ? Effect.forEach(
-              [...connectedPhysicalTargets(output)].slice(0, 16),
-              (target) => inspectTv(hdc.value, target),
-              { concurrency: 4 },
-            )
+          ? Effect.forEach(probed, (target) => inspectTv(hdc.value, target), { concurrency: 4 })
           : Effect.succeed([]),
       ],
       { concurrency: 2 },
     );
-    for (const [id, television] of seenTvs) seenTvs.set(id, { ...television, status: "offline" });
-    for (const tv of televisions) if (tv) rememberTv(tv);
-    yield* persistTvs;
+    if (generation === tvGeneration && output !== undefined) {
+      for (const [id, television] of seenTvs) {
+        const serial = id.split("/")[1];
+        if (!serial || !connected.has(serial) || probed.includes(serial))
+          seenTvs.set(id, { ...television, status: "offline" });
+      }
+      for (const tv of televisions) if (tv) rememberTv(tv);
+      yield* persistTvs.pipe(Effect.ignore);
+    }
     const hdcDetail =
       hdc._tag === "None"
         ? "HarmonyOS SDK tool HDC not found. Install the SDK or set T3_DEVECO_HDC to its absolute path."
@@ -543,6 +568,7 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
         })),
         ...Array.from(seenTvs.values(), (tv) => (livePreview ? { ...tv, livePreview: true } : tv)),
       ],
+      canConnectLan: hdc._tag === "Some",
       ...(detail ? { detail } : {}),
     };
   });
@@ -684,6 +710,7 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
       const known = seenTvs.get(input.deviceId);
       if (!known?.reconnectable || known.status !== "offline")
         return yield* error("Only a remembered offline LAN TV can be forgotten.");
+      tvGeneration++;
       seenTvs.delete(input.deviceId);
       yield* persistTvs;
       return { type: "forget-lan" };
@@ -699,6 +726,7 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
           const configured = yield* hdcTool;
           if (configured._tag === "None") return yield* error("HarmonyOS SDK tool HDC not found.");
           const tv = yield* connectTv(configured.value, address);
+          tvGeneration++;
           rememberTv(tv);
           yield* persistTvs;
           return { type: "connect-lan" } as const;
@@ -725,15 +753,13 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
       timeout: Duration.Input = "10 seconds",
     ) =>
       run(hdc, ["-t", target, ...args], timeout).pipe(
-        Effect.mapError((cause) => error(`HDC ${input.type} failed: ${cause.message}`)),
-        Effect.flatMap(({ code, stdout, stderr }) =>
-          code === 0 && !/^\s*\[Fail\]/im.test(stdout) && (!success || success.test(stdout))
+        Effect.mapError(() =>
+          error(`HDC ${input.type} could not complete. Check the device connection.`),
+        ),
+        Effect.flatMap(({ code, stdout }) =>
+          code === 0 && !hdcFailed(stdout) && (!success || success.test(stdout))
             ? Effect.succeed(stdout)
-            : Effect.fail(
-                error(
-                  `HDC ${input.type} failed: ${formatHdcFailure(input.type, stdout, stderr, code)}`,
-                ),
-              ),
+            : Effect.fail(error(`HDC ${input.type} failed on this device.`)),
         ),
       );
 
@@ -778,7 +804,7 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
           );
         const text = yield* invoke(["shell", "hilog", "-z", "200", "-P", pids.join(",")]);
         if (/\[CODE:\s*-\d+\]/.test(text)) {
-          return yield* error(`Could not read app logs: ${text.trim().slice(0, 1500)}`);
+          return yield* error("Could not read app logs on this device.");
         }
         return { type: "logs", text: text.trim() };
       }
@@ -859,7 +885,8 @@ export const make = Effect.fn("HarmonyDeviceBackend.make")(function* (
               return undefined;
             const bytes = yield* fs.readFile(local);
             if (!preview) return extractPng(bytes);
-            return bytes[0] === 0xff &&
+            return bytes.length > 4 &&
+              bytes[0] === 0xff &&
               bytes[1] === 0xd8 &&
               bytes.at(-2) === 0xff &&
               bytes.at(-1) === 0xd9

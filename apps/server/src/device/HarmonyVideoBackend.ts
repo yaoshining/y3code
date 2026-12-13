@@ -203,7 +203,7 @@ class HarmonyVideo {
                     done.countDown();
                 }
             });
-            if (firstFrame.await(10, TimeUnit.SECONDS) && done.getCount() != 0) {
+            if (firstFrame.await(13, TimeUnit.SECONDS) && done.getCount() != 0) {
                 // The capture library is already mapped. Unlink it before a lost link can block cleanup.
                 synchronized (cleanup) {
                     String extension = REMOTE_FILES[0];
@@ -213,7 +213,10 @@ class HarmonyVideo {
                     }
                 }
                 if (args.length > 5) {
-                    var input = new Thread(() -> pointer.listen(hdc, target, stopped));
+                    var input = new Thread(() -> {
+                        try { pointer.listen(hdc, target, stopped); }
+                        finally { done.countDown(); }
+                    });
                     input.setDaemon(true);
                     input.start();
                 }
@@ -251,6 +254,7 @@ export const make = Effect.fn("HarmonyVideoBackend.make")(function* (
     : Effect.succeed(false);
   const captureSlot = yield* Semaphore.make(1);
   let activeInput: { readonly view: LiveView; readonly queue: Queue.Queue<string> } | undefined;
+  // Pointer moves are high-frequency; trace capture lifecycle and cleanup instead.
   const pointer = Effect.fnUntraced(function* (input: PointerAction) {
     if (
       !activeInput ||
@@ -269,42 +273,67 @@ export const make = Effect.fn("HarmonyVideoBackend.make")(function* (
       return yield* new HarmonyDeviceError({ message: "HarmonyOS pointer input is busy." });
   });
 
-  const removeForwards = Effect.fnUntraced(function* (
+  const pendingForwards = new Map<string, Set<string>>();
+  const removeForwards = Effect.fn("HarmonyVideoBackend.removeForwards")(function* (
     hdc: string,
     target: string,
-    journal: string,
+    journal?: string,
   ) {
-    const recorded = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""));
-    const owned = new Set(recorded.trim().split("\n"));
-    if (owned.has("") && owned.size === 1) return;
-    const { stdout } = yield* runner.run({
-      command: hdc,
-      args: ["fport", "ls"],
-      timeout: "2 seconds",
-    });
-    yield* Effect.forEach(
-      stdout.split("\n"),
-      (line) => {
+    const key = `${hdc}\0${target}`;
+    const owned = pendingForwards.get(key) ?? new Set<string>();
+    if (journal) {
+      const recorded = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""));
+      for (const entry of recorded.trim().split("\n")) if (entry) owned.add(entry);
+    }
+    if (owned.size === 0) return;
+    pendingForwards.set(key, owned);
+    const result = yield* runner
+      .run({ command: hdc, args: ["fport", "ls"], timeout: "2 seconds" })
+      .pipe(Effect.option);
+    if (
+      result._tag === "None" ||
+      result.value.code !== 0 ||
+      /^\s*\[Fail\]/im.test(result.value.stdout)
+    )
+      return;
+    const existing = new Set(
+      result.value.stdout.split("\n").flatMap((line) => {
         const [serial, local, remote, direction] = line.trim().split(/\s+/);
-        if (
-          serial !== target ||
-          direction !== "[Forward]" ||
-          !local ||
-          !remote ||
-          !/^tcp:\d{1,5}$/.test(local) ||
-          !owned.has(`${local} ${remote}`)
-        )
-          return Effect.void;
-        return runner
-          .run({
-            command: hdc,
-            args: ["-t", target, "fport", "rm", local, remote],
-            timeout: "2 seconds",
-          })
-          .pipe(Effect.ignore);
-      },
-      { concurrency: "unbounded", discard: true },
+        return serial === target &&
+          direction === "[Forward]" &&
+          local &&
+          remote &&
+          /^tcp:\d{1,5}$/.test(local)
+          ? [`${local} ${remote}`]
+          : [];
+      }),
     );
+    yield* Effect.forEach(
+      [...owned],
+      (entry) =>
+        Effect.gen(function* () {
+          if (existing.has(entry)) {
+            const [local, remote] = entry.split(" ");
+            if (!local || !remote) return;
+            const removed = yield* runner
+              .run({
+                command: hdc,
+                args: ["-t", target, "fport", "rm", local, remote],
+                timeout: "2 seconds",
+              })
+              .pipe(Effect.option);
+            if (
+              removed._tag === "None" ||
+              removed.value.code !== 0 ||
+              /^\s*\[Fail\]/im.test(removed.value.stdout)
+            )
+              return;
+          }
+          owned.delete(entry);
+        }),
+      { concurrency: 4, discard: true },
+    );
+    if (owned.size === 0) pendingForwards.delete(key);
   });
 
   const capture = (
@@ -316,6 +345,7 @@ export const make = Effect.fn("HarmonyVideoBackend.make")(function* (
   ) =>
     Stream.unwrap(
       Effect.gen(function* () {
+        yield* removeForwards(hdc, target);
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: "y3-hoscrcpy-" });
         const source = path.join(dir, "HarmonyVideo.java");
         const tracker = path.join(dir, "hdc");
@@ -365,10 +395,15 @@ export const make = Effect.fn("HarmonyVideoBackend.make")(function* (
           );
           yield* Stream.run(Stream.encodeText(Stream.fromQueue(queue)), child.stdin).pipe(
             Effect.ignore,
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (activeInput?.queue === queue) activeInput = undefined;
+              }),
+            ),
             Effect.forkScoped,
           );
         }
-        return child.stdout.pipe(Stream.timeout("12 seconds"));
+        return child.stdout.pipe(Stream.timeout("16 seconds"));
       }),
     );
 
@@ -392,6 +427,13 @@ export const make = Effect.fn("HarmonyVideoBackend.make")(function* (
         return attempt.pipe(
           Stream.orElseIfEmpty(() =>
             Stream.unwrap(Effect.sleep("1 second").pipe(Effect.as(attempt))),
+          ),
+          Stream.orElseIfEmpty(() =>
+            Stream.fail(
+              new HarmonyDeviceError({
+                message: "The HarmonyOS live preview did not receive video frames.",
+              }),
+            ),
           ),
         );
       }),

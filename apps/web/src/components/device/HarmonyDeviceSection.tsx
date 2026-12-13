@@ -37,6 +37,7 @@ export function HarmonyDeviceSection(props: {
   readonly discovery: HarmonyDeviceDiscovery;
   readonly environmentId: EnvironmentId;
   readonly onOpen: (device: HarmonyDevice) => void;
+  readonly watchPickerDismissal: () => () => boolean;
 }) {
   const gt = useGT();
   const allowed = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
@@ -56,38 +57,44 @@ export function HarmonyDeviceSection(props: {
     (lanTvs.length === 1 ? lanTvs[0] : undefined);
   const recover = async (input: HarmonyDeviceAction, openOnReady?: HarmonyDevice) => {
     if (!allowed || pending) return;
-    if (input.type === "reconnect") setLastTarget(input.deviceId);
-    setConfirm(false);
-    setPending(true);
-    setResult(null);
-    const outcome = await action({ environmentId: props.environmentId, input });
-    if (outcome._tag === "Failure") {
-      setResult({ error: true, text: formatEnvironmentQueryError(outcome.cause) });
-    } else if (outcome.value.type === "restart-hdc" && outcome.value.reconnected === false) {
-      setResult({ error: true, text: gt`HDC restarted, but the TV is still offline.` });
-    } else {
-      if (outcome.value.type === "connect-lan") setConnecting(false);
-      setResult({
-        error: false,
-        text:
-          outcome.value.type === "connect-lan"
-            ? gt`TV connected.`
-            : outcome.value.type === "reconnect" ||
-                (outcome.value.type === "restart-hdc" && outcome.value.reconnected)
-              ? gt`TV reconnected.`
-              : outcome.value.type === "forget-lan"
-                ? gt`TV removed from the list.`
-                : outcome.value.type === "start-emulator"
-                  ? gt`Emulator started.`
-                  : outcome.value.type === "stop-emulator"
-                    ? gt`Emulator stopped.`
-                    : gt`HDC restarted.`,
-      });
-    }
-    await list({ environmentId: props.environmentId, input: {} });
-    setPending(false);
-    if (openOnReady && outcome._tag === "Success" && outcome.value.type === "start-emulator")
-      props.onOpen(openOnReady);
+    const finishWatching = openOnReady ? props.watchPickerDismissal() : undefined;
+    let pickerStillOpen = false;
+    const shouldOpen = await (async () => {
+      if (input.type === "reconnect") setLastTarget(input.deviceId);
+      setConfirm(false);
+      setPending(true);
+      setResult(null);
+      const outcome = await action({ environmentId: props.environmentId, input });
+      if (outcome._tag === "Failure") {
+        setResult({ error: true, text: formatEnvironmentQueryError(outcome.cause) });
+      } else if (outcome.value.type === "restart-hdc" && outcome.value.reconnected === false) {
+        setResult({ error: true, text: gt`HDC restarted, but the TV is still offline.` });
+      } else {
+        if (outcome.value.type === "connect-lan") setConnecting(false);
+        setResult({
+          error: false,
+          text:
+            outcome.value.type === "connect-lan"
+              ? gt`TV connected.`
+              : outcome.value.type === "reconnect" ||
+                  (outcome.value.type === "restart-hdc" && outcome.value.reconnected)
+                ? gt`TV reconnected.`
+                : outcome.value.type === "forget-lan"
+                  ? gt`TV removed from the list.`
+                  : outcome.value.type === "start-emulator"
+                    ? gt`Emulator started.`
+                    : outcome.value.type === "stop-emulator"
+                      ? gt`Emulator stopped.`
+                      : gt`HDC restarted.`,
+        });
+      }
+      await list({ environmentId: props.environmentId, input: {} });
+      return outcome._tag === "Success" && outcome.value.type === "start-emulator";
+    })().finally(() => {
+      pickerStillOpen = finishWatching?.() ?? false;
+      setPending(false);
+    });
+    if (pickerStillOpen && openOnReady && shouldOpen) props.onOpen(openOnReady);
   };
   return (
     <section className="flex w-full flex-col gap-3 text-left">
@@ -275,10 +282,10 @@ export function HarmonyDeviceSection(props: {
                   }}
                 >
                   {!device.physical && device.status === "stopped"
-                    ? gt`Start`
+                    ? gt({ context: "verb, boots a device" })`Start`
                     : device.reconnectable && device.status === "offline"
                       ? gt`Reconnect`
-                      : gt`Open`}
+                      : gt({ context: "verb, opens a running device" })`Open`}
                 </Button>
               </div>
               {!device.physical && device.status !== "stopped" ? (

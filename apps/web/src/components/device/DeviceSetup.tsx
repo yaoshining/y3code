@@ -195,7 +195,7 @@ export function DeviceSetup(props: {
   const [step, setStep] = useState(0);
   const enabled = props.state.hostStatus !== "disabled";
   const harmony = useLocalHarmonyDiscovery(props.environmentId, props.state);
-  const supportsHarmony = (harmony?.devices.length ?? 0) > 0;
+  const supportsHarmony = harmony?.canConnectLan === true || (harmony?.devices.length ?? 0) > 0;
   const hub = deviceHubReadiness(props.state);
   const ready = hub.ready || supportsHarmony;
   const busy = hub.busy && !supportsHarmony;

@@ -134,6 +134,21 @@ export function DevicePanel(props: {
       );
   };
 
+  const watchPickerDismissal = () => {
+    const hostRef = rightPanelHostRef(props.threadRef);
+    let pickerClosed = false;
+    const stopWatching = useRightPanelStore.subscribe((store) => {
+      const pickerShown = selectThreadRightPanelState(store.byThreadKey, hostRef).surfaces.some(
+        (surface) => surface.id === props.surface.id,
+      );
+      if (!pickerShown) pickerClosed = true;
+    });
+    return () => {
+      stopWatching();
+      return !pickerClosed;
+    };
+  };
+
   const selectDevice = async (value: string) => {
     const device = state.devices.find((candidate) => deviceKey(candidate) === value);
     if (!device) return;
@@ -144,14 +159,8 @@ export function DevicePanel(props: {
       deviceId: device.id,
     });
     // Closing the picker while the device boots keeps its tab closed, even if it is reopened.
-    const hostRef = rightPanelHostRef(props.threadRef);
-    let pickerClosed = false;
-    const stopWatchingPicker = useRightPanelStore.subscribe((store) => {
-      const pickerShown = selectThreadRightPanelState(store.byThreadKey, hostRef).surfaces.some(
-        (surface) => surface.id === props.surface.id,
-      );
-      if (!pickerShown) pickerClosed = true;
-    });
+    const finishWatchingPicker = watchPickerDismissal();
+    let pickerStillOpen = false;
     const result = await open({
       environmentId,
       input: {
@@ -162,12 +171,12 @@ export function DevicePanel(props: {
       },
     }).finally(() => {
       untrack();
-      stopWatchingPicker();
+      pickerStillOpen = finishWatchingPicker();
     });
     if (result._tag === "Failure") settleOperation(formatEnvironmentQueryError(result.cause));
     else {
       // The server opened the device for the starting thread, so its tab opens there.
-      if (!pickerClosed) {
+      if (pickerStillOpen) {
         useRightPanelStore.getState().openDevice(props.threadRef, {
           hostId: result.value.hostId,
           deviceId: result.value.deviceId,
@@ -423,6 +432,7 @@ export function DevicePanel(props: {
                     key={environmentId}
                     discovery={harmony}
                     environmentId={environmentId}
+                    watchPickerDismissal={watchPickerDismissal}
                     onOpen={(device) => {
                       useRightPanelStore.getState().openDevice(props.threadRef, {
                         hostId: LOCAL_DEVICE_HOST_ID,

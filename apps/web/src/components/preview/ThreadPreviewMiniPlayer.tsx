@@ -312,9 +312,7 @@ function DeviceMiniPlayer({
           style={{ zIndex: PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX }}
         >
           {source.platform === "harmonyos" ? (
-            harmony ? (
-              <HarmonyMiniPreview environmentId={threadRef.environmentId} device={harmony} />
-            ) : null
+            <HarmonyMiniPreview environmentId={threadRef.environmentId} device={harmony} />
           ) : (
             <DeviceStreamView
               environmentId={threadRef.environmentId}

@@ -208,6 +208,22 @@ function setup() {
 }
 
 describe("HarmonyOS devices", () => {
+  it("allows setup to continue before the first LAN TV is connected", async () => {
+    setup();
+    currentState = {
+      ...deviceState,
+      hosts: [],
+      hostStatus: "failed",
+      hostStatuses: {},
+      devices: [],
+      sessions: [],
+      onboardingCompleted: false,
+      harmonyos: { devices: [], canConnectLan: true },
+    };
+    await using screen = await render(devicePanel(threadA), { container });
+    const next = screen.getByRole("button", { name: "Continue" });
+    await expect.element(next).toBeEnabled();
+  });
   it("rotates from the shell without stealing gestures on the display", async () => {
     setup();
     using _capture = vi

@@ -207,6 +207,7 @@ export type HarmonyDevice = typeof HarmonyDevice.Type;
 
 export const HarmonyDeviceDiscovery = Schema.Struct({
   devices: Schema.Array(HarmonyDevice),
+  canConnectLan: Schema.optionalKey(Schema.Boolean),
   detail: Schema.optional(Schema.String),
 });
 export type HarmonyDeviceDiscovery = typeof HarmonyDeviceDiscovery.Type;

@@ -750,17 +750,19 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     );
   });
 
+  let harmonyListing = 0;
   const refreshHarmony = harmony
-    ? harmony.list.pipe(
-        Effect.flatMap((harmonyos) =>
-          lifecycleLock.withPermit(
-            Effect.gen(function* () {
-              if ((yield* readDeviceSettings).enabled)
-                yield* publish((state) => ({ ...state, harmonyos }));
-            }),
-          ),
-        ),
-      )
+    ? Effect.gen(function* () {
+        const listing = ++harmonyListing;
+        const harmonyos = yield* harmony.list;
+        yield* lifecycleLock.withPermit(
+          Effect.gen(function* () {
+            const { enabled } = yield* readDeviceSettings;
+            if (enabled && listing === harmonyListing)
+              yield* publish((state) => ({ ...state, harmonyos }));
+          }),
+        );
+      })
     : Effect.void;
 
   const list: DeviceService["Service"]["list"] = Effect.gen(function* () {

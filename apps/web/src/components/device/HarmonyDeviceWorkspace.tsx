@@ -84,6 +84,7 @@ function HarmonyScreenshotPreview(props: {
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retrying = false;
     const poll = async () => {
       const result = await capture(
         { environmentId, input: { deviceId, type: "preview" } },
@@ -92,12 +93,15 @@ function HarmonyScreenshotPreview(props: {
       if (controller.signal.aborted) return;
       if (result._tag === "Failure") {
         setError({ revision, message: formatEnvironmentQueryError(result.cause) });
-        void refresh({ environmentId, input: {} });
+        if (!retrying) void refresh({ environmentId, input: {} });
+        retrying = true;
+        timer = setTimeout(() => void poll(), 3_000);
         return;
       }
       if (result.value.type !== "preview") return;
       setFrame(result.value.jpegBase64);
       setError(null);
+      retrying = false;
       timer = setTimeout(() => void poll(), 1_000);
     };
     void poll();
@@ -126,6 +130,7 @@ function HarmonyScreenshotPreview(props: {
         src={`data:image/jpeg;base64,${frame}`}
         className="size-full cursor-crosshair touch-none object-contain"
         draggable={false}
+        onError={() => setError({ revision, message: gt`Screenshot capture failed. Try again.` })}
         onLoad={
           props.onAspect &&
           ((event) => {
@@ -262,7 +267,7 @@ function useHarmonyPreviewFps() {
 }
 
 export function HarmonyMiniPreview(props: {
-  readonly device: HarmonyDevice;
+  readonly device: HarmonyDevice | undefined;
   readonly environmentId: EnvironmentId;
 }) {
   const gt = useGT();
@@ -270,7 +275,14 @@ export function HarmonyMiniPreview(props: {
   const action = useAtomCommand(deviceEnvironment.harmonyAction, { reportFailure: false });
   const [fps] = useHarmonyPreviewFps();
   const [revision, setRevision] = useState(0);
-  if (!allowed || props.device.status !== "ready") return null;
+  const device = props.device;
+  if (!allowed || device?.status !== "ready")
+    return (
+      <p
+        role="status"
+        className="grid size-full place-content-center px-3 text-xs text-muted-foreground"
+      >{gt`Device unavailable`}</p>
+    );
   return (
     <div
       className="absolute inset-0 bg-black focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -279,19 +291,13 @@ export function HarmonyMiniPreview(props: {
       aria-label={gt`HarmonyOS live preview. Use the arrow keys, Enter, and Backspace to control the TV.`}
       onKeyDown={(event) => {
         const key = TV_KEYS[event.key];
-        if (
-          props.device.deviceType !== "tv" ||
-          !key ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.altKey
-        )
+        if (device.deviceType !== "tv" || !key || event.metaKey || event.ctrlKey || event.altKey)
           return;
         event.preventDefault();
         if (event.repeat) return;
         void action({
           environmentId: props.environmentId,
-          input: { deviceId: props.device.id, type: "key", key },
+          input: { deviceId: device.id, type: "key", key },
         }).then((outcome) => {
           if (outcome._tag === "Success") setRevision((current) => current + 1);
         });
@@ -299,7 +305,7 @@ export function HarmonyMiniPreview(props: {
     >
       <HarmonyPreviewSession
         key={fps}
-        device={props.device}
+        device={device}
         environmentId={props.environmentId}
         revision={revision}
         fps={fps}
@@ -334,7 +340,7 @@ export function HarmonyDeviceWorkspace(props: {
   const kind = isTv
     ? !props.device.physical ||
       /\bmate\s*tv\s*pro\b/i.test(props.device.name) ||
-      deviceId.endsWith("/EDIS-790A")
+      deviceId.split("/")[2] === "EDIS-790A"
       ? "mate-tv"
       : "tv"
     : props.device.deviceType === "tablet"
@@ -385,9 +391,21 @@ export function HarmonyDeviceWorkspace(props: {
   const remoteKey = (key: HarmonyTvKey) => {
     if (props.device.deviceType === "tv") void run({ type: "key", deviceId, key });
   };
-  const reconnect = () => {
+  const reconnect = async () => {
+    if (!allowed || pending) return;
+    if (props.device.reconnectable && props.device.status === "offline") {
+      setPending(true);
+      setMessage(null);
+      const result = await action({
+        environmentId: props.environmentId,
+        input: { type: "reconnect", deviceId },
+      });
+      setPending(false);
+      if (result._tag === "Failure")
+        setMessage({ text: formatEnvironmentQueryError(result.cause), error: true });
+    }
     void refresh({ environmentId: props.environmentId, input: {} });
-    setAttempt(attempt + 1);
+    setAttempt((current) => current + 1);
   };
   const keys = [
     ["up", gt`Up`, ArrowUp],
@@ -446,8 +464,13 @@ export function HarmonyDeviceWorkspace(props: {
                 : gt`Device unavailable`}
             </p>
             {allowed ? (
-              <Button size="sm" variant="outline" onClick={reconnect}>
-                <T>Refresh devices</T>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pending}
+                onClick={() => void reconnect()}
+              >
+                {props.device.reconnectable ? gt`Reconnect` : <T>Refresh devices</T>}
               </Button>
             ) : null}
           </div>
@@ -500,8 +523,8 @@ export function HarmonyDeviceWorkspace(props: {
             <RailButton
               tooltipSide="left"
               label={gt`Reconnect`}
-              disabled={!allowed}
-              onClick={reconnect}
+              disabled={!allowed || pending}
+              onClick={() => void reconnect()}
             >
               <RotateCw />
             </RailButton>

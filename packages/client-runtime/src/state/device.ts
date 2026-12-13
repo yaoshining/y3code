@@ -91,7 +91,11 @@ export function createDeviceEnvironmentAtoms<R, E>(
       label: "environment-data:device:harmony-action",
       tag: WS_METHODS.deviceHarmonyAction,
       scheduler: createAtomCommandScheduler(),
-      concurrency,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, "deviceId" in input ? input.deviceId : null]),
+      },
     }),
     action: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:device:action",

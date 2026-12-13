@@ -80,6 +80,8 @@ const fixture = Effect.fnUntraced(function* (options: {
 });
 
 const liveTarget = "127.0.0.1:5555\t\tTCP\tConnected\tlocalhost\thdc";
+const tvMetadata = (type = "tv", mac = "00:21:aa:ab:cd:ef") =>
+  `${type}\nEDIS-790A\nMateTV Pro\nHarmonyOS\n__y3_tv_network__\neth0 Link encap:Ethernet HWaddr ${mac}`;
 
 describe("HarmonyOS device discovery", () => {
   it.effect(
@@ -171,10 +173,8 @@ describe("HarmonyOS device discovery", () => {
         ].join("\n"),
       ),
     ]).toEqual([serial, "USB123"]);
-    expect(
-      readPhysicalTv(serial, "tv\nEDIS-790A\n华为智慧屏 MateTV Pro\nOpenHarmony-6.1.1"),
-    ).toMatchObject({
-      id: `physical/${serial}/EDIS-790A`,
+    expect(readPhysicalTv(serial, tvMetadata())).toMatchObject({
+      id: expect.stringMatching(/^physical\/192\.168\.3\.85:5555\/EDIS-790A\/[a-f0-9]{64}$/),
       physical: true,
       status: "ready",
     });
@@ -191,15 +191,15 @@ describe("HarmonyOS device discovery", () => {
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: "y3-harmony-cache-test-" });
         const rememberedTvsPath = path.join(dir, "tvs.json");
         const serial = "192.168.3.85:5555";
-        const deviceId = DeviceId.make(`physical/${serial}/EDIS-790A`);
+        const deviceId = readPhysicalTv(serial, tvMetadata())!.id;
         let online = false;
+        let mac = "00:21:aa:ab:cd:ef";
         const connections: string[] = [];
         const options = {
           rememberedTvsPath,
           hdc: () => (online ? `${serial} TCP Connected localhost hdc` : ""),
           hdcCall: (args: readonly string[]) => {
-            if (args[0] === "-t" && args[1] === serial)
-              return "tv\nEDIS-790A\nMateTV Pro\nHarmonyOS";
+            if (args[0] === "-t" && args[1] === serial) return tvMetadata("tv", mac);
             if (args[0] === "tconn" && args[1] === serial) {
               connections.push(serial);
               online = true;
@@ -225,6 +225,10 @@ describe("HarmonyOS device discovery", () => {
           type: "reconnect",
         });
         expect((yield* restarted.list).devices).toMatchObject([{ id: deviceId, status: "ready" }]);
+        mac = "00:21:aa:ab:cd:f0";
+        yield* Effect.flip(restarted.act({ type: "reconnect", deviceId }));
+        yield* Effect.flip(restarted.act({ type: "wake", deviceId }));
+        mac = "00:21:aa:ab:cd:ef";
         online = false;
         yield* restarted.list;
         expect(yield* restarted.act({ type: "forget-lan", deviceId })).toEqual({
@@ -244,8 +248,7 @@ describe("HarmonyOS device discovery", () => {
       const backend = yield* fixture({
         hdc: () => `${serial} TCP ${state} localhost hdc`,
         hdcCall: (args) => {
-          if (args[0] === "-t" && args[1] === serial)
-            return `${model}\nEDIS-790A\nMateTV Pro\nHarmonyOS`;
+          if (args[0] === "-t" && args[1] === serial) return tvMetadata(model);
           changes.push(args.join(" "));
           if (args[0] !== "tconn" || args[1] !== serial) return undefined;
           if (args[2] === "-remove") state = "Offline";
@@ -269,24 +272,31 @@ describe("HarmonyOS device discovery", () => {
     () =>
       Effect.gen(function* () {
         const serial = "192.168.3.85:5555";
-        const deviceId = DeviceId.make(`physical/${serial}/EDIS-790A`);
+        const deviceId = readPhysicalTv(serial, tvMetadata())!.id;
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: "y3-hdc-restart-test-" });
         let state = "Connected";
         let postRestartAttempts: number | undefined;
+        let listUnavailable = false;
         const changes: string[] = [];
         const options = {
           rememberedTvsPath: path.join(dir, "tvs.json"),
-          hdc: () => (state === "" ? "" : `${serial} TCP ${state} localhost hdc`),
+          hdc: () => {
+            if (listUnavailable) {
+              listUnavailable = false;
+              return "[Fail] HDC server is starting";
+            }
+            return state === "" ? "" : `${serial} TCP ${state} localhost hdc`;
+          },
           hdcCall: (args: readonly string[]) => {
-            if (args[0] === "-t" && args[1] === serial)
-              return "tv\nEDIS-790A\nMateTV Pro\nHarmonyOS";
+            if (args[0] === "-t" && args[1] === serial) return tvMetadata();
             const command = args.join(" ");
             changes.push(command);
             if (command === "start -r") {
               postRestartAttempts = 0;
               state = "";
+              listUnavailable = true;
             }
             if (command === `tconn ${serial}`) {
               if (postRestartAttempts === undefined) return "[Fail] Connect failed";
@@ -309,7 +319,7 @@ describe("HarmonyOS device discovery", () => {
         const restart = yield* backend
           .act({ type: "restart-hdc" })
           .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("2 seconds");
         expect(yield* Fiber.join(restart)).toEqual({ type: "restart-hdc", reconnected: true });
         expect(changes).toEqual([
           `tconn ${serial} -remove`,
@@ -357,7 +367,7 @@ describe("HarmonyOS device discovery", () => {
       ]);
       response = "Please confirm that the coordinate values are correct.\nUSAGE: uitest uiInput";
       expect((yield* Effect.flip(backend.act(input))).message).toBe(
-        "HDC screen-gesture failed: Please confirm that the coordinate values are correct.",
+        "HDC screen-gesture failed on this device.",
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );

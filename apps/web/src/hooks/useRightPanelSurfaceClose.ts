@@ -23,6 +23,7 @@ import {
   useRightPanelStore,
   type RightPanelSurface,
 } from "../rightPanelStore";
+import { readLoadedDeviceState } from "../state/device";
 import { readThreadShell, waitForThreadShellRemoval } from "../state/entities";
 import { previewEnvironment } from "../state/preview";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
@@ -138,7 +139,12 @@ export function useRightPanelSurfaceClose(input: {
         surface.target?.platform === "harmonyos",
     );
     if (input.autoFloatHarmonyDevice && floater?.kind === "device" && floater.target) {
-      usePreviewMiniPlayerStore.getState().open(threadRef, { kind: "device", ...floater.target });
+      const target = floater.target;
+      const device = readLoadedDeviceState(threadRef.environmentId)?.harmonyos?.devices.find(
+        (entry) => entry.id === target.deviceId,
+      );
+      if (device?.status === "ready")
+        usePreviewMiniPlayerStore.getState().open(threadRef, { kind: "device", ...target });
     }
     const nextActiveSurface = selectActiveRightPanelSurface(
       useRightPanelStore.getState().byThreadKey,
