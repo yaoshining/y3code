@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Proxy HTTP and upgrades through a native HTTP/2 stream.
+// oxlint-disable effecttsgo/node-builtin-import -- Proxy HTTP and upgrades through a native HTTP/2 stream.
 import * as NodeHttp from "node:http";
 import type * as NodeHttp2 from "node:http2";
 import * as NodeNet from "node:net";

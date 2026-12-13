@@ -83,8 +83,9 @@ const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
 const makeA = (
   descriptor: ExecutionEnvironmentDescriptor,
   secrets?: typeof ServerSecretStore.layer,
+  httpClient?: Layer.Layer<HttpClient.HttpClient>,
 ) =>
-  layerLinkingEnvironment(descriptor, secrets).pipe(
+  layerLinkingEnvironment(descriptor, secrets, undefined, undefined, httpClient).pipe(
     Layer.build,
     Effect.map((context) => ({
       links: Context.get(context, PeerLinks.PeerLinks),
@@ -126,12 +127,13 @@ it.effect("links and calls the right peer under a scoped public base", () =>
         Layer.empty,
         testProxySecret,
       );
-      const a = yield* makeA(laptop);
-      const base = `https://code.example.com/e/${"b".repeat(32)}`;
+      const base = `https://code.example.test/e/${"b".repeat(32)}`;
+      const targets: string[] = [];
       const gateway: typeof fetch = (input, init) => {
         const url = String(input);
         if (!url.startsWith(`${base}/`)) throw new Error("Expected the scoped peer base");
         const target = url.slice(base.length);
+        targets.push(target);
         const headers = new Headers(init?.headers);
         for (const [key, value] of Object.entries(proxyHeaders(base, target, init?.method))) {
           headers.set(key, value);
@@ -139,17 +141,28 @@ it.effect("links and calls the right peer under a scoped public base", () =>
         // oxlint-disable-next-line effecttsgo/global-fetch -- The fixture implements the injected Fetch transport.
         return fetch(`${b.url}${target}`, { ...init, headers });
       };
-      yield* Effect.gen(function* () {
-        const pairing = yield* b.auth.issuePairingCredential();
-        const linked = yield* a.links.link({
-          url: `${base}/`,
-          expectedEnvironmentId: box.environmentId,
-          pairingCode: pairing.credential,
-          access: "auto",
-        });
-        expect(linked.urls).toEqual([base]);
-        expect(yield* probe(a)).toEqual({ caller: "T3 Code · Laptop", modes: "auto/default" });
-      }).pipe(Effect.provideService(FetchHttpClient.Fetch, gateway));
+      // Inject the gateway at the client boundary: PeerLinks has its own
+      // fetch for peer DNS, so an outer Fetch service would be shadowed.
+      const gatewayClient = Layer.effect(
+        HttpClient.HttpClient,
+        Effect.map(HttpClient.HttpClient, (client) =>
+          HttpClient.transform(client, (response) =>
+            response.pipe(Effect.provideService(FetchHttpClient.Fetch, gateway)),
+          ),
+        ),
+      ).pipe(Layer.provide(FetchHttpClient.layer));
+      const a = yield* makeA(laptop, undefined, gatewayClient);
+      const pairing = yield* b.auth.issuePairingCredential();
+      const linked = yield* a.links.link({
+        url: `${base}/`,
+        expectedEnvironmentId: box.environmentId,
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+      expect(linked.urls).toEqual([base]);
+      expect(yield* probe(a)).toEqual({ caller: "T3 Code · Laptop", modes: "auto/default" });
+      expect(targets).toContain("/.well-known/t3/environment");
+      expect(targets).toContain("/mcp");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

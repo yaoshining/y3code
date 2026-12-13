@@ -22,7 +22,7 @@ export function previewPdfAssetUrl(rawUrl: string, httpBaseUrl: string | null): 
       return null;
 
     const raw = rawUrl.trim();
-    if (/^\/[\/\\]/u.test(raw)) return null;
+    if (/^\/[/\\]/u.test(raw)) return null;
     const relative = raw.startsWith("/");
     const { url, path } = parseY3ConnectUrl(relative ? base.origin + raw : raw);
     if (

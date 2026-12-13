@@ -1,12 +1,12 @@
 import * as NodeEvents from "node:events";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- This fixture writes an isolated static build.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- This fixture writes an isolated static build.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- These are native fixture file paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- These are native fixture file paths.
 import * as NodePath from "node:path";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Tests use a real loopback HTTP and WebSocket origin.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Tests use a real loopback HTTP and WebSocket origin.
 import * as NodeHttp from "node:http";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The rejected upgrade is tested with a half-open native stream.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The rejected upgrade is tested with a half-open native stream.
 import * as NodeStream from "node:stream";
 
 import * as NodeWS from "@effect/platform-node/NodeWS";

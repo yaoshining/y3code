@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Static files are served by the native gateway listener.
+// oxlint-disable effecttsgo/node-builtin-import -- Static files are served by the native gateway listener.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import type * as NodeHttp from "node:http";

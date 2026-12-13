@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Signs requests as the connector does.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Signs requests as the connector does.
 import * as NodeCrypto from "node:crypto";
 
 export const testProxySecret = "scoped-gateway-test-secret";

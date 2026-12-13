@@ -1,5 +1,5 @@
 import * as NodeWS from "@effect/platform-node/NodeWS";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- HTTP/2 and WebSocket have a native duplex boundary.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- HTTP/2 and WebSocket have a native duplex boundary.
 import type * as NodeStream from "node:stream";
 
 export const tunnelProtocol = "y3-connect.v1";

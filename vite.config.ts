@@ -403,6 +403,9 @@ export default defineConfig({
       "apps/mobile/android/**",
       "apps/mobile/ios/**",
       "apps/mobile/uniwind-types.d.ts",
+      // These DevEco build entry points require the Harmony SDK's Hvigor plugin.
+      "apps/harmony/hvigorfile.ts",
+      "apps/harmony/entry/hvigorfile.ts",
       // These re-export nitrogen output, which exists only after a native prepare.
       "apps/mobile-nitro/Modules/**/*.nitro.ts",
     ],
