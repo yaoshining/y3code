@@ -33,6 +33,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Unlink an issue", msg("Unlink an issue")],
   ["Check linked issues", msg("Check linked issues")],
   ["Get orchestration capabilities", msg("Get orchestration capabilities")],
+  ["List provider models", msg("List provider models")],
   ["Delegate a child task", msg("Delegate a child task")],
   ["Get delegated task status", msg("Get delegated task status")],
   ["Cancel a delegated task", msg("Cancel a delegated task")],

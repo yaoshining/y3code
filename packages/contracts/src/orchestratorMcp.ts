@@ -734,6 +734,42 @@ export const OrchestratorMcpModelOption = Schema.Struct({
 });
 export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 
+export const OrchestratorMcpListProviderModelsInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  providerInstanceId: ProviderInstanceId.annotate({
+    description: "Provider instance id from `orchestrator_capabilities`.",
+  }),
+  cursor: Schema.optional(
+    NonNegativeInt.annotate({ description: "Pass `nextCursor` from the previous page." }),
+  ),
+  limit: Schema.optional(
+    PositiveInt.check(Schema.isLessThanOrEqualTo(20)).annotate({ description: "Defaults to 8." }),
+  ),
+  query: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
+      description: "Match model ids and labels. Keep the same query across pages.",
+    }),
+  ),
+});
+export type OrchestratorMcpListProviderModelsInput =
+  typeof OrchestratorMcpListProviderModelsInput.Type;
+
+export const OrchestratorMcpListProviderModelsResult = Schema.Struct({
+  models: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      options: Schema.Array(
+        Schema.Struct({ ...OrchestratorMcpModelOption.fields, label: Schema.String }),
+      ),
+    }),
+  ),
+  nextCursor: Schema.NullOr(NonNegativeInt),
+  total: NonNegativeInt,
+});
+export type OrchestratorMcpListProviderModelsResult =
+  typeof OrchestratorMcpListProviderModelsResult.Type;
+
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,

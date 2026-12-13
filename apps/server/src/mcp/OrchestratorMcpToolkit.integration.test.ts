@@ -808,6 +808,15 @@ describe("orchestrator MCP toolkit", () => {
           Effect.withTracer(tracer),
         );
         expect(capabilities.isError).not.toBe(true);
+        const catalog = yield* invoke("list_provider_models", {
+          providerInstanceId: codexInstanceId,
+        });
+        expect(catalog.isError).not.toBe(true);
+        expect(catalog.structuredContent).toEqual({
+          models: [{ id: codexModel, label: codexModel, options: [] }],
+          total: 1,
+          nextCursor: null,
+        });
         expect(messageReads).toHaveLength(messageReadsBeforeCapabilities);
         // The caller check reads only the thread row, never its history.
         expect(new Set(projectionTableReads.slice(tableReadsBeforeCapabilities))).toEqual(
