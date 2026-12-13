@@ -286,11 +286,11 @@ export function DeviceControlsRail(props: {
   );
 }
 
-function RailDivider() {
+export function RailDivider() {
   return <div aria-hidden className="my-1 h-px w-5 shrink-0 bg-border/70" />;
 }
 
-function RailButton(props: {
+export function RailButton(props: {
   tooltipSide: "left" | "bottom";
   label: string;
   description?: string | undefined;

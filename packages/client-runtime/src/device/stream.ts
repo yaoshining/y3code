@@ -235,8 +235,13 @@ const isVideoSessionMessage = (text: string) => {
   }
 };
 
-export function scanAccessUnit(buf: Uint8Array): { isKey: boolean; sps: Uint8Array | null } {
+export function scanAccessUnit(buf: Uint8Array): {
+  isKey: boolean;
+  hasPicture: boolean;
+  sps: Uint8Array | null;
+} {
   let isKey = false;
+  let hasPicture = false;
   let sps: Uint8Array | null = null;
   const len = buf.length;
   let i = 0;
@@ -248,6 +253,7 @@ export function scanAccessUnit(buf: Uint8Array): { isKey: boolean; sps: Uint8Arr
       if (codeLen) {
         const nalType = buf[i + codeLen]! & 0x1f;
         if (nalType === 7 && !sps) sps = buf.subarray(i + codeLen);
+        if (nalType >= 1 && nalType <= 5) hasPicture = true;
         if (nalType === 5) isKey = true;
         i += codeLen + 1;
         continue;
@@ -255,11 +261,11 @@ export function scanAccessUnit(buf: Uint8Array): { isKey: boolean; sps: Uint8Arr
     }
     i++;
   }
-  return { isKey, sps };
+  return { isKey, hasPicture, sps };
 }
 
 export type AvccChunk = {
-  readonly type: "description" | "keyframe" | "delta" | "seed" | "end";
+  readonly type: "description" | "keyframe" | "delta" | "seed" | "end" | "annex-b";
   readonly payload: Uint8Array;
 };
 
@@ -270,11 +276,18 @@ const AVCC_TAGS: Record<number, AvccChunk["type"] | undefined> = {
   4: "seed",
   // Simlock's final frame on a lease that ended, carrying `{ reason }`.
   7: "end",
+  8: "annex-b",
 };
 
 export class AvccDemuxer {
   private buffer = new Uint8Array(64 * 1024);
   private length = 0;
+
+  private readonly maxFrameLength: number;
+
+  constructor(maxFrameLength = Number.MAX_SAFE_INTEGER) {
+    this.maxFrameLength = maxFrameLength;
+  }
 
   push(bytes: Uint8Array): AvccChunk[] {
     if (this.length + bytes.length > this.buffer.length) {
@@ -292,6 +305,7 @@ export class AvccDemuxer {
     while (this.length - offset >= 4) {
       const view = new DataView(this.buffer.buffer, this.buffer.byteOffset + offset, 4);
       const frameLength = view.getUint32(0, false);
+      if (frameLength > this.maxFrameLength) throw new Error("Invalid video packet length.");
       if (this.length - offset - 4 < frameLength) break;
       if (frameLength >= 1) {
         const type = AVCC_TAGS[this.buffer[offset + 4]!];

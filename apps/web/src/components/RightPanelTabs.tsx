@@ -60,6 +60,7 @@ import {
   Files,
   Globe2,
   MessagesSquare,
+  Monitor,
   Plus,
   TerminalSquare,
   Volume2Icon,
@@ -814,6 +815,8 @@ function SurfaceIcon({
         <AppleIcon className="size-3 shrink-0" />
       ) : surface.target?.platform === "android" ? (
         <AndroidIcon className="size-3 shrink-0" />
+      ) : surface.target?.platform === "harmonyos" ? (
+        <Monitor className="size-3 shrink-0" />
       ) : (
         <Smartphone className="size-3 shrink-0" />
       );
@@ -2033,13 +2036,23 @@ function DeviceTabTooltip(props: {
     ? state.devices.find((entry) => entry.hostId === target.hostId && entry.id === target.deviceId)
     : undefined;
   const host = target ? state.hosts.find((entry) => entry.id === target.hostId) : undefined;
+  const harmony =
+    target?.platform === "harmonyos"
+      ? state.harmonyos?.devices.find((entry) => entry.id === target.deviceId)
+      : undefined;
   return (
     <div className="flex flex-col gap-0.5">
       <span>{props.title}</span>
       {target ? (
         <span className="text-muted-foreground">
           {host?.label ?? gt`Device host`} ·{" "}
-          {device?.version ?? (target.platform === "ios" ? "iOS" : "Android")}
+          {device?.version ??
+            harmony?.version ??
+            (target.platform === "ios"
+              ? "iOS"
+              : target.platform === "harmonyos"
+                ? "HarmonyOS"
+                : "Android")}
         </span>
       ) : null}
     </div>

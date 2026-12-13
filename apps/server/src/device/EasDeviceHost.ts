@@ -10,6 +10,7 @@ import {
   DeviceHostUnavailableError,
   DeviceOperationError,
   type DevicePlatform,
+  type StreamingDevicePlatform,
   type EasDeviceHostConfig,
   type SettingsSecretValue,
 } from "@t3tools/contracts";
@@ -97,7 +98,7 @@ const CATALOG: ReadonlyArray<DeviceHost.HostDevice> = [
 interface RunningSession {
   readonly sessionId: string;
   readonly name: string;
-  readonly platform: DevicePlatform;
+  readonly platform: StreamingDevicePlatform;
   readonly remoteDeviceId: string;
   readonly preview: { readonly origin: string; readonly token: Redacted.Redacted<string> };
   readonly agent: DeviceHost.AgentDaemonEndpoint;
@@ -410,7 +411,7 @@ export const make = Effect.fn("EasDeviceHost.make")(function* (config: EasDevice
   const previewDevice = (
     origin: string,
     token: Redacted.Redacted<string>,
-    platform: DevicePlatform,
+    platform: StreamingDevicePlatform,
   ) =>
     http
       .execute(
@@ -578,7 +579,7 @@ export const make = Effect.fn("EasDeviceHost.make")(function* (config: EasDevice
     expo: ExpoApi,
     sessionId: string,
     name: string,
-    platform: DevicePlatform,
+    platform: StreamingDevicePlatform,
     startedIn: number,
   ) {
     const endpoints = yield* awaitRunning(expo, sessionId);

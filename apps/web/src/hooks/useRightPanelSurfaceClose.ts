@@ -9,6 +9,7 @@ import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { agentControlledBrowserCloseConfirmation } from "../components/ChatView.logic";
 import { useClosedViewStore } from "../closedViewStore";
 import { closePreviewSession } from "../components/preview/closePreviewSession";
+import { usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
 import { useThreadTerminalActions } from "../components/terminal/useThreadTerminalActions";
 import { m } from "../i18n/messages";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -22,6 +23,7 @@ import {
   useRightPanelStore,
   type RightPanelSurface,
 } from "../rightPanelStore";
+import { readLoadedDeviceState } from "../state/device";
 import { readThreadShell, waitForThreadShellRemoval } from "../state/entities";
 import { previewEnvironment } from "../state/preview";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
@@ -37,6 +39,7 @@ import { useStableCallback } from "./useStableCallback";
 export function useRightPanelSurfaceClose(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly terminalLabelsById: ReadonlyMap<string, string>;
+  readonly autoFloatHarmonyDevice?: boolean;
 }) {
   const { threadRef, terminalLabelsById } = input;
   const view = useOwnerWindow();
@@ -128,6 +131,20 @@ export function useRightPanelSurfaceClose(input: {
     );
     for (const surface of releaseOrder) {
       releaseSurfaceResources(threadRef, surface);
+    }
+    const floater = closingSurfaces.find(
+      (surface) =>
+        surface.id === activeSurfaceId &&
+        surface.kind === "device" &&
+        surface.target?.platform === "harmonyos",
+    );
+    if (input.autoFloatHarmonyDevice && floater?.kind === "device" && floater.target) {
+      const target = floater.target;
+      const device = readLoadedDeviceState(threadRef.environmentId)?.harmonyos?.devices.find(
+        (entry) => entry.id === target.deviceId,
+      );
+      if (device?.status === "ready")
+        usePreviewMiniPlayerStore.getState().open(threadRef, { kind: "device", ...target });
     }
     const nextActiveSurface = selectActiveRightPanelSurface(
       useRightPanelStore.getState().byThreadKey,

@@ -3,6 +3,10 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../test/render";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import {
+  selectThreadPreviewMiniPlayer,
+  usePreviewMiniPlayerStore,
+} from "../previewMiniPlayerStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useRightPanelSurfaceClose } from "./useRightPanelSurfaceClose";
 
@@ -13,6 +17,7 @@ const fixture = vi.hoisted(() => ({
   failClose: false,
   previewSessions: {} as Record<string, unknown>,
   shells: new Map<string, unknown>(),
+  harmonyStatus: "offline" as "offline" | "ready",
 }));
 vi.mock("../lib/terminalCloseConfirm", () => ({
   confirmTerminalClose: (labels: readonly string[]) => fixture.confirm(labels),
@@ -66,6 +71,11 @@ vi.mock("../state/use-atom-command", () => ({
 vi.mock("../state/terminal", () => ({ terminalEnvironment: { open: {}, close: {}, write: {} } }));
 vi.mock("../state/preview", () => ({ previewEnvironment: { close: {} } }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { delete: {} } }));
+vi.mock("../state/device", () => ({
+  readLoadedDeviceState: () => ({
+    harmonyos: { devices: [{ id: "tv", status: fixture.harmonyStatus }] },
+  }),
+}));
 vi.mock("../state/shell", () => ({ environmentShell: { stateValueAtom: () => null } }));
 vi.mock("@t3tools/client-runtime/state/runtime", () => ({
   isAtomCommandInterrupted: () => false,
@@ -109,6 +119,46 @@ function setup(mode: "single" | "all") {
   }
   return { original, other, Harness, resolve };
 }
+
+it.each(["ready", "offline"] as const)(
+  "only floats a ready HarmonyOS tab on close (%s)",
+  async (status) => {
+    const { original } = setup("single");
+    fixture.harmonyStatus = status;
+    const target = {
+      hostId: "local",
+      deviceId: "tv",
+      platform: "harmonyos",
+      name: "MateTV Pro",
+    } as const;
+    useRightPanelStore.getState().openDevice(original, target);
+    const surface = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      original,
+    ).surfaces.find((entry) => entry.kind === "device")!;
+    function Harness() {
+      const { closeSurface } = useRightPanelSurfaceClose({
+        threadRef: original,
+        terminalLabelsById: new Map(),
+        autoFloatHarmonyDevice: true,
+      });
+      return <button onClick={() => closeSurface(surface)}>Close TV tab</button>;
+    }
+    await using screen = await render(<Harness />);
+    try {
+      await screen.getByRole("button", { name: "Close TV tab" }).click();
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, original).surfaces,
+      ).not.toContainEqual(surface);
+      expect(
+        selectThreadPreviewMiniPlayer(usePreviewMiniPlayerStore.getState().byThreadKey, original)
+          ?.source,
+      ).toEqual(status === "ready" ? { kind: "device", ...target } : undefined);
+    } finally {
+      usePreviewMiniPlayerStore.getState().close(original);
+    }
+  },
+);
 
 it.each([
   { mode: "single", failClose: false },

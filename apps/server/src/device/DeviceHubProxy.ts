@@ -1,10 +1,18 @@
 import { requestUrl } from "../requestUrl.ts";
 // Loopback-only hubs expose shell execution or unauthenticated actions.
 // Proxy with environment read scope for streams and operate scope for input and tuning.
-import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  HARMONY_DEVICE_VIDEO_PATH,
+  DEFAULT_HARMONY_PREVIEW_FRAME_RATE,
+  HARMONY_PREVIEW_FRAME_RATES,
+  HarmonyPreviewViewId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
   HttpClient,
@@ -23,7 +31,10 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as DeviceService from "./DeviceService.ts";
 import { repeatStillFrame } from "./mjpegStillFrame.ts";
 
+const isHarmonyPreviewViewId = Schema.is(HarmonyPreviewViewId);
+
 const ALLOWED_PATHS: ReadonlyArray<RegExp> = [
+  /^\/api\/harmony\/video$/,
   /^\/api\/devices$/,
   /^\/vendor\/serve-sim\/api$/,
   /^\/vendor\/serve-sim\/api\/screenshot$/,
@@ -212,7 +223,9 @@ const handler = Effect.gen(function* () {
   if (!upgrade && !matches(readOnly ? ALLOWED_PATHS : MUTABLE_PATHS)) {
     return HttpServerResponse.text("Method Not Allowed", { status: 405 });
   }
+  const harmonyVideo = hubPath === HARMONY_DEVICE_VIDEO_PATH;
   const controlsDevice =
+    harmonyVideo ||
     (upgrade && hubPath !== "/api/devices/ws") ||
     (!readOnly && /\/api\/(stream-(mode|settings)|fold)$/.test(hubPath));
   const session = yield* authenticateMediaRequest(
@@ -226,6 +239,33 @@ const handler = Effect.gen(function* () {
     }),
   );
   const devices = yield* DeviceService.DeviceService;
+  if (harmonyVideo) {
+    if (!session.desktopBootstrap)
+      return HttpServerResponse.text("Desktop session required", { status: 403 });
+    if (request.method !== "GET")
+      return HttpServerResponse.text("Method Not Allowed", { status: 405 });
+    const deviceId = url.value.searchParams.get("device");
+    if (!deviceId || deviceId.length > 256)
+      return HttpServerResponse.text("Missing device", { status: 400 });
+    const fpsParam = url.value.searchParams.get("fps");
+    const fps =
+      fpsParam === null
+        ? DEFAULT_HARMONY_PREVIEW_FRAME_RATE
+        : HARMONY_PREVIEW_FRAME_RATES.find((rate) => String(rate) === fpsParam);
+    if (fps === undefined) return HttpServerResponse.text("Invalid frame rate", { status: 400 });
+    const view = url.value.searchParams.get("view");
+    if (view !== null && !isHarmonyPreviewViewId(view))
+      return HttpServerResponse.text("Invalid view", { status: 400 });
+    const video = yield* devices
+      .openHarmonyVideo(deviceId, fps, view ?? undefined)
+      .pipe(Effect.option);
+    if (Option.isNone(video))
+      return HttpServerResponse.text("Live preview unavailable", { status: 503 });
+    return HttpServerResponse.stream(video.value.pipe(Stream.interruptWhen(invalidated)), {
+      contentType: "application/octet-stream",
+      headers: { "cache-control": "no-store, no-transform", "x-content-type-options": "nosniff" },
+    });
+  }
   const ready = yield* devices.currentReadiness(url.value.searchParams.get("hostId") ?? undefined);
   if (!ready) {
     return HttpServerResponse.text("Device hub is not running", { status: 503 });

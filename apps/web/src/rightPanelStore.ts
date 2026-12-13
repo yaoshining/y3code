@@ -45,7 +45,7 @@ export type FileTabMode = "preview" | "kept";
 export interface DeviceTabTarget {
   hostId: string;
   deviceId: string;
-  platform: "ios" | "android";
+  platform: "ios" | "android" | "harmonyos";
   name: string;
 }
 

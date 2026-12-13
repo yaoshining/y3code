@@ -12,12 +12,17 @@ import {
   DeviceOperationError,
   type DeviceOpenInput,
   type DevicePlatform,
+  type StreamingDevicePlatform,
   DevicePlatformUnavailableError,
   type DeviceServiceState,
   type DeviceSession,
   type DeviceShutdownInput,
   type DeviceSummary,
   type DeviceEasAccount,
+  HarmonyDeviceError,
+  type HarmonyPreviewFrameRate,
+  type HarmonyDeviceAction,
+  type HarmonyDeviceActionResult,
   DeviceEasAccountError,
   type DeviceEasAccountInput,
   type DeviceSimlockIdentity,
@@ -84,6 +89,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeExpoApi } from "./ExpoApi.ts";
 import * as Exit from "effect/Exit";
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
+import * as HarmonyDeviceBackend from "./HarmonyDeviceBackend.ts";
 
 export const DEVICE_HUB_ROUTE_PREFIX = "/api/device-hub";
 
@@ -246,6 +252,17 @@ export class DeviceService extends Context.Service<
     readonly shutdown: (input: DeviceShutdownInput) => Effect.Effect<void, DeviceError>;
     readonly detail: (input: DeviceDetailInput) => Effect.Effect<DeviceDetail, DeviceError>;
     readonly action: (input: DeviceActionInput) => Effect.Effect<DeviceDetail, DeviceError>;
+    readonly openHarmonyVideo: (
+      deviceId: DeviceId,
+      fps: HarmonyPreviewFrameRate,
+      viewId?: string,
+    ) => Effect.Effect<
+      Stream.Stream<Uint8Array, HarmonyDeviceError>,
+      HarmonyDeviceError | DeviceError
+    >;
+    readonly harmonyAction: (
+      input: HarmonyDeviceAction,
+    ) => Effect.Effect<HarmonyDeviceActionResult, HarmonyDeviceError | DeviceError>;
     readonly screenshot: (input: {
       readonly hostId?: DeviceHostId | undefined;
       readonly deviceId: DeviceId;
@@ -350,6 +367,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     ),
   installTool?: (tool: "hub" | "agent") => Effect.Effect<unknown, DeviceError>,
   launchers?: AgentDeviceLaunchers,
+  harmony?: HarmonyDeviceBackend.HarmonyDeviceBackend,
 ) {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
@@ -732,9 +750,24 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     );
   });
 
+  let harmonyListing = 0;
+  const refreshHarmony = harmony
+    ? Effect.gen(function* () {
+        const listing = ++harmonyListing;
+        const harmonyos = yield* harmony.list;
+        yield* lifecycleLock.withPermit(
+          Effect.gen(function* () {
+            const { enabled } = yield* readDeviceSettings;
+            if (enabled && listing === harmonyListing)
+              yield* publish((state) => ({ ...state, harmonyos }));
+          }),
+        );
+      })
+    : Effect.void;
+
   const list: DeviceService["Service"]["list"] = Effect.gen(function* () {
     if (!(yield* readDeviceSettings).enabled) return (yield* SynchronizedRef.get(stateRef)).state;
-    yield* Effect.forEach(
+    const refreshHosts = Effect.forEach(
       hosts.values(),
       (host) => {
         const startedAt = listingRevisions.get(host.id) ?? 0;
@@ -756,6 +789,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       },
       { concurrency: 4 },
     );
+    yield* Effect.all([refreshHosts, refreshHarmony], { concurrency: 2, discard: true });
     return (yield* SynchronizedRef.get(stateRef)).state;
   }).pipe(Effect.withSpan("DeviceService.list"));
 
@@ -863,6 +897,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             hostStatusDetail: undefined,
             hostStatuses: {},
             devices: nextEnabled ? state.devices : [],
+            harmonyos: nextEnabled ? state.harmonyos : undefined,
             sessions: nextEnabled ? state.sessions : [],
             bootingDevices: nextEnabled ? state.bootingDevices : [],
             agentAccessEnabled: nextAgentAccess,
@@ -949,7 +984,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const ensurePlatform = Effect.fn("DeviceService.ensurePlatform")(function* (
     host: DeviceHost.DeviceHost["Service"],
-    platform: DevicePlatform,
+    platform: StreamingDevicePlatform,
   ) {
     const availability = yield* host.platformAvailability(platform);
     if (!availability.available) {
@@ -1091,7 +1126,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const shutdownDevice = Effect.fn("DeviceService.shutdownDevice")(function* (
     ready: DeviceReadiness,
     deviceId: DeviceId,
-    platform: DevicePlatform,
+    platform: StreamingDevicePlatform,
   ) {
     yield* ready.devices.shutdown({ id: deviceId, platform });
     yield* publish((state) => ({
@@ -1514,6 +1549,24 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       shutdown,
       detail,
       action,
+      openHarmonyVideo: Effect.fn("DeviceService.openHarmonyVideo")(
+        function* (deviceId, fps, viewId) {
+          if (!harmony || !(yield* readDeviceSettings).enabled) {
+            return yield* new HarmonyDeviceError({
+              message: "HarmonyOS live preview is unavailable on this host.",
+            });
+          }
+          return yield* harmony.openVideo(deviceId, fps, viewId);
+        },
+      ),
+      harmonyAction: Effect.fn("DeviceService.harmonyAction")(function* (input) {
+        if (!harmony || !(yield* readDeviceSettings).enabled) {
+          return yield* new HarmonyDeviceError({
+            message: "HarmonyOS device support is unavailable on this host.",
+          });
+        }
+        return yield* harmony.act(input);
+      }),
       screenshot,
       locateDevice,
       locateSession,
@@ -1735,6 +1788,7 @@ export const make = Effect.gen(function* () {
         ),
       ),
     launchers,
+    yield* HarmonyDeviceBackend.make(path.join(config.stateDir, "harmony-lan-tvs.json"), scope),
   );
   const hostContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof SshDeviceHost.make>>>();

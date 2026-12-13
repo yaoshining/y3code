@@ -21,6 +21,25 @@ Devices run on the environment's server machine (or an SSH/Simlock device host):
 
 Restart the environment server after installing SDK tools or changing `PATH` / `SERVE_EMU_FFMPEG`.
 
+## Test a HarmonyOS app on macOS
+
+Install DevEco Studio with the HarmonyOS SDK. In the local Y3 Code desktop app, enable **Settings → Devices → Use devices** and open **Device** beside a project thread. HarmonyOS support does not require agent access or the iOS/Android streaming tools.
+
+- **DevEco emulator**: Create a TV or another emulator in DevEco Studio's Device Manager. It appears as **Stopped** before boot. Choose **Start** in Y3 Code to boot it without opening a DevEco window. The device tab opens once its local HDC connection is ready. Use **Stop emulator** in the device list to shut it down.
+- **Physical TV (including Huawei MateTV Pro)**: Authorize the TV for debugging and connect it to HDC in DevEco Studio over USB or the local network. Refresh devices in Y3 Code. The row shows the TV's name and is marked **Physical**. Y3 Code does not search the network for TVs or pair them for you.
+
+Open **App controls** to install a signed, compatible `.hap` and start the app with its bundle and Ability names (for VidAll, `com.yao.vidall` and `EntryAbility`). You can read logs while the app is running and take a full-resolution screenshot.
+
+Select **Open** beside a HarmonyOS device to connect in a device tab. On TVs, use **Wake screen** if the picture is dark or the TV is asleep. Use the remote buttons or focus the preview and use the arrow keys, Enter, and Backspace. If the app has not activated keyboard focus yet, use **Move keyboard focus** once. Switch between **Flat view** and **3D view** without reconnecting. Click or drag directly on the picture in either view. In screenshot preview, gestures are sent when you release the mouse, and the picture updates from a new screenshot. In 3D view, drag the frame, side, or back to rotate the shell. Hold **Option** to rotate by dragging on the screen instead, or use **Option** plus the arrow keys while the preview is focused. The shells are approximations, not exact device models. If **Auto-show floating preview** is enabled, closing the device tab moves the preview into the interactive mini player. Close the mini player to stop the preview.
+
+Compatible physical TVs can optionally stream live video using the [HOScrcpy SDK](https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy). Y3 Code does not include the SDK. Install Java 17 or later, obtain the SDK JAR separately, and save it as `~/Library/Application Support/Y3 Code/HOScrcpy/hosscrcpy-1.0.15-beta.jar`, or set `T3_HOSCRCPY_JAR` to the JAR’s absolute path. Restart the desktop app. In the device tab, choose 15, 30, or 60 fps. The default is 60 fps, but the actual rate depends on the device. Starting live preview may wake the TV if it is still connected to HDC. Unconfigured or unsupported targets, including DevEco emulators, use periodic screenshots instead.
+
+Y3 Code looks for Emulator and HDC bundled with DevEco Studio in `/Applications` and `~/Applications`. For a different installation, set `T3_DEVECO_EMULATOR` and/or `T3_DEVECO_HDC` to the absolute paths of their executables before launching Y3 Code.
+
+Y3 Code automatically lists TVs that are already connected to HDC. If the TV is missing, select **Connect TV** and enter the IPv4 address and port shown in its wireless debugging settings (for example, `192.168.1.20:5555`). Y3 Code remembers identified LAN TVs across restarts without connecting to them automatically. If a previously identified LAN TV goes offline, try **Reconnect** beside it. If that does not work, choose **Restart local HDC** and confirm. This briefly disconnects all local HarmonyOS devices and emulators, including active DevEco Studio debugging sessions. After restarting the shared service, Y3 Code reconnects the selected or only remembered LAN TV and retries once if it does not connect on the first attempt.
+
+HarmonyOS support is local to the macOS desktop app. Y3 Code does not start emulators automatically. Agent control and control from another Y3 Code client are not supported.
+
 ## Agents and devices
 
 Enable **Settings → Devices → Agents can use devices** so agents can drive devices through `agent-device` (restart existing agent sessions after enabling). First iOS tap builds a small test runner once per server (~2 minutes).

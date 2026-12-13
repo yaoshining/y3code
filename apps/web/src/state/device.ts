@@ -19,6 +19,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "./session";
+import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "./query";
 
 export const deviceEnvironment = createDeviceEnvironmentAtoms(connectionAtomRuntime);
@@ -58,6 +59,13 @@ export function useDeviceState(environmentId: EnvironmentId | null): {
     error: query.error,
     refresh: query.refresh,
   };
+}
+
+export function useLocalHarmonyDiscovery(environmentId: EnvironmentId, state: DeviceServiceState) {
+  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  return environmentId === primaryEnvironmentId && window.desktopBridge?.getPathForFile
+    ? state.harmonyos
+    : undefined;
 }
 
 const deviceHubAccessAtom = Atom.family((environmentId: EnvironmentId) =>

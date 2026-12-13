@@ -2503,6 +2503,9 @@ export default function ChatView(props: ChatViewProps) {
   } = useRightPanelSurfaceClose({
     threadRef: activeThreadRef,
     terminalLabelsById: activeTerminalLabelsById,
+    autoFloatHarmonyDevice: useClientSettings(
+      (settings) => settings.browserAutoShowFloatingPreview,
+    ),
   });
   const closeRightPanelSurfaceStable = closeRightPanelSurface;
   const persistThreadSettingsForNextTurn = async (input: {

@@ -66,6 +66,7 @@ const deviceState = (input: {
     Omit<typeof session, "openedAt"> & { readonly openedAt: string }
   >;
   readonly devices?: ReadonlyArray<typeof device>;
+  readonly harmonyos?: DeviceServiceState["harmonyos"];
 }) =>
   ({
     hosts: [],
@@ -77,6 +78,7 @@ const deviceState = (input: {
     agentAccessEnabled: true,
     hubBasePath: "/api/device-hub",
     revision: 0,
+    harmonyos: input.harmonyos,
   }) as unknown as DeviceServiceState;
 
 const floating = { sheetLayout: false, autoShowFloatingPreview: true };
@@ -148,6 +150,41 @@ describe("floatPanelSurfaceOnClose", () => {
       },
     },
   } satisfies ThreadPreviewState;
+
+  it("floats a ready HarmonyOS TV without an Android session and closes the float on disconnect", () => {
+    setup();
+    const source = {
+      kind: "device",
+      hostId: "local",
+      deviceId: "harmony-tv",
+      platform: "harmonyos",
+      name: "MateTV Pro",
+    } as const;
+    const tv = {
+      id: source.deviceId,
+      name: source.name,
+      platform: source.platform,
+      deviceType: "tv",
+      version: "6.1",
+      status: "ready",
+      physical: true,
+    } as const;
+    const ready = deviceState({ harmonyos: { devices: [tv] } });
+    floatPanelSurfaceOnClose(ref, source, {
+      autoShowFloatingPreview: true,
+      previewState,
+      deviceState: ready,
+    });
+    expect(miniPlayerSource()).toEqual(source);
+    applyDeviceSnapshot(ref.environmentId, ready, floating);
+    expect(miniPlayerSource()).toEqual(source);
+    applyDeviceSnapshot(
+      ref.environmentId,
+      deviceState({ harmonyos: { devices: [{ ...tv, status: "offline" }] } }),
+      floating,
+    );
+    expect(miniPlayerSource()).toBeUndefined();
+  });
 
   it.each([
     { name: "floats a browser", source: browser, autoShow: true, before: null, after: browser },

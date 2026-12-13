@@ -3,11 +3,13 @@ import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthSessionId,
+  HARMONY_DEVICE_VIDEO_PATH,
   LOCAL_DEVICE_HOST_ID,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse, HttpRouter } from "effect/http";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
@@ -27,9 +29,11 @@ const fixture = (
   upstream?: DeviceHost.DeviceHostReady["upstream"],
   stream?: ReadableStream<Uint8Array>,
   invalidated?: Promise<void>,
+  desktopBootstrap = false,
 ) => {
   let finalized = 0;
   const requests: string[] = [];
+  const harmonyTargets: Array<{ id: string; fps: number }> = [];
   const screenshots: Array<Parameters<DeviceService.DeviceService["Service"]["screenshot"]>[0]> =
     [];
   const headers: Array<Readonly<Record<string, string>>> = [];
@@ -67,6 +71,7 @@ const fixture = (
                   subject: "test",
                   method: "bearer-access-token",
                   scopes,
+                  ...(desktopBootstrap ? { desktopBootstrap: true as const } : {}),
                 }),
         }),
       ),
@@ -87,6 +92,18 @@ const fixture = (
               run: () => unexpectedOperation,
               helpers: { serveSimAxSettings: null, serveSimCli: null },
               ...(upstream ? { upstream } : {}),
+            }),
+          openHarmonyVideo: (id, fps) =>
+            Effect.sync(() => {
+              harmonyTargets.push({ id, fps });
+              return Stream.make(new Uint8Array([1])).pipe(
+                Stream.concat(Stream.never),
+                Stream.ensuring(
+                  Effect.sync(() => {
+                    finalized++;
+                  }),
+                ),
+              );
             }),
           screenshot: (input) =>
             Effect.sync(() => {
@@ -118,7 +135,7 @@ const fixture = (
     { disableLogger: true },
   );
   disposers.push(dispose);
-  return { handler, requests, screenshots, headers, finalized: () => finalized };
+  return { handler, requests, screenshots, headers, harmonyTargets, finalized: () => finalized };
 };
 
 describe("device hub proxy", () => {
@@ -173,6 +190,44 @@ describe("device hub proxy", () => {
       expect(requests).toEqual([]);
     },
   );
+
+  it("only opens live TV video for the desktop operator and stops it on revocation", async () => {
+    const path = `http://t3.test/api/device-hub${HARMONY_DEVICE_VIDEO_PATH}?device=selected-tv`;
+    const remote = fixture([AuthOrchestrationOperateScope]);
+    expect((await remote.handler(new Request(path))).status).toBe(403);
+    expect(remote.harmonyTargets).toEqual([]);
+    const readOnly = fixture(
+      [AuthOrchestrationReadScope],
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect((await readOnly.handler(new Request(path))).status).toBe(403);
+    expect(readOnly.harmonyTargets).toEqual([]);
+
+    const revoked = Promise.withResolvers<void>();
+    const desktop = fixture(
+      [AuthOrchestrationOperateScope],
+      false,
+      undefined,
+      undefined,
+      undefined,
+      revoked.promise,
+      true,
+    );
+    expect((await desktop.handler(new Request(`${path}&fps=120`))).status).toBe(400);
+    const response = await desktop.handler(new Request(path));
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: new Uint8Array([1]) });
+    expect(desktop.harmonyTargets).toEqual([{ id: "selected-tv", fps: 60 }]);
+    revoked.resolve();
+    expect((await reader.read()).done).toBe(true);
+    expect(desktop.finalized()).toBe(1);
+  });
 
   it("requires operate scope for stream tuning", async () => {
     const readOnly = fixture([AuthOrchestrationReadScope]);

@@ -5,7 +5,10 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ThreadId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
-export const DevicePlatform = Schema.Literals(["ios", "android"]);
+export const StreamingDevicePlatform = Schema.Literals(["ios", "android"]);
+export type StreamingDevicePlatform = typeof StreamingDevicePlatform.Type;
+
+export const DevicePlatform = Schema.Literals([...StreamingDevicePlatform.literals, "harmonyos"]);
 export type DevicePlatform = typeof DevicePlatform.Type;
 
 export const DeviceHostId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
@@ -175,13 +178,135 @@ export type DeviceId = typeof DeviceId.Type;
 export const DeviceSummary = Schema.Struct({
   hostId: DeviceHostId,
   id: DeviceId,
-  platform: DevicePlatform,
+  platform: StreamingDevicePlatform,
   name: TrimmedNonEmptyString,
   version: Schema.String,
   booted: Schema.Boolean,
   physical: Schema.Boolean,
 });
 export type DeviceSummary = typeof DeviceSummary.Type;
+
+export const HARMONY_DEVICE_VIDEO_PATH = "/api/harmony/video";
+export const HARMONY_PREVIEW_FRAME_RATES = [15, 30, 60] as const;
+export const HarmonyPreviewFrameRate = Schema.Literals(HARMONY_PREVIEW_FRAME_RATES);
+export type HarmonyPreviewFrameRate = typeof HarmonyPreviewFrameRate.Type;
+export const DEFAULT_HARMONY_PREVIEW_FRAME_RATE = 60 satisfies HarmonyPreviewFrameRate;
+
+export const HarmonyDevice = Schema.Struct({
+  id: DeviceId,
+  platform: Schema.Literal("harmonyos"),
+  name: TrimmedNonEmptyString,
+  version: Schema.String,
+  deviceType: Schema.String,
+  physical: Schema.Boolean,
+  livePreview: Schema.optional(Schema.Boolean),
+  reconnectable: Schema.optionalKey(Schema.Boolean),
+  status: Schema.Literals(["stopped", "offline", "ready"]),
+});
+export type HarmonyDevice = typeof HarmonyDevice.Type;
+
+export const HarmonyDeviceDiscovery = Schema.Struct({
+  devices: Schema.Array(HarmonyDevice),
+  canConnectLan: Schema.optionalKey(Schema.Boolean),
+  detail: Schema.optional(Schema.String),
+});
+export type HarmonyDeviceDiscovery = typeof HarmonyDeviceDiscovery.Type;
+
+const HarmonyAppIdentifier = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(256),
+  Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9_.]*$/),
+);
+
+export const HarmonyTvKey = Schema.Literals([
+  "up",
+  "down",
+  "left",
+  "right",
+  "confirm",
+  "back",
+  "focus",
+]);
+export type HarmonyTvKey = typeof HarmonyTvKey.Type;
+
+export const HarmonyPreviewViewId = Schema.String.check(Schema.isUUID());
+const HarmonyPointerCoordinate = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
+
+const HarmonyScreenPoint = Schema.Struct({
+  x: HarmonyPointerCoordinate,
+  y: HarmonyPointerCoordinate,
+});
+
+export const HarmonyDeviceAction = Schema.Union([
+  Schema.Struct({
+    deviceId: DeviceId,
+    type: Schema.Literal("screen-gesture"),
+    from: HarmonyScreenPoint,
+    to: Schema.optionalKey(HarmonyScreenPoint),
+  }),
+  Schema.Struct({
+    deviceId: DeviceId,
+    type: Schema.Literal("install"),
+    hapPath: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+  }),
+  Schema.Struct({
+    deviceId: DeviceId,
+    type: Schema.Literal("launch"),
+    bundle: HarmonyAppIdentifier,
+    ability: HarmonyAppIdentifier,
+  }),
+  Schema.Struct({ deviceId: DeviceId, type: Schema.Literal("logs"), bundle: HarmonyAppIdentifier }),
+  Schema.Struct({ deviceId: DeviceId, type: Schema.Literals(["screenshot", "preview"]) }),
+  Schema.Struct({ deviceId: DeviceId, type: Schema.Literal("key"), key: HarmonyTvKey }),
+  Schema.Struct({
+    deviceId: DeviceId,
+    type: Schema.Literals(["wake", "reconnect", "forget-lan", "start-emulator", "stop-emulator"]),
+  }),
+  Schema.Struct({ type: Schema.Literal("restart-hdc"), deviceId: Schema.optionalKey(DeviceId) }),
+  Schema.Struct({
+    type: Schema.Literal("connect-lan"),
+    address: TrimmedNonEmptyString.check(Schema.isMaxLength(21)),
+  }),
+  Schema.Struct({
+    deviceId: DeviceId,
+    type: Schema.Literal("pointer"),
+    viewId: HarmonyPreviewViewId,
+    phase: Schema.Literals(["down", "move", "up"]),
+    x: HarmonyPointerCoordinate,
+    y: HarmonyPointerCoordinate,
+  }),
+]);
+export type HarmonyDeviceAction = typeof HarmonyDeviceAction.Type;
+
+export const HarmonyDeviceActionResult = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literals([
+      "install",
+      "launch",
+      "key",
+      "wake",
+      "pointer",
+      "screen-gesture",
+      "reconnect",
+      "connect-lan",
+      "forget-lan",
+      "start-emulator",
+      "stop-emulator",
+    ]),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("restart-hdc"),
+    reconnected: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({ type: Schema.Literal("preview"), jpegBase64: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("logs"), text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("screenshot"), pngBase64: Schema.String }),
+]);
+export type HarmonyDeviceActionResult = typeof HarmonyDeviceActionResult.Type;
+
+export class HarmonyDeviceError extends Schema.TaggedError<HarmonyDeviceError>()(
+  "HarmonyDeviceError",
+  { message: Schema.String },
+) {}
 
 export const DevicePlatformAvailability = Schema.Struct({
   platform: DevicePlatform,
@@ -247,7 +372,7 @@ export const DeviceSession = Schema.Struct({
   deviceId: DeviceId,
   /** The id the device was opened by, when booting gave it another (an AVD name, a pool model). */
   openedAs: Schema.optional(DeviceId),
-  platform: DevicePlatform,
+  platform: StreamingDevicePlatform,
   openedAt: Schema.String,
 });
 export type DeviceSession = typeof DeviceSession.Type;
@@ -274,6 +399,8 @@ const deviceServiceStateFields = {
   hostStatusDetail: Schema.optional(Schema.String),
   hostStatuses: DeviceHostStatuses,
   devices: Schema.Array(DeviceSummary),
+  // Keep HarmonyOS devices separate so older streaming clients never open them as Android.
+  harmonyos: Schema.optional(HarmonyDeviceDiscovery),
   sessions: Schema.Array(DeviceSession),
   bootingDevices: Schema.optional(
     Schema.Array(Schema.Struct({ ...DeviceSummary.fields, threadId: ThreadId })),
@@ -347,7 +474,7 @@ export const DeviceOpenInput = Schema.Struct({
   threadId: ThreadId,
   hostId: Schema.optional(DeviceHostId),
   deviceId: DeviceId,
-  platform: DevicePlatform,
+  platform: StreamingDevicePlatform,
   /** Boot the simulator or emulator when it is not running. Defaults to true. */
   boot: Schema.optional(Schema.Boolean),
 });
@@ -366,7 +493,7 @@ export type DeviceCloseInput = typeof DeviceCloseInput.Type;
 export const DeviceShutdownInput = Schema.Struct({
   hostId: Schema.optional(DeviceHostId),
   deviceId: DeviceId,
-  platform: DevicePlatform,
+  platform: StreamingDevicePlatform,
 });
 export type DeviceShutdownInput = typeof DeviceShutdownInput.Type;
 
@@ -650,7 +777,7 @@ export const DeviceToolOpenInput = Schema.Struct({
     }),
   ),
   platform: Schema.optional(
-    DevicePlatform.annotate({
+    StreamingDevicePlatform.annotate({
       description: "Needed with no `deviceId` when both platforms exist.",
     }),
   ),

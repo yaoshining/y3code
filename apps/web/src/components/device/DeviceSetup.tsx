@@ -11,7 +11,12 @@ import { DialogClose } from "~/components/ui/dialog";
 import { WizardHeader, WizardPanel, WizardSteps, WizardFooter } from "~/components/ui/wizard";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
-import { deviceEnvironment, deviceHostProbeAtom, NO_DEVICE_PROBE_ATOM } from "~/state/device";
+import {
+  deviceEnvironment,
+  deviceHostProbeAtom,
+  NO_DEVICE_PROBE_ATOM,
+  useLocalHarmonyDiscovery,
+} from "~/state/device";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { cn } from "~/lib/utils";
@@ -189,7 +194,11 @@ export function DeviceSetup(props: {
   const [pending, setPending] = useState<"hub" | "check" | "agent" | "complete" | null>(null);
   const [step, setStep] = useState(0);
   const enabled = props.state.hostStatus !== "disabled";
-  const { ready, busy } = deviceHubReadiness(props.state);
+  const harmony = useLocalHarmonyDiscovery(props.environmentId, props.state);
+  const supportsHarmony = harmony?.canConnectLan === true || (harmony?.devices.length ?? 0) > 0;
+  const hub = deviceHubReadiness(props.state);
+  const ready = hub.ready || supportsHarmony;
+  const busy = hub.busy && !supportsHarmony;
   const localPlatformsUnavailable = props.state.hosts.some(
     (host) => host.kind === "local" && !host.platforms.some((platform) => platform.available),
   );
@@ -268,6 +277,14 @@ export function DeviceSetup(props: {
           </section>
         ) : null}
 
+        {step < 2 && harmony ? (
+          <p role="status" className="mt-3 text-xs text-muted-foreground">
+            {harmony.detail ??
+              (supportsHarmony
+                ? gt`HarmonyOS devices are available.`
+                : gt`Connect a HarmonyOS TV or create an emulator in DevEco Studio, then refresh devices.`)}
+          </p>
+        ) : null}
         {step === 2 ? (
           <section className="space-y-3 text-sm">
             <h3 className="font-medium">
