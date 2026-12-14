@@ -137,12 +137,11 @@ const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launche
   const environment = yield* HostProcess.Environment;
   const home = yield* HostProcess.HomeDirectory;
   const candidates = [
-    // Resolved as `t3 install` resolves it.
-    path.resolve(
-      environment["Y3CODE_INSTALL_BIN_DIR"]?.trim() ||
-        environment["T3CODE_INSTALL_BIN_DIR"]?.trim() ||
-        path.join(home, ".local", "bin"),
+    // Both install overrides may still have owned launchers.
+    ...[environment.Y3CODE_INSTALL_BIN_DIR, environment.T3CODE_INSTALL_BIN_DIR].flatMap((value) =>
+      value?.trim() ? [path.resolve(value.trim())] : [],
     ),
+    path.resolve(home, ".local", "bin"),
     // A relative PATH entry names a different folder in every working directory.
     ...(environment["PATH"] ?? environment["Path"] ?? "")
       .split(platform === "win32" ? ";" : ":")

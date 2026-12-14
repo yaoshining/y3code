@@ -142,7 +142,7 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
   if (legacy.exitCode !== 0 || legacy.stdout !== version.stdout) {
     return yield* new CliArchiveSmokeError({
       step: "checking the legacy executable entry point",
-      detail: legacy.stdout + legacy.stderr,
+      detail: `exit ${legacy.exitCode}; stdout length ${legacy.stdout.length}; stderr length ${legacy.stderr.length}`,
     });
   }
 
