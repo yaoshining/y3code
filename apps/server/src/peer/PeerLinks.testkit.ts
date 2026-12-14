@@ -1,3 +1,4 @@
+import { linkedClientMachineLabel } from "@t3tools/shared/peerClientLabel";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -194,7 +195,9 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
         .listSessions()
         .pipe(
           Effect.map((sessions) =>
-            sessions.filter((session) => session.client.label?.startsWith("T3 Code · ")),
+            sessions.filter(
+              (session) => linkedClientMachineLabel(session.client.label ?? "") !== undefined,
+            ),
           ),
         ),
     };
