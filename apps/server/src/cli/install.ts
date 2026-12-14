@@ -74,9 +74,18 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   }
   // Absolute, so the PATH hint never adds a folder that changes with the working directory.
   const binDir = path.resolve(
-    environment.T3CODE_INSTALL_BIN_DIR?.trim() || path.join(home, ".local", "bin"),
+    environment.Y3CODE_INSTALL_BIN_DIR?.trim() ||
+      environment.T3CODE_INSTALL_BIN_DIR?.trim() ||
+      path.join(home, ".local", "bin"),
   );
-  const name = windows ? "t3.cmd" : "t3";
+  // Existing legacy payloads retain their self-install behavior; new payloads publish y3.
+  const name = /^(?:y3|y3\.exe)$/i.test(path.basename(executable))
+    ? windows
+      ? "y3.cmd"
+      : "y3"
+    : windows
+      ? "t3.cmd"
+      : "t3";
   const link = path.join(binDir, name);
   const failed = (reason: string) => (cause: unknown) => new CliInstallError({ reason, cause });
 
@@ -178,7 +187,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
       if ((windows || absolute) && same(entry)) return null;
       const dir = absolute ? entry : windows || !cwd ? undefined : path.resolve(cwd, entry);
       if (dir === undefined || detectCliRunner(`${dir}/`) !== null) continue;
-      for (const name of windows ? ["t3.cmd", "t3.exe"] : ["t3"]) {
+      for (const name of windows ? ["y3.cmd", "y3.exe", "t3.cmd", "t3.exe"] : ["y3", "t3"]) {
         const candidate = path.join(dir, name);
         if (!(yield* resolveCommandPath(candidate, { env: environment }))) continue;
         if (windows) return candidate;
@@ -352,7 +361,7 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   // Any t3 already installed means no prompt: ours (even when off PATH) or another on PATH.
   // Runners put their own cache's node_modules/.bin on PATH, so skip those.
   const windows = platform === "win32";
-  const names = windows ? ["t3.cmd", "t3.exe"] : ["t3"];
+  const names = windows ? ["y3.cmd", "y3.exe", "t3.cmd", "t3.exe"] : ["y3", "t3"];
   const launchers = yield* fs
     .readFileString(path.join(runtimeDir, "launchers"))
     .pipe(Effect.orElseSucceed(() => ""));

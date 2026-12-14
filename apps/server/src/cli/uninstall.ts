@@ -138,13 +138,21 @@ const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launche
   const home = yield* HostProcess.HomeDirectory;
   const candidates = [
     // Resolved as `t3 install` resolves it.
-    path.resolve(environment["T3CODE_INSTALL_BIN_DIR"]?.trim() || path.join(home, ".local", "bin")),
+    path.resolve(
+      environment["Y3CODE_INSTALL_BIN_DIR"]?.trim() ||
+        environment["T3CODE_INSTALL_BIN_DIR"]?.trim() ||
+        path.join(home, ".local", "bin"),
+    ),
     // A relative PATH entry names a different folder in every working directory.
     ...(environment["PATH"] ?? environment["Path"] ?? "")
       .split(platform === "win32" ? ";" : ":")
       .filter((directory) => path.isAbsolute(directory)),
   ]
-    .map((directory) => path.join(directory, platform === "win32" ? "t3.cmd" : "t3"))
+    .flatMap((directory) =>
+      (platform === "win32" ? ["y3.cmd", "t3.cmd"] : ["y3", "t3"]).map((name) =>
+        path.join(directory, name),
+      ),
+    )
     // A version's own entry on PATH goes with the runtime directory.
     .filter((candidate) => !launcherOwnsVersionsDir(path, versionsDir, candidate));
   const owned: Array<string> = [];

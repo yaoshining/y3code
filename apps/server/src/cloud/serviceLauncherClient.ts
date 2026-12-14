@@ -19,7 +19,7 @@ import {
   generatedWindowsShimTarget,
   isVersionExecutable,
   launcherOwnsVersionsDir,
-  pinnedRuntimePaths,
+  resolvePinnedRuntimePaths,
   pinnedRuntimeVersionsDir,
   readPosixLauncherTarget,
   writePosixLauncher,
@@ -168,8 +168,16 @@ const repointWindowsShims = Effect.fn("cloud.service_launcher_client.repoint_win
     const path = yield* Path.Path;
     const environment = yield* HostProcess.Environment;
     const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
-    const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, "win32");
+    const target = yield* resolvePinnedRuntimePaths(
+      fs,
+      path,
+      input.baseDir,
+      input.targetVersion,
+      "win32",
+    ).pipe(Effect.option);
+    if (Option.isNone(target)) return;
     const installBinDir =
+      environment["Y3CODE_INSTALL_BIN_DIR"] ||
       environment["T3CODE_INSTALL_BIN_DIR"] ||
       (environment["USERPROFILE"]
         ? path.join(environment["USERPROFILE"], ".local", "bin")
@@ -180,11 +188,13 @@ const repointWindowsShims = Effect.fn("cloud.service_launcher_client.repoint_win
       .pipe(Effect.orElseSucceed(() => ""));
     const candidates = new Set(
       [
-        ...(installBinDir === undefined ? [] : [path.join(installBinDir, "t3.cmd")]),
+        ...(installBinDir === undefined
+          ? []
+          : ["y3.cmd", "t3.cmd"].map((name) => path.join(installBinDir, name))),
         ...(environment["PATH"] ?? environment["Path"] ?? "")
           .split(";")
           .filter((directory) => directory.trim().length > 0)
-          .map((directory) => path.join(directory, "t3.cmd")),
+          .flatMap((directory) => ["y3.cmd", "t3.cmd"].map((name) => path.join(directory, name))),
         ...recorded.split(/\r?\n/).filter((shim) => /^(?:y3|t3)\.cmd$/i.test(path.basename(shim))),
       ]
         .filter((shim) => path.isAbsolute(shim))
@@ -196,7 +206,7 @@ const repointWindowsShims = Effect.fn("cloud.service_launcher_client.repoint_win
         if (Option.isNone(contents)) return;
         const current = generatedWindowsShimTarget(contents.value);
         if (current === undefined || !isVersionExecutable(path, versionsDir, current)) return;
-        yield* fs.writeFileString(shim, `@echo off\r\n"${target.entryPath}" %*`);
+        yield* fs.writeFileString(shim, `@echo off\r\n"${target.value.entryPath}" %*`);
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterrupts(cause)
@@ -276,7 +286,14 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
         candidates.add(path.resolve(launcher));
       }
     }
-    const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform);
+    const target = yield* resolvePinnedRuntimePaths(
+      fs,
+      path,
+      input.baseDir,
+      input.targetVersion,
+      platform,
+    ).pipe(Effect.option);
+    if (Option.isNone(target)) return;
     for (const launchedAs of candidates) {
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -306,7 +323,7 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
             return;
           yield* writePosixLauncher({
             launcher: launchedAs,
-            executable: target.entryPath,
+            executable: target.value.entryPath,
             exclusive: false,
           });
         }),

@@ -602,7 +602,8 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const path = yield* Path.Path;
   const repoRoot = yield* RepoRoot;
   const serverDir = path.join(repoRoot, "apps/server");
-  const executableName = input.platform === "win" ? "t3.exe" : "t3";
+  const executableName = input.platform === "win" ? "y3.exe" : "y3";
+  const legacyExecutableName = input.platform === "win" ? "t3.exe" : "t3";
   // tsdown suffixes cross-built executables; prefer the exact target over the plain host build.
   const targetKey = `${input.platform === "mac" ? "darwin" : input.platform}-${input.arch}`;
   const targetExecutable = path.join(
@@ -616,7 +617,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const builtExecutable = (yield* fs.exists(targetExecutable))
     ? targetExecutable
     : targetKey === hostKey
-      ? path.join(serverDir, "dist-exe", executableName)
+      ? path.join(serverDir, "dist-exe", legacyExecutableName)
       : targetExecutable;
   const webClient = path.join(serverDir, "dist/client");
   const resourceMonitorDir = Option.getOrElse(input.resourceMonitorDir, () =>
@@ -673,6 +674,20 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   }
   if (input.platform !== "win") {
     yield* fs.chmod(executablePath, 0o755);
+  }
+
+  // Previously shipped updaters and service launchers invoke the old name directly.
+  // Keep that entry point during the transition without making new launchers use it.
+  const legacyPath = path.join(contentDir, legacyExecutableName);
+  if (input.platform === "win") {
+    // ZIP extractors do not reliably preserve links on Windows.
+    yield* fs.copyFile(executablePath, legacyPath);
+  } else {
+    yield* fs.writeFileString(
+      legacyPath,
+      '#!/bin/sh\ncase "$0" in */*) dir=${0%/*} ;; *) dir=. ;; esac\nexec "$dir/y3" "$@"\n',
+    );
+    yield* fs.chmod(legacyPath, 0o755);
   }
 
   yield* fs.makeDirectory(input.outputDir, { recursive: true });

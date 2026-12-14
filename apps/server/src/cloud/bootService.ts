@@ -29,6 +29,8 @@ import {
 import {
   ensurePinnedRuntimeInstalled,
   launcherOwnsVersionsDir,
+  isVersionExecutable,
+  resolvePinnedRuntimePaths,
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
   pinnedRuntimeVersionsDir,
@@ -858,7 +860,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             processRunner.run({ ...request, env: { ...userManagerEnv, ...request.env } }),
         };
   const host = input.host ?? { execPath: hostExecPath };
-  const runtimePaths = pinnedRuntimePaths(path, input.baseDir, input.cliVersion, platform);
+  const resolveRuntime = (version: string) =>
+    resolvePinnedRuntimePaths(fs, path, input.baseDir, version, platform).pipe(
+      Effect.orElseSucceed(() => pinnedRuntimePaths(path, input.baseDir, version, platform)),
+    );
+  const runtimePaths = yield* resolveRuntime(input.cliVersion);
   const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
   const workingDirectory = yield* HostProcess.WorkingDirectory;
   const isInside = (parent: string, child: string) => {
@@ -905,9 +911,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   // The npm launcher runs its default home's runtime even when installing for another home.
   const hostDirectory = path.dirname(host.execPath);
   const hostHome = path.dirname(path.dirname(path.dirname(hostDirectory)));
-  const hostIsPinnedRuntime =
-    pinnedRuntimePaths(path, hostHome, path.basename(hostDirectory), platform).entryPath ===
-    path.resolve(host.execPath);
+  const hostIsPinnedRuntime = isVersionExecutable(
+    path,
+    pinnedRuntimeVersionsDir(path, hostHome),
+    host.execPath,
+  );
   const pathDirectories = yield* Effect.forEach(
     [
       ...xmlSafeInstallerDirectories,
@@ -1355,7 +1363,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }
     }
 
-    yield* ensurePinnedRuntimeInstalled({
+    const installedRuntime = yield* ensurePinnedRuntimeInstalled({
       baseDir: input.baseDir,
       version: input.cliVersion,
       fs,
@@ -1424,7 +1432,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
         `--property=StandardOutput=append:${logPath}`,
         `--property=StandardError=append:${logPath}`,
         `--setenv=${SERVICE_UNIT_ENV}=`,
-        runtimePaths.entryPath,
+        installedRuntime.entryPath,
         "service",
         "install",
         "--base-dir",
@@ -1461,15 +1469,17 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             if (serviceStateHasPendingUpdate(previousStateText.value)) {
               const windows = platform === "win32";
               const quote = (word: string) => `'${word.replaceAll("'", windows ? "''" : "'\\''")}'`;
-              const launcher = (version: string) =>
-                quote(pinnedRuntimePaths(path, input.baseDir, version, platform).entryPath);
+              const recoveryEntry =
+                installedVersion === undefined
+                  ? undefined
+                  : quote((yield* resolveRuntime(installedVersion)).entryPath);
               return yield* new BootServiceUpdatePendingError(
-                !currentlyInstalled && installedVersion !== undefined
+                !currentlyInstalled && recoveryEntry !== undefined
                   ? {
                       // PowerShell has no inline variable assignment; the launcher takes a flag.
                       recoveryCommand: windows
-                        ? `& ${launcher(installedVersion)} __service-launcher --base-dir ${quote(input.baseDir)}`
-                        : `T3CODE_HOME=${quote(input.baseDir)} ${launcher(installedVersion)} __service-launcher`,
+                        ? `& ${recoveryEntry} __service-launcher --base-dir ${quote(input.baseDir)}`
+                        : `T3CODE_HOME=${quote(input.baseDir)} ${recoveryEntry} __service-launcher`,
                     }
                   : {},
               );
@@ -1493,7 +1503,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
           // Files can match the new version even when activation fails; keep that install retryable.
           yield* fs.writeFileString(restartPendingPath, `${input.cliVersion}\n`, { mode: 0o600 });
-          const plan = planForUnit(currentlyInstalled ? yield* readUnit() : "");
+          const plan = {
+            ...planForUnit(currentlyInstalled ? yield* readUnit() : ""),
+            program: [installedRuntime.entryPath, "__service-launcher"],
+          };
           yield* writeDurably(
             statePath,
             // oxlint-disable-next-line effecttsgo/global-json-in-effect -- fixed launcher-owned document.

@@ -96,7 +96,7 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     });
   }
   const contentDir = path.join(scratch, root);
-  const executable = path.join(contentDir, platform === "win32" ? "t3.exe" : "t3");
+  const executable = path.join(contentDir, platform === "win32" ? "y3.exe" : "y3");
   const bundledLibatomic = path.join(contentDir, "lib/libatomic.so.1");
   for (const required of [
     executable,
@@ -122,7 +122,7 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
       (yield* fs.realPath(loaded)) !== (yield* fs.realPath(bundledLibatomic))
     ) {
       return yield* new CliArchiveSmokeError({
-        step: "checking that t3 loads the bundled libatomic",
+        step: "checking that y3 loads the bundled libatomic",
         detail: ldd,
       });
     }
@@ -133,6 +133,16 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     return yield* new CliArchiveSmokeError({
       step: "running --version",
       detail: `exit ${String(version.exitCode)}\n${version.stdout}${version.stderr}`,
+    });
+  }
+
+  // Older installers must still be able to upgrade directly to this archive.
+  const legacyPath = path.join(contentDir, platform === "win32" ? "t3.exe" : "t3");
+  const legacy = yield* runExecutable(legacyPath, ["--version"], contentDir);
+  if (legacy.exitCode !== 0 || legacy.stdout !== version.stdout) {
+    return yield* new CliArchiveSmokeError({
+      step: "checking the legacy executable entry point",
+      detail: legacy.stdout + legacy.stderr,
     });
   }
 
