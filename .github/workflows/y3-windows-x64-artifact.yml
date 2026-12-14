@@ -66,8 +66,23 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP 'y3-windows-package'
           $env:PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
           $env:npm_config_python = $env:PYTHON
+          if ($IsWindows) { $env:T3CODE_DESKTOP_KEEP_STAGE = "true" }
           vp run dist:desktop:artifact --platform win --target nsis --arch x64 --output-dir $output
-          if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed: $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) {
+            $code = $LASTEXITCODE
+            if ($IsWindows) {
+              Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 't3code-desktop-win-stage-*' |
+                ForEach-Object {
+                  Get-ChildItem -LiteralPath $_.FullName -Directory -Recurse -Filter 'win*-unpacked' |
+                    ForEach-Object {
+                      $root = $_.FullName
+                      Get-ChildItem -LiteralPath $root -Recurse -File |
+                        ForEach-Object { [System.IO.Path]::GetRelativePath($root, $_.FullName) }
+                    }
+                }
+            }
+            throw "Desktop packaging failed: $code"
+          }
 
           $installers = @(Get-ChildItem -LiteralPath $output -File -Filter '*.exe')
           if ($installers.Count -ne 1 -or $installers[0].Length -lt 1MB) {
