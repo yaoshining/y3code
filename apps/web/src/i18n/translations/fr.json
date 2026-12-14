@@ -1,8 +1,4 @@
 {
-  "04162b3891d00923": "Terminer la planification en lecture seule ?",
-  "87b85496483b5fa0": "La confirmation réactive le mode Auto. Envoyez un nouveau message pour lancer l’exécution.",
-  "63515560fe5a64e4": "Revenir au mode Auto",
-  "5100a69da1e006d2": "Continuer à planifier",
   "58340a699c9ec941": "Discussion annexe",
   "ee478f4526b4ca8f": "Fil",
   "e059497cb4d3306a": ["Fil sur ", ["machine"]],
@@ -148,6 +144,10 @@
     ["variable"],
     " sur le serveur."
   ],
+  "04162b3891d00923": "Terminer la planification en lecture seule ?",
+  "87b85496483b5fa0": "La confirmation réactive le mode Auto. Envoyez un nouveau message pour lancer l’exécution.",
+  "63515560fe5a64e4": "Revenir au mode Auto",
+  "5100a69da1e006d2": "Continuer à planifier",
   "a279312cbf1d834e": "En attente dans le fil d'origine",
   "ba8d5d38bac36bdf": "Envoyé",
   "d9fb5f81e4193e31": "Non envoyé",
@@ -7603,7 +7603,7 @@
   "6e30afb274560bad": [["action"], " (", ["shortcut"], ")"],
   "f1dbe77128fab63a": ["Échec de l’import de « ", ["name"], " »."],
   "4cd9e3c9e76dcc21": "Échec de l’import de l’action.",
-  "3988622e7c9694b3": "Importer",
+  "6e14858970803611": "Importer",
   "3245c3d5a462059a": ["Modifier ", ["name"]],
   "4c40c9be772c27e6": "Ajouter un script de projet",
   "f551cf1d56d50a62": "Ajouter une action",
@@ -8600,7 +8600,7 @@
   "f49a87f1d9610d58": "S’exécute au démarrage d’un fil dans un worktree et à la restauration de son dossier",
   "98afc858aabb8604": "S’exécute à la suppression du worktree d’un fil",
   "7e8476e7306acabe": "Autoriser ce projet à exécuter ses commandes de worktree ?",
-  "eb50e9faa38ad9eb": [
+  "0fa42d1c28dec50e": [
     {
       "i": 1,
       "v": "v"
@@ -8609,7 +8609,7 @@
     {
       "t": "code",
       "i": 2,
-      "c": "t3.json"
+      "c": "y3.json"
     },
     ". Elles s’exécutent sur la machine de cet environnement avec vos autorisations, hors de tout bac à sable d’agent. La question vous sera reposée chaque fois que leur texte changera."
   ],
@@ -18338,10 +18338,10 @@
   "eafd7a8385a152ce": "S’exécute dans le checkout ou le worktree de chaque projet, avec un raccourci facultatif.",
   "fc15ae821dce55c3": "S’exécute dans ce checkout ou son worktree, avec un raccourci facultatif.",
   "35d8256c1b3e02ba": "Ajouter",
-  "90e03ca401b2b7cc": "t3.json n’est pas valide",
-  "29095c755b4a1320": "Un fichier t3.json existe dans ce checkout mais son analyse échoue, donc toutes les actions et icônes qu’il déclare sont ignorées. Vérifiez la syntaxe JSON et les valeurs des icônes.",
+  "925404f747238343": "Project configuration is invalid",
+  "999d75d581e1e6c8": "A project configuration file exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "df4cf566c6d08a4b": "Importer des scripts",
-  "2aaeffe4fe3d29d7": "Importer depuis t3.json",
+  "abf8cb50742d2cf6": "Import from project configuration",
   "84f1752d64c3152e": "Ajoute les actions déclarées par ce checkout sans les modifier d’abord.",
   "7802c1a28d81ded4": "Ce fournisseur n’est pas disponible dans cet environnement.",
   "ac497701853768ee": [["provider"], " est désactivé."],
@@ -18357,7 +18357,7 @@
   "0f9de8001f153304": "Automatique (mixte)",
   "3ce0179b0a9e5c69": "Aucun fournisseur disponible",
   "aee9e20e0eff89be": "Où démarrent les nouveaux fils de ce projet.",
-  "fe36b9c792852ca1": "Où démarrent les nouveaux fils. Les projets et leur t3.json peuvent le remplacer.",
+  "dd0e649be8fa4db3": "Où démarrent les nouveaux fils. Les projets et leur y3.json peuvent le remplacer.",
   "7e8a1d4610743a59": "Réinitialiser l’espace de travail par défaut à la valeur par défaut",
   "8a0d63098b57730b": "Espace de travail par défaut",
   "8c7ad7f810c97e18": "Indisponible",
@@ -18501,12 +18501,12 @@
   "010aab97503c9cb2": "Impossible de révoquer l’approbation",
   "4a9a62174b3b0632": ["Révoquer l’approbation de la commande ", ["kind"]],
   "6bf1a44aeca7a170": ["Approuver la commande ", ["kind"]],
-  "f206891e124c77b0": [
+  "91ddec4cbcd61383": [
     "Le ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3.json"
+      "c": "y3.json"
     },
     " de ce projet prépare les fils en worktree avec ses propres commandes. Elles s’exécutent sur la machine de cet environnement avec vos autorisations, et uniquement telles qu’approuvées ici : une commande dont le texte change doit être approuvée de nouveau."
   ],
@@ -21887,7 +21887,7 @@
   "e84e6c201ab89df1": "Revenir à la valeur héritée",
   "4bec371d2bc40155": "Varie selon les environnements sélectionnés",
   "3e5dfaef8d5cc08a": "Remplacé pour ce projet",
-  "d8e7674da43f3186": "Hérité du t3.json du dépôt",
+  "b655fb7a57e4094a": "Inherited from the repository's project configuration",
   "c4477849dc0359c1": "Hérité de l’environnement",
   "84fa83b8efce4497": ["Hérité de ", ["environment"]],
   "c57cf74f4032f4ac": "Défini sur l’environnement",

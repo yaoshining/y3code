@@ -1,8 +1,4 @@
 {
-  "04162b3891d00923": "Avsluta skrivskyddad planering?",
-  "87b85496483b5fa0": "Bekräftelsen återställer autoläget. Skicka ett separat nytt meddelande för att starta körningen.",
-  "63515560fe5a64e4": "Återgå till autoläget",
-  "5100a69da1e006d2": "Fortsätt planera",
   "58340a699c9ec941": "Sidochatt",
   "ee478f4526b4ca8f": "Tråd",
   "e059497cb4d3306a": ["Tråd på ", ["machine"]],
@@ -144,6 +140,10 @@
     ["variable"],
     " på servern."
   ],
+  "04162b3891d00923": "Avsluta skrivskyddad planering?",
+  "87b85496483b5fa0": "Bekräftelsen återställer autoläget. Skicka ett separat nytt meddelande för att starta körningen.",
+  "63515560fe5a64e4": "Återgå till autoläget",
+  "5100a69da1e006d2": "Fortsätt planera",
   "a279312cbf1d834e": "Väntar i den ursprungliga tråden",
   "ba8d5d38bac36bdf": "Skickat",
   "d9fb5f81e4193e31": "Inte skickat",
@@ -7495,7 +7495,7 @@
   "6e30afb274560bad": [["action"], " (", ["shortcut"], ")"],
   "f1dbe77128fab63a": ["Det gick inte att importera ", ["name"], "."],
   "4cd9e3c9e76dcc21": "Det gick inte att importera åtgärden.",
-  "3988622e7c9694b3": "Importera",
+  "6e14858970803611": "Importera",
   "3245c3d5a462059a": ["Redigera ", ["name"]],
   "4c40c9be772c27e6": "Lägg till projektskript",
   "f551cf1d56d50a62": "Lägg till åtgärd",
@@ -8491,7 +8491,7 @@
   "f49a87f1d9610d58": "Körs när en worktree-tråd startar och när dess mapp återställs",
   "98afc858aabb8604": "Körs när en tråds worktree tas bort",
   "7e8476e7306acabe": "Låta det här projektet köra sina worktree-kommandon?",
-  "eb50e9faa38ad9eb": [
+  "0fa42d1c28dec50e": [
     {
       "i": 1,
       "v": "v"
@@ -8500,7 +8500,7 @@
     {
       "t": "code",
       "i": 2,
-      "c": "t3.json"
+      "c": "y3.json"
     },
     ". De körs på den här miljöns dator med dina behörigheter, utanför alla agentsandlådor. Du får frågan igen varje gång deras text ändras."
   ],
@@ -18155,10 +18155,10 @@
   "eafd7a8385a152ce": "Körs i varje projekts utcheckning eller worktree, med ett valfritt kortkommando.",
   "fc15ae821dce55c3": "Körs i den här utcheckningen eller dess worktree, med ett valfritt kortkommando.",
   "35d8256c1b3e02ba": "Lägg till",
-  "90e03ca401b2b7cc": "t3.json är ogiltig",
-  "29095c755b4a1320": "Det finns en t3.json i den här utcheckningen men den kan inte tolkas, så alla åtgärder och ikoner den deklarerar ignoreras. Kontrollera JSON-syntaxen och ikonvärdena.",
+  "925404f747238343": "Project configuration is invalid",
+  "999d75d581e1e6c8": "A project configuration file exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "df4cf566c6d08a4b": "Importera skript",
-  "2aaeffe4fe3d29d7": "Importera från t3.json",
+  "abf8cb50742d2cf6": "Import from project configuration",
   "84f1752d64c3152e": "Lägg till åtgärder som den här utcheckningen deklarerar utan att redigera dem först.",
   "7802c1a28d81ded4": "Leverantören är inte tillgänglig i den här miljön.",
   "ac497701853768ee": [["provider"], " är avstängd."],
@@ -18174,7 +18174,7 @@
   "0f9de8001f153304": "Automatisk (blandad)",
   "3ce0179b0a9e5c69": "Inga leverantörer tillgängliga",
   "aee9e20e0eff89be": "Var nya trådar i det här projektet startar.",
-  "fe36b9c792852ca1": "Var nya trådar startar. Projekt och deras t3.json kan åsidosätta det.",
+  "dd0e649be8fa4db3": "Var nya trådar startar. Projekt och deras y3.json kan åsidosätta det.",
   "7e8a1d4610743a59": "Återställ standardarbetsyta till standard",
   "8a0d63098b57730b": "Standardarbetsyta",
   "8c7ad7f810c97e18": "Inte tillgänglig",
@@ -18322,12 +18322,12 @@
   "010aab97503c9cb2": "Det gick inte att återkalla godkännandet",
   "4a9a62174b3b0632": ["Återkalla godkännandet av kommandot ", ["kind"]],
   "6bf1a44aeca7a170": ["Godkänn kommandot ", ["kind"]],
-  "f206891e124c77b0": [
+  "91ddec4cbcd61383": [
     "Projektets ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3.json"
+      "c": "y3.json"
     },
     " förbereder worktree-trådar med egna kommandon. De körs på den här miljöns dator med dina behörigheter, och bara så som de godkänts här: ett kommando vars text ändras behöver godkännas igen."
   ],
@@ -21660,7 +21660,7 @@
   "e84e6c201ab89df1": "Återställ till ärvt värde",
   "4bec371d2bc40155": "Blandat bland valda miljöer",
   "3e5dfaef8d5cc08a": "Åsidosatt för det här projektet",
-  "d8e7674da43f3186": "Ärvt från repots t3.json",
+  "b655fb7a57e4094a": "Inherited from the repository's project configuration",
   "c4477849dc0359c1": "Ärvt från miljön",
   "84fa83b8efce4497": ["Ärvt från ", ["environment"]],
   "c57cf74f4032f4ac": "Angivet i miljön",

@@ -338,11 +338,11 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     normalizedFlags.baseDir,
     Option.fromUndefinedOr(env.t3Home),
   ).pipe(Option.filter((value) => value.trim().length > 0));
-  const baseDir = yield* resolveBaseDir(
-    Option.getOrUndefined(
-      resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrap?.t3Home)),
-    ),
+  const configuredBaseDir = Option.getOrUndefined(
+    resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrap?.t3Home)),
   );
+  // The dev runner and desktop keep their separate plain-checkout state in ~/.t3/dev.
+  const baseDir = yield* resolveBaseDir(configuredBaseDir ?? (devUrl ? "~/.t3" : undefined));
   const rawCwd = Option.isSome(normalizedFlags.cwd)
     ? yield* normalizeServerCwdArgument(normalizedFlags.cwd.value)
     : process.cwd().trim();

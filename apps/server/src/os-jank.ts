@@ -300,7 +300,7 @@ export const expandHomePath = Effect.fn(function* (input: string) {
   return input;
 });
 
-export const resolveDefaultBaseDir = Effect.fn(function* (home: string) {
+export const resolveDefaultBaseDir = Effect.fn("resolveDefaultBaseDir")(function* (home: string) {
   const { join } = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
   const { branded, legacy, legacyStatePaths } = y3HomeCandidates(home, join);
