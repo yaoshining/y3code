@@ -4,7 +4,21 @@ T3 Code runs coding agents on your computer (or server) and lets you control the
 
 ## Y3 Code on macOS
 
-To install this fork alongside T3 Code, open the `Y3-Code-…-arm64.dmg` and drag **Y3 Code** to Applications. Its desktop server uses `~/.y3code` by default, and its Electron profile lives in `~/Library/Application Support/Y3 Code/Profile/`. It starts with an empty profile; it does not migrate chats or settings from T3 Code. Set `Y3CODE_HOME` to override the server directory. The bundled command is available as `y3code`, leaving `t3` for the upstream app. The installers below are for upstream T3 Code.
+To install this fork alongside T3 Code, open the `Y3-Code-…-arm64.dmg` and drag **Y3 Code** to Applications. Its desktop server uses `~/.y3code` by default, and its Electron profile lives in `~/Library/Application Support/Y3 Code/Profile/`. It starts with an empty profile; it does not migrate chats or settings from T3 Code. Set `Y3CODE_HOME` to override the server directory. The bundled desktop command is available as `y3code`, leaving `t3` for the upstream app.
+
+## Y3 Code standalone CLI
+
+The Y3 Code release installers add `y3` to `~/.local/bin` and store its runtime under `~/.y3code` by default. They do not replace an existing `t3` command or migrate its data.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yaoshining/y3code/main/scripts/install.sh | sh
+```
+
+```powershell
+irm https://raw.githubusercontent.com/yaoshining/y3code/main/scripts/install.ps1 | iex
+```
+
+Use `Y3CODE_VERSION` to pin a release, `Y3CODE_CHANNEL` to select a release channel, `Y3CODE_HOME` to choose the data directory, `Y3CODE_INSTALL_BIN_DIR` to choose where to install the command, and `Y3CODE_RELEASE_BASE_URL` to use a release mirror. A matching CLI archive must be available for your platform. The remaining instructions below are for upstream T3 Code.
 
 ## Requirements
 

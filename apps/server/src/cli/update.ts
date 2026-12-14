@@ -301,7 +301,7 @@ const findWindowsShims = Effect.fn("cli.update.find_windows_shims")(function* (
       .readFileString(path.join(path.dirname(versionsDir), "launchers"))
       .pipe(Effect.orElseSucceed(() => ""));
     for (const shimPath of recorded.split(/\r?\n/)) {
-      if (path.isAbsolute(shimPath) && path.basename(shimPath).toLowerCase() === "t3.cmd") {
+      if (path.isAbsolute(shimPath) && /^(?:y3|t3)\.cmd$/i.test(path.basename(shimPath))) {
         candidates.push({ shimPath, parseTarget: generatedWindowsShimTarget });
       }
     }
