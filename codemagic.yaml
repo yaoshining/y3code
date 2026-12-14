@@ -20,7 +20,17 @@ workflows:
           export PYTHON="$(command -v python3)"
           export npm_config_python="$PYTHON"
           export PATH="$HOME/.cargo/bin:$PATH"
-          rustup target add aarch64-apple-darwin
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://sh.rustup.rs |
+              sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          fi
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+          export RUSTUP_TOOLCHAIN=stable
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -Fx aarch64-apple-darwin
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
           vp_version="$(sed -nE 's/^  vite-plus: ([0-9][^ ]*)$/\1/p' pnpm-workspace.yaml)"
           test -n "$vp_version"
           npx --yes --package="vite-plus@$vp_version" -- vp install
