@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           matrix="$(jq -c --arg choice "$SELECTION" '{include: [.[] | select($choice == "all" or .id == $choice)]}' <<'TARGETS'
-          [{"id":"mac-arm64","runner":"macos-15","platform":"mac","target":"dmg","arch":"arm64","rust":"aarch64-apple-darwin","ext":"dmg"},{"id":"mac-x64","runner":"macos-15-intel","platform":"mac","target":"dmg","arch":"x64","rust":"x86_64-apple-darwin","ext":"dmg"},{"id":"linux-x64","runner":"ubuntu-24.04","platform":"linux","target":"AppImage","arch":"x64","rust":"x86_64-unknown-linux-gnu","ext":"AppImage"},{"id":"linux-arm64","runner":"ubuntu-24.04-arm","platform":"linux","target":"AppImage","arch":"arm64","rust":"aarch64-unknown-linux-gnu","ext":"AppImage"},{"id":"windows-arm64","runner":"windows-11-arm","platform":"win","target":"nsis","arch":"arm64","rust":"aarch64-pc-windows-msvc","ext":"exe"}]
+          [{"id":"mac-arm64","runner":"macos-26","platform":"mac","target":"dmg","arch":"arm64","rust":"aarch64-apple-darwin","ext":"dmg"},{"id":"mac-x64","runner":"macos-26-intel","platform":"mac","target":"dmg","arch":"x64","rust":"x86_64-apple-darwin","ext":"dmg"},{"id":"linux-x64","runner":"ubuntu-24.04","platform":"linux","target":"AppImage","arch":"x64","rust":"x86_64-unknown-linux-gnu","ext":"AppImage"},{"id":"linux-arm64","runner":"ubuntu-24.04-arm","platform":"linux","target":"AppImage","arch":"arm64","rust":"aarch64-unknown-linux-gnu","ext":"AppImage"},{"id":"windows-arm64","runner":"windows-11-arm","platform":"win","target":"nsis","arch":"arm64","rust":"aarch64-pc-windows-msvc","ext":"exe"}]
           TARGETS
           )"
           jq -e '.include | length > 0' <<<"$matrix" >/dev/null
@@ -117,6 +117,7 @@ jobs:
             $localBin = Join-Path $env:GITHUB_WORKSPACE 'node_modules/.bin'
             $env:PATH = "$vpBin;$localBin;$env:PATH"
             $env:T3CODE_DESKTOP_KEEP_STAGE = "true"
+            $env:Y3CODE_WINDOWS_SKIP_PREPARED_CACHE = "true"
           }
           vp run dist:desktop:artifact --platform ${{ matrix.platform }} --target ${{ matrix.target }} --arch ${{ matrix.arch }} --output-dir $output
           if ($LASTEXITCODE -ne 0) {
