@@ -7,7 +7,30 @@ import * as Path from "effect/Path";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
-import { resolveRootCliCommand, resolveServerInstallation } from "./invocation.ts";
+import {
+  resolveHostCliCommand,
+  resolveRootCliCommand,
+  resolveServerInstallation,
+} from "./invocation.ts";
+
+it.layer(NodeServices.layer)("host CLI commands", (it) => {
+  it.effect("names the branded executable found on an absolute PATH", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const bin = yield* fs.makeTempDirectoryScoped();
+      yield* fs.writeFileString(path.join(bin, "y3"), "#!/bin/sh\n", { mode: 0o755 });
+      const command = yield* resolveHostCliCommand("pair", ["a b"]).pipe(
+        Effect.provideService(HostProcess.ExecutablePath, "/usr/bin/node"),
+        Effect.provideService(HostProcess.Arguments, ["/usr/bin/node", "/opt/y3/bin.mjs"]),
+        Effect.provideService(HostProcess.IsExecutable, false),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, { PATH: bin }),
+      );
+      expect(command).toEqual({ command: "y3 pair 'a b'", launcher: false });
+    }),
+  );
+});
 
 it.layer(NodeServices.layer)("root CLI commands", (it) => {
   const rootCommand = (input: {

@@ -176,7 +176,7 @@ const resolveInstallLauncher = Effect.gen(function* () {
 });
 
 /**
- * Uses this install's `t3` on PATH, the originating runner, or its absolute launcher path.
+ * Uses this install's CLI on PATH, the originating runner, or its absolute launcher path.
  * Arguments are quoted for POSIX shells or PowerShell on Windows.
  */
 export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand")(function* (
@@ -190,7 +190,8 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
     [prefix.trimEnd(), ...args.map((arg) => hostShellWord(platform, arg))].join(" ");
   const command = yield* resolveCliCommand(subcommand);
   if (command !== `t3 ${subcommand}`) return { command: withArgs(command), launcher: false };
-  const onPath = (yield* resolveCommandPath("y3")) ?? (yield* resolveCommandPath("t3"));
+  const brandedOnPath = yield* resolveCommandPath("y3");
+  const onPath = brandedOnPath ?? (yield* resolveCommandPath("t3"));
   if (onPath !== null) {
     const shim = (yield* HostProcess.Environment).T3CODE_CLI_PATH?.trim();
     const fs = yield* FileSystem.FileSystem;
@@ -208,7 +209,7 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
     if (own === null || own === (yield* real(onPath))) {
       const path = yield* Path.Path;
       const searchPath = (yield* HostProcess.Environment).PATH ?? "";
-      // With an empty or relative PATH entry, plain `t3` depends on the directory it runs from.
+      // With an empty or relative PATH entry, a bare command depends on the directory it runs from.
       const cwdDependent =
         platform !== "win32" &&
         searchPath.length > 0 &&
@@ -216,7 +217,10 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
       const outsideSystemPath =
         systemPathOnly && !ROOT_PATH_DIRECTORIES.includes(path.dirname(onPath));
       if (!cwdDependent && !outsideSystemPath)
-        return { command: withArgs(command), launcher: false };
+        return {
+          command: withArgs(brandedOnPath !== null ? `y3 ${subcommand}` : command),
+          launcher: false,
+        };
       const quoted = hostShellWord(platform, path.resolve(onPath));
       return { command: withArgs(`${quoted} ${subcommand}`), launcher: false };
     }
