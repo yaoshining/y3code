@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The service launcher starts before the CLI runtime.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
 import * as NodeSea from "node:sea";
 import * as NodeURL from "node:url";
 
@@ -43,6 +44,26 @@ async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
   return require(process.execPath) as typeof import("./binMain.ts");
 }
 
+// The release binary is also used by npm, SSH, and desktop. Only a standalone y3
+// installation should infer its home from the runtime location.
+function applyStandaloneY3Home(executable: string, env: NodeJS.ProcessEnv): void {
+  if (env.T3CODE_HOME?.trim()) return;
+  const versions = NodePath.dirname(NodePath.dirname(executable));
+  const runtime = NodePath.dirname(versions);
+  if (NodePath.basename(versions) !== "versions" || NodePath.basename(runtime) !== "runtime") {
+    return;
+  }
+  try {
+    const launchers = NodeFS.readFileSync(NodePath.join(runtime, "launchers"), "utf8");
+    const standalone = launchers
+      .split(/\r?\n/)
+      .some((launcher) => /^y3(?:\.cmd)?$/i.test(NodePath.basename(launcher)));
+    if (standalone) env.T3CODE_HOME = NodePath.dirname(runtime);
+  } catch {
+    // Other distributions do not record a standalone launcher.
+  }
+}
+
 function ignoreOutputError(): void {}
 
 if (
@@ -80,6 +101,7 @@ if (
     const { run } = await import("@effect/platform-node-shared/NodeChildProcessProxy");
     run();
   } else {
+    if (NodeSea.isSea()) applyStandaloneY3Home(process.execPath, process.env);
     const { runCliCommand } = await loadCliMain();
     await runCliCommand();
   }
