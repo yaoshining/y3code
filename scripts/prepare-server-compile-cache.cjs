@@ -22,7 +22,10 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
   }
   // The native Windows Actions preview keeps the same cold-start behavior as the
   // upstream cross-built installer and stays within the packaged file budget.
-  if (electronPlatformName === "win32" && process.env.Y3CODE_WINDOWS_SKIP_PREPARED_CACHE === "true") {
+  if (
+    electronPlatformName === "win32" &&
+    process.env.Y3CODE_WINDOWS_SKIP_PREPARED_CACHE === "true"
+  ) {
     console.log("[server-compile-cache] Skipping optional Windows bytecode prewarming");
     return;
   }
