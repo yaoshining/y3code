@@ -1,0 +1,160 @@
+name: Y3 macOS, Linux and Windows ARM64 installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to package
+        type: choice
+        options:
+          - all
+          - mac-arm64
+          - mac-x64
+          - linux-x64
+          - linux-arm64
+          - windows-arm64
+        default: mac-arm64
+      commit:
+        description: Full commit SHA reachable from main (blank builds main)
+        type: string
+        required: false
+  pull_request:
+    paths:
+      - .github/workflows/y3-extra-desktop-artifacts.yml
+
+permissions:
+  contents: read
+
+jobs:
+  targets:
+    if: >-
+      github.repository == 'yaoshining/y3code' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - id: select
+        shell: bash
+        env:
+          SELECTION: ${{ inputs.platform || 'all' }}
+        run: |
+          set -euo pipefail
+          matrix="$(jq -c --arg choice "$SELECTION" '{include: [.[] | select($choice == "all" or .id == $choice)]}' <<'TARGETS'
+          [{"id":"mac-arm64","runner":"macos-26","platform":"mac","target":"dmg","arch":"arm64","rust":"aarch64-apple-darwin","ext":"dmg"},{"id":"mac-x64","runner":"macos-26-intel","platform":"mac","target":"dmg","arch":"x64","rust":"x86_64-apple-darwin","ext":"dmg"},{"id":"linux-x64","runner":"ubuntu-24.04","platform":"linux","target":"AppImage","arch":"x64","rust":"x86_64-unknown-linux-gnu","ext":"AppImage"},{"id":"linux-arm64","runner":"ubuntu-24.04-arm","platform":"linux","target":"AppImage","arch":"arm64","rust":"aarch64-unknown-linux-gnu","ext":"AppImage"},{"id":"windows-arm64","runner":"windows-11-arm","platform":"win","target":"nsis","arch":"arm64","rust":"aarch64-pc-windows-msvc","ext":"exe"}]
+          TARGETS
+          )"
+          jq -e '.include | length > 0' <<<"$matrix" >/dev/null
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: targets
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    name: Package ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Checkout source
+        shell: bash
+        env:
+          REQUESTED_SHA: ${{ inputs.commit }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          # These are Git patterns, not paths for Git Bash to translate.
+          MSYS2_ARG_CONV_EXCL='*' git sparse-checkout set --no-cone '/*' '!/.repos/'
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git fetch --no-tags --depth=1 origin "$PR_SHA"
+            git -c checkout.workers=0 checkout --detach FETCH_HEAD
+          elif [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]]; then
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+            git -c checkout.workers=0 checkout --detach FETCH_HEAD
+          else
+            [[ "$REQUESTED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "::error::Enter a full commit SHA."; exit 1; }
+            git fetch --no-tags --filter=blob:none origin main
+            git merge-base --is-ancestor "$REQUESTED_SHA" FETCH_HEAD || { echo "::error::Commit must be reachable from main."; exit 1; }
+            git -c checkout.workers=0 checkout --detach "$REQUESTED_SHA"
+          fi
+          git rev-parse HEAD
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config libx11-dev libxkbfile-dev imagemagick
+
+      - name: Setup Rust target
+        shell: bash
+        run: rustup target add ${{ matrix.rust }}
+
+      - name: Build and collect installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $output = Join-Path $env:RUNNER_TEMP 'y3-desktop-package'
+          $python = Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $python) { throw 'Python is required for native dependencies.' }
+          $env:PYTHON = $python.Source
+          $env:npm_config_python = $env:PYTHON
+          if ($IsWindows) {
+            # The cached setup adds a Bash-style path that PowerShell cannot resolve.
+            $vpBin = Join-Path $HOME '.vite-plus/bin'
+            $localBin = Join-Path $env:GITHUB_WORKSPACE 'node_modules/.bin'
+            $env:PATH = "$vpBin;$localBin;$env:PATH"
+            $env:T3CODE_DESKTOP_KEEP_STAGE = "true"
+            $env:Y3CODE_WINDOWS_SKIP_PREPARED_CACHE = "true"
+          }
+          vp run dist:desktop:artifact --platform ${{ matrix.platform }} --target ${{ matrix.target }} --arch ${{ matrix.arch }} --output-dir $output
+          if ($LASTEXITCODE -ne 0) {
+            $code = $LASTEXITCODE
+            if ($IsWindows) {
+              Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 't3code-desktop-win-stage-*' |
+                ForEach-Object {
+                  Get-ChildItem -LiteralPath $_.FullName -Directory -Recurse -Filter 'win*-unpacked' |
+                    ForEach-Object {
+                      $root = $_.FullName
+                      Get-ChildItem -LiteralPath $root -Recurse -File |
+                        ForEach-Object { [System.IO.Path]::GetRelativePath($root, $_.FullName) }
+                    }
+                }
+            }
+            throw "Desktop packaging failed: $code"
+          }
+
+          $installers = @(Get-ChildItem -LiteralPath $output -File -Filter '*.${{ matrix.ext }}')
+          if ($installers.Count -ne 1 -or $installers[0].Length -lt 1MB) {
+            throw 'Expected exactly one packaged installer.'
+          }
+          $out = Join-Path $env:RUNNER_TEMP 'y3-desktop-artifact'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          $exe = $installers[0]
+          Copy-Item -LiteralPath $exe.FullName -Destination $out
+          $hash = (Get-FileHash -LiteralPath (Join-Path $out $exe.Name) -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($exe.Name)" | Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS') -Encoding utf8NoBOM
+          $sha = git rev-parse HEAD
+          "commit=$sha" | Set-Content -LiteralPath (Join-Path $out 'BUILD.txt') -Encoding utf8NoBOM
+          "Y3 ${{ matrix.id }} installer built from $sha." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Actions artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Y3-Code-${{ matrix.id }}
+          path: ${{ runner.temp }}/y3-desktop-artifact/
+          if-no-files-found: error
+          retention-days: 7
