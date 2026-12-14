@@ -21,6 +21,7 @@ import {
   ensurePinnedRuntimeInstalled,
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
+  type PinnedRuntimePaths,
   PinnedRuntimeInstallError,
   pointServicePathAtRuntime,
   type PinnedRuntimeProgress,
@@ -46,7 +47,12 @@ const releaseHttpClient = (checksums: string, requests: string[] = []) =>
     const body = new URL(request.url).pathname.endsWith("/SHA256SUMS") ? checksums : archiveBytes;
     return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body)));
   });
-const extractingRunner = (fs: FileSystem.FileSystem, path: Path.Path, commands: string[] = []) =>
+const extractingRunner = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  commands: string[] = [],
+  branded = false,
+) =>
   ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
@@ -57,6 +63,9 @@ const extractingRunner = (fs: FileSystem.FileSystem, path: Path.Path, commands: 
           return yield* Effect.die(`unexpected command ${input.command}`);
         }
         yield* fs.writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n").pipe(Effect.orDie);
+        if (branded) {
+          yield* fs.writeFileString(path.join(stagingDir, "y3"), "#!/bin/sh\n").pipe(Effect.orDie);
+        }
         return {
           stdout: "",
           stderr: "",
@@ -411,6 +420,34 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       assert.equal(error.step, "verifying the t3 release archive checksum");
       assert.deepEqual(commands, []);
       assert.deepEqual(yield* fs.readDirectory(path.join(baseDir, "runtime", "versions")), []);
+    }),
+  );
+
+  it.effect("prefers y3 at validation, publish, and cache reuse even with a legacy alias", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "y3-pinned-name-" });
+      const commands: string[] = [];
+      const validate = (runtime: PinnedRuntimePaths) =>
+        Effect.sync(() => {
+          assert.equal(path.basename(runtime.entryPath), "y3");
+        });
+      const input = {
+        baseDir,
+        version,
+        fs,
+        path,
+        platform: "linux" as const,
+        arch: "x64",
+        httpClient: releaseHttpClient(yield* validChecksums),
+        runner: extractingRunner(fs, path, commands, true),
+        validate,
+      };
+      const installed = yield* ensurePinnedRuntimeInstalled(input);
+      assert.equal(path.basename(installed.entryPath), "y3");
+      assert.deepEqual(yield* ensurePinnedRuntimeInstalled(input), installed);
+      assert.deepEqual(commands, ["tar"]);
     }),
   );
 

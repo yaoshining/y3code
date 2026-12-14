@@ -184,7 +184,14 @@ $versionsDir = Join-Path $y3Home "runtime\versions"
 $targetDir = Join-Path $versionsDir $version
 $marker = Join-Path $targetDir ".install-complete"
 
-if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
+function Find-RuntimeExecutable([string]$directory) {
+  foreach ($name in "y3.exe", "t3.exe") {
+    $candidate = Join-Path $directory $name
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  }
+}
+
+if ((Find-RuntimeExecutable $targetDir) -and (Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
   Step "Version $version is already downloaded."
 } else {
   New-Item -ItemType Directory -Force -Path $versionsDir | Out-Null
@@ -223,7 +230,9 @@ if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
     Get-ChildItem (Join-Path $staging $stem) | Move-Item -Destination $staging
     Remove-Item (Join-Path $staging $stem), (Join-Path $staging $archive), (Join-Path $staging "SHA256SUMS") -Recurse -Force
 
-    & (Join-Path $staging "t3.exe") --version | Out-Null
+    $executable = Find-RuntimeExecutable $staging
+    if (-not $executable) { Fail "the archive has no Y3 executable" }
+    & $executable --version | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "the downloaded executable does not run" }
     Set-Content -Path (Join-Path $staging ".install-complete") -Value $version -NoNewline
 
@@ -250,14 +259,16 @@ if (Test-Path -LiteralPath $shim) {
   if ($existingTarget) { $existingTarget = [System.IO.Path]::GetFullPath($existingTarget) }
   # Exactly <version>\t3.exe, never another program inside a version.
   $owned = $existingTarget.StartsWith($ownedPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
-    ($existingTarget.Substring($ownedPrefix.Length) -match '^[^\\/]+\\t3\.exe$')
+    ($existingTarget.Substring($ownedPrefix.Length) -match '^[^\\/]+\\(?:y3|t3)\.exe$')
   if (-not $owned) {
     Fail "another y3 is already at $shim. Remove it and run this again, or use a different Y3CODE_INSTALL_BIN_DIR."
   }
 }
 # UTF-8 without a BOM: cmd.exe reads the shim as-is, and ASCII would corrupt
 # non-ASCII characters in the user's home path.
-[System.IO.File]::WriteAllText($shim, "@echo off`r`n`"$(Join-Path $targetDir 't3.exe')`" %*", (New-Object System.Text.UTF8Encoding $false))
+$executable = Find-RuntimeExecutable $targetDir
+if (-not $executable) { Fail "the installed runtime has no Y3 executable" }
+[System.IO.File]::WriteAllText($shim, "@echo off`r`n`"$executable`" %*", (New-Object System.Text.UTF8Encoding $false))
 # Pruning keeps what this shim points at; a background service cannot see $binDir otherwise.
 $launchers = Join-Path $y3Home "runtime\launchers"
 $shimPath = (Resolve-Path -LiteralPath $shim).Path

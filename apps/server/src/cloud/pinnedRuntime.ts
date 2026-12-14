@@ -71,14 +71,33 @@ export function pinnedRuntimePaths(
   baseDir: string,
   version: string,
   platform: NodeJS.Platform,
+  executable: "y3" | "t3" = "t3",
 ): PinnedRuntimePaths {
   const versionDir = path.join(pinnedRuntimeVersionsDir(path, baseDir), version);
   return {
     versionDir,
-    entryPath: path.join(versionDir, platform === "win32" ? "t3.exe" : "t3"),
+    entryPath: path.join(versionDir, platform === "win32" ? `${executable}.exe` : executable),
     sentinelPath: path.join(versionDir, ".install-complete"),
   };
 }
+
+/** Prefer the branded executable; an existing older release may only have the legacy name. */
+export const resolvePinnedRuntimePaths = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  baseDir: string,
+  version: string,
+  platform: NodeJS.Platform,
+) => {
+  const paths = pinnedRuntimePaths(path, baseDir, version, platform, "y3");
+  return fs
+    .exists(paths.entryPath)
+    .pipe(
+      Effect.map((exists) =>
+        exists ? paths : pinnedRuntimePaths(path, baseDir, version, platform, "t3"),
+      ),
+    );
+};
 
 export class PinnedRuntimeInstallError extends Schema.TaggedError<PinnedRuntimeInstallError>()(
   "PinnedRuntimeInstallError",
@@ -567,7 +586,13 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
   input: PinnedRuntimeInstallInput,
 ) {
   const { fs } = input;
-  const paths = pinnedRuntimePaths(input.path, input.baseDir, input.version, input.platform);
+  const resolvePaths = () =>
+    resolvePinnedRuntimePaths(fs, input.path, input.baseDir, input.version, input.platform);
+  const paths = yield* resolvePaths().pipe(
+    Effect.mapError(
+      (cause) => new PinnedRuntimeInstallError({ step: "checking the pinned runtime", cause }),
+    ),
+  );
   const [versionDirExists, entryExists, sentinel] = yield* Effect.all([
     fs.exists(paths.versionDir),
     fs.exists(paths.entryPath),
@@ -632,14 +657,23 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
           }),
       ),
     );
-  const stagingPaths: PinnedRuntimePaths = {
-    versionDir: stagingDir,
-    entryPath: input.path.join(stagingDir, input.path.relative(paths.versionDir, paths.entryPath)),
-    sentinelPath: input.path.join(stagingDir, ".install-complete"),
-  };
-
   return yield* Effect.gen(function* () {
     yield* installFromArchive(input, stagingDir, archive);
+    const stagedEntry = (name: "y3" | "t3") =>
+      input.path.join(stagingDir, input.platform === "win32" ? `${name}.exe` : name);
+    const hasBrandedEntry = yield* fs
+      .exists(stagedEntry("y3"))
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new PinnedRuntimeInstallError({ step: "checking the extracted runtime", cause }),
+        ),
+      );
+    const stagingPaths: PinnedRuntimePaths = {
+      versionDir: stagingDir,
+      entryPath: stagedEntry(hasBrandedEntry ? "y3" : "t3"),
+      sentinelPath: input.path.join(stagingDir, ".install-complete"),
+    };
 
     input.onProgress?.({ stage: "validate" });
     yield* input.validate(stagingPaths);
@@ -655,7 +689,7 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
       Effect.as(true),
       Effect.catch((cause) =>
         Effect.all([
-          fs.exists(paths.entryPath),
+          resolvePaths().pipe(Effect.flatMap((runtime) => fs.exists(runtime.entryPath))),
           fs.readFileString(paths.sentinelPath).pipe(Effect.option),
         ]).pipe(
           Effect.mapError(
@@ -680,8 +714,13 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
         ),
       ),
     );
-    if (!published) yield* input.validate(paths);
-    return paths;
+    const runtime = yield* resolvePaths().pipe(
+      Effect.mapError(
+        (cause) => new PinnedRuntimeInstallError({ step: "checking the published runtime", cause }),
+      ),
+    );
+    if (!published) yield* input.validate(runtime);
+    return runtime;
   }).pipe(
     Effect.ensuring(fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore)),
   );
@@ -806,7 +845,7 @@ export function isVersionExecutable(
 ): boolean {
   const relative = path.relative(versionsDir, path.resolve(candidate));
   // On another Windows drive, relative() returns the absolute path, like `D:\t3.exe`.
-  return !path.isAbsolute(relative) && /^(?!\.\.)[^\\/]+[\\/]t3(?:\.exe)?$/i.test(relative);
+  return !path.isAbsolute(relative) && /^(?!\.\.)[^\\/]+[\\/](?:y3|t3)(?:\.exe)?$/i.test(relative);
 }
 
 /** The executable a `t3.cmd` shim written by the install script or `t3 update` runs. */
@@ -879,17 +918,17 @@ export const findPosixLaunchers = Effect.fn("cloud.pinned_runtime.find_posix_lau
       .pipe(Effect.orElseSucceed(() => ""));
     const cwd = yield* HostProcess.WorkingDirectory;
     const searchPath = environment["PATH"] ?? "";
+    const defaultBinDir =
+      environment["Y3CODE_INSTALL_BIN_DIR"] ||
+      environment["T3CODE_INSTALL_BIN_DIR"] ||
+      path.join(yield* HostProcess.HomeDirectory, ".local", "bin");
     const candidates = [
-      // PATH first, resolved like the shell does: it decides which t3 the user runs. An empty
-      // entry of a nonempty PATH is the working directory; an empty PATH searches nothing.
-      ...(searchPath.length === 0 ? [] : searchPath.split(":")).map((directory) =>
-        path.resolve(cwd, directory || ".", "t3"),
-      ),
-      path.join(
-        environment["T3CODE_INSTALL_BIN_DIR"] ||
-          path.join(yield* HostProcess.HomeDirectory, ".local", "bin"),
-        "t3",
-      ),
+      ...["y3", "t3"].flatMap((name) => [
+        ...(searchPath.length === 0 ? [] : searchPath.split(":")).map((directory) =>
+          path.resolve(cwd, directory || ".", name),
+        ),
+        path.join(defaultBinDir, name),
+      ]),
       ...recorded.split(/\r?\n/),
     ].filter((candidate) => path.isAbsolute(candidate));
     for (const candidate of candidates) {
@@ -942,17 +981,19 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
   const platform = yield* HostProcess.Platform;
   const environment = yield* HostProcess.Environment;
   const home = yield* HostProcess.HomeDirectory;
-  const launcherName = platform === "win32" ? "t3.cmd" : "t3";
+  const launcherNames = platform === "win32" ? ["y3.cmd", "t3.cmd"] : ["y3", "t3"];
   const launchersFile = path.join(baseDir, PINNED_RUNTIME_DIR, PINNED_RUNTIME_LAUNCHERS_FILE);
   const recorded = (yield* fs.readFileString(launchersFile).pipe(Effect.orElseSucceed(() => "")))
     .split(/\r?\n/)
     .filter((launcher) => launcher.trim().length > 0);
   const found = [
-    environment["T3CODE_INSTALL_BIN_DIR"] || path.join(home, ".local", "bin"),
+    environment["Y3CODE_INSTALL_BIN_DIR"] ||
+      environment["T3CODE_INSTALL_BIN_DIR"] ||
+      path.join(home, ".local", "bin"),
     ...(environment["PATH"] ?? environment["Path"] ?? "").split(platform === "win32" ? ";" : ":"),
   ]
     .filter((directory) => path.isAbsolute(directory))
-    .map((directory) => path.join(directory, launcherName));
+    .flatMap((directory) => launcherNames.map((name) => path.join(directory, name)));
   const versionsDir = pinnedRuntimeVersionsDir(path, baseDir);
   const realVersionsDir = yield* fs
     .realPath(versionsDir)

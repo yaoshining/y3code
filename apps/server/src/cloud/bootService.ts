@@ -29,6 +29,8 @@ import {
 import {
   ensurePinnedRuntimeInstalled,
   launcherOwnsVersionsDir,
+  isVersionExecutable,
+  resolvePinnedRuntimePaths,
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
   pinnedRuntimeVersionsDir,
@@ -858,7 +860,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             processRunner.run({ ...request, env: { ...userManagerEnv, ...request.env } }),
         };
   const host = input.host ?? { execPath: hostExecPath };
-  const runtimePaths = pinnedRuntimePaths(path, input.baseDir, input.cliVersion, platform);
+  const resolveRuntime = (version: string) =>
+    resolvePinnedRuntimePaths(fs, path, input.baseDir, version, platform).pipe(
+      Effect.orElseSucceed(() => pinnedRuntimePaths(path, input.baseDir, version, platform)),
+    );
+  const runtimePaths = yield* resolveRuntime(input.cliVersion);
   const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
   const workingDirectory = yield* HostProcess.WorkingDirectory;
   const isInside = (parent: string, child: string) => {
@@ -905,9 +911,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   // The npm launcher runs its default home's runtime even when installing for another home.
   const hostDirectory = path.dirname(host.execPath);
   const hostHome = path.dirname(path.dirname(path.dirname(hostDirectory)));
-  const hostIsPinnedRuntime =
-    pinnedRuntimePaths(path, hostHome, path.basename(hostDirectory), platform).entryPath ===
-    path.resolve(host.execPath);
+  const hostIsPinnedRuntime = isVersionExecutable(
+    path,
+    pinnedRuntimeVersionsDir(path, hostHome),
+    host.execPath,
+  );
   const pathDirectories = yield* Effect.forEach(
     [
       ...xmlSafeInstallerDirectories,
@@ -1355,7 +1363,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }
     }
 
-    yield* ensurePinnedRuntimeInstalled({
+    const installedRuntime = yield* ensurePinnedRuntimeInstalled({
       baseDir: input.baseDir,
       version: input.cliVersion,
       fs,
@@ -1424,7 +1432,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
         `--property=StandardOutput=append:${logPath}`,
         `--property=StandardError=append:${logPath}`,
         `--setenv=${SERVICE_UNIT_ENV}=`,
-        runtimePaths.entryPath,
+        installedRuntime.entryPath,
         "service",
         "install",
         "--base-dir",
@@ -1435,7 +1443,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       const unit = yield* readUnit().pipe(
         Effect.mapError((cause) => new BootServiceInstallError({ cause })),
       );
-      return { ...planForUnit(unit), handedOff: true };
+      return {
+        ...planForUnit(unit),
+        program: [installedRuntime.entryPath, "__service-launcher"],
+        handedOff: true,
+      };
     }
     // Task Scheduler restarts the task itself, so the files are written as for a deferred
     // restart while this launcher keeps running, then the restart is handed to the manager.
@@ -1461,15 +1473,17 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             if (serviceStateHasPendingUpdate(previousStateText.value)) {
               const windows = platform === "win32";
               const quote = (word: string) => `'${word.replaceAll("'", windows ? "''" : "'\\''")}'`;
-              const launcher = (version: string) =>
-                quote(pinnedRuntimePaths(path, input.baseDir, version, platform).entryPath);
+              const recoveryEntry =
+                installedVersion === undefined
+                  ? undefined
+                  : quote((yield* resolveRuntime(installedVersion)).entryPath);
               return yield* new BootServiceUpdatePendingError(
-                !currentlyInstalled && installedVersion !== undefined
+                !currentlyInstalled && recoveryEntry !== undefined
                   ? {
                       // PowerShell has no inline variable assignment; the launcher takes a flag.
                       recoveryCommand: windows
-                        ? `& ${launcher(installedVersion)} __service-launcher --base-dir ${quote(input.baseDir)}`
-                        : `T3CODE_HOME=${quote(input.baseDir)} ${launcher(installedVersion)} __service-launcher`,
+                        ? `& ${recoveryEntry} __service-launcher --base-dir ${quote(input.baseDir)}`
+                        : `T3CODE_HOME=${quote(input.baseDir)} ${recoveryEntry} __service-launcher`,
                     }
                   : {},
               );
@@ -1493,7 +1507,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
           // Files can match the new version even when activation fails; keep that install retryable.
           yield* fs.writeFileString(restartPendingPath, `${input.cliVersion}\n`, { mode: 0o600 });
-          const plan = planForUnit(currentlyInstalled ? yield* readUnit() : "");
+          const plan = {
+            ...planForUnit(currentlyInstalled ? yield* readUnit() : ""),
+            program: [installedRuntime.entryPath, "__service-launcher"],
+          };
           yield* writeDurably(
             statePath,
             // oxlint-disable-next-line effecttsgo/global-json-in-effect -- fixed launcher-owned document.
@@ -1658,10 +1675,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     if (!(yield* fs.exists(unitPath))) {
       return { supported: true, installed: false, current: false, unitPath, logPath };
     }
+    const currentRuntime = yield* resolveRuntime(input.cliVersion);
     const [unit, runtimeEntryExists, runtimeSentinel, stateText] = yield* Effect.all([
       readUnit(),
-      fs.exists(runtimePaths.entryPath),
-      fs.readFileString(runtimePaths.sentinelPath).pipe(Effect.option),
+      fs.exists(currentRuntime.entryPath),
+      fs.readFileString(currentRuntime.sentinelPath).pipe(Effect.option),
       fs.readFileString(statePath).pipe(Effect.option),
     ]);
     const state = Option.isSome(stateText) ? parseServiceState(stateText.value) : undefined;
@@ -1686,6 +1704,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           ? [...(yield* readSchtasksProblems(Option.some(unit)))]
           : [...(yield* readLaunchdProblems())];
     if (yield* fs.exists(restartPendingPath)) problems.push("restart-pending");
+    const currentPlan: BootServicePlan = {
+      ...planForUnit(unit),
+      program: [currentRuntime.entryPath, "__service-launcher"],
+    };
     return {
       supported: true,
       installed: true,
@@ -1695,8 +1717,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       problems,
       current:
         problems.length === 0 &&
-        !(manager.kind === "systemd" && systemdUnsafeValue(planForUnit(unit))) &&
-        normalizeUnit(thisHomeUnit) === normalizeUnit(manager.render(planForUnit(unit))) &&
+        !(manager.kind === "systemd" && systemdUnsafeValue(currentPlan)) &&
+        normalizeUnit(thisHomeUnit) === normalizeUnit(manager.render(currentPlan)) &&
         runtimeEntryExists &&
         Option.isSome(runtimeSentinel) &&
         runtimeSentinel.value.trim() === input.cliVersion &&

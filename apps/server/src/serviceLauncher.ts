@@ -77,7 +77,13 @@ interface ManagedChild {
 const runtimePaths = (baseDir: string, version: string) => {
   const versionDir = NodePath.join(baseDir, "runtime", "versions", version);
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
-  const executableName = process.platform === "win32" ? "t3.exe" : "t3";
+  const windows = process.platform === "win32";
+  const preferred = NodePath.join(versionDir, windows ? "y3.exe" : "y3");
+  const executableName = NodeFS.existsSync(preferred)
+    ? NodePath.basename(preferred)
+    : windows
+      ? "t3.exe"
+      : "t3";
   return {
     versionDir,
     entryPath: NodePath.join(versionDir, executableName),
@@ -254,12 +260,12 @@ async function serviceUnitFromEnvironment(
 }
 
 // systemd's ExecStart value, or the plist string or task argument before __service-launcher.
-// Only the version segment changes, so quoted or escaped paths stay as rendered.
+// Only the version and executable name change; keep the unit quoting intact.
 // The launch agent's PATH names a versions directory without the executable; leave it.
 const SERVICE_UNIT_PROGRAMS = [
-  /^(ExecStart=.*?[\\/]runtime[\\/]versions[\\/])([^\\/\s"]+)([\\/]t3)(?=["\s])/m,
-  /(<string>[^<]*?[\\/]runtime[\\/]versions[\\/])([^\\/<]+)([\\/]t3<\/string>\s*<string>__service-launcher<\/string>)/,
-  /(<Arguments>--headless "[^"<]*?[\\/]runtime[\\/]versions[\\/])([^\\/"<]+)([\\/]t3\.exe" "__service-launcher")/,
+  /^(ExecStart=.*?[\\/]runtime[\\/]versions[\\/])([^\\/\s"]+)([\\/](?:y3|t3))(?=["\s])/m,
+  /(<string>[^<]*?[\\/]runtime[\\/]versions[\\/])([^\\/<]+)([\\/](?:y3|t3)<\/string>\s*<string>__service-launcher<\/string>)/,
+  /(<Arguments>--headless "[^"<]*?[\\/]runtime[\\/]versions[\\/])([^\\/"<]+)([\\/](?:y3|t3)\.exe" "__service-launcher")/,
 ] as const;
 
 /**
@@ -267,7 +273,7 @@ const SERVICE_UNIT_PROGRAMS = [
  * already at that version or a newer one is returned unchanged: `t3 update`
  * may have repointed it to a later version while this commit was in flight.
  */
-function repointServiceUnit(contents: string, version: string): string {
+function repointServiceUnit(contents: string, version: string, executableName: string): string {
   for (const program of SERVICE_UNIT_PROGRAMS) {
     const match = program.exec(contents);
     if (match === null) continue;
@@ -275,7 +281,11 @@ function repointServiceUnit(contents: string, version: string): string {
     if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) {
       return contents;
     }
-    return contents.replace(program, () => `${prefix}${version}${suffix}`);
+    const updatedSuffix = suffix.replace(
+      /^([\\/])(?:y3|t3)/,
+      (_, separator) => `${separator}${executableName.replace(/\.exe$/, "")}`,
+    );
+    return contents.replace(program, () => `${prefix}${version}${updatedSuffix}`);
   }
   return contents;
 }
@@ -1512,7 +1522,8 @@ export class Launcher {
         ) {
           return;
         }
-        const repointed = repointServiceUnit(contents, version);
+        const executableName = NodePath.basename(runtimePaths(this.#baseDir, version).entryPath);
+        const repointed = repointServiceUnit(contents, version, executableName);
         if (repointed !== contents) {
           await replaceFileDurably(
             unit.path,
