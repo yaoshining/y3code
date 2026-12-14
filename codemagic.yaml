@@ -1,0 +1,40 @@
+workflows:
+  y3-pr60-mac-arm64:
+    name: Y3 PR 60 - Apple Silicon DMG
+    instance_type: mac_mini_m2
+    max_build_duration: 55
+    environment:
+      node: 26.14.0
+      vars:
+        CI: "true"
+        CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    scripts:
+      - name: Build and verify the PR installer
+        script: |
+          set -euo pipefail
+          source_commit=5d7093f0d83605f0b538a0b642cbba66bf36b454
+          git fetch --no-tags origin "$source_commit"
+          git checkout --detach "$source_commit"
+          test "$(git rev-parse HEAD)" = "$source_commit"
+          test "$(uname -m)" = arm64
+          export PYTHON="$(command -v python3)"
+          export npm_config_python="$PYTHON"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add aarch64-apple-darwin
+          vp_version="$(sed -nE 's/^  vite-plus: ([0-9][^ ]*)$/\1/p' pnpm-workspace.yaml)"
+          test -n "$vp_version"
+          npx --yes --package="vite-plus@$vp_version" -- vp install
+          mkdir -p "$CM_BUILD_DIR/y3-desktop-artifact"
+          npx --yes --package="vite-plus@$vp_version" -- vp run dist:desktop:artifact --platform mac --target dmg --arch arm64 --output-dir "$CM_BUILD_DIR/y3-desktop-artifact"
+          cd "$CM_BUILD_DIR/y3-desktop-artifact"
+          set -- ./*.dmg
+          test "$#" -eq 1
+          test -f "$1"
+          test "$(stat -f %z "$1")" -ge 1048576
+          hdiutil verify "$1"
+          shasum -a 256 "${1#./}" > SHA256SUMS
+          printf 'commit=%s\n' "$source_commit" > BUILD.txt
+    artifacts:
+      - y3-desktop-artifact/*.dmg
+      - y3-desktop-artifact/SHA256SUMS
+      - y3-desktop-artifact/BUILD.txt
