@@ -66,7 +66,13 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP 'y3-windows-package'
           $env:PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
           $env:npm_config_python = $env:PYTHON
-          if ($IsWindows) { $env:T3CODE_DESKTOP_KEEP_STAGE = "true" }
+          if ($IsWindows) {
+            # The cached setup adds a Bash-style path that PowerShell cannot resolve.
+            $vpBin = Join-Path $HOME '.vite-plus/bin'
+            $localBin = Join-Path $env:GITHUB_WORKSPACE 'node_modules/.bin'
+            $env:PATH = "$vpBin;$localBin;$env:PATH"
+            $env:T3CODE_DESKTOP_KEEP_STAGE = "true"
+          }
           vp run dist:desktop:artifact --platform win --target nsis --arch x64 --output-dir $output
           if ($LASTEXITCODE -ne 0) {
             $code = $LASTEXITCODE
