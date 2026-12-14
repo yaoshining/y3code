@@ -35,7 +35,8 @@ jobs:
           set -euo pipefail
           git init .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          # These are Git patterns, not paths for Git Bash to translate.
+          MSYS2_ARG_CONV_EXCL='*' git sparse-checkout set --no-cone '/*' '!/.repos/'
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             git fetch --no-tags --depth=1 origin "$PR_SHA"
             git -c checkout.workers=0 checkout --detach FETCH_HEAD
