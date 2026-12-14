@@ -4,11 +4,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Observe the existing synchronous shell probe without launching the user's login shell.
 import * as NodeChildProcess from "node:child_process";
 import { assert, vi } from "vite-plus/test";
 
-import { fixPath, refreshWindowsPath } from "./os-jank.ts";
+import { fixPath, refreshWindowsPath, resolveBaseDir } from "./os-jank.ts";
 
 vi.mock("node:child_process", { spy: true });
 
@@ -151,4 +152,27 @@ effectIt.effect("adds a directory an installer wrote to the registry after launc
 
     assert.deepEqual(env, { PATH: `C:\\Tools;C:\\Windows;${installed}` });
   }),
+);
+
+effectIt.effect("uses the Y3 home without hiding existing legacy sessions", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "y3-default-home-" });
+    const branded = path.join(home, ".y3code");
+    const legacy = path.join(home, ".t3");
+    const resolve = (raw?: string) =>
+      resolveBaseDir(raw).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+
+    assert.equal(yield* resolve(), branded);
+    yield* fs.makeDirectory(path.join(legacy, "runtime"), { recursive: true });
+    assert.equal(yield* resolve(), branded);
+    yield* fs.makeDirectory(path.join(legacy, "userdata"), { recursive: true });
+    assert.equal(yield* resolve(), legacy);
+    assert.isFalse(yield* fs.exists(branded));
+    yield* fs.makeDirectory(branded);
+    assert.equal(yield* resolve(), branded);
+    assert.equal(yield* resolve("~/.t3"), legacy);
+    assert.equal(yield* resolve("~/custom"), path.join(home, "custom"));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -12,6 +12,7 @@ import {
   setWindowsPath,
   WindowsShellEnvironment,
 } from "@t3tools/shared/shell";
+import { y3HomeCandidates } from "@t3tools/shared/y3Home";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -299,10 +300,21 @@ export const expandHomePath = Effect.fn(function* (input: string) {
   return input;
 });
 
+export const resolveDefaultBaseDir = Effect.fn(function* (home: string) {
+  const { join } = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const { branded, legacy, legacyStatePaths } = y3HomeCandidates(home, join);
+  if (yield* fs.exists(branded)) return branded;
+  for (const legacyStatePath of legacyStatePaths) {
+    if (yield* fs.exists(legacyStatePath)) return legacy;
+  }
+  return branded;
+});
+
 export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
-  const { join, resolve } = yield* Path.Path;
+  const { resolve } = yield* Path.Path;
   if (!raw || raw.trim().length === 0) {
-    return join(yield* HostProcess.HomeDirectory, ".t3");
+    return yield* resolveDefaultBaseDir(yield* HostProcess.HomeDirectory);
   }
   return resolve(yield* expandHomePath(raw.trim()));
 });

@@ -1,5 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+import { createRequire } from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeVM from "node:vm";
@@ -139,6 +140,51 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
       });
     }
     const outputDirectory = NodePath.join(directory, "dist-electron");
+    const bootPath = NodePath.join(outputDirectory, "boot.cjs");
+    const boot = await NodeFSP.readFile(bootPath, "utf8");
+    const requireBootDependency = createRequire(bootPath);
+    for (const [platform, path, home] of [
+      ["darwin", NodePath.posix, "/Users/test"],
+      ["linux", NodePath.posix, "/home/test"],
+      ["win32", NodePath.win32, "C:\\Users\\test"],
+    ]) {
+      const legacy = path.join(home, ".t3");
+      const branded = path.join(home, ".y3code");
+      for (const [env, existing, expected] of [
+        [{}, [], branded],
+        [{}, [path.join(legacy, "userdata")], legacy],
+        [{}, [branded, path.join(legacy, "userdata")], branded],
+        [{ T3CODE_HOME: legacy }, [branded], legacy],
+        [{ Y3CODE_HOME: branded, T3CODE_HOME: legacy }, [], branded],
+      ]) {
+        const runtimeEnv = { ...env };
+        NodeVM.runInNewContext(boot, {
+          __dirname: outputDirectory,
+          __filename: bootPath,
+          module: { exports: {} },
+          exports: {},
+          process: { platform, versions: { electron: "1" }, env: runtimeEnv },
+          require: (name) => {
+            switch (name) {
+              case "electron":
+                return { app: { isPackaged: true } };
+              case "node:os":
+                return { homedir: () => home };
+              case "node:path":
+                return path;
+              case "node:fs":
+                return { existsSync: (file) => existing.includes(file) };
+              case "./compileCache.cjs":
+              case "./main.cjs":
+                return {};
+              default:
+                return requireBootDependency(name);
+            }
+          },
+        });
+        assert.equal(runtimeEnv.T3CODE_HOME, expected, platform);
+      }
+    }
     const fixture = `console.log(require('node:module').getCompileCacheDir() ? 'cached' : 'uncached');`;
     await NodeFSP.writeFile(NodePath.join(outputDirectory, "main.cjs"), fixture);
     await NodeFSP.writeFile(
