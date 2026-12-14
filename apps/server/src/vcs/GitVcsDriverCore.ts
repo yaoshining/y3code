@@ -31,7 +31,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   GitCommandError,
   type GitCommandFailureReason,
-  T3_PROJECT_FILE_NAME,
   type ReviewBranchCommitsInput,
   type ReviewDiffChangeType,
   type ReviewDiffFileContentsInput,
@@ -49,7 +48,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { compactTraceAttributes } from "@t3tools/shared/observability";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { resolveSpawnCommand, runsGitWithoutConsole } from "@t3tools/shared/shell";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import { parseT3ProjectFile, readProjectConfigAtRef } from "@t3tools/shared/t3ProjectFile";
 import { resolveProjectFileBackedSetting } from "@t3tools/shared/projectSettings";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.ts";
@@ -8484,13 +8483,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     // `git show` does not read a lone - as the previous checkout either.
     const ref = refName === "-" ? "@{-1}" : refName;
-    const projectFile = yield* executeGit(
-      "GitVcsDriver.createWorktree.readProjectFile",
-      cwd,
-      ["show", `${ref}:${T3_PROJECT_FILE_NAME}`],
-      { allowNonZeroExit: true },
+    const projectFile = yield* readProjectConfigAtRef(
+      (name) =>
+        executeGit("GitVcsDriver.createWorktree.readProjectFile", cwd, ["show", `${ref}:${name}`], {
+          allowNonZeroExit: true,
+        }),
+      (result) => result.exitCode === 0,
     );
-    if (projectFile.exitCode !== 0) return null;
+    if (projectFile === null) return null;
     const file = parseT3ProjectFile(projectFile.stdout);
     if (file === null) {
       yield* Effect.logWarning("t3.json is invalid; checking out the full worktree", { cwd, ref });
@@ -8676,14 +8676,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           options?.submodules != null
             ? null
             : // Read HEAD for the same reason: sparse patterns can leave t3.json out too.
-              yield* executeGit(
-                "GitVcsDriver.createWorktree.readProjectFile",
-                worktreePath,
-                ["show", `HEAD:${T3_PROJECT_FILE_NAME}`],
-                { allowNonZeroExit: true },
+              yield* readProjectConfigAtRef(
+                (name) =>
+                  executeGit(
+                    "GitVcsDriver.createWorktree.readProjectFile",
+                    worktreePath,
+                    ["show", `HEAD:${name}`],
+                    { allowNonZeroExit: true },
+                  ),
+                (result) => result.exitCode === 0,
               ).pipe(
                 Effect.flatMap((result) => {
-                  if (result.exitCode !== 0) return Effect.succeed(null);
+                  if (result === null) return Effect.succeed(null);
                   const file = parseT3ProjectFile(result.stdout);
                   return file === null
                     ? Effect.logWarning("t3.json is invalid; initializing submodules recursively", {

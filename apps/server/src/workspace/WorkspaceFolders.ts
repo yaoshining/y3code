@@ -1,5 +1,7 @@
 import {
+  LEGACY_T3_PROJECT_FILE_NAME,
   PROJECT_TRACKED_FOLDERS_MAX,
+  T3_PROJECT_FILE_NAME,
   type ProjectId,
   type ProjectTrackedFolder,
   type TaskFolder,
@@ -14,7 +16,6 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
-import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -358,13 +359,17 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   const path = yield* Path.Path;
   const { realPath, ownsHistory } = yield* folderProbes;
   const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
-  const ignored = (
-    parseT3ProjectFile(
-      yield* readRegularFile(path.join(root, T3_PROJECT_FILE_NAME)).pipe(
-        Effect.orElseSucceed(() => ""),
-      ),
-    )?.ignoreRepositories ?? []
-  ).map((entry) => path.resolve(root, entry));
+  const fileSystem = yield* FileSystem.FileSystem;
+  const preferred = path.join(root, T3_PROJECT_FILE_NAME);
+  const configText = yield* fileSystem.exists(preferred).pipe(
+    Effect.flatMap((exists) =>
+      readRegularFile(exists ? preferred : path.join(root, LEGACY_T3_PROJECT_FILE_NAME)),
+    ),
+    Effect.orElseSucceed(() => ""),
+  );
+  const ignored = (parseT3ProjectFile(configText)?.ignoreRepositories ?? []).map((entry) =>
+    path.resolve(root, entry),
+  );
   // Everything the scan could find would be dropped, so skip the walk.
   if (ignored.some((entry) => isWithinRoot(path, root, entry))) return [];
   // Uncapped: the folders outside the project are dropped below, and must not use up the room.

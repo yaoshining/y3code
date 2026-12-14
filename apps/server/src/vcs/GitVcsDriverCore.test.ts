@@ -7813,9 +7813,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           fileMode: WorktreeSubmodules,
           branch: string,
           submodules: WorktreeSubmodules | null = null,
+          filename = "t3.json",
         ) {
-          yield* writeTextFile(cwd, "t3.json", `{ "worktreeSubmodules": "${fileMode}" }`);
-          yield* git(cwd, ["add", "t3.json"]);
+          yield* writeTextFile(cwd, filename, `{ "worktreeSubmodules": "${fileMode}" }`);
+          yield* git(cwd, ["add", filename]);
           yield* git(cwd, ["commit", "--allow-empty", "-m", `submodules: ${fileMode}`]);
           const worktreePath = pathService.join(worktreesDir, branch);
           const disabled = yield* Ref.make<"settings" | "t3.json" | false>(false);
@@ -7858,6 +7859,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.deepEqual(yield* createWithMode("none", "none"), {
           disabled: "t3.json",
           inner: false,
+          nested: false,
+        });
+        assert.deepEqual(yield* createWithMode("top-level", "y3-config-wins", null, "y3.json"), {
+          disabled: false,
+          inner: true,
           nested: false,
         });
       }).pipe(withGitFileProtocol),

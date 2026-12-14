@@ -39,6 +39,15 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+describe("worktree branch prefix", () => {
+  it("defaults to y3 without rewriting explicit legacy, custom, or empty prefixes", () => {
+    expect(decodeServerSettings({}).branchNamePrefix).toBe("y3");
+    for (const branchNamePrefix of ["t3", "team/", ""]) {
+      expect(decodeServerSettings({ branchNamePrefix }).branchNamePrefix).toBe(branchNamePrefix);
+    }
+  });
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();

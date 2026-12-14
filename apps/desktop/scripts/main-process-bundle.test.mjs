@@ -1,6 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
-import { createRequire } from "node:module";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeVM from "node:vm";
@@ -142,7 +142,7 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
     const outputDirectory = NodePath.join(directory, "dist-electron");
     const bootPath = NodePath.join(outputDirectory, "boot.cjs");
     const boot = await NodeFSP.readFile(bootPath, "utf8");
-    const requireBootDependency = createRequire(bootPath);
+    const requireBootDependency = NodeModule.createRequire(bootPath);
     for (const [platform, path, home] of [
       ["darwin", NodePath.posix, "/Users/test"],
       ["linux", NodePath.posix, "/home/test"],

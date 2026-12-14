@@ -5,7 +5,9 @@ import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { ProjectScriptIcon } from "./project.ts";
 import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.ts";
 
-export const T3_PROJECT_FILE_NAME = "t3.json";
+export const T3_PROJECT_FILE_NAME = "y3.json";
+export const LEGACY_T3_PROJECT_FILE_NAME = "t3.json";
+export const T3_PROJECT_FILE_NAMES = [T3_PROJECT_FILE_NAME, LEGACY_T3_PROJECT_FILE_NAME] as const;
 
 export const T3_PROJECT_FILE_SCHEMA_URL = "https://t3.codes/schema/t3.json";
 
@@ -151,7 +153,7 @@ export const T3ProjectFile = Schema.Struct({
 }).annotate({
   title: "T3 project file",
   description:
-    "Checked-in project configuration for Y3 Code (t3.json at the repository root). See https://t3.codes for documentation.",
+    "Checked-in project configuration for Y3 Code (y3.json at the repository root; t3.json is a legacy fallback). See https://t3.codes for documentation.",
 });
 export type T3ProjectFile = typeof T3ProjectFile.Type;
 
