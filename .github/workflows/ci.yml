@@ -167,7 +167,9 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           node apps/server/scripts/cli.ts build-exe
-          apps/server/dist-exe/t3 --version
+          expected_version="$(node -p "require('./apps/server/package.json').version")"
+          test "$(NO_COLOR=1 apps/server/dist-exe/t3 --version)" = "y3 v$expected_version"
+          test "$(NO_COLOR=1 apps/server/dist-exe/t3 -v)" = "y3 v$expected_version"
 
       # The release launch check, run unpackaged against the same old-state fixture, for
       # startup and sidebar changes. Packaging and signing stay release-only.
