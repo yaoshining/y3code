@@ -121,11 +121,11 @@ function Fetch([string] $uri, [string] $destination, [switch] $progress) {
 if ($interactive) {
   # Block characters are constructed so this file also loads correctly in PowerShell 5.1.
   $mark = @(
-    "########## ######## ",
-    "    ###       _##^  ",
-    "    ###       ####_ ",
-    "    ###    _     ###",
-    "    ###    #######^ "
+    "###    ### ######## ",
+    " ^##__##^      _##^ ",
+    "   ^##^       ^####_",
+    "    ##            ##",
+    "    ##     ^#____#^^"
   )
   [Console]::Error.WriteLine()
   for ($i = 0; $i -lt $mark.Length; $i++) {
