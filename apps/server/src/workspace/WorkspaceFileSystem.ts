@@ -758,10 +758,14 @@ export const make = Effect.gen(function* () {
   // Exact file opens and writes never redirect to another file.
   const readFile: WorkspaceFileSystem["Service"]["readFile"] = (input) =>
     readLiteralFile(input).pipe(
-      Effect.flatMap((result) =>
-        input.relativePath === T3_PROJECT_FILE_NAME && input.allowMissing && result.exists === false
-          ? readLiteralFile({ ...input, relativePath: LEGACY_T3_PROJECT_FILE_NAME })
-          : Effect.succeed(result),
+      Effect.filterOrElse(
+        (result) =>
+          !(
+            input.relativePath === T3_PROJECT_FILE_NAME &&
+            input.allowMissing &&
+            result.exists === false
+          ),
+        () => readLiteralFile({ ...input, relativePath: LEGACY_T3_PROJECT_FILE_NAME }),
       ),
     );
 
