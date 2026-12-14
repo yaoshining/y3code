@@ -20,6 +20,12 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
     console.log("[server-compile-cache] Skipping untrusted bundle");
     return;
   }
+  // The native Windows Actions preview keeps the same cold-start behavior as the
+  // upstream cross-built installer and stays within the packaged file budget.
+  if (electronPlatformName === "win32" && process.env.Y3CODE_WINDOWS_SKIP_PREPARED_CACHE === "true") {
+    console.log("[server-compile-cache] Skipping optional Windows bytecode prewarming");
+    return;
+  }
   const targetArch = ["ia32", "x64", "armv7l", "arm64", "universal"][arch];
   if (electronPlatformName !== process.platform || targetArch !== process.arch) {
     console.log(
