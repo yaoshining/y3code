@@ -72,6 +72,7 @@ jobs:
             $localBin = Join-Path $env:GITHUB_WORKSPACE 'node_modules/.bin'
             $env:PATH = "$vpBin;$localBin;$env:PATH"
             $env:T3CODE_DESKTOP_KEEP_STAGE = "true"
+            $env:Y3CODE_WINDOWS_SKIP_PREPARED_CACHE = "true"
           }
           vp run dist:desktop:artifact --platform win --target nsis --arch x64 --output-dir $output
           if ($LASTEXITCODE -ne 0) {
