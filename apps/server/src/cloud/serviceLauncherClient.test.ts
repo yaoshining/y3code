@@ -75,7 +75,7 @@ it.effect.each([
       const baseDir = path.join(root, ".t3");
       const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
       const installed = path.join(root, ".local/bin/t3");
-      const recordedLauncher = path.join(root, "custom/bin/t3");
+      const recordedLauncher = path.join(root, "custom/bin/y3");
       for (const version of ["1.0.0", "1.1.0"]) {
         const file = exe(version);
         yield* fs.makeDirectory(path.dirname(file), { recursive: true });
