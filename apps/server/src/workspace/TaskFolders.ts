@@ -18,7 +18,6 @@ import {
   type VcsCreateWorktreeResult,
   type WorkspaceLayoutCommandsResult,
   type WorktreeLayoutCommandKind,
-  T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import { isNetworkPath, isSameOrInsideProjectPath, isWslSharePath } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -26,7 +25,7 @@ import { flattenTemporaryWorktreeBranchName, isTemporaryWorktreeBranch } from "@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import { parseT3ProjectFile, readProjectConfigText } from "@t3tools/shared/t3ProjectFile";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -341,7 +340,7 @@ interface ClearedLayoutCommand {
 }
 
 const layoutRefusedDetail = (refusal: string) =>
-  `This project lays out its worktrees with its own command (worktreeLayout in ${T3_PROJECT_FILE_NAME}), ${refusal}`;
+  `This project lays out its worktrees with its own command (worktreeLayout in the project configuration), ${refusal}`;
 
 /**
  * The bindings whose path is `worktreePath` or inside it, as written or once both sides are
@@ -488,8 +487,8 @@ const make = Effect.gen(function* () {
 
   // A project that lays its own thread folder out says so in its `t3.json`.
   const projectFile = (projectRoot: string) =>
-    fileSystem.readFileString(path.join(projectRoot, T3_PROJECT_FILE_NAME)).pipe(
-      Effect.map(parseT3ProjectFile),
+    readProjectConfigText((name) => fileSystem.readFileString(path.join(projectRoot, name))).pipe(
+      Effect.map((contents) => (contents === null ? null : parseT3ProjectFile(contents))),
       Effect.orElseSucceed(() => null),
     );
   const worktreeLayout = (projectRoot: string) =>

@@ -1,8 +1,4 @@
 {
-  "04162b3891d00923": "Finish read-only Plan?",
-  "87b85496483b5fa0": "Confirmation returns to Auto. Send a separate new message to start execution.",
-  "63515560fe5a64e4": "Return to Auto",
-  "5100a69da1e006d2": "Stay in Plan",
   "58340a699c9ec941": "Side chat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread on ", ["machine"]],
@@ -129,6 +125,10 @@
     ["variable"],
     " on the server."
   ],
+  "04162b3891d00923": "Finish read-only Plan?",
+  "87b85496483b5fa0": "Confirmation returns to Auto. Send a separate new message to start execution.",
+  "63515560fe5a64e4": "Return to Auto",
+  "5100a69da1e006d2": "Stay in Plan",
   "a279312cbf1d834e": "Waiting in the original thread",
   "ba8d5d38bac36bdf": "Sent",
   "d9fb5f81e4193e31": "Not sent",
@@ -7422,7 +7422,7 @@
   "6e30afb274560bad": [["action"], " (", ["shortcut"], ")"],
   "f1dbe77128fab63a": ["Failed to import ", ["name"], "."],
   "4cd9e3c9e76dcc21": "Failed to import action.",
-  "3988622e7c9694b3": "Import",
+  "f1131553d7c8abbe": "Import",
   "3245c3d5a462059a": ["Edit ", ["name"]],
   "4c40c9be772c27e6": "Add project script",
   "f551cf1d56d50a62": "Add action",
@@ -7432,13 +7432,7 @@
   "cbb2708b99542877": "Script actions",
   "6df768015a79947c": "Project actions",
   "6eca3de3fc47c4cc": "Choose project action",
-  "09f14bc819313528": [
-    "From ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "684a72f80435b4f5": "From project configuration",
   "ca25a5a511f44f1f": [
     "Run ",
     {
@@ -8414,18 +8408,12 @@
   "f49a87f1d9610d58": "Runs when a worktree thread starts, and when its folder is restored",
   "98afc858aabb8604": "Runs when a thread's worktree is removed",
   "7e8476e7306acabe": "Let this project run its worktree commands?",
-  "eb50e9faa38ad9eb": [
+  "c9e4bec3ce2af0f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " sets up worktree threads with its own commands from ",
-    {
-      "t": "code",
-      "i": 2,
-      "c": "t3.json"
-    },
-    ". They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes."
+    " sets up worktree threads with its own commands from the project configuration. They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes."
   ],
   "46807acd02a4ff72": "Approve and continue",
   "720e66619feea1db": ["Repositories in the new worktree: ", ["selection"]],
@@ -9603,6 +9591,13 @@
       "v": "v"
     },
     " through a linked environment."
+  ],
+  "09f14bc819313528": [
+    "From ",
+    {
+      "i": 1,
+      "v": "v"
+    }
   ],
   "01b498bc46bc79d1": ["Preview ", ["name"]],
   "8efcc803cb1c777c": "Preview image",
@@ -16180,7 +16175,7 @@
   "5247ed94e26abd56": "Reset branch naming to default",
   "9a835a956650e76e": "Worktree branch naming",
   "74676ac4a7cd9524": "Branch prefix",
-  "19d337d9daa26d6c": "For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix.",
+  "429d9eb879ad9851": "For example, y3 or y3/ produces y3/add-search. Leave empty for no prefix.",
   "d6f4fc131b68cf58": "Reset branch prefix to default",
   "b61b6fd318d4cd4c": "No prefix",
   "ea59a37d51ad7dd7": "Branch naming instructions",
@@ -18046,10 +18041,10 @@
   "eafd7a8385a152ce": "Runs in each project's checkout or worktree, with an optional shortcut.",
   "fc15ae821dce55c3": "Runs in this checkout or its worktree, with an optional shortcut.",
   "35d8256c1b3e02ba": "Add",
-  "90e03ca401b2b7cc": "t3.json is invalid",
-  "29095c755b4a1320": "A t3.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
+  "925404f747238343": "Project configuration is invalid",
+  "999d75d581e1e6c8": "A project configuration file exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "df4cf566c6d08a4b": "Import scripts",
-  "2aaeffe4fe3d29d7": "Import from t3.json",
+  "abf8cb50742d2cf6": "Import from project configuration",
   "84f1752d64c3152e": "Add actions declared by this checkout without editing them first.",
   "7802c1a28d81ded4": "This provider is not available on this environment.",
   "ac497701853768ee": [["provider"], " is turned off."],
@@ -18065,7 +18060,7 @@
   "0f9de8001f153304": "Automatic (mixed)",
   "3ce0179b0a9e5c69": "No providers available",
   "aee9e20e0eff89be": "Where new threads in this project start.",
-  "fe36b9c792852ca1": "Where new threads start. Projects and their t3.json can override it.",
+  "3c70a35aa5e8359b": "Where new threads start. Project settings and configuration files can override it.",
   "7e8a1d4610743a59": "Reset default workspace to default",
   "8a0d63098b57730b": "Default workspace",
   "8c7ad7f810c97e18": "Unavailable",
@@ -18096,7 +18091,7 @@
   "2d16a9e7dc76fa4f": "Default pull request merge method",
   "6654edf7c3238f59": "Last selected",
   "79f4de2e5f7f5a95": "How new worktrees in this project populate git submodules.",
-  "f57d3bd76279358a": "How new worktrees populate git submodules. Projects and their t3.json can override it.",
+  "a8c0b8b1a9c5eb7c": "How new worktrees populate git submodules. Project settings and configuration files can override it.",
   "cd0d6666e9f8a577": "Reset worktree submodules to default",
   "c6cf90f7bf8cd51f": "Worktree submodules",
   "2c2b437431e4cd1d": "No providers available",
@@ -18208,15 +18203,7 @@
   "010aab97503c9cb2": "Could not revoke the approval",
   "4a9a62174b3b0632": ["Revoke approval of the ", ["kind"], " command"],
   "6bf1a44aeca7a170": ["Approve the ", ["kind"], " command"],
-  "f206891e124c77b0": [
-    "This project's ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "t3.json"
-    },
-    " sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again."
-  ],
+  "1223af1ad52664b1": "The project configuration sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again.",
   "8e73b883d41d4102": "Off",
   "f6a91589456cca50": "Approved",
   "c92657bb7f2293ff": "Needs approval",
@@ -19320,6 +19307,7 @@
   ],
   "d75009ff8e9d41d5": "Custom",
   "636bd8a40cf879c5": "Inherits",
+  "688b212fdd5009d2": "Project configuration",
   "3c99f6570374198e": "Default",
   "4a83e6aa0f812ca9": [
     ["summary"],
@@ -21518,7 +21506,7 @@
   "e84e6c201ab89df1": "Reset to inherited value",
   "4bec371d2bc40155": "Mixed across selected environments",
   "3e5dfaef8d5cc08a": "Overridden for this project",
-  "d8e7674da43f3186": "Inherited from the repository's t3.json",
+  "b655fb7a57e4094a": "Inherited from the repository's project configuration",
   "c4477849dc0359c1": "Inherited from environment",
   "84fa83b8efce4497": ["Inherited from ", ["environment"]],
   "c57cf74f4032f4ac": "Set on the environment",

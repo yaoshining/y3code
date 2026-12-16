@@ -1,4 +1,9 @@
-import { type EnvironmentId, T3_PROJECT_FILE_NAME, type T3ProjectFile } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  LEGACY_T3_PROJECT_FILE_NAME,
+  T3_PROJECT_FILE_NAME,
+  type T3ProjectFile,
+} from "@t3tools/contracts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -8,7 +13,7 @@ import { createContext, type ReactNode, useContext } from "react";
 import { environmentCatalog } from "../../connection/catalog";
 import { type EnvironmentPresentation, useEnvironments } from "../../state/environments";
 import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
-import { getProjectFileQueryAtom, optimisticFileAtom } from "../files/projectFilesQueryState";
+import { getProjectConfigQueryAtom, optimisticFileAtom } from "../files/projectFilesQueryState";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 import {
   applyPendingScopedWrites,
@@ -30,13 +35,15 @@ const memberProjectFilesAtom = Atom.family((membersKey: string) => {
   return Atom.make((get) => {
     const files = new Map<string, T3ProjectFile | null>();
     for (const [environmentId, workspaceRoot, physicalProjectKey] of members) {
-      const result = get(
-        getProjectFileQueryAtom(environmentId, workspaceRoot, T3_PROJECT_FILE_NAME),
-      );
+      const result = get(getProjectConfigQueryAtom(environmentId, workspaceRoot));
       if (result.waiting) continue;
+      const read = AsyncResult.getOrElse(result, () => null);
       const data =
         get(optimisticFileAtom(environmentId, workspaceRoot, T3_PROJECT_FILE_NAME))?.data ??
-        AsyncResult.getOrElse(result, () => null);
+        (read?.relativePath === LEGACY_T3_PROJECT_FILE_NAME
+          ? get(optimisticFileAtom(environmentId, workspaceRoot, LEGACY_T3_PROJECT_FILE_NAME))?.data
+          : null) ??
+        read;
       files.set(
         physicalProjectKey,
         data === null || data.exists === false || data.truncated

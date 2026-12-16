@@ -454,6 +454,35 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     lan: Option.none<boolean>(),
   });
 
+  it.effect("keeps implicit development state in the legacy dev directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "y3-dev-home-" });
+      yield* fs.makeDirectory(path.join(home, ".y3code"));
+      const flags = {
+        ...minimalWebFlags(home),
+        mode: Option.some("desktop" as const),
+        baseDir: Option.none(),
+      };
+      const resolve = (devUrl: Option.Option<URL>) =>
+        resolveServerConfig({ ...flags, devUrl }, Option.none()).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              NetService.layer,
+            ),
+          ),
+        );
+
+      const dev = yield* resolve(Option.some(new URL("http://127.0.0.1:5173")));
+      assert.equal(dev.stateDir, path.join(home, ".t3", "dev"));
+      const production = yield* resolve(Option.none());
+      assert.equal(production.stateDir, path.join(home, ".y3code", "userdata"));
+    }),
+  );
+
   it.effect("binds, selects a port for and announces 127.0.0.1 when the host is localhost", () =>
     Effect.gen(function* () {
       const baseDir = yield* FileSystem.FileSystem.pipe(

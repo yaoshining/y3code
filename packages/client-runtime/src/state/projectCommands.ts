@@ -2,7 +2,9 @@ import { msg } from "gt-i18n";
 import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import {
   type EnvironmentId,
+  LEGACY_T3_PROJECT_FILE_NAME,
   ProjectId,
+  T3_PROJECT_FILE_NAME,
   type ProjectReadFileResult,
   type ScopedProjectRef,
   WS_METHODS,
@@ -23,8 +25,10 @@ import {
 } from "../rpc/client.ts";
 import type { EnvironmentProject } from "./models.ts";
 import {
+  awaitAtomResult,
   createAtomCommandScheduler,
   createEnvironmentCommand,
+  createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
 } from "./runtime.ts";
@@ -127,6 +131,41 @@ export function createProjectEnvironmentAtoms<R, E>(
           : fileMetadata.rememberFile(input.cwd, result, isCurrent),
       ),
   });
+  const projectConfigQuery = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:projects:read-config",
+    staleTimeMs: 0,
+    idleTtlMs: FILE_CACHE_IDLE_TTL_MS,
+    execute: Effect.fn("projectCommands.readProjectConfig")(function* ({
+      environmentId,
+      cwd,
+    }: {
+      environmentId: EnvironmentId;
+      cwd: string;
+    }) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      // Use the same literal queries that confirm saved editor overlays.
+      const read = (relativePath: string) =>
+        awaitAtomResult(
+          registry,
+          readFile({ environmentId, input: { cwd, relativePath, allowMissing: true } }),
+          { refresh: true },
+        );
+      const preferred = yield* read(T3_PROJECT_FILE_NAME);
+      if (preferred.exists !== false) return preferred;
+      return yield* read(LEGACY_T3_PROJECT_FILE_NAME);
+    }),
+  });
+  const readProjectConfig = ({
+    environmentId,
+    cwd,
+  }: {
+    environmentId: EnvironmentId;
+    cwd: string;
+  }) =>
+    projectConfigQuery({
+      environmentId,
+      input: { environmentId, cwd },
+    });
   const projectConcurrency = {
     mode: "serial" as const,
     key: ({ environmentId, input }: { environmentId: string; input: { projectId: string } }) =>
@@ -175,6 +214,7 @@ export function createProjectEnvironmentAtoms<R, E>(
       staleTimeMs: 15_000,
     }),
     readFile,
+    readProjectConfig,
     optimisticFile: (target: OptimisticProjectFileTarget) =>
       optimisticFileFamily(optimisticProjectFileKey(target)),
     create: createEnvironmentCommand(runtime, {
@@ -261,8 +301,15 @@ export function createProjectEnvironmentAtoms<R, E>(
         ),
       onSuccess: ({ environmentId, input }, registry, result) =>
         Effect.sync(() => {
-          for (const path of writtenFilePaths(input, result))
-            fileMetadata.refreshPath(environmentId, path, registry);
+          const paths = writtenFilePaths(input, result);
+          for (const path of paths) fileMetadata.refreshPath(environmentId, path, registry);
+          if (
+            [T3_PROJECT_FILE_NAME, LEGACY_T3_PROJECT_FILE_NAME].some((name) =>
+              paths.has(resolveWorkspaceFilePath(name, input.cwd)),
+            )
+          ) {
+            registry.refresh(readProjectConfig({ environmentId, cwd: input.cwd }));
+          }
         }),
     }),
   };

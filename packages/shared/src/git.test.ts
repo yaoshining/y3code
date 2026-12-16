@@ -6,6 +6,8 @@ import {
   applyGitStatusStreamEvent,
   formatGeneratedBranchName,
   isBareGitConfig,
+  buildTemporaryWorktreeBranchName,
+  flattenTemporaryWorktreeBranchName,
   isTemporaryWorktreeBranch,
   normalizeGitRemoteUrl,
   parseGitRemoteRepository,
@@ -182,6 +184,15 @@ describe("refSearchMatches", () => {
     expect(refSearchMatches("fix/caf\u00e9", "cafe\u0301")).toBe(true);
     expect(refSearchMatches("fix/caf\u00e9\u0327", "caf\u00e9")).toBe(true);
   });
+});
+
+it("generates y3 refs and preserves older temporary refs", () => {
+  expect(buildTemporaryWorktreeBranchName(() => "DEADBEEF")).toBe("y3/deadbeef");
+  expect(flattenTemporaryWorktreeBranchName("y3/deadbeef")).toBe("y3-deadbeef");
+  expect(flattenTemporaryWorktreeBranchName("t3/deadbeef")).toBe("t3-deadbeef");
+  expect(isTemporaryWorktreeBranch("t3/deadbeef")).toBe(true);
+  expect(isTemporaryWorktreeBranch("t3-deadbeef")).toBe(true);
+  expect(isTemporaryWorktreeBranch("t3code/deadbeef")).toBe(true);
 });
 
 describe("isTemporaryWorktreeBranch", () => {

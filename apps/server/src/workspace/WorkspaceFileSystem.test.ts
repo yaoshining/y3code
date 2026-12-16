@@ -145,6 +145,25 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
   });
 
   describe("readFile", () => {
+    it.effect("does not substitute t3.json when an optional y3.json read finds no file", () =>
+      Effect.gen(function* () {
+        const workspace = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "t3.json", '{"defaultThreadEnvMode":"local"}');
+        const config = { cwd, relativePath: "y3.json", allowMissing: true };
+        const missing = yield* workspace.readFile(config);
+        expect(missing.relativePath).toBe("y3.json");
+        expect(missing.exists).toBe(false);
+        expect(
+          yield* workspace.readFile({ ...config, allowMissing: false }).pipe(Effect.flip),
+        ).toBeTruthy();
+        yield* writeTextFile(cwd, "y3.json", "not valid JSON");
+        const preferred = yield* workspace.readFile(config);
+        expect(preferred.relativePath).toBe("y3.json");
+        expect(preferred.contents).toBe("not valid JSON");
+      }),
+    );
+
     it.effect("reads UTF-8 files relative to the workspace root", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;

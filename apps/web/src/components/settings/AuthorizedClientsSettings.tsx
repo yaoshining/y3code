@@ -1,3 +1,4 @@
+import { authorizedClientLabel } from "@t3tools/shared/peerClientLabel";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -548,7 +549,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
     clientSession.client.ipAddress ?? null,
   ].filter((value): value is string => value !== null);
   const primaryLabel =
-    clientSession.client.label ??
+    authorizedClientLabel(clientSession) ??
     ([clientSession.client.os, clientSession.client.browser].filter(Boolean).join(" · ") ||
       clientSession.subject);
 

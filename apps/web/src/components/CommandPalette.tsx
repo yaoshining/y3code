@@ -2114,6 +2114,7 @@ function OpenCommandPaletteDialog(props: {
         "grouping",
         "checkout",
         "remove",
+        "y3.json",
         "t3.json",
       ],
       title: gt`Project settings`,

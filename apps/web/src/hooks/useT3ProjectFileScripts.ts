@@ -1,12 +1,11 @@
 import {
-  T3_PROJECT_FILE_NAME,
   type EnvironmentId,
   type T3ProjectFile,
   type T3ProjectFileScript,
 } from "@t3tools/contracts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 
-import { useProjectFileQuery } from "~/components/files/projectFilesQueryState";
+import { useProjectConfigQuery } from "~/components/files/projectFilesQueryState";
 
 const NO_SCRIPTS: ReadonlyArray<T3ProjectFileScript> = [];
 
@@ -21,7 +20,7 @@ export function useT3ProjectFileState(
   environmentId: EnvironmentId,
   cwd: string | null,
 ): T3ProjectFileState {
-  const query = useProjectFileQuery(environmentId, cwd ?? "", T3_PROJECT_FILE_NAME, cwd !== null);
+  const query = useProjectConfigQuery(environmentId, cwd);
   const contents = query.data && !query.data.truncated ? query.data.contents : null;
   const isPending = query.isPending;
   const refresh = query.refresh;

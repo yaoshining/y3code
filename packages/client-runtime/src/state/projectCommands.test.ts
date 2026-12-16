@@ -52,6 +52,8 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
     wait: Effect.void as Effect.Effect<void, ProjectReadFileError>,
     missing: false,
     contents: "old",
+    missingPaths: new Set<string>(),
+    truncated: false,
   };
   const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
     target: new BearerConnectionTarget({
@@ -63,24 +65,24 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
       Option.some({
         client: {
           [WS_METHODS.projectsEnsureScratch]: () => Effect.succeed({ projectId: PROJECT_ID }),
-          [WS_METHODS.projectsReadFile]: () =>
+          [WS_METHODS.projectsReadFile]: ({ relativePath }: { relativePath: string }) =>
             Effect.gen(function* () {
               const byteLength = file.byteLength;
               yield* readResponse.wait;
               return decodeReadFileResult(
-                readResponse.missing
+                readResponse.missing || readResponse.missingPaths.has(relativePath)
                   ? {
-                      relativePath: "foo",
+                      relativePath,
                       byteLength: 0,
                       contents: "",
                       truncated: false,
                       exists: false,
                     }
                   : {
-                      relativePath: "foo",
+                      relativePath,
                       byteLength,
                       contents: readResponse.contents,
-                      truncated: false,
+                      truncated: readResponse.truncated,
                     },
               );
             }),
@@ -182,6 +184,77 @@ describe("readFile", () => {
       h.registry.mount(query);
       expect(yield* readContents).toBe("saved elsewhere");
     }),
+  );
+});
+
+describe("readProjectConfig", () => {
+  it.effect("loads legacy config only when the preferred file is absent", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      h.readResponse.missingPaths.add("y3.json");
+      const query = h.commands.readProjectConfig({ environmentId: ENVIRONMENT_ID, cwd: "/repo" });
+      const read = () => AtomRegistry.getResult(h.registry, query, { suspendOnWaiting: true });
+      h.registry.mount(query);
+      expect(yield* read()).toMatchObject({ relativePath: "t3.json", contents: "old" });
+
+      h.readResponse.missingPaths.clear();
+      h.readResponse.truncated = true;
+      h.readResponse.contents = "invalid JSON";
+      h.registry.refresh(query);
+      expect(yield* read()).toMatchObject({
+        relativePath: "y3.json",
+        contents: "invalid JSON",
+        truncated: true,
+      });
+    }),
+  );
+});
+
+describe("project config confirmation", () => {
+  it.effect.each(["y3.json", "t3.json"])(
+    "confirms a saved %s overlay on config refresh",
+    (relativePath) =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const target = { environmentId: ENVIRONMENT_ID, cwd: "/repo", relativePath };
+        if (relativePath === "t3.json") h.readResponse.missingPaths.add("y3.json");
+        const config = h.commands.readProjectConfig({
+          environmentId: ENVIRONMENT_ID,
+          cwd: target.cwd,
+        });
+        const literal = h.commands.readFile({
+          environmentId: ENVIRONMENT_ID,
+          input: { cwd: target.cwd, relativePath, allowMissing: true },
+        });
+        h.registry.mount(config);
+        const read = (atom: typeof literal) =>
+          AtomRegistry.getResult(h.registry, atom, { suspendOnWaiting: true });
+        const original = yield* read(config);
+        const overlay = h.commands.optimisticFile(target);
+        h.registry.mount(overlay);
+        h.registry.set(overlay, {
+          data: { ...original, contents: "saved" },
+          saved: true,
+          confirmingQuery: literal,
+        });
+        h.readResponse.wait = Effect.fail(
+          new ProjectReadFileError({ cwd: target.cwd, relativePath, failure: "operation_failed" }),
+        );
+        h.registry.refresh(literal);
+        yield* Effect.exit(read(literal));
+        expect(h.registry.get(overlay)?.data.contents).toBe("saved");
+
+        h.readResponse.wait = Effect.void;
+        h.readResponse.contents = "changed elsewhere";
+        h.registry.refresh(config);
+        expect((yield* read(config)).contents).toBe("changed elsewhere");
+        expect(h.registry.get(overlay)).toBeNull();
+
+        h.registry.set(overlay, { data: { ...original, contents: "draft" }, saved: false });
+        h.registry.refresh(config);
+        yield* read(config);
+        expect(h.registry.get(overlay)?.data.contents).toBe("draft");
+      }),
   );
 });
 

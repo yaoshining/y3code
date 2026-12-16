@@ -17,7 +17,7 @@ vi.mock("~/state/projects", async () => {
   const optimistic = Atom.make<{ data: ProjectReadFileResult } | null>(null);
   return {
     projectEnvironment: {
-      readFile: () => query,
+      readProjectConfig: () => query,
       optimisticFile: () => optimistic,
     },
   };

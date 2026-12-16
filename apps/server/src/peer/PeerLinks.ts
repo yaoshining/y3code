@@ -1,3 +1,4 @@
+import { LINK_CLIENT_NAME_PREFIX } from "@t3tools/shared/peerClientLabel";
 import {
   AuthMcpClientAccess,
   AuthMcpRegistrationError,
@@ -89,9 +90,6 @@ export interface ResolvedPeerLink {
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
-
-/** What a link's session is called in the peer's Connections, before this environment's label. */
-export const LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
 
 /**
  * Links from this environment to others. Linking signs this environment in to

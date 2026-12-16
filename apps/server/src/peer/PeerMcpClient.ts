@@ -1,3 +1,4 @@
+import { LINK_CLIENT_NAME_PREFIX } from "@t3tools/shared/peerClientLabel";
 import {
   type EnvironmentId,
   OrchestratorMcpFailure,
@@ -271,7 +272,7 @@ const make = Effect.gen(function* () {
       // The peer keeps the name this environment paired with; this one follows a rename.
       const labelHeader = {
         [McpInvocationContext.LINK_LABEL_HEADER]: encodeURIComponent(
-          `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
+          `${LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
         ),
       };
       const sessionKey = `${input.environmentId} ${resolved.url}`;

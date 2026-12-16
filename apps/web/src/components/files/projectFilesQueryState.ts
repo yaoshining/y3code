@@ -3,6 +3,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react";
 import {
   type EnvironmentId,
+  LEGACY_T3_PROJECT_FILE_NAME,
   type ProjectListEntriesResult,
   ProjectReadFileError,
   type ProjectReadFileResult,
@@ -78,9 +79,37 @@ export function getProjectFileQueryAtom(
     input: {
       cwd,
       relativePath: relativePath ?? EMPTY_PROJECT_FILE_PATH,
-      ...(relativePath === T3_PROJECT_FILE_NAME ? { allowMissing: true } : {}),
+      ...([T3_PROJECT_FILE_NAME, LEGACY_T3_PROJECT_FILE_NAME].some((name) => name === relativePath)
+        ? { allowMissing: true }
+        : {}),
     },
   });
+}
+
+export function getProjectConfigQueryAtom(environmentId: EnvironmentId, cwd: string) {
+  return projectEnvironment.readProjectConfig({ environmentId, cwd });
+}
+
+export function useProjectConfigQuery(environmentId: EnvironmentId, cwd: string | null) {
+  const access = useFilesystemReadAccess(environmentId, m);
+  const root = cwd ?? "";
+  const enabled = cwd !== null && access.canReadFiles;
+  const query = enabled
+    ? getProjectConfigQueryAtom(environmentId, root)
+    : EMPTY_PROJECT_FILE_QUERY_ATOM;
+  const result = useAtomValue(query);
+  const read = AsyncResult.getOrElse(result, () => null);
+  const preferred = useAtomValue(optimisticFileAtom(environmentId, root, T3_PROJECT_FILE_NAME));
+  const legacy = useAtomValue(optimisticFileAtom(environmentId, root, LEGACY_T3_PROJECT_FILE_NAME));
+  const data =
+    preferred?.data ??
+    (read?.relativePath === LEGACY_T3_PROJECT_FILE_NAME ? legacy?.data : null) ??
+    read;
+  return {
+    data: enabled && data?.exists !== false ? data : null,
+    isPending: cwd !== null && (access.isPending || result.waiting),
+    refresh: useAtomRefresh(query),
+  };
 }
 
 export function setProjectFileQueryData(

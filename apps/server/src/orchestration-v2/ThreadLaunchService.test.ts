@@ -1100,18 +1100,23 @@ const preparationSettled = (threadId: ThreadId) =>
   });
 
 it.effect.each([
+  { prefix: null, collision: null, expected: /^y3\/[0-9a-f]{8}$/ },
   { prefix: "my-prefix", collision: null, expected: /^my-prefix\/[0-9a-f]{8}$/ },
   { prefix: "my-prefix", collision: "my-prefix", expected: /^my-prefix-[0-9a-f]{8}$/ },
 ])("keeps prefix '$prefix' with collision '$collision' when naming fails", (scenario) =>
   Effect.gen(function* () {
     const namingAttempted = yield* Deferred.make<void>();
     const harness = makeHarness({
-      serverSettings: {
-        branchNamePrefix: "global-prefix",
-        projectSettingsOverrides: {
-          [projectId]: { branchNamingMode: "static", branchNamePrefix: scenario.prefix },
-        },
-      },
+      ...(scenario.prefix === null
+        ? {}
+        : {
+            serverSettings: {
+              branchNamePrefix: "global-prefix",
+              projectSettingsOverrides: {
+                [projectId]: { branchNamingMode: "static", branchNamePrefix: scenario.prefix },
+              },
+            },
+          }),
       hasCommit: ({ refName }) => Effect.succeed(refName === `refs/heads/${scenario.collision}`),
       generateBranchName: () =>
         Deferred.succeed(namingAttempted, undefined).pipe(

@@ -46,7 +46,7 @@ vi.mock(import("~/components/files/projectFilesQueryState"), async (importOrigin
   const { useSyncExternalStore } = await import("react");
   return {
     ...actual,
-    useProjectFileQuery: ((_environmentId: unknown, _cwd: string, relativePath: string | null) => {
+    useProjectConfigQuery: () => {
       const contents = useSyncExternalStore(
         (listener) => {
           t3File.listeners.add(listener);
@@ -59,19 +59,15 @@ vi.mock(import("~/components/files/projectFilesQueryState"), async (importOrigin
         for (const listener of t3File.listeners) listener();
       };
       const data =
-        relativePath === "t3.json" && contents !== ""
-          ? { relativePath, contents, byteLength: contents.length, truncated: false }
+        contents !== ""
+          ? { relativePath: "y3.json", contents, byteLength: contents.length, truncated: false }
           : null;
       return {
         data,
-        error: null,
         isPending: false,
-        readError: null,
-        isNotFile: false,
-        isFile: data !== null,
         refresh,
       };
-    }) as never,
+    },
   };
 });
 

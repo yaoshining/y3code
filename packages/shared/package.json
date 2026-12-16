@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./peerClientLabel": "./src/peerClientLabel.ts",
+    "./y3Home": "./src/y3Home.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
