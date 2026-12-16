@@ -104,16 +104,12 @@ async function install(dir, key) {
     });
     if (extract.status !== 0) throw new Error(`could not extract ${archive}`);
     fs.rmSync(file);
-    const validate = spawnSync(
-      path.join(staging, process.platform === "win32" ? "t3.exe" : "t3"),
-      ["--version"],
-      {
-        stdio: ["ignore", "ignore", "pipe"],
-        encoding: "utf8",
-        timeout: 30_000,
-        killSignal: "SIGKILL",
-      },
-    );
+    const validate = spawnSync(runtimeExecutable(staging), ["--version"], {
+      stdio: ["ignore", "ignore", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+      killSignal: "SIGKILL",
+    });
     if (validate.status !== 0) {
       throw executableError(
         key,
@@ -174,6 +170,12 @@ function publish(staging, dir) {
   }
 }
 
+function runtimeExecutable(dir) {
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const branded = path.join(dir, `y3${ext}`);
+  return fs.existsSync(branded) ? branded : path.join(dir, `t3${ext}`);
+}
+
 async function main() {
   const key = `${process.platform}-${process.arch}`;
   if (!SUPPORTED.includes(key)) {
@@ -187,15 +189,11 @@ async function main() {
 
   // Service IPC and signals must reach the child; terminal Ctrl-C already does, so do not forward SIGINT twice.
   const ipc = process.send !== undefined;
-  const child = spawn(
-    path.join(dir, process.platform === "win32" ? "t3.exe" : "t3"),
-    process.argv.slice(2),
-    {
-      stdio: ipc ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
-      // The executable lives in the T3 home, so this is how it knows npm launched it.
-      env: { ...process.env, T3CODE_NPM_LAUNCHER_PATH: import.meta.filename },
-    },
-  );
+  const child = spawn(runtimeExecutable(dir), process.argv.slice(2), {
+    stdio: ipc ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
+    // The executable lives in the T3 home, so this is how it knows npm launched it.
+    env: { ...process.env, T3CODE_NPM_LAUNCHER_PATH: import.meta.filename },
+  });
   if (ipc) {
     process.on("message", (message) => child.connected && child.send(message));
     child.on("message", (message) => process.connected && process.send(message));

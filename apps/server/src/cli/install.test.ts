@@ -73,6 +73,11 @@ it.layer(NodeServices.layer)("t3 install", (it) => {
       const binDir = path.join(root, "bin");
       const otherBin = path.join(root, "other-bin");
       yield* fs.makeDirectory(otherBin);
+      yield* fs.writeFileString(path.join(otherBin, "y3"), "", { mode: 0o755 });
+      const distinctCommand = yield* provide(installCli(), { PATH: `${otherBin}:${binDir}` });
+      assert.equal(distinctCommand.commandName, "t3");
+      assert.isTrue(distinctCommand.onPath);
+      assert.isUndefined(distinctCommand.shadowedBy);
       yield* fs.writeFileString(path.join(otherBin, "t3"), "", { mode: 0o755 });
       const installIn = (cwd: string, PATH: string) =>
         provide(installCli().pipe(Effect.provideService(HostProcess.WorkingDirectory, cwd)), {

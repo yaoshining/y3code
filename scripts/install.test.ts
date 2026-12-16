@@ -49,6 +49,7 @@ describe.skipIf(!channelLookupSupported)("installer channel lookup", () => {
       // An existing completed install isolates release resolution from archive downloads.
       await NodeFSP.mkdir(target, { recursive: true });
       await NodeFSP.writeFile(NodePath.join(target, ".install-complete"), `${version}\n`);
+      await NodeFSP.writeFile(NodePath.join(target, "t3"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
@@ -97,10 +98,24 @@ async function installOver(input: {
   readonly binDir: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly cwd?: string;
+  readonly branded?: boolean;
 }) {
   const target = NodePath.join(input.home, "runtime", "versions", "1.2.3");
   await NodeFSP.mkdir(target, { recursive: true });
   await NodeFSP.writeFile(NodePath.join(target, ".install-complete"), "1.2.3\n");
+  if (input.script === "install.sh") {
+    await NodeFSP.writeFile(NodePath.join(target, "t3"), "#!/bin/sh\nprintf 'legacy\\n'\n", {
+      mode: 0o755,
+    });
+    if (input.branded) {
+      await NodeFSP.writeFile(NodePath.join(target, "y3"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", {
+        mode: 0o755,
+      });
+    }
+  } else {
+    // Reuse the marker for Windows launcher-ownership tests; no payload execution is required.
+    await NodeFSP.writeFile(NodePath.join(target, "t3.exe"), "");
+  }
   const installer = NodePath.resolve(import.meta.dirname, input.script);
   const [command, args] =
     input.script === "install.sh"
@@ -121,6 +136,29 @@ async function installOver(input: {
   });
   return { code: result.status, output: `${result.stdout}${result.stderr}`, target };
 }
+
+describe.skipIf(!channelLookupSupported)("runtime executable branding", () => {
+  it("upgrades an owned t3 launcher to y3 and preserves the legacy runtime", async () => {
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "y3-runtime-name-"));
+    try {
+      const home = NodePath.join(root, "home");
+      const binDir = NodePath.join(root, "bin");
+      const launcher = NodePath.join(binDir, "y3");
+      const previous = await installOver({ script: "install.sh", home, binDir });
+      expect(previous.code, previous.output).toBe(0);
+      expect(await NodeFSP.readFile(launcher, "utf8")).toContain("/1.2.3/t3'");
+      const current = await installOver({ script: "install.sh", home, binDir, branded: true });
+      expect(current.code, current.output).toBe(0);
+      expect(await NodeFSP.readFile(launcher, "utf8")).toContain("/1.2.3/y3'");
+      expect(
+        NodeChildProcess.execFileSync(launcher, ["--version", "two words"], { encoding: "utf8" }),
+      ).toBe("--version\ntwo words\n");
+      expect(await NodeFSP.stat(NodePath.join(current.target, "t3"))).toBeDefined();
+    } finally {
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh y3 command", () => {
   it("replaces only this home's own launchers and prints a PATH command", async () => {

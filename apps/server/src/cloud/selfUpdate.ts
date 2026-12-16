@@ -37,7 +37,8 @@ import * as ProcessRunner from "../processRunner.ts";
 import {
   ensurePinnedRuntimeInstalled,
   isUnpublishedRelease,
-  pinnedRuntimePaths,
+  isVersionExecutable,
+  pinnedRuntimeVersionsDir,
   prunePinnedRuntimes,
 } from "./pinnedRuntime.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
@@ -79,14 +80,23 @@ export const pruneRuntimesOnStart = Effect.fn("cloud.server_self_update.prune_on
   function* (input: { readonly baseDir: string; readonly managed: boolean }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const platform = yield* HostProcess.Platform;
     const executablePath = yield* HostProcess.ExecutablePath;
-    const { entryPath } = pinnedRuntimePaths(path, input.baseDir, packageJson.version, platform);
-    // The executable path is resolved, so it names the real path of a symlinked T3 home.
-    const realEntryPath = yield* fs.realPath(entryPath).pipe(Effect.orElseSucceed(() => entryPath));
-    if (!input.managed && executablePath !== entryPath && executablePath !== realEntryPath) {
+    const versionDir = path.join(
+      pinnedRuntimeVersionsDir(path, input.baseDir),
+      packageJson.version,
+    );
+    const realVersionDir = yield* fs
+      .realPath(versionDir)
+      .pipe(Effect.orElseSucceed(() => versionDir));
+    if (
+      !input.managed &&
+      ![versionDir, realVersionDir].some(
+        (dir) =>
+          path.dirname(executablePath) === dir &&
+          isVersionExecutable(path, path.dirname(dir), executablePath),
+      )
+    )
       return [];
-    }
     const unitPath = yield* bootServiceUnitPath();
     // A stopped service's unit still names the launcher runtime it will start.
     const unit =

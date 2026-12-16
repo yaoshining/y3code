@@ -733,6 +733,10 @@ export interface ProjectionStoreV2Shape {
   readonly findAppOwnedTaskThreadId: (
     taskId: NodeId,
   ) => Effect.Effect<ThreadId | null, ProjectionStoreV2Error>;
+  /** Targets of outgoing fork transfers, without decoding unrelated historical payloads. */
+  readonly listOutgoingForkTargetThreadIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   /** Undeleted subagents and side chats in the thread's root family, archived or not, with their parent. */
   readonly listLiveNestedThreads: (
     threadId: ThreadId,
@@ -8201,6 +8205,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
+    const listOutgoingForkTargetThreadIds: ProjectionStoreV2Shape["listOutgoingForkTargetThreadIds"] =
+      (threadId) =>
+        sql<{ readonly target_thread_id: string }>`SELECT target_thread_id
+          FROM orchestration_v2_projection_context_transfers
+          WHERE source_thread_id = ${threadId} AND type = 'fork'
+          ORDER BY rowid ASC`.pipe(
+          Effect.map((rows) => rows.map((row) => ThreadId.make(row.target_thread_id))),
+          Effect.mapError(controlReadError(threadId)),
+        );
     // Subagents and side chats share their parent's root, so the root index bounds the read.
     const listLiveNestedThreads: ProjectionStoreV2Shape["listLiveNestedThreads"] = (threadId) =>
       sql<{ readonly thread_id: string; readonly parent_thread_id: string }>`SELECT
@@ -12390,6 +12403,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       findAppOwnedTaskThreadId: readOnReader(findAppOwnedTaskThreadId),
+      listOutgoingForkTargetThreadIds: readOnReader(listOutgoingForkTargetThreadIds),
       listLiveNestedThreads: readOnReader(listLiveNestedThreads),
       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),

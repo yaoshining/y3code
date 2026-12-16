@@ -227,7 +227,14 @@ archive="${stem}.tar.gz"
 versions_dir="${y3_home}/runtime/versions"
 target_dir="${versions_dir}/${version}"
 
-if [ -f "${target_dir}/.install-complete" ] && [ "$(cat "${target_dir}/.install-complete")" = "$version" ]; then
+runtime_executable() {
+  for name in y3 t3; do
+    if [ -f "$1/$name" ] && [ -x "$1/$name" ]; then printf '%s\n' "$1/$name"; return 0; fi
+  done
+  return 1
+}
+
+if runtime_executable "$target_dir" >/dev/null && [ -f "${target_dir}/.install-complete" ] && [ "$(cat "${target_dir}/.install-complete")" = "$version" ]; then
   step "Version ${version} is already downloaded."
 else
   mkdir -p "$versions_dir"
@@ -258,7 +265,8 @@ else
   step "Extracting Y3 Code..."
   tar -xzf "${staging}/${archive}" -C "$staging" --strip-components=1
   rm -f "${staging}/${archive}" "${staging}/SHA256SUMS"
-  "${staging}/t3" --version >/dev/null || fail "the downloaded executable does not run"
+  executable="$(runtime_executable "$staging")" || fail "the archive has no Y3 executable"
+  "$executable" --version >/dev/null || fail "the downloaded executable does not run"
   printf '%s\n' "$version" > "${staging}/.install-complete"
 
   rm -rf "$target_dir"
@@ -295,10 +303,10 @@ script_target() {
 }
 # Replace only this home's own y3 launchers: into its versions, or the desktop app's launcher.
 # Anything else (a user's script, a copied binary) belongs to someone else.
-# Exactly <versions>/<version>/t3 ($1 under $2), never another program inside a version.
+# Exactly <versions>/<version>/y3 or its legacy t3 name ($1 under $2), never another program inside a version.
 version_executable() {
   case "$1" in "$2"/*) ;; *) return 1 ;; esac
-  case "${1#"$2"/}" in */*/*) return 1 ;; */t3) return 0 ;; *) return 1 ;; esac
+  case "${1#"$2"/}" in */*/*) return 1 ;; */y3 | */t3) return 0 ;; *) return 1 ;; esac
 }
 slot_empty=true
 if [ -e "${bin_dir}/y3" ] || [ -L "${bin_dir}/y3" ]; then
@@ -332,7 +340,8 @@ launcher_tmp="$(mktemp "${bin_dir}/.y3.XXXXXX")"
 trap 'rm -f "$launcher_tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-launcher_script "${target_dir}/t3" > "$launcher_tmp"
+executable="$(runtime_executable "$target_dir")" || fail "the installed runtime has no Y3 executable"
+launcher_script "$executable" > "$launcher_tmp"
 chmod 755 "$launcher_tmp"
 # An empty spot is hard-linked without -f, so a file that appears after the check above is kept.
 if "$slot_empty"; then
