@@ -967,9 +967,13 @@ it.effect(
         turnItemTypes: ["user_message"],
       });
       assert.isAbove(fresh.turnItems.at(-1)!.ordinal, 900);
-      // Deletion reads transfer history separately to find side chats.
-      yield* sql`DELETE FROM orchestration_v2_projection_context_transfers
-        WHERE target_thread_id = ${threadId}`;
+      // An old delegated Codey session can have a completed result row with no payload.
+      // Leave both that outgoing row and the unrelated incoming history in place.
+      yield* sql`INSERT INTO orchestration_v2_projection_context_transfers
+        (context_transfer_id, source_thread_id, target_thread_id, target_run_id,
+          type, status, updated_at, payload_json)
+        VALUES ('obsolete-subagent-result', ${threadId}, 'old-parent', NULL,
+          'subagent_result', 'completed', ${DateTime.formatIso(now)}, '{}')`;
       // Archiving reads every task of the thread to stop the ones still running.
       yield* sql`DELETE FROM orchestration_v2_projection_subagents
         WHERE subagent_id = 'obsolete-task'`;
