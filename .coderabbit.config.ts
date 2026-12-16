@@ -133,6 +133,7 @@ export default defineConfig((ctx) => ({
     allow_author_approval: !isGated(ctx),
     auto_review: {
       enabled: true,
+      auto_incremental_review: false,
     },
     pre_merge_checks: {
       docstrings: { mode: "off" as const },
