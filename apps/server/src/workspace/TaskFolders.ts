@@ -18,7 +18,6 @@ import {
   type VcsCreateWorktreeResult,
   type WorkspaceLayoutCommandsResult,
   type WorktreeLayoutCommandKind,
-  T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import { isNetworkPath, isSameOrInsideProjectPath, isWslSharePath } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -341,7 +340,7 @@ interface ClearedLayoutCommand {
 }
 
 const layoutRefusedDetail = (refusal: string) =>
-  `This project lays out its worktrees with its own command (worktreeLayout in ${T3_PROJECT_FILE_NAME}), ${refusal}`;
+  `This project lays out its worktrees with its own command (worktreeLayout in the project configuration), ${refusal}`;
 
 /**
  * The bindings whose path is `worktreePath` or inside it, as written or once both sides are

@@ -2,7 +2,9 @@ import { msg } from "gt-i18n";
 import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import {
   type EnvironmentId,
+  LEGACY_T3_PROJECT_FILE_NAME,
   ProjectId,
+  T3_PROJECT_FILE_NAME,
   type ProjectReadFileResult,
   type ScopedProjectRef,
   WS_METHODS,
@@ -127,6 +129,34 @@ export function createProjectEnvironmentAtoms<R, E>(
           : fileMetadata.rememberFile(input.cwd, result, isCurrent),
       ),
   });
+  const projectConfigQuery = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:projects:read-config",
+    tag: WS_METHODS.projectsReadFile,
+    staleTimeMs: 0,
+    idleTtlMs: FILE_CACHE_IDLE_TTL_MS,
+    execute: (input) =>
+      request(WS_METHODS.projectsReadFile, input).pipe(
+        Effect.filterOrElse(
+          (result) => result.exists !== false,
+          () =>
+            request(WS_METHODS.projectsReadFile, {
+              ...input,
+              relativePath: LEGACY_T3_PROJECT_FILE_NAME,
+            }),
+        ),
+      ),
+  });
+  const readProjectConfig = ({
+    environmentId,
+    cwd,
+  }: {
+    environmentId: EnvironmentId;
+    cwd: string;
+  }) =>
+    projectConfigQuery({
+      environmentId,
+      input: { cwd, relativePath: T3_PROJECT_FILE_NAME, allowMissing: true },
+    });
   const projectConcurrency = {
     mode: "serial" as const,
     key: ({ environmentId, input }: { environmentId: string; input: { projectId: string } }) =>
@@ -175,6 +205,7 @@ export function createProjectEnvironmentAtoms<R, E>(
       staleTimeMs: 15_000,
     }),
     readFile,
+    readProjectConfig,
     optimisticFile: (target: OptimisticProjectFileTarget) =>
       optimisticFileFamily(optimisticProjectFileKey(target)),
     create: createEnvironmentCommand(runtime, {
@@ -261,8 +292,15 @@ export function createProjectEnvironmentAtoms<R, E>(
         ),
       onSuccess: ({ environmentId, input }, registry, result) =>
         Effect.sync(() => {
-          for (const path of writtenFilePaths(input, result))
-            fileMetadata.refreshPath(environmentId, path, registry);
+          const paths = writtenFilePaths(input, result);
+          for (const path of paths) fileMetadata.refreshPath(environmentId, path, registry);
+          if (
+            [T3_PROJECT_FILE_NAME, LEGACY_T3_PROJECT_FILE_NAME].some((name) =>
+              paths.has(resolveWorkspaceFilePath(name, input.cwd)),
+            )
+          ) {
+            registry.refresh(readProjectConfig({ environmentId, cwd: input.cwd }));
+          }
         }),
     }),
   };

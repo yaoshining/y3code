@@ -7623,7 +7623,7 @@
   "6e30afb274560bad": [["action"], " (", ["shortcut"], ")"],
   "f1dbe77128fab63a": [["name"], " konnte nicht importiert werden."],
   "4cd9e3c9e76dcc21": "Aktion konnte nicht importiert werden.",
-  "6e14858970803611": "Importieren",
+  "f1131553d7c8abbe": "Importieren",
   "3245c3d5a462059a": [["name"], " bearbeiten"],
   "4c40c9be772c27e6": "Projektskript hinzufügen",
   "f551cf1d56d50a62": "Aktion hinzufügen",
@@ -7633,13 +7633,7 @@
   "cbb2708b99542877": "Skriptaktionen",
   "6df768015a79947c": "Projektaktionen",
   "6eca3de3fc47c4cc": "Projektaktion wählen",
-  "09f14bc819313528": [
-    "Aus ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "684a72f80435b4f5": "Aus der Projektkonfiguration",
   "ca25a5a511f44f1f": [
     {
       "i": 1,
@@ -8600,18 +8594,12 @@
   "f49a87f1d9610d58": "Läuft, wenn ein Worktree-Thread startet und wenn sein Ordner wiederhergestellt wird",
   "98afc858aabb8604": "Läuft, wenn der Worktree eines Threads entfernt wird",
   "7e8476e7306acabe": "Darf dieses Projekt seine Worktree-Befehle ausführen?",
-  "0fa42d1c28dec50e": [
+  "c9e4bec3ce2af0f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " richtet Worktree-Threads mit eigenen Befehlen aus ",
-    {
-      "t": "code",
-      "i": 2,
-      "c": "y3.json"
-    },
-    " ein. Sie laufen auf dem Rechner dieser Umgebung mit deinen Berechtigungen, außerhalb jeder Agenten-Sandbox. Du wirst erneut gefragt, sobald sich ihr Text ändert."
+    " richtet Worktree-Threads mit eigenen Befehlen aus Projektkonfiguration ein. Sie laufen auf dem Rechner dieser Umgebung mit deinen Berechtigungen, außerhalb jeder Agenten-Sandbox. Du wirst erneut gefragt, sobald sich ihr Text ändert."
   ],
   "46807acd02a4ff72": "Genehmigen und fortfahren",
   "720e66619feea1db": ["Repositorys im neuen Worktree: ", ["selection"]],
@@ -9829,6 +9817,13 @@
       "v": "v"
     },
     " über eine verknüpfte Umgebung gestartet."
+  ],
+  "09f14bc819313528": [
+    "Aus ",
+    {
+      "i": 1,
+      "v": "v"
+    }
   ],
   "01b498bc46bc79d1": ["Vorschau von ", ["name"]],
   "8efcc803cb1c777c": "Bildvorschau",
@@ -18331,8 +18326,8 @@
   "eafd7a8385a152ce": "Läuft im Checkout oder Worktree jedes Projekts, optional mit Tastenkürzel.",
   "fc15ae821dce55c3": "Läuft in diesem Checkout oder seinem Worktree, optional mit Tastenkürzel.",
   "35d8256c1b3e02ba": "Hinzufügen",
-  "925404f747238343": "Project configuration is invalid",
-  "999d75d581e1e6c8": "A project configuration file exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
+  "925404f747238343": "Projektkonfiguration ist ungültig",
+  "999d75d581e1e6c8": "In diesem Checkout gibt es eine Projektkonfigurationsdatei, die sich nicht parsen lässt, daher werden alle darin deklarierten Aktionen und Symbole ignoriert. Prüfe die JSON-Syntax und die Symbolwerte.",
   "df4cf566c6d08a4b": "Skripte importieren",
   "abf8cb50742d2cf6": "Import from project configuration",
   "84f1752d64c3152e": "Von diesem Checkout deklarierte Aktionen hinzufügen, ohne sie vorher zu bearbeiten.",
@@ -18350,7 +18345,7 @@
   "0f9de8001f153304": "Automatisch (gemischt)",
   "3ce0179b0a9e5c69": "Keine Anbieter verfügbar",
   "aee9e20e0eff89be": "Wo neue Threads in diesem Projekt starten.",
-  "dd0e649be8fa4db3": "Wo neue Threads starten. Projekte und ihre y3.json können das überschreiben.",
+  "3c70a35aa5e8359b": "Wo neue Threads starten. Projekteinstellungen und Konfigurationsdateien können das überschreiben.",
   "7e8a1d4610743a59": "Standard-Arbeitsbereich auf Standard zurücksetzen",
   "8a0d63098b57730b": "Standard-Arbeitsbereich",
   "8c7ad7f810c97e18": "Nicht verfügbar",
@@ -18381,7 +18376,7 @@
   "2d16a9e7dc76fa4f": "Standard-Merge-Methode für Pull Requests",
   "6654edf7c3238f59": "Zuletzt ausgewählt",
   "79f4de2e5f7f5a95": "Wie neue Worktrees in diesem Projekt Git-Submodule befüllen.",
-  "a3406ad4c0aefd6a": "Wie neue Worktrees Git-Submodule befüllen. Projekte und ihre y3.json können das überschreiben.",
+  "a8c0b8b1a9c5eb7c": "Wie neue Worktrees Git-Submodule befüllen. Projekteinstellungen und Konfigurationsdateien können das überschreiben.",
   "cd0d6666e9f8a577": "Worktree-Submodule auf Standard zurücksetzen",
   "c6cf90f7bf8cd51f": "Worktree-Submodule",
   "2c2b437431e4cd1d": "Keine Anbieter verfügbar",
@@ -18498,15 +18493,7 @@
   "010aab97503c9cb2": "Die Genehmigung konnte nicht widerrufen werden",
   "4a9a62174b3b0632": ["Genehmigung des Befehls ", ["kind"], " widerrufen"],
   "6bf1a44aeca7a170": ["Befehl ", ["kind"], " genehmigen"],
-  "91ddec4cbcd61383": [
-    "Die ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "y3.json"
-    },
-    " dieses Projekts richtet Worktree-Threads mit eigenen Befehlen ein. Sie laufen auf dem Rechner dieser Umgebung mit deinen Berechtigungen und nur so, wie sie hier genehmigt wurden: Ändert sich der Text eines Befehls, muss er erneut genehmigt werden."
-  ],
+  "1223af1ad52664b1": "Die Projektkonfiguration richtet Worktree-Threads mit eigenen Befehlen ein. Sie laufen auf dem Rechner dieser Umgebung mit deinen Berechtigungen und nur so, wie sie hier genehmigt wurden: Ändert sich der Text eines Befehls, muss er erneut genehmigt werden.",
   "8e73b883d41d4102": "Aus",
   "f6a91589456cca50": "Genehmigt",
   "c92657bb7f2293ff": "Genehmigung nötig",
@@ -19596,6 +19583,7 @@
   ],
   "d75009ff8e9d41d5": "Benutzerdefiniert",
   "636bd8a40cf879c5": "Übernimmt",
+  "688b212fdd5009d2": "Projektkonfiguration",
   "3c99f6570374198e": "Standard",
   "4a83e6aa0f812ca9": [
     ["summary"],

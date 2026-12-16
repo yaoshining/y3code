@@ -191,9 +191,7 @@ export default function ProjectScriptsControl({
       {scripts.length > 0 && <MenuSeparator />}
       <MenuGroup>
         <MenuGroupLabel>
-          <T>
-            From <Var>y3.json</Var>
-          </T>
+          <T>From project configuration</T>
         </MenuGroupLabel>
         {importableScripts.map((fileScript) => (
           <MenuItem
@@ -206,7 +204,9 @@ export default function ProjectScriptsControl({
             <MenuShortcut>
               <DownloadIcon
                 className="size-3.5"
-                aria-label={gt({ context: "verb, import an action from y3.json" })`Import`}
+                aria-label={gt({
+                  context: "verb, import an action from project configuration",
+                })`Import`}
               />
             </MenuShortcut>
           </MenuItem>

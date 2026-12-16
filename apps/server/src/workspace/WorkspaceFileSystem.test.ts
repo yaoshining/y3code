@@ -145,19 +145,18 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
   });
 
   describe("readFile", () => {
-    it.effect("prefers y3.json and falls back only for optional config reads", () =>
+    it.effect("does not substitute t3.json when an optional y3.json read finds no file", () =>
       Effect.gen(function* () {
         const workspace = yield* WorkspaceFileSystem.WorkspaceFileSystem;
         const cwd = yield* makeTempDir;
         yield* writeTextFile(cwd, "t3.json", '{"defaultThreadEnvMode":"local"}');
         const config = { cwd, relativePath: "y3.json", allowMissing: true };
-        const legacy = yield* workspace.readFile(config);
-        expect(legacy.relativePath).toBe("t3.json");
-        expect(legacy.contents).toContain("local");
+        const missing = yield* workspace.readFile(config);
+        expect(missing.relativePath).toBe("y3.json");
+        expect(missing.exists).toBe(false);
         expect(
           yield* workspace.readFile({ ...config, allowMissing: false }).pipe(Effect.flip),
         ).toBeTruthy();
-        // Even invalid new content wins; do not run legacy scripts by accident.
         yield* writeTextFile(cwd, "y3.json", "not valid JSON");
         const preferred = yield* workspace.readFile(config);
         expect(preferred.relativePath).toBe("y3.json");

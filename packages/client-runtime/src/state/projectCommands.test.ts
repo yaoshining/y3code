@@ -52,6 +52,8 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
     wait: Effect.void as Effect.Effect<void, ProjectReadFileError>,
     missing: false,
     contents: "old",
+    missingPaths: new Set<string>(),
+    truncated: false,
   };
   const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
     target: new BearerConnectionTarget({
@@ -63,24 +65,24 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
       Option.some({
         client: {
           [WS_METHODS.projectsEnsureScratch]: () => Effect.succeed({ projectId: PROJECT_ID }),
-          [WS_METHODS.projectsReadFile]: () =>
+          [WS_METHODS.projectsReadFile]: ({ relativePath }: { relativePath: string }) =>
             Effect.gen(function* () {
               const byteLength = file.byteLength;
               yield* readResponse.wait;
               return decodeReadFileResult(
-                readResponse.missing
+                readResponse.missing || readResponse.missingPaths.has(relativePath)
                   ? {
-                      relativePath: "foo",
+                      relativePath,
                       byteLength: 0,
                       contents: "",
                       truncated: false,
                       exists: false,
                     }
                   : {
-                      relativePath: "foo",
+                      relativePath,
                       byteLength,
                       contents: readResponse.contents,
-                      truncated: false,
+                      truncated: readResponse.truncated,
                     },
               );
             }),
@@ -181,6 +183,29 @@ describe("readFile", () => {
       h.readResponse.contents = "saved elsewhere";
       h.registry.mount(query);
       expect(yield* readContents).toBe("saved elsewhere");
+    }),
+  );
+});
+
+describe("readProjectConfig", () => {
+  it.effect("loads legacy config only when the preferred file is absent", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      h.readResponse.missingPaths.add("y3.json");
+      const query = h.commands.readProjectConfig({ environmentId: ENVIRONMENT_ID, cwd: "/repo" });
+      const read = () => AtomRegistry.getResult(h.registry, query, { suspendOnWaiting: true });
+      h.registry.mount(query);
+      expect(yield* read()).toMatchObject({ relativePath: "t3.json", contents: "old" });
+
+      h.readResponse.missingPaths.clear();
+      h.readResponse.truncated = true;
+      h.readResponse.contents = "invalid JSON";
+      h.registry.refresh(query);
+      expect(yield* read()).toMatchObject({
+        relativePath: "y3.json",
+        contents: "invalid JSON",
+        truncated: true,
+      });
     }),
   );
 });

@@ -7603,7 +7603,7 @@
   "6e30afb274560bad": [["action"], " (", ["shortcut"], ")"],
   "f1dbe77128fab63a": ["Échec de l’import de « ", ["name"], " »."],
   "4cd9e3c9e76dcc21": "Échec de l’import de l’action.",
-  "6e14858970803611": "Importer",
+  "f1131553d7c8abbe": "Importer",
   "3245c3d5a462059a": ["Modifier ", ["name"]],
   "4c40c9be772c27e6": "Ajouter un script de projet",
   "f551cf1d56d50a62": "Ajouter une action",
@@ -7613,13 +7613,7 @@
   "cbb2708b99542877": "Actions de script",
   "6df768015a79947c": "Actions du projet",
   "6eca3de3fc47c4cc": "Choisir une action de projet",
-  "09f14bc819313528": [
-    "Depuis ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "684a72f80435b4f5": "Depuis la configuration du projet",
   "ca25a5a511f44f1f": [
     "Exécuter ",
     {
@@ -8600,18 +8594,12 @@
   "f49a87f1d9610d58": "S’exécute au démarrage d’un fil dans un worktree et à la restauration de son dossier",
   "98afc858aabb8604": "S’exécute à la suppression du worktree d’un fil",
   "7e8476e7306acabe": "Autoriser ce projet à exécuter ses commandes de worktree ?",
-  "0fa42d1c28dec50e": [
+  "c9e4bec3ce2af0f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " prépare les fils en worktree avec ses propres commandes issues de ",
-    {
-      "t": "code",
-      "i": 2,
-      "c": "y3.json"
-    },
-    ". Elles s’exécutent sur la machine de cet environnement avec vos autorisations, hors de tout bac à sable d’agent. La question vous sera reposée chaque fois que leur texte changera."
+    " prépare les fils en worktree avec ses propres commandes issues de la configuration du projet. Elles s’exécutent sur la machine de cet environnement avec vos autorisations, hors de tout bac à sable d’agent. La question vous sera reposée chaque fois que leur texte changera."
   ],
   "46807acd02a4ff72": "Approuver et continuer",
   "720e66619feea1db": ["Dépôts dans le nouveau worktree : ", ["selection"]],
@@ -9807,6 +9795,13 @@
       "v": "v"
     },
     " via un environnement associé."
+  ],
+  "09f14bc819313528": [
+    "Depuis ",
+    {
+      "i": 1,
+      "v": "v"
+    }
   ],
   "01b498bc46bc79d1": ["Aperçu de ", ["name"]],
   "8efcc803cb1c777c": "Aperçu de l’image",
@@ -18338,8 +18333,8 @@
   "eafd7a8385a152ce": "S’exécute dans le checkout ou le worktree de chaque projet, avec un raccourci facultatif.",
   "fc15ae821dce55c3": "S’exécute dans ce checkout ou son worktree, avec un raccourci facultatif.",
   "35d8256c1b3e02ba": "Ajouter",
-  "925404f747238343": "Project configuration is invalid",
-  "999d75d581e1e6c8": "A project configuration file exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
+  "925404f747238343": "La configuration du projet est invalide",
+  "999d75d581e1e6c8": "Un fichier de configuration du projet existe dans ce checkout mais son analyse échoue, donc toutes les actions et icônes qu’il déclare sont ignorées. Vérifiez la syntaxe JSON et les valeurs des icônes.",
   "df4cf566c6d08a4b": "Importer des scripts",
   "abf8cb50742d2cf6": "Import from project configuration",
   "84f1752d64c3152e": "Ajoute les actions déclarées par ce checkout sans les modifier d’abord.",
@@ -18357,7 +18352,7 @@
   "0f9de8001f153304": "Automatique (mixte)",
   "3ce0179b0a9e5c69": "Aucun fournisseur disponible",
   "aee9e20e0eff89be": "Où démarrent les nouveaux fils de ce projet.",
-  "dd0e649be8fa4db3": "Où démarrent les nouveaux fils. Les projets et leur y3.json peuvent le remplacer.",
+  "3c70a35aa5e8359b": "Où démarrent les nouveaux fils. Les paramètres et fichiers de configuration du projet peuvent le remplacer.",
   "7e8a1d4610743a59": "Réinitialiser l’espace de travail par défaut à la valeur par défaut",
   "8a0d63098b57730b": "Espace de travail par défaut",
   "8c7ad7f810c97e18": "Indisponible",
@@ -18388,7 +18383,7 @@
   "2d16a9e7dc76fa4f": "Méthode de fusion par défaut des pull requests",
   "6654edf7c3238f59": "Dernière sélection",
   "79f4de2e5f7f5a95": "Comment les nouveaux worktrees de ce projet remplissent les sous-modules git.",
-  "a3406ad4c0aefd6a": "Comment les nouveaux worktrees remplissent les sous-modules git. Les projets et leur y3.json peuvent le remplacer.",
+  "a8c0b8b1a9c5eb7c": "Comment les nouveaux worktrees remplissent les sous-modules git. Les paramètres et fichiers de configuration du projet peuvent le remplacer.",
   "cd0d6666e9f8a577": "Réinitialiser les sous-modules des worktrees à la valeur par défaut",
   "c6cf90f7bf8cd51f": "Sous-modules des worktrees",
   "2c2b437431e4cd1d": "Aucun fournisseur disponible",
@@ -18501,15 +18496,7 @@
   "010aab97503c9cb2": "Impossible de révoquer l’approbation",
   "4a9a62174b3b0632": ["Révoquer l’approbation de la commande ", ["kind"]],
   "6bf1a44aeca7a170": ["Approuver la commande ", ["kind"]],
-  "91ddec4cbcd61383": [
-    "Le ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "y3.json"
-    },
-    " de ce projet prépare les fils en worktree avec ses propres commandes. Elles s’exécutent sur la machine de cet environnement avec vos autorisations, et uniquement telles qu’approuvées ici : une commande dont le texte change doit être approuvée de nouveau."
-  ],
+  "1223af1ad52664b1": "La configuration du projet prépare les fils en worktree avec ses propres commandes. Elles s’exécutent sur la machine de cet environnement avec vos autorisations, et uniquement telles qu’approuvées ici : une commande dont le texte change doit être approuvée de nouveau.",
   "8e73b883d41d4102": "Désactivé",
   "f6a91589456cca50": "Approuvée",
   "c92657bb7f2293ff": "Approbation requise",
@@ -19630,6 +19617,7 @@
   ],
   "d75009ff8e9d41d5": "Personnalisé",
   "636bd8a40cf879c5": "Hérite",
+  "688b212fdd5009d2": "Configuration du projet",
   "3c99f6570374198e": "Par défaut",
   "4a83e6aa0f812ca9": [
     ["summary"],

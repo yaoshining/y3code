@@ -8,8 +8,6 @@ import {
   type FilesystemEntryMetadata,
   type FilesystemGetMetadataInput,
   type FilesystemGetMetadataResult,
-  T3_PROJECT_FILE_NAME,
-  LEGACY_T3_PROJECT_FILE_NAME,
   type ProjectReadFileInput,
   type ProjectReadFileResult,
   type ProjectWriteFileInput,
@@ -421,7 +419,7 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  const readLiteralFile: WorkspaceFileSystem["Service"]["readFile"] = Effect.fn(
+  const readFile: WorkspaceFileSystem["Service"]["readFile"] = Effect.fn(
     "WorkspaceFileSystem.readFile",
   )(function* (input) {
     const target = yield* resolveReadTarget(input);
@@ -753,21 +751,6 @@ export const make = Effect.gen(function* () {
     }
     return { relativePath: target.relativePath };
   });
-
-  // Optional reads from the project-settings UI may fall back to the old name.
-  // Exact file opens and writes never redirect to another file.
-  const readFile: WorkspaceFileSystem["Service"]["readFile"] = (input) =>
-    readLiteralFile(input).pipe(
-      Effect.filterOrElse(
-        (result) =>
-          !(
-            input.relativePath === T3_PROJECT_FILE_NAME &&
-            input.allowMissing &&
-            result.exists === false
-          ),
-        () => readLiteralFile({ ...input, relativePath: LEGACY_T3_PROJECT_FILE_NAME }),
-      ),
-    );
 
   return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });
 });

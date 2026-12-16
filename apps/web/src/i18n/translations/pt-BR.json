@@ -7556,7 +7556,7 @@
   "6e30afb274560bad": [["action"], " (", ["shortcut"], ")"],
   "f1dbe77128fab63a": ["Não foi possível importar ", ["name"], "."],
   "4cd9e3c9e76dcc21": "Falha ao importar a ação.",
-  "6e14858970803611": "Importar",
+  "f1131553d7c8abbe": "Importar",
   "3245c3d5a462059a": ["Editar ", ["name"]],
   "4c40c9be772c27e6": "Adicionar script do projeto",
   "f551cf1d56d50a62": "Adicionar ação",
@@ -7566,13 +7566,7 @@
   "cbb2708b99542877": "Ações de script",
   "6df768015a79947c": "Ações do projeto",
   "6eca3de3fc47c4cc": "Escolher ação do projeto",
-  "09f14bc819313528": [
-    "De ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "684a72f80435b4f5": "Da configuração do projeto",
   "ca25a5a511f44f1f": [
     "Executar ",
     {
@@ -8585,18 +8579,12 @@
   "f49a87f1d9610d58": "Executado quando uma thread em worktree começa e quando a pasta dela é restaurada",
   "98afc858aabb8604": "Executado quando o worktree de uma thread é removido",
   "7e8476e7306acabe": "Permitir que este projeto execute seus comandos de worktree?",
-  "0fa42d1c28dec50e": [
+  "c9e4bec3ce2af0f0": [
     {
       "i": 1,
       "v": "v"
     },
-    " prepara as threads em worktree com comandos próprios de ",
-    {
-      "t": "code",
-      "i": 2,
-      "c": "y3.json"
-    },
-    ". Eles são executados na máquina deste ambiente com as suas permissões, fora de qualquer sandbox de agente. Você será perguntado de novo sempre que o texto deles mudar."
+    " prepara as threads em worktree com comandos próprios da configuração do projeto. Eles são executados na máquina deste ambiente com as suas permissões, fora de qualquer sandbox de agente. Você será perguntado de novo sempre que o texto deles mudar."
   ],
   "46807acd02a4ff72": "Aprovar e continuar",
   "720e66619feea1db": ["Repositórios no novo worktree: ", ["selection"]],
@@ -9785,6 +9773,13 @@
       "v": "v"
     },
     " por meio de um ambiente vinculado."
+  ],
+  "09f14bc819313528": [
+    "De ",
+    {
+      "i": 1,
+      "v": "v"
+    }
   ],
   "01b498bc46bc79d1": ["Pré-visualizar ", ["name"]],
   "8efcc803cb1c777c": "Pré-visualizar imagem",
@@ -18289,8 +18284,8 @@
   "eafd7a8385a152ce": "Roda no checkout ou na worktree de cada projeto, com um atalho opcional.",
   "fc15ae821dce55c3": "Roda neste checkout ou na worktree dele, com um atalho opcional.",
   "35d8256c1b3e02ba": "Adicionar",
-  "925404f747238343": "Project configuration is invalid",
-  "999d75d581e1e6c8": "A project configuration file exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
+  "925404f747238343": "A configuração do projeto é inválida",
+  "999d75d581e1e6c8": "Existe um arquivo de configuração do projeto neste checkout, mas ele não pode ser analisado, então todas as ações e ícones que ele declara são ignorados. Verifique a sintaxe JSON e os valores dos ícones.",
   "df4cf566c6d08a4b": "Importar scripts",
   "abf8cb50742d2cf6": "Import from project configuration",
   "84f1752d64c3152e": "Adiciona as ações declaradas por este checkout sem editá-las antes.",
@@ -18308,7 +18303,7 @@
   "0f9de8001f153304": "Automático (misto)",
   "3ce0179b0a9e5c69": "Nenhum provedor disponível",
   "aee9e20e0eff89be": "Onde as novas threads deste projeto começam.",
-  "dd0e649be8fa4db3": "Onde as novas threads começam. Os projetos e o y3.json deles podem substituir isso.",
+  "3c70a35aa5e8359b": "Onde as novas threads começam. As configurações e os arquivos de configuração do projeto podem substituir isso.",
   "7e8a1d4610743a59": "Redefinir o workspace padrão para o padrão",
   "8a0d63098b57730b": "Workspace padrão",
   "8c7ad7f810c97e18": "Indisponível",
@@ -18339,7 +18334,7 @@
   "2d16a9e7dc76fa4f": "Método de merge padrão de pull requests",
   "6654edf7c3238f59": "Último selecionado",
   "79f4de2e5f7f5a95": "Como os novos worktrees deste projeto preenchem os submódulos git.",
-  "a3406ad4c0aefd6a": "Como os novos worktrees preenchem os submódulos git. Os projetos e o y3.json deles podem substituir isso.",
+  "a8c0b8b1a9c5eb7c": "Como os novos worktrees preenchem os submódulos git. As configurações e os arquivos de configuração do projeto podem substituir isso.",
   "cd0d6666e9f8a577": "Redefinir os submódulos de worktrees para o padrão",
   "c6cf90f7bf8cd51f": "Submódulos do worktree",
   "2c2b437431e4cd1d": "Nenhum provedor disponível",
@@ -18453,15 +18448,7 @@
   "010aab97503c9cb2": "Não foi possível revogar a aprovação",
   "4a9a62174b3b0632": ["Revogar a aprovação do comando ", ["kind"]],
   "6bf1a44aeca7a170": ["Aprovar o comando ", ["kind"]],
-  "91ddec4cbcd61383": [
-    "O ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "y3.json"
-    },
-    " deste projeto prepara as threads em worktree com comandos próprios. Eles são executados na máquina deste ambiente com as suas permissões e somente como aprovados aqui: um comando cujo texto muda precisa de aprovação de novo."
-  ],
+  "1223af1ad52664b1": "A configuração do projeto prepara as threads em worktree com comandos próprios. Eles são executados na máquina deste ambiente com as suas permissões e somente como aprovados aqui: um comando cujo texto muda precisa de aprovação de novo.",
   "8e73b883d41d4102": "Desativado",
   "f6a91589456cca50": "Aprovado",
   "c92657bb7f2293ff": "Precisa de aprovação",
@@ -19560,6 +19547,7 @@
   ],
   "d75009ff8e9d41d5": "Personalizado",
   "636bd8a40cf879c5": "Herda",
+  "688b212fdd5009d2": "Configuração do projeto",
   "3c99f6570374198e": "Padrão",
   "4a83e6aa0f812ca9": [
     ["summary"],
