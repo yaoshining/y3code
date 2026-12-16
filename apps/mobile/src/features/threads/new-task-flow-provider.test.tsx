@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
   projects: vi.fn(),
   status: vi.fn(),
   refs: vi.fn(),
-  readFile: vi.fn(),
+  readProjectConfig: vi.fn(),
   session: vi.fn(),
   presentation: vi.fn(),
   registry: vi.fn(),
@@ -59,7 +59,7 @@ vi.mock("../../state/vcs", () => ({
 }));
 vi.mock("../../state/filesystem", () => ({ filesystemEnvironment: {} }));
 vi.mock("../../state/projects", () => ({
-  projectEnvironment: { readFile: mocks.readFile, openScratch: {} },
+  projectEnvironment: { readProjectConfig: mocks.readProjectConfig, openScratch: {} },
 }));
 vi.mock("../../state/session", () => ({
   environmentSession: { sessionStateAtom: mocks.session },
@@ -210,7 +210,7 @@ function setup() {
   );
   mocks.session.mockReturnValue(session);
   const file = Atom.make(AsyncResult.success({ exists: true, contents: "{}" }));
-  mocks.readFile.mockReturnValue(file);
+  mocks.readProjectConfig.mockReturnValue(file);
 
   const empty: ComposerDraft = { text: "", attachments: [] };
   const drafts = Atom.make<Record<string, ComposerDraft>>({}).pipe(Atom.keepAlive);
