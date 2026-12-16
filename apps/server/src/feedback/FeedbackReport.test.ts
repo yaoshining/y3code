@@ -17,10 +17,14 @@ const listedPaths = (command: Command.Command.Any, prefix: string): ReadonlyArra
 };
 
 describe("resolveFeedbackSubject", () => {
-  it("keeps every listed t3 command as the subject", () => {
+  it("keeps every listed y3 command and its legacy t3 alias as subjects", () => {
     const paths = listedPaths(makeCli({ cloudEnabled: true }), "");
-    expect(paths).toContain("t3 thread send");
-    expect(paths.filter((path) => resolveFeedbackSubject(path, []) !== path)).toEqual([]);
+    expect(paths).toContain("y3 thread send");
+    const legacyPaths = paths.map((path) => path.replace(/^y3(?= |$)/u, "t3"));
+    expect(
+      [...paths, ...legacyPaths].filter((path) => resolveFeedbackSubject(path, []) !== path),
+    ).toEqual([]);
+    expect(resolveFeedbackSubject("y3 arbitrary text", [])).toBe("general");
   });
 
   it("resolves an unlisted T3 tool under single- or double-underscore prefixes", () => {

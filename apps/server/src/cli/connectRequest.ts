@@ -249,6 +249,6 @@ const requestCancelCommand = Command.make("cancel", {
 );
 
 export const connectRequestCommand = Command.make("request").pipe(
-  Command.withDescription("Check or cancel a request made with `t3 connect --for`."),
+  Command.withDescription("Check or cancel a request made with `y3 connect --for`."),
   Command.withSubcommands([requestStatusCommand, requestCancelCommand]),
 );
