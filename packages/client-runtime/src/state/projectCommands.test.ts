@@ -210,6 +210,54 @@ describe("readProjectConfig", () => {
   );
 });
 
+describe("project config confirmation", () => {
+  it.effect.each(["y3.json", "t3.json"])(
+    "confirms a saved %s overlay on config refresh",
+    (relativePath) =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const target = { environmentId: ENVIRONMENT_ID, cwd: "/repo", relativePath };
+        if (relativePath === "t3.json") h.readResponse.missingPaths.add("y3.json");
+        const config = h.commands.readProjectConfig({
+          environmentId: ENVIRONMENT_ID,
+          cwd: target.cwd,
+        });
+        const literal = h.commands.readFile({
+          environmentId: ENVIRONMENT_ID,
+          input: { cwd: target.cwd, relativePath, allowMissing: true },
+        });
+        h.registry.mount(config);
+        const read = (atom: typeof literal) =>
+          AtomRegistry.getResult(h.registry, atom, { suspendOnWaiting: true });
+        const original = yield* read(config);
+        const overlay = h.commands.optimisticFile(target);
+        h.registry.mount(overlay);
+        h.registry.set(overlay, {
+          data: { ...original, contents: "saved" },
+          saved: true,
+          confirmingQuery: literal,
+        });
+        h.readResponse.wait = Effect.fail(
+          new ProjectReadFileError({ cwd: target.cwd, relativePath, failure: "operation_failed" }),
+        );
+        h.registry.refresh(literal);
+        yield* Effect.exit(read(literal));
+        expect(h.registry.get(overlay)?.data.contents).toBe("saved");
+
+        h.readResponse.wait = Effect.void;
+        h.readResponse.contents = "changed elsewhere";
+        h.registry.refresh(config);
+        expect((yield* read(config)).contents).toBe("changed elsewhere");
+        expect(h.registry.get(overlay)).toBeNull();
+
+        h.registry.set(overlay, { data: { ...original, contents: "draft" }, saved: false });
+        h.registry.refresh(config);
+        yield* read(config);
+        expect(h.registry.get(overlay)?.data.contents).toBe("draft");
+      }),
+  );
+});
+
 describe("writeFile metadata", () => {
   it.effect("retires a saved overlay after an equal read succeeds, preserving newer drafts", () =>
     Effect.gen(function* () {

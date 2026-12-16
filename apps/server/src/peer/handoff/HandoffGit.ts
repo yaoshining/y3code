@@ -1557,12 +1557,11 @@ const make = Effect.gen(function* () {
         savedSetting != null
           ? null
           : // Read repoRoot's own HEAD so incoming bundle content cannot override destination policy.
-            yield* readProjectConfigAtRef(
-              (name) => git(repoRoot, ["show", `HEAD:${name}`], { allowNonZeroExit: true }),
-              (result) => result.exitCode === 0,
+            yield* readProjectConfigAtRef("HEAD", (args) =>
+              git(repoRoot, args, { allowNonZeroExit: true }),
             ).pipe(
               Effect.map((result) =>
-                result !== null && !result.stdoutTruncated
+                result !== null && result.exitCode === 0 && !result.stdoutTruncated
                   ? parseT3ProjectFile(result.stdout)
                   : null,
               ),

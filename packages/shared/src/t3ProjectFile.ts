@@ -23,16 +23,29 @@ export const readProjectConfigText = Effect.fn("ProjectConfig.readText")(functio
   return null;
 });
 
-/** Reads a config from a Git ref, keeping the preferred file even when its contents are invalid. */
-export const readProjectConfigAtRef = Effect.fn("ProjectConfig.readAtRef")(function* <A, E, R>(
-  read: (name: (typeof T3_PROJECT_FILE_NAMES)[number]) => Effect.Effect<A, E, R>,
-  exists: (result: A) => boolean,
-) {
-  for (const name of T3_PROJECT_FILE_NAMES) {
-    const result = yield* read(name);
-    if (exists(result)) return result;
-  }
-  return null;
+/** Only a successful empty tree lookup proves a config is absent. */
+export const readProjectConfigAtRef = Effect.fn("ProjectConfig.readAtRef")(function* <
+  A extends {
+    readonly exitCode: number | null;
+    readonly stdout: string;
+    readonly stdoutTruncated: boolean;
+  },
+  E,
+  R,
+>(ref: string, git: (args: ReadonlyArray<string>) => Effect.Effect<A, E, R>) {
+  const entries = yield* git([
+    "ls-tree",
+    "--full-tree",
+    "--name-only",
+    "-z",
+    ref,
+    "--",
+    ...T3_PROJECT_FILE_NAMES,
+  ]);
+  if (entries.exitCode !== 0 || entries.stdoutTruncated) return entries;
+  const names = entries.stdout.split("\0");
+  const selected = T3_PROJECT_FILE_NAMES.find((name) => names.includes(name));
+  return selected === undefined ? null : yield* git(["show", `${ref}:${selected}`]);
 });
 
 export const T3ProjectFileFromJson = fromLenientJson(T3ProjectFile);

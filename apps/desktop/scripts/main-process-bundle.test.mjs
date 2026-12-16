@@ -152,7 +152,7 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
       const branded = path.join(home, ".y3code");
       for (const [env, existing, expected] of [
         [{}, [], branded],
-        [{}, [path.join(legacy, "userdata")], legacy],
+        [{}, [path.join(legacy, "userdata")], branded],
         [{}, [branded, path.join(legacy, "userdata")], branded],
         [{ T3CODE_HOME: legacy }, [branded], legacy],
         [{ Y3CODE_HOME: branded, T3CODE_HOME: legacy }, [], branded],

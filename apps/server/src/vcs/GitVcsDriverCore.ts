@@ -8483,15 +8483,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     // `git show` does not read a lone - as the previous checkout either.
     const ref = refName === "-" ? "@{-1}" : refName;
-    const projectFile = yield* readProjectConfigAtRef(
-      (name) =>
-        executeGit("GitVcsDriver.createWorktree.readProjectFile", cwd, ["show", `${ref}:${name}`], {
-          allowNonZeroExit: true,
-        }),
-      (result) => result.exitCode === 0,
+    const projectFile = yield* readProjectConfigAtRef(ref, (args) =>
+      executeGit("GitVcsDriver.createWorktree.readProjectFile", cwd, args, {
+        allowNonZeroExit: true,
+      }),
     );
     if (projectFile === null) return null;
-    const file = parseT3ProjectFile(projectFile.stdout);
+    const file =
+      projectFile.exitCode === 0 && !projectFile.stdoutTruncated
+        ? parseT3ProjectFile(projectFile.stdout)
+        : null;
     if (file === null) {
       yield* Effect.logWarning("Project configuration is invalid; checking out the full worktree", {
         cwd,
@@ -8679,19 +8680,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           options?.submodules != null
             ? null
             : // Sparse patterns can leave the project config out too.
-              yield* readProjectConfigAtRef(
-                (name) =>
-                  executeGit(
-                    "GitVcsDriver.createWorktree.readProjectFile",
-                    worktreePath,
-                    ["show", `HEAD:${name}`],
-                    { allowNonZeroExit: true },
-                  ),
-                (result) => result.exitCode === 0,
+              yield* readProjectConfigAtRef("HEAD", (args) =>
+                executeGit("GitVcsDriver.createWorktree.readProjectFile", worktreePath, args, {
+                  allowNonZeroExit: true,
+                }),
               ).pipe(
                 Effect.flatMap((result) => {
                   if (result === null) return Effect.succeed(null);
-                  const file = parseT3ProjectFile(result.stdout);
+                  const file =
+                    result.exitCode === 0 && !result.stdoutTruncated
+                      ? parseT3ProjectFile(result.stdout)
+                      : null;
                   return file === null
                     ? Effect.logWarning(
                         "Project configuration is invalid; initializing submodules recursively",

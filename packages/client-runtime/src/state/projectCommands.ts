@@ -25,8 +25,10 @@ import {
 } from "../rpc/client.ts";
 import type { EnvironmentProject } from "./models.ts";
 import {
+  awaitAtomResult,
   createAtomCommandScheduler,
   createEnvironmentCommand,
+  createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
 } from "./runtime.ts";
@@ -129,22 +131,29 @@ export function createProjectEnvironmentAtoms<R, E>(
           : fileMetadata.rememberFile(input.cwd, result, isCurrent),
       ),
   });
-  const projectConfigQuery = createEnvironmentRpcQueryAtomFamily(runtime, {
+  const projectConfigQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:projects:read-config",
-    tag: WS_METHODS.projectsReadFile,
     staleTimeMs: 0,
     idleTtlMs: FILE_CACHE_IDLE_TTL_MS,
-    execute: (input) =>
-      request(WS_METHODS.projectsReadFile, input).pipe(
-        Effect.filterOrElse(
-          (result) => result.exists !== false,
-          () =>
-            request(WS_METHODS.projectsReadFile, {
-              ...input,
-              relativePath: LEGACY_T3_PROJECT_FILE_NAME,
-            }),
-        ),
-      ),
+    execute: Effect.fn("projectCommands.readProjectConfig")(function* ({
+      environmentId,
+      cwd,
+    }: {
+      environmentId: EnvironmentId;
+      cwd: string;
+    }) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      // Use the same literal queries that confirm saved editor overlays.
+      const read = (relativePath: string) =>
+        awaitAtomResult(
+          registry,
+          readFile({ environmentId, input: { cwd, relativePath, allowMissing: true } }),
+          { refresh: true },
+        );
+      const preferred = yield* read(T3_PROJECT_FILE_NAME);
+      if (preferred.exists !== false) return preferred;
+      return yield* read(LEGACY_T3_PROJECT_FILE_NAME);
+    }),
   });
   const readProjectConfig = ({
     environmentId,
@@ -155,7 +164,7 @@ export function createProjectEnvironmentAtoms<R, E>(
   }) =>
     projectConfigQuery({
       environmentId,
-      input: { cwd, relativePath: T3_PROJECT_FILE_NAME, allowMissing: true },
+      input: { environmentId, cwd },
     });
   const projectConcurrency = {
     mode: "serial" as const,
