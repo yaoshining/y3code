@@ -181,9 +181,21 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       concurrency: "unbounded",
     }).pipe(Effect.forkChild);
 
-    // Each lane is held at the gate; wait for actual starts instead of advancing a clock.
-    const started = yield* Effect.forEach(Array.from({ length: 6 }), () => Queue.take(starts));
-    assert.equal(yield* Queue.size(starts), 0);
+    const started: string[] = [];
+    // The mock reports actual starts. A deadline only bounds a permit shortfall.
+    const reachedCapacity = yield* Effect.forEach(
+      Array.from({ length: 6 }),
+      () =>
+        Queue.take(starts).pipe(Effect.tap((label) => Effect.sync(() => void started.push(label)))),
+      { discard: true },
+    ).pipe(
+      Effect.as(true),
+      Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.succeed(false) }),
+      TestClock.withLive,
+    );
+    started.push(...(yield* Queue.clear(starts)));
+    yield* Deferred.succeed(gate, undefined);
+    assert.isTrue(reachedCapacity, `Expected six Git starts, got: ${started.join(", ")}`);
     assert.deepStrictEqual([...started].toSorted(), [
       "background",
       "background",
@@ -192,7 +204,6 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       "foreground",
       "foreground",
     ]);
-    yield* Deferred.succeed(gate, undefined);
     assert.equal((yield* Fiber.join(background)).length, 12);
     assert.equal((yield* Fiber.join(foreground)).length, 4);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

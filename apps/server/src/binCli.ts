@@ -63,32 +63,38 @@ class ConnectPublicConfigMissingError extends CliError.UserError {
   }
 }
 
-const connectUnavailableCommand = Command.make("connect", {
-  command: Argument.String("command").pipe(Argument.variadic),
-}).pipe(
-  Command.withDescription("Y3 Connect is unavailable in builds without public configuration."),
-  Command.unlisted,
-  Command.withHandler(() =>
-    Effect.fail(
-      new CliError.ShowHelp({
-        commandPath: ["y3", "connect"],
-        errors: [new ConnectPublicConfigMissingError({ cause: connectPublicConfigMissingMessage })],
-      }),
+const makeConnectUnavailableCommand = (commandName: "y3" | "t3") =>
+  Command.make("connect", {
+    command: Argument.String("command").pipe(Argument.variadic),
+  }).pipe(
+    Command.withDescription("Y3 Connect is unavailable in builds without public configuration."),
+    Command.unlisted,
+    Command.withHandler(() =>
+      Effect.fail(
+        new CliError.ShowHelp({
+          commandPath: [commandName, "connect"],
+          errors: [
+            new ConnectPublicConfigMissingError({ cause: connectPublicConfigMissingMessage }),
+          ],
+        }),
+      ),
     ),
-  ),
-);
+  );
 
-export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
-  Command.make("y3", { ...sharedServerCommandFlags }).pipe(
+export const makeCli = ({
+  cloudEnabled = hasCloudPublicConfig,
+  commandName = "y3",
+}: { cloudEnabled?: boolean; commandName?: "y3" | "t3" } = {}) =>
+  Command.make(commandName, { ...sharedServerCommandFlags }).pipe(
     Command.withDescription(
-      "Run Y3 Code in this terminal and open it in your browser. To use it from your other devices, run `y3 up`.",
+      `Run Y3 Code in this terminal and open it in your browser. To use it from your other devices, run \`${commandName} up\`.`,
     ),
     Command.withHandler(runDefaultServerCommand),
     Command.withSubcommands([
       Command.make("help").pipe(
         Command.withDescription("Show command help."),
         Command.withHandler(() =>
-          Effect.fail(new CliError.ShowHelp({ commandPath: ["y3"], errors: [] })),
+          Effect.fail(new CliError.ShowHelp({ commandPath: [commandName], errors: [] })),
         ),
       ),
       acpMcpBridgeCommand,
@@ -126,13 +132,17 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       doctorCommand,
       policyCommand,
       triageCommand,
-      cloudEnabled ? connectCommand : connectUnavailableCommand,
+      cloudEnabled ? connectCommand : makeConnectUnavailableCommand(commandName),
     ]),
   );
 
 export const cli = makeCli();
 
 export function runCli() {
+  // The npm symlink and legacy standalone binary may still be named t3.
+  const command = /(?:^|[\\/])t3(?:\.(?:exe|cmd))?$/i.test(process.argv[1] ?? "")
+    ? makeCli({ commandName: "t3" })
+    : cli;
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
   offerCliInstall({
@@ -146,7 +156,7 @@ export function runCli() {
     Effect.catchDefect(() => Effect.succeed(true)),
     Effect.flatMap((proceed) =>
       proceed
-        ? Command.run(cli, { version: packageJson.version })
+        ? Command.run(command, { version: packageJson.version })
         : Effect.sync(() => {
             process.exitCode = 130;
           }),

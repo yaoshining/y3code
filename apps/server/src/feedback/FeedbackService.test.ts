@@ -451,6 +451,12 @@ it.effect("scrubs the caller's private values and sends only the event contract"
           },
         ],
       ]);
+      expect(
+        yield* feedback.submit({ ...input, subject: "y3 thread show" }, fromThread),
+      ).toMatchObject({
+        sent: false,
+      });
+
       // Not a T3 tool or command, so filed under general: the agent's word for it is not sent.
       yield* feedback.submit({ ...input, subject: "agent-device" }, { source: "cli" });
       expect((yield* Ref.get(events))[1]).toEqual([
@@ -483,6 +489,7 @@ it.effect("scrubs the caller's private values and sends only the event contract"
         { subject: "t3_thread_read", userRequested: false, sent: false, threadId: null },
         { subject: "t3_thread_read", userRequested: false, sent: true, threadId },
         { subject: "general", userRequested: false, sent: true, threadId: null },
+        { subject: "y3 thread show", userRequested: false, sent: false, threadId },
         { subject: "t3 thread show", userRequested: false, sent: true, threadId },
         { subject: "t3_thread_read", userRequested: true, sent: false, threadId },
       ]);

@@ -244,7 +244,7 @@ const serviceReconcileFlags = {
 
 const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pipe(
   Command.withDescription(
-    "Install Y3 Code as a background service for this user. `y3 up` also chooses how your other devices reach it.",
+    "Install Y3 Code as a background service for this user. The up subcommand also chooses how your other devices reach it.",
   ),
   Command.withHandler((flags) =>
     runServiceCommand(
@@ -268,7 +268,7 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
 );
 
 const serviceUpdateCommand = Command.make("update", serviceReconcileFlags).pipe(
-  Command.withDescription("Deprecated. Run `y3 update` to move to a newer release."),
+  Command.withDescription("Deprecated. Use the update subcommand to move to a newer release."),
   Command.unlisted,
   Command.withHandler((flags) =>
     runServiceCommand(
@@ -292,7 +292,7 @@ const serviceUpdateCommand = Command.make("update", serviceReconcileFlags).pipe(
 
 const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe(
   Command.withDescription(
-    "Restart the background service. Picks up a version installed by `y3 update` that was not restarted at the time.",
+    "Restart the background service. Picks up a version installed by the update subcommand that was not restarted at the time.",
   ),
   Command.withHandler((flags) =>
     runServiceCommand(

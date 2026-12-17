@@ -155,9 +155,11 @@ const make = Effect.gen(function* () {
     const since = DateTime.formatIso(
       DateTime.subtract(yield* DateTime.now, { hours: REPEAT_REPORT_WINDOW_HOURS }),
     );
+    // Include both launcher spellings without rewriting reports already stored on disk.
+    const alias = subject.replace(/^(y3|t3)(?= |$)/u, (name) => (name === "y3" ? "t3" : "y3"));
     const [row] = yield* sql<{ readonly found: number }>`
       SELECT 1 AS found FROM agent_feedback
-      WHERE subject = ${subject} AND error_code IS ${errorCode}
+      WHERE subject IN (${subject}, ${alias}) AND error_code IS ${errorCode}
         AND user_requested = 0 AND sent = 1 AND created_at > ${since}
       LIMIT 1`;
     return row !== undefined;
