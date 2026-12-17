@@ -139,10 +139,11 @@ export const makeCli = ({
 export const cli = makeCli();
 
 export function runCli() {
-  // The npm symlink and legacy standalone binary may still be named t3.
-  const command = /(?:^|[\\/])t3(?:\.(?:exe|cmd))?$/i.test(process.argv[1] ?? "")
-    ? makeCli({ commandName: "t3" })
-    : cli;
+  // Desktop wrappers execute an internal JS entry point and pass the public launcher path.
+  const launcherName = (path: string | undefined) =>
+    /(?:^|[\\/])(y3|t3)(?:\.(?:exe|cmd))?$/i.exec(path?.trim() ?? "")?.[1]?.toLowerCase();
+  const name = launcherName(process.argv[1]) ?? launcherName(process.env.T3CODE_CLI_PATH);
+  const command = name === "t3" ? makeCli({ commandName: "t3" }) : cli;
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
   offerCliInstall({
