@@ -13,7 +13,7 @@ export const FEEDBACK_TRACE_TURNS = 5;
 const reportFields = {
   kind: AgentFeedbackKind,
   subject: Schema.String.annotate({
-    description: "Y3 Code tool name, `t3` command, or `general`.",
+    description: "Y3 Code tool name, `y3` command, or `general`.",
   }),
   expected: FeedbackText,
   actual: FeedbackText,
@@ -237,12 +237,13 @@ export const resolveT3ToolName = (name: string, toolNames: ReadonlyArray<string>
 };
 
 /**
- * The stored subject: a T3 tool, a `t3` command, or `general` for anything else. An agent names
+ * The stored subject: an MCP tool, a CLI command, or `general` for anything else. An agent names
  * what it had trouble with, such as a bundled CLI; refusing that loses the report, and storing it
  * would send its free text.
  */
 export const resolveFeedbackSubject = (value: string, toolNames: ReadonlyArray<string>) => {
   const subject = value.trim();
-  if (T3_CLI_COMMANDS.includes(subject)) return subject;
+  // Keep the legacy allowlist and accept the matching branded paths without accepting free text.
+  if (T3_CLI_COMMANDS.includes(subject.replace(/^y3(?= |$)/u, "t3"))) return subject;
   return resolveT3ToolName(subject, toolNames) ?? "general";
 };
