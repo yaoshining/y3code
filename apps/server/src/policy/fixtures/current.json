@@ -22,6 +22,7 @@
       "locked": true
     },
     "codexMcpToolApprovals": { "value": [], "locked": true },
+    "codeyLowMemoryMode": { "value": true, "locked": true },
     "continueThreadsAfterServerUpdate": { "value": true, "locked": true },
     "defaultAppearance": { "value": "", "locked": true },
     "defaultAppearanceSetAt": { "value": "", "locked": true },
@@ -167,6 +168,7 @@
         "opencode",
         "antigravity",
         "kiro",
+        "codey",
         "pi",
         "muse",
         "acpRegistry"
