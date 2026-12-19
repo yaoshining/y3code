@@ -180,9 +180,8 @@ jobs:
             relay_url=$(sed -n 's/^T3CODE_RELAY_URL=//p' "$T3CODE_RELAY_CLIENT_CONFIG_ENV" | tail -n 1)
           fi
           if [ -z "$relay_url" ]; then
-            zone="${RELAY_API_ZONE_NAME%.}"
-            zone="${zone#.}"
-            relay_url="https://relay-${STAGE}.${zone,,}"
+            zone=$(node -p 'process.env.RELAY_API_ZONE_NAME.trim().toLowerCase().replace(/^\.+|\.+$/g, "")')
+            relay_url="https://relay-${STAGE}.${zone}"
           fi
           echo "Running live E2E against $relay_url"
           RELAY_LIVE_URL="$relay_url" vp run --filter t3code-relay test:live

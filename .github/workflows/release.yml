@@ -1168,7 +1168,8 @@ jobs:
     needs: [preflight, release]
     if: ${{ !cancelled() && github.repository == 'pingdotgg/t3code' && ((github.event_name == 'schedule' && vars.PAUSE_NIGHTLY != 'true') || needs.preflight.outputs.release_channel == 'nightly') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 5
+    # Pointer verification alone may use up to 18 requests and 17 retry waits.
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
