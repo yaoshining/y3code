@@ -5,7 +5,7 @@ import {
   type HarmonyDevice,
   type HarmonyDeviceDiscovery,
 } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { Monitor } from "lucide-react";
 import { useState } from "react";
 import {
@@ -40,6 +40,7 @@ export function HarmonyDeviceSection(props: {
   readonly watchPickerDismissal: () => () => boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const allowed = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const action = useAtomCommand(deviceEnvironment.harmonyAction, { reportFailure: false });
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
@@ -66,7 +67,7 @@ export function HarmonyDeviceSection(props: {
       setResult(null);
       const outcome = await action({ environmentId: props.environmentId, input });
       if (outcome._tag === "Failure") {
-        setResult({ error: true, text: formatEnvironmentQueryError(outcome.cause) });
+        setResult({ error: true, text: formatEnvironmentQueryError(outcome.cause, m) });
       } else if (outcome.value.type === "restart-hdc" && outcome.value.reconnected === false) {
         setResult({ error: true, text: gt`HDC restarted, but the TV is still offline.` });
       } else {

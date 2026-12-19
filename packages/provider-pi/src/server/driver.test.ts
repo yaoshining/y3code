@@ -175,6 +175,9 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
         assert.equal(snapshot.version, "0.1.0");
         assert.equal(snapshot.models[0]?.name, "Codey default");
         assert.equal(instance.orchestrationAdapter.driver, "codey");
+        const adapter = instance.orchestrationAdapter;
+        assert.isFalse((yield* adapter.getCapabilities("auto")).threads.canForkThread);
+        assert.isTrue((yield* adapter.getCapabilities("full-access")).threads.canForkThread);
         assert.deepEqual(
           launches.slice(0, 2).map((launch) => launch.args),
           [["--version"], ["--pi-version"]],
@@ -302,7 +305,7 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
             ),
           ]),
           [
-            ["default", []],
+            ["default", known ? ["high"] : []],
             ["test/model", known ? ["high"] : []],
             ["other/model", []],
             ["test/other", []],

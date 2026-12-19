@@ -289,6 +289,16 @@ describe("DesktopBackendConfiguration", () => {
           prefix: "t3-desktop-backend-config-test-",
         });
         const resourcesPath = path.join(baseDir, "resources");
+        let wslTreeCalls = 0;
+        const wslTree = Layer.succeed(DesktopWslServerTree.DesktopWslServerTree, {
+          ensure: Effect.sync(() => {
+            wslTreeCalls++;
+            return { ok: true as const, root: baseDir };
+          }),
+          cleanupLegacy: Effect.sync(() => {
+            wslTreeCalls++;
+          }),
+        });
 
         const config = yield* Effect.gen(function* () {
           const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
@@ -299,15 +309,7 @@ describe("DesktopBackendConfiguration", () => {
               Layer.provideMerge(layerServerExposure),
               Layer.provideMerge(DesktopAppSettings.layerTest()),
               Layer.provideMerge(DesktopWslEnvironment.layerTest()),
-              Layer.provideMerge(
-                Layer.succeed(
-                  DesktopWslServerTree.DesktopWslServerTree,
-                  DesktopWslServerTree.DesktopWslServerTree.of({
-                    ensure: Effect.die("Windows primary must not extract the WSL server tree"),
-                    cleanupLegacy: Effect.die("Windows primary must not clean the WSL server tree"),
-                  }),
-                ),
-              ),
+              Layer.provideMerge(wslTree),
               Layer.provideMerge(
                 layerEnvironment(baseDir, {
                   appPath: `${resourcesPath}/app.asar`,
@@ -319,6 +321,7 @@ describe("DesktopBackendConfiguration", () => {
           ),
         );
 
+        assert.equal(wslTreeCalls, 0);
         const mac = platform === "darwin";
         assert.equal(
           config.entryPath,
@@ -565,6 +568,33 @@ describe("DesktopBackendConfiguration", () => {
     );
   });
 
+  it.effect("resolveWsl runs no wsl.exe once WSL is uninstalled while Desktop is open", () => {
+    const wslLaunches: Array<string> = [];
+    return withPackagedWslHarness(
+      {
+        archiveHash: "c".repeat(64),
+        wsl: () => ({
+          recheckAvailability: () => false,
+          windowsToWslPath: () => {
+            wslLaunches.push("wslpath");
+            return Option.some("/mnt/c/app");
+          },
+          getDistroIp: () => {
+            wslLaunches.push("hostname -I");
+            return Option.some("172.27.0.99");
+          },
+        }),
+      },
+      () =>
+        Effect.gen(function* () {
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          const config = yield* configuration.resolveWsl({ port: 5000, distro: null });
+          assert.isTrue(Option.isSome(config.preflightFailure));
+          assert.deepEqual(wslLaunches, []);
+        }),
+    );
+  });
+
   it.effect("resolvePrimary and resolveWsl share one token under concurrent resolution", () =>
     withHarness(
       Effect.gen(function* () {
@@ -728,6 +758,10 @@ describe("DesktopBackendConfiguration", () => {
           ),
         ),
         Layer.provideMerge(layerEnvironment("/tmp/t3-wsl-isavailable", { platform: "win32" })),
+        // A WINDIR with no wsl.exe keeps the probe off the host's real System32 on Windows.
+        Layer.provideMerge(
+          Layer.succeed(HostProcess.Environment, { WINDIR: "/tmp/t3-wsl-isavailable/Windows" }),
+        ),
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     );

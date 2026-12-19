@@ -1,4 +1,4 @@
-import { type ProviderApprovalDecision, type RuntimeRequestId } from "@t3tools/contracts";
+import type { EnvironmentId, ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
 import { msg, T, useMessages } from "gt-react";
 import { ShieldIcon } from "lucide-react";
 import { use } from "react";
@@ -9,12 +9,14 @@ import { ComposerBanner } from "./ComposerBanner";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 
 export function ComposerCommandApproval({
+  environmentId,
   approvals,
   heldRequestIds,
   respondingRequestIds,
   canOperateThread,
   onRespondToApproval,
 }: {
+  environmentId: EnvironmentId;
   approvals: ReadonlyArray<PendingApproval>;
   heldRequestIds: ReadonlySet<string>;
   respondingRequestIds: ReadonlyArray<RuntimeRequestId>;
@@ -70,6 +72,7 @@ export function ComposerCommandApproval({
           </ComposerBanner.Content>
           <ComposerBanner.Actions>
             <ComposerPendingApprovalActions
+              environmentId={environmentId}
               requestId={approval.requestId}
               disabled={!canOperateThread}
               isResponding={respondingRequestIds.includes(approval.requestId)}

@@ -22,7 +22,6 @@ import { useContext, useRef, useState } from "react";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useThreadActions } from "../../hooks/useThreadActions";
-import { m as resolveMessage } from "../../i18n/messages";
 import { formatBytes } from "../../lib/formatBytes";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments } from "../../state/environments";
@@ -399,7 +398,7 @@ export function WorktreeAuditSettings({
                 title: gt`Failed to open archived thread`,
                 description:
                   error instanceof Error
-                    ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+                    ? (thrownErrorMessage(error, m) ?? error.message)
                     : gt`An error occurred.`,
               }),
             );

@@ -8,7 +8,7 @@ import {
   type HarmonyDeviceAction,
   type HarmonyTvKey,
 } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -59,6 +59,7 @@ function HarmonyScreenshotPreview(props: {
   readonly onAspect?: ((aspect: number) => void) | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const capture = useStableCallback(
     useAtomCommand(deviceEnvironment.harmonyAction, { reportFailure: false }),
   );
@@ -92,7 +93,7 @@ function HarmonyScreenshotPreview(props: {
       );
       if (controller.signal.aborted) return;
       if (result._tag === "Failure") {
-        setError({ revision, message: formatEnvironmentQueryError(result.cause) });
+        setError({ revision, message: formatEnvironmentQueryError(result.cause, m) });
         if (!retrying) void refresh({ environmentId, input: {} });
         retrying = true;
         timer = setTimeout(() => void poll(), 3_000);
@@ -109,7 +110,7 @@ function HarmonyScreenshotPreview(props: {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [capture, refresh, deviceId, environmentId, revision]);
+  }, [capture, refresh, deviceId, environmentId, revision, m]);
 
   if (error?.revision === revision)
     return (
@@ -181,7 +182,7 @@ function HarmonyScreenshotPreview(props: {
           })
             .then((result) => {
               if (result._tag === "Failure")
-                setGestureError(formatEnvironmentQueryError(result.cause));
+                setGestureError(formatEnvironmentQueryError(result.cause, m));
               else setGestureRevision((current) => current + 1);
             })
             .finally(() => {
@@ -320,6 +321,7 @@ export function HarmonyDeviceWorkspace(props: {
   readonly visible: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const allowed = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const action = useAtomCommand(deviceEnvironment.harmonyAction, { reportFailure: false });
   const refresh = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
@@ -357,7 +359,7 @@ export function HarmonyDeviceWorkspace(props: {
     const result = await action({ environmentId: props.environmentId, input });
     setPending(false);
     if (result._tag === "Failure") {
-      setMessage({ text: formatEnvironmentQueryError(result.cause), error: true });
+      setMessage({ text: formatEnvironmentQueryError(result.cause, m), error: true });
       void refresh({ environmentId: props.environmentId, input: {} });
       return;
     }
@@ -402,7 +404,7 @@ export function HarmonyDeviceWorkspace(props: {
       });
       setPending(false);
       if (result._tag === "Failure")
-        setMessage({ text: formatEnvironmentQueryError(result.cause), error: true });
+        setMessage({ text: formatEnvironmentQueryError(result.cause, m), error: true });
     }
     void refresh({ environmentId: props.environmentId, input: {} });
     setAttempt((current) => current + 1);

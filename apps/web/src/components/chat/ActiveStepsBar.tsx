@@ -94,7 +94,7 @@ export function ActiveStepsBar({
                     <span
                       key={locale}
                       ref={tickTextContent(
-                        () => formatWorkingTimerNow(startedAt, environmentId),
+                        () => formatWorkingTimerNow(startedAt, environmentId, messages),
                         true,
                       )}
                     />

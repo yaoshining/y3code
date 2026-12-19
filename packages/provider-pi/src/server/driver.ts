@@ -14,9 +14,14 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type { ProviderUsageReader } from "@t3tools/provider-core/server/usage";
 import { codeyUsageReader, piUsageReader } from "./usage.ts";
+import {
+  makeLazyProviderAdapter,
+  makeLazyProviderTextGeneration,
+} from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { PiMaintenanceResolver } from "./maintenance.ts";
-import { makePiTextGeneration } from "./textGeneration.ts";
-import { makePiAdapterV2, type PiAdapterV2DriverEnv } from "./adapter.ts";
+import type { PiAdapterDriverEnv } from "./adapter.ts";
+import { piFamilyCapabilities } from "./capabilities.ts";
 import { codeyEnvironment, PI_FAMILY, type PiFamily } from "./family.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import {
@@ -45,7 +50,7 @@ import {
 } from "@t3tools/provider-core/server/snapshotSettings";
 
 export type PiDriverEnv =
-  | PiAdapterV2DriverEnv
+  | PiAdapterDriverEnv
   | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
@@ -130,19 +135,29 @@ function makePiFamilyDriver<Config extends CodeySettings>(
             ),
       );
 
-      const orchestrationAdapter = yield* makePiAdapterV2({
+      const orchestrationAdapter = yield* makeLazyProviderAdapter({
         instanceId,
-        settings: effectiveConfig,
-        environment: processEnv,
-        family,
-        continuationRequests,
+        driver,
+        getCapabilities: (mode) => Effect.succeed(piFamilyCapabilities(family, mode)),
+        planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+        loadModule: () => import("./adapter.ts"),
+        create: ({ makePiAdapter }) =>
+          makePiAdapter({
+            instanceId,
+            settings: effectiveConfig,
+            environment: processEnv,
+            family,
+            continuationRequests,
+          }),
       });
-      const textGeneration = yield* makePiTextGeneration(
-        effectiveConfig,
-        processEnv,
-        host.compatibility,
-        family,
-      );
+      const textGeneration = yield* makeLazyProviderTextGeneration({
+        driver,
+        load: Effect.promise(() => import("./textGeneration.ts")).pipe(
+          Effect.flatMap(({ makePiTextGeneration }) =>
+            makePiTextGeneration(effectiveConfig, processEnv, host.compatibility, family),
+          ),
+        ),
+      });
       const checkProvider = fileSystem
         .makeDirectory(probeCwd, { recursive: true })
         .pipe(

@@ -57,7 +57,7 @@ const issueMarkdown = createMarkdownRenderer({
 function TvIssueMarkdown({ text }: { text: string }) {
   const entry = issueMarkdown.parse(text);
   const element = issueMarkdown.element(entry);
-  issueMarkdown.remember(text, entry);
+  issueMarkdown.remember(entry);
   return <div className="chat-markdown text-tv-small leading-relaxed text-tv-ink">{element}</div>;
 }
 

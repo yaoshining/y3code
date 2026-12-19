@@ -36,6 +36,7 @@ import {
   tvTestThread,
   tvTestViewport,
 } from "./tvTestFixtures";
+import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
 import { refreshTheme } from "~/hooks/useTheme";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "~/test-fixtures";
@@ -605,6 +606,12 @@ it("dismisses the model picker without leaving the current TV route", async () =
 it("keeps the workspace, highlighted code, portaled menus, and model picker dark over a light app theme", async () => {
   using _thread = threadScenario();
   await using _viewport = await tvTestViewport();
+  const original = getClientSettings();
+  using _settings = { [Symbol.dispose]: () => __setClientSettingsForTests(original) };
+  __setClientSettingsForTests({
+    ...original,
+    threadDetailsItems: { ...original.threadDetailsItems, gitActions: true },
+  });
   applyThemeColorPreview(getStandardThemeColors("light"), "light", undefined);
   using _theme = { [Symbol.dispose]: () => refreshTheme() };
   await getSyntaxHighlighterPromise("ts");

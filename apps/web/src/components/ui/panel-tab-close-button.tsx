@@ -27,6 +27,7 @@ export function PanelTabCloseButton({
           "stock-dark:hover:bg-(--silk-surface-hover) stock-dark:hover:text-(--silk-rose)",
       )}
       aria-label={label}
+      onPointerDown={(event) => event.stopPropagation()}
       onClick={onClick}
     >
       <span className="relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden">

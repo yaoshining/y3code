@@ -37,6 +37,7 @@ const request = (id: string, detail: string, requestKind: ProviderRequestKind = 
     detail,
   }) satisfies PendingApproval;
 
+const environmentId = EnvironmentId.make("approval-env");
 const first = request("first", "printf '%s' sample\ncwd /fixture/project");
 const second = request("second", `printf '%s' ${"x".repeat(9100)} --end-of-fixture`);
 const file = request("file", "File change still belongs to the timeline", "file-change");
@@ -59,6 +60,7 @@ it("shows one live command above the focused composer and follows the shared req
           <ComposerBanner.Dock>
             <ComposerBanner.Column>
               <ComposerCommandApproval
+                environmentId={environmentId}
                 approvals={approvals}
                 heldRequestIds={new Set(state.held)}
                 respondingRequestIds={state.responding ?? []}
@@ -121,7 +123,6 @@ it("uses the same decision options as the timeline without submitting the compos
     ],
   } satisfies PendingApproval;
   const base = makeThreadProjectionFixture();
-  const environmentId = EnvironmentId.make("approval-env");
   const threadId = base.thread.id;
   const nodeId = NodeId.make("command-node");
   function Requests({ pending }: { pending: boolean }) {
@@ -184,6 +185,7 @@ it("uses the same decision options as the timeline without submitting the compos
     return (
       <form onSubmit={onSubmit}>
         <ComposerCommandApproval
+          environmentId={environmentId}
           approvals={state.pendingApprovals}
           heldRequestIds={new Set()}
           respondingRequestIds={state.respondingRequestIds}
@@ -192,6 +194,7 @@ it("uses the same decision options as the timeline without submitting the compos
         />
         <div role="group" aria-label="Timeline approval">
           <ComposerPendingApprovalActions
+            environmentId={environmentId}
             requestId={command.requestId}
             isResponding={state.respondingRequestIds.includes(command.requestId)}
             canRespond={pending}

@@ -53,5 +53,5 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
 export function extractPairingUrlFromQrPayload(payload: string): string {
   const trimmed = payload.trim();
   if (!trimmed) throw new Error(m(msg("Scanned QR code did not contain a pairing URL.")));
-  return readPairingAppLink(trimmed) ?? trimmed;
+  return readPairingAppLink(trimmed.replace(/^t3nitro(?:-dev)?:/i, "t3code:")) ?? trimmed;
 }

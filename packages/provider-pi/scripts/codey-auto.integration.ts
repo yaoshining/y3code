@@ -358,11 +358,11 @@ const program = Effect.gen(function* () {
   const opening = { threadId, providerSessionId, modelSelection: selection, runtimePolicy: policy };
   let lastPlanRequestId:
     | Parameters<
-        ProviderAdapter.ProviderAdapterV2SessionRuntime["respondToRuntimeRequest"]
+        ProviderAdapter.ProviderAdapterSessionRuntime["respondToRuntimeRequest"]
       >[0]["requestId"]
     | undefined;
   const turn = Effect.fnUntraced(function* (
-    runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
     providerThread: OrchestrationV2ProviderThread,
     ordinal: number,
     text: string,

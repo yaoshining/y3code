@@ -75,6 +75,12 @@ async function download(url, file) {
   return hash.digest("hex");
 }
 
+function runtimeExecutable(dir) {
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const branded = path.join(dir, `y3${ext}`);
+  return fs.existsSync(branded) ? branded : path.join(dir, `t3${ext}`);
+}
+
 async function install(dir, key) {
   const archive = `t3-${version}-${key}.${process.platform === "win32" ? "zip" : "tar.gz"}`;
   const base = (
@@ -127,13 +133,16 @@ async function install(dir, key) {
 
 const isComplete = (dir) => {
   try {
-    return fs.readFileSync(path.join(dir, ".install-complete"), "utf8").trim() === version;
+    return (
+      fs.readFileSync(path.join(dir, ".install-complete"), "utf8").trim() === version &&
+      fs.statSync(runtimeExecutable(dir)).isFile()
+    );
   } catch {
     return false;
   }
 };
 
-/** Preserve concurrently published complete installs; replace only incomplete folders without the completion marker. */
+/** Preserve concurrently published complete installs; replace only incomplete folders. */
 function publish(staging, dir) {
   try {
     fs.renameSync(staging, dir);
@@ -168,12 +177,6 @@ function publish(staging, dir) {
     fs.rmSync(lock, { recursive: true, force: true });
     fs.rmSync(stale, { recursive: true, force: true });
   }
-}
-
-function runtimeExecutable(dir) {
-  const ext = process.platform === "win32" ? ".exe" : "";
-  const branded = path.join(dir, `y3${ext}`);
-  return fs.existsSync(branded) ? branded : path.join(dir, `t3${ext}`);
 }
 
 async function main() {
