@@ -248,8 +248,16 @@ function setup(pathname = "/") {
   );
   const routeListeners = new Set<() => void>();
   const route = { params: {} as Record<string, string> };
+  const readPathname = vi.fn(() => pathname);
   const router = {
-    state: { matches: [route], location: { pathname } },
+    state: {
+      matches: [route],
+      location: {
+        get pathname() {
+          return readPathname();
+        },
+      },
+    },
     navigate: state.navigate,
     subscribe: (_event: string, listener: () => void) => {
       routeListeners.add(listener);
@@ -257,6 +265,7 @@ function setup(pathname = "/") {
     },
   } as unknown as AnyRouter;
   return {
+    readPathname,
     start: () => {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
@@ -341,6 +350,7 @@ it.each(["/", "/tv/settings"])(
         latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
       }),
     );
+    await vi.waitFor(() => expect(app.readPathname).toHaveBeenCalledOnce());
     if (pathname === "/") {
       expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["Thread completed"]);
       expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
