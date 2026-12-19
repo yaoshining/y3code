@@ -52,8 +52,11 @@ import {
   useSystemWorkspaceTabBar,
 } from "./useSystemWorkspaceTabBar";
 import { openSettings } from "../../settings/settings-navigation";
+import { holdLaunchSplashForHomeRows } from "../../home/home-launch-splash";
 
 const TAB_TITLES = WORKSPACE_TAB_LABELS;
+// The iOS splash shows art and fades out, so it waits until Home has drawn something to fade into.
+const releaseLaunchSplash = holdLaunchSplashForHomeRows();
 
 function WorkspaceRootTitle(props: {
   readonly columnWidth: number;
@@ -157,6 +160,7 @@ function WorkspaceRootContent() {
     <WorkspaceTabsContext value={context}>
       <View
         className={hasAmbient ? "flex-1" : sidebarPicker ? "flex-1 bg-drawer" : "flex-1 bg-screen"}
+        onLayout={releaseLaunchSplash}
       >
         <NativeStackScreenOptions
           optionsVersion={[

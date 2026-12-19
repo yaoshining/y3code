@@ -32,7 +32,15 @@ describe("buildPairingUrl", () => {
 });
 
 describe("extractPairingUrlFromQrPayload", () => {
-  it.each(["t3code", "t3code-beta", "y3code"])("unwraps %s pairing links", (scheme) => {
+  it.each([
+    "y3code",
+    "t3code",
+    "t3code-beta",
+    "t3code-dev",
+    "t3code-preview",
+    "t3nitro",
+    "t3nitro-dev",
+  ])("unwraps %s:// deep links that carry an encoded pairing url", (scheme) => {
     expect(
       extractPairingUrlFromQrPayload(
         `${scheme}://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token`,

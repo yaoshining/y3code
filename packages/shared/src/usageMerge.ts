@@ -49,6 +49,11 @@ export function isUsageCostUnknown(
   return totals.records > 0 && totals.unpricedRecords >= totals.records;
 }
 
+export function splitOutputTokens({ outputTokens, reasoningTokens }: UsageTokenTotals) {
+  const thinking = Math.min(outputTokens, reasoningTokens);
+  return { thinking, otherOutput: outputTokens - thinking };
+}
+
 export interface DailyTotals extends UsageCostTotals {
   readonly day: string;
   readonly byProvider: ReadonlyMap<UsageProviderKind, UsageCostTotals>;

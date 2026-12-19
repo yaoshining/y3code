@@ -21,7 +21,7 @@ import { TestClock } from "effect/testing";
 
 import * as ServerConfig from "../config.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
@@ -186,7 +186,7 @@ const fixture = Effect.fn("WorktreeAudit.testFixture")(function* (
       status: "ready",
       cwd,
       model: null,
-      capabilities: CodexProviderCapabilitiesV2,
+      capabilities: CodexProviderCapabilities,
       createdAt: at,
       updatedAt: at,
       lastError: null,

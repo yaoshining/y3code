@@ -74,6 +74,7 @@ function CompactSelectionIndicator({ expanded }: { expanded: boolean }) {
 const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
   entry: ProviderInstanceEntry;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  badgeText: string | undefined;
   selected: boolean;
   hovered: boolean;
   expanded: boolean;
@@ -142,6 +143,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
         acpRegistryAgentId={entry.acpRegistryAgentId}
         acpRegistryIconUrl={entry.acpRegistryIconUrl}
         showBadge={showInstanceBadge}
+        badgeText={props.badgeText}
         className={cn("size-6 z-30 shrink-0", expanded && "sm:size-4")}
         iconClassName={cn("size-5", expanded && "sm:size-4")}
         indicatorBackground={
@@ -151,7 +153,6 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
               ? "var(--background)"
               : "color-mix(in oklab, var(--muted) 30%, transparent)"
         }
-        {...(entry.accentColor ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" } : {})}
       />
       {expanded ? <span className={EXPANDED_LABEL}>{entry.displayName}</span> : null}
       {props.selected ? <CompactSelectionIndicator expanded={expanded} /> : null}
@@ -181,6 +182,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
   onFocusSearch: () => void;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  /** Resolved over the picker's full instance list, so the rail matches the rows and trigger. */
+  badgeTextByInstanceId: ReadonlyMap<ProviderInstanceId, string>;
   showFavorites?: boolean;
   favoriteCount?: number;
   docked?: boolean;
@@ -331,6 +334,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               key={entry.instanceId}
               entry={entry}
               instanceEntries={props.instanceEntries}
+              badgeText={props.badgeTextByInstanceId.get(entry.instanceId)}
               selected={props.selectedInstanceId === entry.instanceId}
               hovered={hoveredInstanceId === entry.instanceId}
               expanded={expanded}

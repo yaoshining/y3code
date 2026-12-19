@@ -40,7 +40,7 @@ function stopPosition(position: number) {
 }
 
 function paletteFor(track: HTMLElement): NebulaPalette {
-  const styles = getComputedStyle(track);
+  const styles = (track.ownerDocument.defaultView ?? window).getComputedStyle(track);
   if (styles.getPropertyValue("--nebula-silk").trim() === "1") return silkNebulaPalette;
   const card = styles.getPropertyValue("--card").trim() || "#f3f4f6";
   const primary = styles.getPropertyValue("--primary").trim() || "#6777af";
@@ -78,7 +78,9 @@ function mountTrack({
   const { values, overload } = levels;
   const listeners = new AbortController();
   const { signal } = listeners;
-  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  const ownerDocument = track.ownerDocument;
+  const view = ownerDocument.defaultView ?? window;
+  const motion = view.matchMedia("(prefers-reduced-motion: reduce)");
   const stopCount = values.length - 1;
   let palette = paletteFor(track);
   let dimensions: {
@@ -106,16 +108,16 @@ function mountTrack({
   let drag: { id: number; offset: number } | null = null;
 
   function allowed() {
-    return visible && !document.hidden && layers !== null;
+    return visible && !ownerDocument.hidden && layers !== null;
   }
 
   function pause() {
-    cancelAnimationFrame(frame);
+    view.cancelAnimationFrame(frame);
     frame = last = 0;
   }
 
   function wake() {
-    if (allowed() && !frame) frame = requestAnimationFrame(draw);
+    if (allowed() && !frame) frame = view.requestAnimationFrame(draw);
   }
 
   function draw(now: number) {
@@ -123,7 +125,7 @@ function mountTrack({
     if (!allowed() || !ctx || !lensCtx || !dimensions || !layers) return;
     const reduced = motion.matches;
     if (!reduced && last && now - last < 16) {
-      frame = requestAnimationFrame(draw);
+      frame = view.requestAnimationFrame(draw);
       return;
     }
     const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / 60;
@@ -194,13 +196,13 @@ function mountTrack({
   }
 
   function resize() {
-    if (!ctx || !lensCtx || !visible || document.hidden) return;
+    if (!ctx || !lensCtx || !visible || ownerDocument.hidden) return;
     const outer = track.clientWidth;
     const width = scene.clientWidth,
       height = scene.clientHeight,
       diameter = lens.clientWidth;
     if (width === 0 || height === 0 || diameter === 0) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(view.devicePixelRatio || 1, 2);
     if (
       width === dimensions?.width &&
       height === dimensions.height &&
@@ -286,11 +288,11 @@ function mountTrack({
     },
     { signal },
   );
-  window.addEventListener("resize", resize, { signal });
-  document.addEventListener(
+  view.addEventListener("resize", resize, { signal });
+  ownerDocument.addEventListener(
     "visibilitychange",
     () => {
-      if (document.hidden) pause();
+      if (ownerDocument.hidden) pause();
       else {
         resize();
         wake();
@@ -298,7 +300,7 @@ function mountTrack({
     },
     { signal },
   );
-  const intersection = new IntersectionObserver(([entry]) => {
+  const intersection = new view.IntersectionObserver(([entry]) => {
     visible = entry?.isIntersecting ?? false;
     if (visible) {
       resize();
@@ -307,12 +309,12 @@ function mountTrack({
   });
   intersection.observe(track);
   const unobserve = observeResize(track, resize);
-  const theme = new MutationObserver(() => {
+  const theme = new view.MutationObserver(() => {
     palette = paletteFor(track);
     layers = null;
     resize();
   });
-  theme.observe(document.documentElement, {
+  theme.observe(ownerDocument.documentElement, {
     attributes: true,
     attributeFilter: ["class", "data-theme-id", "style"],
   });

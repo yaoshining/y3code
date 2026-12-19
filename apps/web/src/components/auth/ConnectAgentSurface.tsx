@@ -14,14 +14,14 @@ import { EyeIcon, type LucideIcon } from "lucide-react";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { getMessages, msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
+import { useEffectEvent, type ReactNode, useEffect, useState } from "react";
 
 import type {
   ConnectMcpApprovalCall,
   ScopedMcpApprovalHost,
 } from "@t3tools/client-runtime/state/connectMcpApproval";
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { runScopedMcpApproval } from "../../rpc/scopedMcpApproval";
 
 import { PrimaryEnvironmentHttpClient } from "~/environments/primary/httpClient";
@@ -89,11 +89,12 @@ export interface McpApprovalTransport {
   ) => Promise<McpApprovalAnswer<unknown>>;
 }
 
-function runApproval<A>(
+async function runApproval<A>(
   call: (
     client: Context.Service.Shape<typeof PrimaryEnvironmentHttpClient>,
   ) => Effect.Effect<A | { readonly redirectTo: string }, unknown>,
 ): Promise<McpApprovalAnswer<A>> {
+  const m = await getMessages();
   return runPrimaryHttp(
     PrimaryEnvironmentHttpClient.pipe(
       Effect.flatMap(call),
@@ -134,7 +135,10 @@ function makeScopedTransport(host: ScopedMcpApprovalHost): McpApprovalTransport 
     call: ConnectMcpApprovalCall,
   ): Promise<McpApprovalAnswer<AuthMcpApprovalDetails>> => {
     const result = await runScopedMcpApproval(host, call);
-    if (result._tag === "Failure") return { kind: "error", message: m(UNREACHABLE) };
+    if (result._tag === "Failure") {
+      const m = await getMessages();
+      return { kind: "error", message: m(UNREACHABLE) };
+    }
     const answer = result.value;
     if (answer.kind === "refused") return { kind: "error", message: answer.message };
     if (answer.kind === "redirect") return answer;
@@ -186,6 +190,7 @@ export function McpConsent({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const readMessages = useEffectEvent(() => messages);
   const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
   const [requestedAccess, setAccess] = useState<AuthMcpClientAccess | null>(null);
   const [pairingCode, setPairingCode] = useState("");
@@ -208,7 +213,7 @@ export function McpConsent({
       if (cancelled) return;
       if (answer.kind === "redirect") {
         if (!followRedirect(answer.url)) {
-          setLoaded({ status: "invalid", message: m(UNSAFE_REDIRECT) });
+          setLoaded({ status: "invalid", message: readMessages()(UNSAFE_REDIRECT) });
         }
         return;
       }
@@ -383,6 +388,7 @@ export function McpConsent({
               onChange={(event) => setPairingCode(event.currentTarget.value)}
               placeholder={gt`Paste a code`}
               spellCheck={false}
+              data-broadcast-field
               value={pairingCode}
             />
             <p className="text-xs text-muted-foreground">

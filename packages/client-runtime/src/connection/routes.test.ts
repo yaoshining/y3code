@@ -1,7 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Option from "effect/Option";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
@@ -95,6 +95,18 @@ describe("connection routes", () => {
       findRouteToSameAddress([alpha], direct("same", "https://gateway.example.test/e/alpha/")),
     ).toBe(alpha);
     expect(insertRoute([alpha], LAN)).toEqual([LAN, alpha]);
+    const otherHost = {
+      ...beta,
+      target: new BearerConnectionTarget({
+        connectionId: "gateway-beta",
+        environmentId: EnvironmentId.make("environment-2"),
+        label: "Other",
+      }),
+    };
+    expect(usableRoutes({ ...LAN, enabled: true, alternateRoutes: [otherHost, alpha] })).toEqual([
+      LAN,
+      alpha,
+    ]);
     const learnedLan = learned(
       "learned:environment-1:lan@gateway-alpha",
       "http://192.168.1.10:3773/",
@@ -136,7 +148,7 @@ describe("connection routes", () => {
 
   it("translates the Tailscale HTTPS label", () => {
     const resolve: M = (encodedMsg, options) => {
-      const english = mFallback(encodedMsg, options);
+      const english = mSource(encodedMsg, options);
       return `[${english}]` as typeof english;
     };
     expect(connectionRouteLabelText(TAILNET, resolve)).toBe("[Tailscale HTTPS]");
@@ -150,6 +162,8 @@ describe("connection routes", () => {
     expect(insertRoute([LAN, RELAY], TAILNET)).toEqual([LAN, TAILNET, RELAY]);
     expect(insertRoute([TAILNET], LAN)).toEqual([LAN, TAILNET]);
     expect(insertRoute([LAN, TAILNET], RELAY)).toEqual([LAN, TAILNET, RELAY]);
+    const nas = direct("nas", "http://nas.lan:3773/");
+    expect(insertRoute([TAILNET], nas)).toEqual([nas, TAILNET]);
   });
 
   it("puts a newly paired route ahead of saved routes of the same kind", () => {

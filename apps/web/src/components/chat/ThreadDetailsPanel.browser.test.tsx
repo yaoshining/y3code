@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   AuthSourceControlWriteScope,
@@ -9,6 +10,7 @@ import {
   UsageLimitSourceId,
   type AuthSessionState,
   type ScopedThreadRef,
+  type ServerProvider,
   ThreadIssueLink,
   type ThreadPullRequestLink,
   type VcsRef,
@@ -29,6 +31,8 @@ const state = vi.hoisted(() => ({
   pullRequests: [] as unknown[],
   issues: [] as unknown[],
   configLoaded: true,
+  configAtom: null as unknown,
+  providersAtom: null as unknown,
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
@@ -100,6 +104,7 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
     useProjects: (() => []) as never,
     useQuietThreadShell: threadShell as never,
     readThreadShell: threadShell as never,
+    useThreadIssueLinks: (() => state.issues) as never,
     useServerConfigs: (() =>
       new Map(
         state.configLoaded
@@ -114,6 +119,17 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
             ]
           : [],
       )) as never,
+  };
+});
+vi.mock(import("~/state/server"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => state.configAtom) as never,
+      providersValueAtom: (() => state.providersAtom) as never,
+    },
   };
 });
 vi.mock(import("~/state/session"), async (importOriginal) => {
@@ -178,6 +194,7 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 import { render } from "../../../test/render";
 import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
@@ -203,7 +220,21 @@ function setup(input: {
   workingTree?: { insertions: number; deletions: number };
   draftId?: DraftId;
 }) {
+  state.providersAtom = Atom.make<readonly ServerProvider[]>([]);
   state.configLoaded = input.configLoaded ?? true;
+  if (state.configAtom === null) {
+    state.configAtom = Atom.make<unknown>(undefined);
+  }
+  appAtomRegistry.set(
+    state.configAtom as Atom.Writable<unknown>,
+    state.configLoaded
+      ? {
+          scratchWorkspaceRoot: SCRATCH_ROOT,
+          environment: { capabilities: { pullRequests: true } },
+          settings: {},
+        }
+      : undefined,
+  );
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
@@ -276,7 +307,6 @@ function Panel({
   usage = {
     providerInstanceId: null,
     model: null,
-    providers: [],
     sources: [],
     contextWindow: null,
   },
@@ -296,66 +326,68 @@ function Panel({
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
   return (
-    <ChatCanvasContext
-      value={{
-        container,
-        lane: { padding: 48, minChatWidth: 640 },
-        layout: resolveChatCanvasLayout({ container, preview: null }),
-        previewKey: null,
-        measureDetailsCard: noop,
-        detailsCardTopInset: 0,
-        preferredDetailsCard: placement,
-        detailsCardPlacement: placement,
-      }}
-    >
-      <ThreadDetailsPanel
-        anchor={fixture.anchor}
-        handle={fixture.handle}
-        environmentId={threadRef.environmentId}
-        threadId={threadRef.threadId}
-        projectId={ProjectId.make("project")}
-        {...(draftId ? { draftId } : {})}
-        composerDraftTarget={draftId ?? threadRef}
-        worktreePath={
-          worktreePath !== undefined
-            ? worktreePath
-            : draftEnvMode === undefined
-              ? state.folder
-              : null
-        }
-        isServerThread={draftEnvMode === undefined}
-        activeProjectName={state.workspaceRoot === SCRATCH_ROOT ? "No project" : "plain"}
-        activeProjectScripts={withScripts ? [] : undefined}
-        preferredScriptId={null}
-        keybindings={[]}
-        availableEditors={[]}
-        showOpenInPicker={false}
-        openInShortcutEnabled={false}
-        gitCwd={state.folder}
-        workspaceMutationId={null}
-        isGitRepo={isGitRepo}
-        offersWorkspaceModes={offersWorkspaceModes}
-        forceNewWorktree={forceNewWorktree}
-        envLocked={draftEnvMode === undefined}
-        availableEnvironments={onMachines ? machines : []}
-        {...(onMachines ? { onEnvironmentChange: noop } : {})}
-        onEnvModeChange={noop}
-        envMode={draftEnvMode ?? "local"}
-        startFromOrigin={false}
-        onStartFromOriginChange={noop}
-        onComposerFocusRequest={noop}
-        onRunProjectScript={noop}
-        onAddProjectScript={scriptResult}
-        onUpdateProjectScript={scriptResult}
-        onDeleteProjectScript={scriptResult}
-        usage={usage}
-        taskList={null}
-      />
-    </ChatCanvasContext>
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <ChatCanvasContext
+        value={{
+          container,
+          lane: { padding: 48, minChatWidth: 640 },
+          layout: resolveChatCanvasLayout({ container, preview: null }),
+          previewKey: null,
+          measureDetailsCard: noop,
+          detailsCardTopInset: 0,
+          preferredDetailsCard: placement,
+          detailsCardPlacement: placement,
+        }}
+      >
+        <ThreadDetailsPanel
+          anchor={fixture.anchor}
+          handle={fixture.handle}
+          environmentId={threadRef.environmentId}
+          threadId={threadRef.threadId}
+          projectId={ProjectId.make("project")}
+          {...(draftId ? { draftId } : {})}
+          composerDraftTarget={draftId ?? threadRef}
+          worktreePath={
+            worktreePath !== undefined
+              ? worktreePath
+              : draftEnvMode === undefined
+                ? state.folder
+                : null
+          }
+          isServerThread={draftEnvMode === undefined}
+          activeProjectName={state.workspaceRoot === SCRATCH_ROOT ? "No project" : "plain"}
+          activeProjectScripts={withScripts ? [] : undefined}
+          preferredScriptId={null}
+          keybindings={[]}
+          availableEditors={[]}
+          showOpenInPicker={false}
+          openInShortcutEnabled={false}
+          gitCwd={state.folder}
+          workspaceMutationId={null}
+          isGitRepo={isGitRepo}
+          offersWorkspaceModes={offersWorkspaceModes}
+          forceNewWorktree={forceNewWorktree}
+          envLocked={draftEnvMode === undefined}
+          availableEnvironments={onMachines ? machines : []}
+          {...(onMachines ? { onEnvironmentChange: noop } : {})}
+          onEnvModeChange={noop}
+          envMode={draftEnvMode ?? "local"}
+          startFromOrigin={false}
+          onStartFromOriginChange={noop}
+          onComposerFocusRequest={noop}
+          onRunProjectScript={noop}
+          onAddProjectScript={scriptResult}
+          onUpdateProjectScript={scriptResult}
+          onDeleteProjectScript={scriptResult}
+          usage={usage}
+          taskList={null}
+        />
+      </ChatCanvasContext>
+    </RegistryContext.Provider>
   );
 }
 
-it("drills into context and quota details without replacing the inspector's 12-item menu", async () => {
+it("drills into context and quota details without replacing the inspector's menu", async () => {
   using fixture = setup({ workspaceRoot: "/project", folder: "/project" });
   const original = getClientSettings();
   using _settings = {
@@ -373,6 +405,22 @@ it("drills into context and quota details without replacing the inspector's 12-i
     usedPercent: 25,
   } as const;
   const updatedAt = "2026-10-30T11:59:00Z";
+  state.providersAtom = Atom.make<readonly ServerProvider[]>([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: updatedAt,
+      models: [],
+      slashCommands: [],
+      skills: [],
+      usageLimits: { checkedAt: updatedAt, windows: [providerWindow] },
+    },
+  ]);
   const usage: ThreadDetailsUsageInput = {
     providerInstanceId: instanceId,
     model: null,
@@ -382,22 +430,6 @@ it("drills into context and quota details without replacing the inspector's 12-i
       maxTokens: 1_000_000,
       autoCompactThreshold: 800_000,
     }),
-    providers: [
-      {
-        instanceId,
-        driver: ProviderDriverKind.make("codex"),
-        enabled: true,
-        installed: true,
-        version: null,
-        status: "ready",
-        auth: { status: "authenticated" },
-        checkedAt: updatedAt,
-        models: [],
-        slashCommands: [],
-        skills: [],
-        usageLimits: { checkedAt: updatedAt, windows: [providerWindow] },
-      },
-    ],
     sources: [
       {
         id: UsageLimitSourceId.make("spotlight-http"),

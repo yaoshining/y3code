@@ -8,6 +8,7 @@ On the Y3 Code desktop host, enable [Y3 Connect](../../infra/y3-connect/README.m
 
 - Cloud assistants (like ChatGPT or Claude) need a public HTTPS address. The wizard uses the verified Y3 Connect address.
 - To also reach other machines through the same connection, [link them](./remote-access.md#link-another-environment).
+- On a headless host, run `y3 mcp url` to print the running server’s MCP endpoint. Use `y3 mcp url --json` to see how the endpoint is reached.
 - Copy the raw MCP endpoint (`https://<environment-address>/mcp`) from the wizard. For a saved remote environment, use **Settings → Environments → Copy MCP URL**. If setting up a client manually, OAuth requires `https://` or `localhost` (plain `http://` LAN/Tailscale addresses cannot complete OAuth).
 
 ### If you already use T3 Connect
@@ -41,6 +42,7 @@ The first time an outside agent connects through Y3 Connect, approve it on the e
 Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `request_secret`, `html_render`, `preview_*`, `device_*`, `t3_worktree_handoff`) only work for agents running **inside** T3 Code.
 
 - Use `t3_thread_launch` + `t3_thread_wait` / `t3_thread_read` to run and follow work.
+- If a launch reply is lost, call `t3_thread_list` from the same session with the original `clientRequestId`, project and environment. Use `allProjects: true` for Scratch. An empty list can mean the launch is still in flight. Retrying `t3_thread_launch` can start work if the first request never arrived.
 - Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `t3_thread_list`).
 - **MCP Events (`io.modelcontextprotocol/events`)**: Bots can poll, stream, or subscribe via HTTPS webhooks (up to 1-hour leases; latest 1,000 milestones buffered in memory) for turn, approval, guest, PR watch, and workflow events. For local webhook testing, set `T3CODE_MCP_WEBHOOK_ALLOWED_HOSTS=localhost,127.0.0.1` on the server.
 

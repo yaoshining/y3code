@@ -14,10 +14,8 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { CloudDownloadIcon, CloudUploadIcon, GitBranchIcon, RefreshCwIcon } from "lucide-react";
 import { useId, useState } from "react";
-import {
-  type EnvironmentPullRequestEntry,
-  pullRequestEntryKey,
-} from "~/components/pullRequest/pullRequestList.logic";
+import type { EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
+import { pullRequestEntryKey } from "~/components/pullRequest/pullRequestList.logic";
 import {
   pullRequestPanelReference,
   usePullRequestDetail,

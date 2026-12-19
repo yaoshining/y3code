@@ -10,9 +10,8 @@ import {
   type ScopedProjectRef,
 } from "@t3tools/contracts";
 import { isHostPath, resolvePastedPath } from "@t3tools/shared/path";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
-import { m } from "~/i18n/messages";
 import { newProjectId } from "~/lib/utils";
 import { useEnvironments } from "~/state/environments";
 import { projectEnvironment } from "~/state/projects";
@@ -51,6 +50,7 @@ export function TvAddProjectModal({
   onCreated: (project: ScopedProjectRef) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const id = useId();
   const [hostId, setHostId] = useState(
     () =>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import type { Command } from "effect/cli";
 
 import { makeCli } from "../binCli.ts";
@@ -17,15 +18,17 @@ const listedPaths = (command: Command.Command.Any, prefix: string): ReadonlyArra
 };
 
 describe("resolveFeedbackSubject", () => {
-  it("keeps every listed y3 command and its legacy t3 alias as subjects", () => {
-    const paths = listedPaths(makeCli({ cloudEnabled: true }), "");
-    expect(paths).toContain("y3 thread send");
-    const legacyPaths = paths.map((path) => path.replace(/^y3(?= |$)/u, "t3"));
-    expect(
-      [...paths, ...legacyPaths].filter((path) => resolveFeedbackSubject(path, []) !== path),
-    ).toEqual([]);
-    expect(resolveFeedbackSubject("y3 arbitrary text", [])).toBe("general");
-  });
+  it.effect("keeps every listed y3 command and its legacy t3 alias as subjects", () =>
+    Effect.gen(function* () {
+      const paths = listedPaths(yield* makeCli({ cloudEnabled: true }), "");
+      expect(paths).toContain("y3 thread send");
+      const legacyPaths = paths.map((path) => path.replace(/^y3(?= |$)/u, "t3"));
+      expect(
+        [...paths, ...legacyPaths].filter((path) => resolveFeedbackSubject(path, []) !== path),
+      ).toEqual([]);
+      expect(resolveFeedbackSubject("y3 arbitrary text", [])).toBe("general");
+    }),
+  );
 
   it("resolves an unlisted T3 tool under single- or double-underscore prefixes", () => {
     const tools = ["t3_feedback", "tool_search", "tool_call"];
