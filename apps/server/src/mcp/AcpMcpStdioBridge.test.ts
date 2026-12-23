@@ -330,6 +330,91 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
+  it.effect("allows a fresh initialize after session expiry without replaying a tool call", () =>
+    Effect.gen(function* () {
+      const requests: Array<{ method: string; session: string | null; version: string | null }> =
+        [];
+      const replies = Array.from({ length: 6 }, () => Promise.withResolvers<unknown>());
+      const input = new NodeStream.PassThrough();
+      let sessionNumber = 0;
+      const delayedCallSent = Promise.withResolvers<void>();
+      const delayedCallResponse = Promise.withResolvers<Response>();
+      const fiber = yield* Effect.forkChild(
+        runAcpMcpStdioBridge({
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorization: "Bearer bridge-test",
+          input,
+          output: {
+            write: (chunk: string) => {
+              const reply = JSON.parse(chunk) as { id: number };
+              replies[reply.id]?.resolve(reply);
+            },
+          },
+          fetchImplementation: async (_url, init) => {
+            const message = JSON.parse(String(init?.body)) as { id: number; method: string };
+            const headers = new Headers(init?.headers);
+            const session = headers.get("mcp-session-id");
+            requests.push({
+              method: message.method,
+              session,
+              version: headers.get("mcp-protocol-version"),
+            });
+            if (message.method === "initialize") {
+              if (session !== null) return new Response(null, { status: 404 });
+              sessionNumber += 1;
+              return Response.json(
+                { jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-06-18" } },
+                { headers: { "mcp-session-id": `session-${sessionNumber}` } },
+              );
+            }
+            if (message.method === "notifications/initialized") {
+              return new Response(null, { status: 202 });
+            }
+            if (message.id === 5) {
+              delayedCallSent.resolve();
+              return delayedCallResponse.promise;
+            }
+            if (session === "session-1") return new Response(null, { status: 404 });
+            return Response.json({ jsonrpc: "2.0", id: message.id, result: { tools: [] } });
+          },
+        }),
+      );
+      const send = (method: string, id?: number) => {
+        input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method })}\n`);
+      };
+      send("initialize", 1);
+      yield* Effect.promise(() => replies[1]!.promise);
+      send("notifications/initialized");
+      send("tools/call", 5);
+      yield* Effect.promise(() => delayedCallSent.promise);
+      send("tools/call", 2);
+      const failure = yield* Effect.promise(() => replies[2]!.promise);
+      expect(failure).toMatchObject({ id: 2, error: { code: -32603 } });
+      send("initialize", 3);
+      const reinitialized = yield* Effect.promise(() => replies[3]!.promise);
+      send("notifications/initialized");
+      delayedCallResponse.resolve(new Response(null, { status: 404 }));
+      const lateFailure = yield* Effect.promise(() => replies[5]!.promise);
+      expect(lateFailure).toMatchObject({ id: 5, error: { code: -32603 } });
+      send("tools/list", 4);
+      const listed = yield* Effect.promise(() => replies[4]!.promise);
+      input.end();
+      yield* Fiber.join(fiber);
+
+      expect(reinitialized).toMatchObject({ id: 3, result: { protocolVersion: "2025-06-18" } });
+      expect(listed).toMatchObject({ id: 4, result: { tools: [] } });
+      expect(requests).toEqual([
+        { method: "initialize", session: null, version: null },
+        { method: "notifications/initialized", session: "session-1", version: "2025-06-18" },
+        { method: "tools/call", session: "session-1", version: "2025-06-18" },
+        { method: "tools/call", session: "session-1", version: "2025-06-18" },
+        { method: "initialize", session: null, version: null },
+        { method: "notifications/initialized", session: "session-2", version: "2025-06-18" },
+        { method: "tools/list", session: "session-2", version: "2025-06-18" },
+      ]);
+    }),
+  );
+
   it.effect("forwards SSE messages before the HTTP response closes", () =>
     Effect.gen(function* () {
       let resolveResponseController!: (
