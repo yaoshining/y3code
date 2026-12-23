@@ -377,8 +377,9 @@ export function makeAntigravityAcpAdapterFlavor(
     runtimeHarness: "Antigravity",
     capabilities: AntigravityProviderCapabilities,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
-    // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.
-    mcpOverHttp: true,
+    // agy can time out on loopback HTTP MCP even when it advertises HTTP support.
+    // Use the existing stdio bridge for Y3-hosted tools; direct user HTTP servers stay HTTP.
+    mcpOverHttp: false,
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,

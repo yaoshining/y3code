@@ -8,6 +8,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ChatFileAttachment,
   EnvironmentId,
+  McpServerName,
   MessageId,
   type ModelSelection,
   type OrchestrationV2TurnItem,
@@ -1373,6 +1374,34 @@ describe("AntigravityAdapter html_render pages", () => {
         endpoint: "http://127.0.0.1:3773/mcp",
         authorizationHeader: "Bearer antigravity-html-render-token",
         browserToolsAvailable: true,
+        tools: {
+          servers: [
+            {
+              name: McpServerName.make("external-http"),
+              transport: {
+                type: "http",
+                url: "https://example.invalid/mcp",
+                headers: [],
+              },
+            },
+            {
+              name: McpServerName.make("gateway-http"),
+              transport: {
+                type: "http",
+                url: "http://127.0.0.1:3773/mcp/up/gateway-http",
+                headers: [
+                  {
+                    name: "Authorization",
+                    value: "Bearer antigravity-html-render-token",
+                    sensitive: true,
+                  },
+                ],
+              },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "",
+        },
       });
       const page = (name: string) => ({
         attachmentId: `${threadId}-${name}-html`,
@@ -1511,31 +1540,29 @@ describe("AntigravityAdapter html_render pages", () => {
         assert.strictEqual(yield* mcpSessions.takeHtmlRender(threadId, input), undefined);
 
       const attached = agy.controller().attachedInput();
-      const stdioEnv =
-        attached.mcpServers?.[0] && !("type" in attached.mcpServers[0])
-          ? (attached.mcpServers[0].env ?? [])
-          : [];
-      const httpHeaders =
-        attached.httpMcpServers?.[0] &&
-        "type" in attached.httpMcpServers[0] &&
-        attached.httpMcpServers[0].type === "http" &&
-        Array.isArray(attached.httpMcpServers[0].headers)
-          ? attached.httpMcpServers[0].headers
-          : [];
-      assert.isTrue(
-        stdioEnv.some((e) => e.name === "T3_ACP_MCP_TOOL_EXPOSURE" && e.value === "deferred-proxy"),
+      const stdioEnv = (name: string) => {
+        const server = attached.mcpServers?.find((entry) => entry.name === name);
+        assert.isDefined(server, name);
+        return server && !("type" in server) ? [...(server.env ?? [])] : [];
+      };
+      assert.deepEqual(attached.httpMcpServers, []);
+      assert.includeDeepMembers(stdioEnv("t3-code"), [
+        { name: "T3_ACP_MCP_ENDPOINT", value: "http://127.0.0.1:3773/mcp" },
+        { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer antigravity-html-render-token" },
+        { name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred-proxy" },
+      ]);
+      assert.deepInclude(
+        attached.mcpServers?.find((server) => server.name === "external-http"),
+        {
+          type: "http",
+          url: "https://example.invalid/mcp",
+          headers: [],
+        },
       );
-      assert.isTrue(
-        httpHeaders.some(
-          (e) =>
-            typeof e === "object" &&
-            e !== null &&
-            "name" in e &&
-            e.name === "t3-tool-exposure" &&
-            "value" in e &&
-            e.value === "deferred-proxy",
-        ),
-      );
+      assert.includeDeepMembers(stdioEnv("gateway-http"), [
+        { name: "T3_ACP_MCP_ENDPOINT", value: "http://127.0.0.1:3773/mcp/up/gateway-http" },
+        { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer antigravity-html-render-token" },
+      ]);
     }).pipe(Effect.provide(layerSession)),
   );
 
