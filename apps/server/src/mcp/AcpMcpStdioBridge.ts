@@ -268,9 +268,11 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
 
     const handleServerPayload = Effect.fn("AcpMcpStdioBridge.handleServerPayload")(function* (
       payload: unknown,
+      responseSessionId: string | null,
     ): Effect.fn.Return<void> {
       for (const entry of Array.isArray(payload) ? payload : [payload]) {
-        protocolVersion = protocolVersionOf(entry) ?? protocolVersion;
+        if (sessionId === responseSessionId)
+          protocolVersion = protocolVersionOf(entry) ?? protocolVersion;
         yield* writeMessage(entry);
       }
     });
@@ -290,6 +292,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       "AcpMcpStdioBridge.forward",
     )(
       function* (line: string, envelope: JsonRpcEnvelope) {
+        const sentSessionId = sessionId;
         const requestProtocolVersion = protocolVersionClaimOf(envelope) ?? protocolVersion;
         const response = yield* Effect.tryPromise({
           try: (signal) =>
@@ -302,7 +305,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
                 ...(options.toolExposure === undefined
                   ? {}
                   : { [MCP_TOOL_EXPOSURE_HEADER]: options.toolExposure }),
-                ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
+                ...(sentSessionId === null ? {} : { "mcp-session-id": sentSessionId }),
                 ...(requestProtocolVersion === null
                   ? {}
                   : { "mcp-protocol-version": requestProtocolVersion }),
@@ -313,17 +316,27 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
             }),
           catch: bridgeError,
         });
-        sessionId = response.headers.get("mcp-session-id") ?? sessionId;
         if (!response.ok) {
+          // An expired session needs a fresh initialize, not a replay of the failed request.
+          // Concurrent replies for an old session must not invalidate a newer one.
+          const expired = response.status === 404 && sentSessionId !== null;
+          if (expired && sessionId === sentSessionId) {
+            sessionId = null;
+            protocolVersion = null;
+          }
           if (envelope.id !== undefined) {
             yield* respondWithError(
               envelope.id,
-              `Y3 Code MCP endpoint responded with HTTP ${response.status}.`,
+              `Y3 Code MCP endpoint responded with HTTP ${response.status}.${expired ? " The MCP session may have expired; initialize a new session. The request was not retried." : ""}`,
             );
           }
           return yield* discardResponseBody(response);
         }
-        yield* Stream.runForEach(responsePayloads(response, bridgeError), handleServerPayload);
+        const responseSessionId = response.headers.get("mcp-session-id") ?? sentSessionId;
+        if (sessionId === sentSessionId) sessionId = responseSessionId;
+        yield* Stream.runForEach(responsePayloads(response, bridgeError), (payload) =>
+          handleServerPayload(payload, responseSessionId),
+        );
       },
       (effect, _line, envelope) =>
         effect.pipe(
