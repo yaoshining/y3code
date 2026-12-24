@@ -11268,6 +11268,22 @@
   "fc1ade45e18cea7e": ["Phase ", ["title"]],
   "44ac2acedecb3119": "Vollständiges Skript anzeigen",
   "24eea689f67a94a3": "Workflow gestartet",
+  "c9dc7dfeac4b1a0a": "Codey-Arbeitsbereich: Vertrauen",
+  "ac2dcb4c008b0a22": "Diesem Codey-Arbeitsbereich vertrauen?",
+  "9a1a8c75402e49b0": [
+    "Host: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8048c1ef9420dea5": "Wenn du diesem Arbeitsbereich vertraust, kann Codey seine Befehle, Skills, Erweiterungen, MCP-Server und weitere Projekteinstellungen laden. Erweiterungen und MCP-Server können Code auf dem Host ausführen.",
+  "77d8cb529e21393a": "Dieser Arbeitsbereich ist vertrauenswürdig. Wenn du die Entscheidung löschst, fragt Codey erneut. Laufende Vorgänge werden vor der Änderung abgeschlossen.",
+  "5a0ddedcaf9b2ce0": "Codey überspringt die Projektressourcen dieses Arbeitsbereichs. Wenn du die Entscheidung löschst, fragt Codey erneut.",
+  "649a83d1f0c67044": "Die Vertrauenseinstellung konnte nicht geändert werden. Aktualisiere die Ansicht und versuche es erneut.",
+  "adc0d4000c42d666": "Ohne Projektressourcen fortfahren",
+  "df48ec54e471b7d3": "Diesem Arbeitsbereich vertrauen",
+  "cc29f251974ad8d9": "Vertrauensentscheidung löschen",
   "9ec40be10697b223": "Worktree wird eingerichtet…",
   "46f608cd8fa95054": "Worktree bereit, Setup-Skript fehlgeschlagen",
   "969bb2ebedd0a18d": "Worktree bereit",

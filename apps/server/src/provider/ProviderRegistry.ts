@@ -3,6 +3,8 @@ import {
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   ProviderDriverKind,
+  ProviderWorkspaceTrustError,
+  type ProviderWorkspaceTrustInput,
   type ProviderInstanceId,
   type ProviderRuntimeModeLimit,
   type SecretReference,
@@ -104,6 +106,9 @@ export class ProviderRegistry extends Context.Service<
       selectedInstanceId: ProviderInstanceId,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
+    readonly decideWorkspaceTrust: (
+      input: ProviderWorkspaceTrustInput,
+    ) => Effect.Effect<void, ProviderWorkspaceTrustError>;
     readonly refreshWorkspaceSnapshot: (input: {
       readonly instanceId: ProviderInstanceId;
       readonly cwd: string;
@@ -247,11 +252,16 @@ export function upsertProviderWorkspaceSnapshot(
     cwd,
     ...(fallbackCwd === undefined ? {} : { fallbackCwd }),
     checkedAt: scopedSnapshot.checkedAt,
-    slashCommands: scopedSnapshot.slashCommandsPending
-      ? (previousSnapshot?.slashCommands ?? scopedSnapshot.slashCommands)
-      : scopedSnapshot.slashCommands,
+    slashCommands:
+      scopedSnapshot.slashCommandsPending &&
+      Equal.equals(previousSnapshot?.workspaceTrust, scopedSnapshot.workspaceTrust)
+        ? (previousSnapshot?.slashCommands ?? scopedSnapshot.slashCommands)
+        : scopedSnapshot.slashCommands,
     ...(scopedSnapshot.slashCommandsPending ? { slashCommandsPending: true } : {}),
     skills: scopedSnapshot.skills,
+    ...(fallbackCwd === undefined && scopedSnapshot.workspaceTrust !== undefined
+      ? { workspaceTrust: scopedSnapshot.workspaceTrust }
+      : {}),
     ...(optionDescriptors === undefined ? {} : { optionDescriptors }),
     ...(models === undefined ? {} : { models }),
     ...(scopedSnapshot.workspaceModelsPending ? { modelsPending: true } : {}),
@@ -1486,7 +1496,8 @@ export const layer = Layer.effect(
                     !(
                       Equal.equals(rescanned?.skills, held?.skills) &&
                       Equal.equals(rescanned?.models, held?.models) &&
-                      Equal.equals(rescanned?.slashCommands, held?.slashCommands)
+                      Equal.equals(rescanned?.slashCommands, held?.slashCommands) &&
+                      Equal.equals(rescanned?.workspaceTrust, held?.workspaceTrust)
                     )
                     ? { ...scanned, workspaceRescannedAt: scannedAt }
                     : scanned;
@@ -1750,6 +1761,17 @@ export const layer = Layer.effect(
       ),
       applySecretAndRefresh: (reference: SecretReference, value: string) =>
         applySecretAndRefresh(reference, value).pipe(Effect.catchCause(recoverRefreshFailure)),
+      decideWorkspaceTrust: Effect.fn("ProviderRegistry.decideWorkspaceTrust")(function* (input) {
+        const instance = yield* instanceRegistry.getInstance(input.instanceId);
+        if (!instance?.enabled || instance.decideWorkspaceTrust === undefined)
+          return yield* new ProviderWorkspaceTrustError();
+        yield* instance
+          .decideWorkspaceTrust(input)
+          .pipe(Effect.mapError((cause) => new ProviderWorkspaceTrustError({ cause })));
+        yield* refreshWorkspaceSnapshot({ ...input, rescan: instance }).pipe(
+          Effect.ignore({ log: true }),
+        );
+      }),
       refreshWorkspaceSnapshot: (input) =>
         refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
       rescanWorkspace,
@@ -1792,6 +1814,9 @@ export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
     ),
     prepareUpdate: Effect.fn("ProviderRegistry.prepareUpdate")(() => Effect.void),
     refreshAfterUpdate: Effect.fn("ProviderRegistry.refreshAfterUpdate")(() => Effect.succeed([])),
+    decideWorkspaceTrust: Effect.fn("ProviderRegistry.decideWorkspaceTrust")(() =>
+      Effect.fail(new ProviderWorkspaceTrustError()),
+    ),
     refreshWorkspaceSnapshot: Effect.fn("ProviderRegistry.refreshWorkspaceSnapshot")(() =>
       Effect.succeed([]),
     ),

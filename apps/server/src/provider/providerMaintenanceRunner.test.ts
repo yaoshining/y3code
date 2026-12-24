@@ -236,6 +236,7 @@ function makeRegistry(
           })),
         );
       },
+      decideWorkspaceTrust: () => Effect.die("Unexpected workspace trust decision"),
       refreshWorkspaceSnapshot: () => Ref.get(providersRef),
       rescanWorkspace: () => Effect.void,
       preloadAdapter: () => Effect.void,

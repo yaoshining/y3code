@@ -1237,6 +1237,7 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
+  WS_METHODS.serverDecideWorkspaceTrust,
 ] as const;
 export const ServerConfigWsRpcGroup = pickServerWsRpcGroup(SERVER_CONFIG_WS_RPC_TAGS);
 
@@ -2488,6 +2489,8 @@ export const layerServerConfigWsRpc = (options: {
           Effect.fnUntraced(function* (rule) {
             return compactKeybindingsResult(yield* keybindings.removeKeybindingRule(rule), rule);
           }),
+        [WS_METHODS.serverDecideWorkspaceTrust]: (input) =>
+          providerRegistry.decideWorkspaceTrust(input),
         [WS_METHODS.serverRefreshProviders]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (input) {

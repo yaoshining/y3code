@@ -98,6 +98,12 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("requires provider management to change Codey workspace trust", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverDecideWorkspaceTrust)).toBe(
+      AuthProvidersManageScope,
+    );
+  });
+
   it("still lets readers load settings the way installed Swift clients ask", () => {
     expect(requiredScopeForRpcMethod("server.getSettings")).toBe(AuthOrchestrationReadScope);
   });

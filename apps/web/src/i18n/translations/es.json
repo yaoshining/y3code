@@ -11140,6 +11140,22 @@
   "fc1ade45e18cea7e": ["Fase ", ["title"]],
   "44ac2acedecb3119": "Mostrar el script completo",
   "24eea689f67a94a3": "Flujo de trabajo iniciado",
+  "c9dc7dfeac4b1a0a": "Confianza del espacio de trabajo de Codey",
+  "ac2dcb4c008b0a22": "¿Confiar en este espacio de trabajo de Codey?",
+  "9a1a8c75402e49b0": [
+    "Equipo anfitrión: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8048c1ef9420dea5": "Si confías en este espacio de trabajo, Codey podrá cargar sus comandos, habilidades, extensiones, servidores MCP y otros ajustes del proyecto. Las extensiones y los servidores MCP pueden ejecutar código en el equipo anfitrión.",
+  "77d8cb529e21393a": "Este espacio de trabajo es de confianza. Borra la decisión para que Codey vuelva a preguntar. Las operaciones en curso pueden terminar antes de que se aplique el cambio.",
+  "5a0ddedcaf9b2ce0": "Codey omite los recursos del proyecto de este espacio de trabajo. Borra la decisión para que vuelva a preguntar.",
+  "649a83d1f0c67044": "No se pudo actualizar la confianza del espacio de trabajo. Actualiza la vista e inténtalo de nuevo.",
+  "adc0d4000c42d666": "Continuar sin los recursos del proyecto",
+  "df48ec54e471b7d3": "Confiar en este espacio de trabajo",
+  "cc29f251974ad8d9": "Borrar la decisión de confianza",
   "9ec40be10697b223": "Configurando el worktree…",
   "46f608cd8fa95054": "Worktree listo, falló el script de configuración",
   "969bb2ebedd0a18d": "Worktree listo",

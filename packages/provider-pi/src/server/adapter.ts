@@ -172,6 +172,7 @@ export interface PiAdapterOptions {
   readonly settings: CodeySettings;
   readonly environment: NodeJS.ProcessEnv;
   readonly family?: PiFamily;
+  readonly hasWorkspaceTrustDecisionSurface?: (cwd: string) => Effect.Effect<boolean>;
   readonly continuationRequests?: {
     readonly offer: (
       request: ProviderContinuationRequests.ProviderContinuationRequest,
@@ -533,8 +534,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         )
           ? yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
+      // A checkout with a persistent UI decision must not also inherit one-launch trust.
       const supportsWorktreeTrust =
         worktreeTrustCwd !== undefined &&
+        !(yield* (
+          options.hasWorkspaceTrustDecisionSurface?.(worktreeTrustCwd) ?? Effect.succeed(false)
+        )) &&
         (yield* runPiVersionCommand(
           options.settings,
           options.environment,

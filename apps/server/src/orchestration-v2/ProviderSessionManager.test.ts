@@ -715,6 +715,7 @@ function layerTest(input: {
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
   readonly retired?: Deferred.Deferred<void>;
   readonly superseded?: Deferred.Deferred<void>;
+  readonly workspaceTrustRevision?: Effect.Effect<string>;
   readonly releaseRecorded?: Deferred.Deferred<void>;
   readonly pauseReleaseStatusWrite?: {
     readonly paused: Deferred.Deferred<void>;
@@ -802,6 +803,9 @@ function layerTest(input: {
           ...adapter,
           ...(input.retired && { retired: Deferred.await(input.retired) }),
           ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
+          ...(input.workspaceTrustRevision && {
+            workspaceTrustRevision: () => input.workspaceTrustRevision!,
+          }),
         }),
       ),
     ),
@@ -1424,6 +1428,48 @@ it.effect.each([false, true])(
         ),
       );
     }),
+);
+
+it.effect("reopens a Codey session after trust changes without stopping pending work", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const trust = yield* Ref.make("restricted");
+    const working = yield* Ref.make(true);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-workspace-trust");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const session = yield* manager.open(input);
+      assert.strictEqual(yield* manager.open(input), session);
+
+      yield* Ref.set(trust, "trusted");
+      assert.equal((yield* manager.open(input).pipe(Effect.result))._tag, "Failure");
+      assert.equal((yield* Ref.get(state)).closeCount, 0);
+
+      yield* Ref.set(working, false);
+      assert.notStrictEqual(yield* manager.open(input), session);
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          hasPendingBackgroundWork: Ref.get(working),
+          workspaceTrustRevision: Ref.get(trust),
+        }),
+      ),
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>

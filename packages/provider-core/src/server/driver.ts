@@ -9,6 +9,8 @@ import type {
   ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
   ProviderRuntimeModeLimit,
+  ProviderWorkspaceTrust,
+  ProviderWorkspaceTrustDecision,
   ServerProvider,
   ServerProviderWorkspaceSnapshot,
 } from "@t3tools/contracts";
@@ -34,7 +36,10 @@ export interface ProviderDriverMetadata {
 }
 
 export type ProviderWorkspaceSnapshot = ServerProvider &
-  Pick<ServerProviderWorkspaceSnapshot, "slashCommandsPending" | "optionDescriptors"> & {
+  Pick<
+    ServerProviderWorkspaceSnapshot,
+    "slashCommandsPending" | "optionDescriptors" | "workspaceTrust"
+  > & {
     /** Set only when the directory's catalog differs from the machine snapshot's. */
     readonly workspaceModels?: ServerProviderWorkspaceSnapshot["models"];
     /** The directory's catalog could not be read, so keep the models found before. */
@@ -64,6 +69,11 @@ export interface ProviderInstance {
    * requested. The stream must end when the instance is torn down.
    */
   readonly workspaceRescans?: Stream.Stream<string>;
+  readonly decideWorkspaceTrust?: (input: {
+    readonly cwd: string;
+    readonly expected: ProviderWorkspaceTrust;
+    readonly decision: ProviderWorkspaceTrustDecision;
+  }) => Effect.Effect<void, ProviderDriverError>;
   readonly refreshModels?: () => Effect.Effect<void, ProviderDriverError>;
   readonly invalidateCaches?: Effect.Effect<void>;
   /** Stops idle processes T3 keeps running from the binary an update is about to replace. */

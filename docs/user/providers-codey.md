@@ -20,6 +20,12 @@ If Codey returns unrelated results when searching again for `link_pull_request` 
 
 Codey **Auto** sessions intentionally run without T3 MCP tools. In modes with T3 MCP, a delegated child can link a PR, but watching must be started from a top-level thread.
 
+## Workspace trust
+
+When a Codey checkout has project resources and no saved decision, Y3 Code asks whether to trust it. Check the host and directory before approving: project extensions and MCP servers can execute code on that host. Choose **Continue without project resources** to save a refusal, or close the prompt without saving anything.
+
+The decision lives in the selected Codey configuration on the host. Codey’s existing defaults and parent-folder decisions still apply. Choose **Codey workspace trust** above the composer to forget a saved decision. Commands and skills refresh after a change; an open Codey session picks it up on the next turn once its current work is finished. Codey Auto does not load these project resources.
+
 ## Plan in Codey Auto
 
 In **Settings → Providers → Codey**, turn on **Enable Plan for new Auto chats**. The server must run macOS with Seatbelt and a Codey build that includes [native Auto Plan](https://github.com/yaoshining/codey/pull/69). This applies to new Codey chats using **Auto**. Existing chats keep their original mode and history, and Plan-enabled chats can still resume after you turn the setting off.

@@ -173,6 +173,7 @@ import {
   type ComposerSkillExpand,
   useComposerWorkspace,
 } from "./ComposerCommandMenu.tsx";
+import { WorkspaceTrustControl } from "./WorkspaceTrustControl.tsx";
 import {
   sendCodexFeedback,
   startSideChat,
@@ -663,6 +664,12 @@ export const Composer = memo(function Composer(props: {
   const picks = useThreadPicks(props.threadRef);
   const local = useComposerLocalCommands(props.threadRef, props.run !== undefined, picks);
   const { project, cwd } = useComposerWorkspace(props.threadRef, props.run !== undefined, picks);
+  const workspaceTrust =
+    picks.runtimeMode === "auto"
+      ? undefined
+      : picks.config?.providers
+          .find((provider) => provider.instanceId === picks.selection?.instanceId)
+          ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)?.workspaceTrust;
   // What the draft's `$skill` and `model:` mentions chip as.
   const skillLabels = useMemo(
     () =>
@@ -1632,6 +1639,21 @@ export const Composer = memo(function Composer(props: {
       />
       {recording || transcribing ? <DictationLevelPill levels={dictation.levels} /> : null}
       {props.accessory}
+      {workspaceTrust && cwd && picks.selection ? (
+        <WorkspaceTrustControl
+          key={JSON.stringify([
+            environmentId,
+            picks.selection.instanceId,
+            workspaceTrust.key,
+            workspaceTrust.state,
+          ])}
+          environmentId={environmentId}
+          instanceId={picks.selection.instanceId}
+          cwd={cwd}
+          host={picks.config?.environment.label ?? environmentId}
+          trust={workspaceTrust}
+        />
+      ) : null}
       {props.run?.userInput ? (
         <PendingUserInputCard
           key={props.run.userInput.requestId}

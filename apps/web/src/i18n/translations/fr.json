@@ -11221,6 +11221,22 @@
   "fc1ade45e18cea7e": ["Phase ", ["title"]],
   "44ac2acedecb3119": "Afficher le script complet",
   "24eea689f67a94a3": "Workflow démarré",
+  "c9dc7dfeac4b1a0a": "Confiance dans l’espace de travail Codey",
+  "ac2dcb4c008b0a22": "Faire confiance à cet espace de travail Codey ?",
+  "9a1a8c75402e49b0": [
+    "Hôte : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8048c1ef9420dea5": "Si vous faites confiance à cet espace de travail, Codey peut charger ses commandes, compétences, extensions, serveurs MCP et autres paramètres du projet. Les extensions et les serveurs MCP peuvent exécuter du code sur l’hôte.",
+  "77d8cb529e21393a": "Cet espace de travail est approuvé. Effacez la décision pour que Codey vous pose de nouveau la question. Les opérations en cours peuvent se terminer avant l’application du changement.",
+  "5a0ddedcaf9b2ce0": "Codey ignore les ressources de projet de cet espace de travail. Effacez la décision pour que Codey vous pose de nouveau la question.",
+  "649a83d1f0c67044": "Impossible de modifier la confiance accordée à l’espace de travail. Actualisez et réessayez.",
+  "adc0d4000c42d666": "Continuer sans les ressources du projet",
+  "df48ec54e471b7d3": "Faire confiance à cet espace de travail",
+  "cc29f251974ad8d9": "Effacer la décision de confiance",
   "9ec40be10697b223": "Configuration du worktree…",
   "46f608cd8fa95054": "Worktree prêt, échec du script de configuration",
   "969bb2ebedd0a18d": "Worktree prêt",

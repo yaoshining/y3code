@@ -368,6 +368,8 @@ interface LiveSessionEntry {
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
   readonly viewedIdlePolicy: ProviderAdapter.ViewedIdlePolicy | undefined;
+  readonly workspaceTrustRevision: string | undefined;
+  readonly readWorkspaceTrustRevision: ProviderAdapter.ProviderAdapter["Service"]["workspaceTrustRevision"];
   readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterSessionRuntime;
   readonly eventSubscribers: Ref.Ref<ReadonlyMap<number, SessionSubscriber>>;
@@ -3784,6 +3786,37 @@ export const layerWithOptions = (
                 instanceId: input.modelSelection.instanceId,
                 expectedDriver: input.expectedDriver,
               };
+              if (
+                existing?.readWorkspaceTrustRevision !== undefined &&
+                existing.workspaceTrustRevision !==
+                  (yield* existing.readWorkspaceTrustRevision(input.runtimePolicy))
+              ) {
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                  detail: "Codey workspace trust changed.",
+                  keepIfBusyOtherThan: { providerThreadIds: [], throughRunOrdinal: 0 },
+                  keepIf: Effect.gen(function* () {
+                    const entry = (yield* Ref.get(sessions)).get(key);
+                    if (entry === undefined) return false;
+                    return (
+                      (yield* hasLiveRuntimeRequests(entry)) ||
+                      (yield* (
+                        entry.runtime.hasPendingBackgroundWork ?? Effect.succeed(false)
+                      ).pipe(Effect.orElseSucceed(() => true))) ||
+                      (yield* hasListeningAgentServerFor(entry.attachedThreadIds))
+                    );
+                  }),
+                });
+                existing = (yield* Ref.get(sessions)).get(key);
+                if (existing !== undefined) {
+                  return yield* new ProviderSessionOpenError({
+                    ...target,
+                    cause:
+                      "Codey workspace trust changed. Finish the session’s active work and try again.",
+                  });
+                }
+              }
               if (existing !== undefined) {
                 yield* checkDriver(target, existing.runtime.driver);
                 const attached = existing.attachedThreadIds.has(input.threadId);
@@ -3806,6 +3839,9 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
+              const workspaceTrustRevision = yield* (
+                adapter.workspaceTrustRevision?.(input.runtimePolicy) ?? Effect.undefined
+              );
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
@@ -3925,6 +3961,8 @@ export const layerWithOptions = (
                     : new Map([[input.threadId, mcpCredentialId]]),
                 supportsMultipleProviderThreads: shared,
                 viewedIdlePolicy: shared ? viewedIdlePolicy : undefined,
+                workspaceTrustRevision,
+                readWorkspaceTrustRevision: adapter.workspaceTrustRevision,
                 runtime,
                 exposedRuntime,
                 eventSubscribers,

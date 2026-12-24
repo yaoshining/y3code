@@ -1,5 +1,5 @@
 import * as ProviderRegistry from "../ProviderRegistry.ts";
-import type { ServerProvider } from "@t3tools/contracts";
+import { ProviderWorkspaceTrustError, type ServerProvider } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -16,6 +16,7 @@ const makeProviderRegistryMock = (
   applySecretAndRefresh: () => Effect.succeed(providers),
   prepareUpdate: () => Effect.void,
   refreshAfterUpdate: () => Effect.succeed(providers),
+  decideWorkspaceTrust: () => Effect.fail(new ProviderWorkspaceTrustError()),
   refreshWorkspaceSnapshot: () => Effect.succeed(providers),
   rescanWorkspace: () => Effect.void,
   preloadAdapter: () => Effect.void,
