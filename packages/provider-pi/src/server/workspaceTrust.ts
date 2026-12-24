@@ -70,8 +70,10 @@ export const makeCodeyWorkspaceTrust = Effect.fn("CodeyWorkspaceTrust.make")(fun
     return text.replace(/^\uFEFF/, "");
   });
   const hasResources = Effect.fn("CodeyWorkspaceTrust.hasResources")(function* (cwd: string) {
+    const primary = path.join(cwd, ".codey");
+    const configDir = (yield* fs.exists(primary)) ? primary : path.join(cwd, ".pi");
     for (const name of localResources) {
-      if (yield* fs.exists(path.join(cwd, ".pi", name))) return true;
+      if (yield* fs.exists(path.join(configDir, name))) return true;
     }
     const userSkills = path.join(
       yield* fs.realPath(home).pipe(Effect.orElseSucceed(() => home)),

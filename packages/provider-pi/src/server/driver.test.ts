@@ -157,9 +157,11 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
       const agentDir = path.join(home, "codey");
       const project = path.join(root, "checkout");
       const worktree = path.join(root, "worktree");
-      for (const cwd of [project, worktree]) {
-        yield* fs.makeDirectory(path.join(cwd, ".pi", "prompts"), { recursive: true });
-      }
+      yield* fs.makeDirectory(path.join(project, ".codey", "prompts"), { recursive: true });
+      yield* fs.makeDirectory(path.join(worktree, ".pi", "prompts"), { recursive: true });
+      const shadowed = path.join(root, "shadowed");
+      yield* fs.makeDirectory(path.join(shadowed, ".pi", "prompts"), { recursive: true });
+      yield* fs.makeDirectory(path.join(shadowed, ".codey"), { recursive: true });
       const manager = (yield* makeCodeyWorkspaceTrust(
         "",
         { HOME: home, CODEY_CODING_AGENT_DIR: agentDir },
@@ -169,6 +171,7 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
         manager.read(cwd).pipe(Effect.map((value) => Option.getOrThrow(value).status!));
       const pending = yield* read(project);
       assert.equal(pending.state, "pending");
+      assert.isUndefined(Option.getOrThrow(yield* manager.read(shadowed)).status);
       assert.isFalse(yield* fs.exists(path.join(agentDir, "trust.json")));
       yield* manager.decide({ cwd: project, expected: pending, decision: "trust" });
       const trusted = yield* read(project);
