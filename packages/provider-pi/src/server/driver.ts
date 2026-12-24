@@ -4,6 +4,7 @@ import { CodeySettings, PiSettings } from "../settings.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -23,6 +24,7 @@ import { PiMaintenanceResolver } from "./maintenance.ts";
 import type { PiAdapterDriverEnv } from "./adapter.ts";
 import { piFamilyCapabilities } from "./capabilities.ts";
 import { codeyEnvironment, PI_FAMILY, type PiFamily } from "./family.ts";
+import { makeCodeyWorkspaceTrust } from "./workspaceTrust.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import {
   buildInitialPiProviderSnapshot,
@@ -136,6 +138,10 @@ function makePiFamilyDriver<Config extends CodeySettings>(
             ),
       );
 
+      const workspaceTrust =
+        family === "codey"
+          ? yield* makeCodeyWorkspaceTrust(effectiveConfig.launchArgs, processEnv, home)
+          : undefined;
       const orchestrationAdapter = yield* makeLazyProviderAdapter({
         instanceId,
         driver,
@@ -149,8 +155,30 @@ function makePiFamilyDriver<Config extends CodeySettings>(
             environment: processEnv,
             family,
             continuationRequests,
+            ...(workspaceTrust === undefined
+              ? {}
+              : {
+                  hasWorkspaceTrustDecisionSurface: (cwd) =>
+                    workspaceTrust
+                      .read(cwd)
+                      .pipe(
+                        Effect.map((result) => Option.getOrUndefined(result)?.status !== undefined),
+                      ),
+                }),
           }),
       });
+      const workspaceTrustRevision =
+        workspaceTrust === undefined
+          ? undefined
+          : Effect.fn("Codey.workspaceTrustRevision")(function* (
+              policy: Parameters<
+                NonNullable<ProviderInstance["orchestrationAdapter"]["workspaceTrustRevision"]>
+              >[0],
+            ) {
+              if (policy.cwd === null || policy.runtimeMode === "auto") return undefined;
+              const result = yield* workspaceTrust.read(policy.cwd);
+              return Option.getOrUndefined(result)?.revision ?? "unavailable";
+            });
       const textGeneration = yield* makeLazyProviderTextGeneration({
         driver,
         load: Effect.promise(() => import("./textGeneration.ts")).pipe(
@@ -221,11 +249,28 @@ function makePiFamilyDriver<Config extends CodeySettings>(
         accentColor,
         enabled,
         snapshot,
+        ...(workspaceTrust === undefined
+          ? {}
+          : {
+              decideWorkspaceTrust: (input) =>
+                workspaceTrust.decide(input).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderDriverError({
+                        driver,
+                        instanceId,
+                        detail: "Could not save Codey workspace trust.",
+                        cause,
+                      }),
+                  ),
+                ),
+            }),
         snapshotForCwd: (workspaceCwd) =>
           !effectiveConfig.enabled
             ? snapshot.getSnapshot
             : Effect.all([
                 snapshot.getSnapshot,
+                workspaceTrust?.read(workspaceCwd) ?? Effect.succeedNone,
                 discoverPiCommandsForCwd(effectiveConfig, processEnv, workspaceCwd, family).pipe(
                   Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                   Effect.mapError(
@@ -237,15 +282,27 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                         cause,
                       }),
                   ),
+                  Effect.result,
                 ),
               ]).pipe(
-                Effect.map(([machineSnapshot, commands]) => ({
-                  ...machineSnapshot,
-                  ...commands,
-                  slashCommandsPending: false,
-                })),
+                Effect.flatMap(([machineSnapshot, trust, commands]) => {
+                  const status = Option.getOrUndefined(trust)?.status;
+                  if (commands._tag === "Failure" && status === undefined)
+                    return Effect.fail(commands.failure);
+                  return Effect.succeed({
+                    ...machineSnapshot,
+                    ...(status === undefined ? {} : { workspaceTrust: status }),
+                    ...(commands._tag === "Success"
+                      ? commands.success
+                      : { slashCommands: [], skills: [] }),
+                    slashCommandsPending: commands._tag === "Failure",
+                  });
+                }),
               ),
-        orchestrationAdapter,
+        orchestrationAdapter:
+          workspaceTrustRevision === undefined
+            ? orchestrationAdapter
+            : { ...orchestrationAdapter, workspaceTrustRevision },
         textGeneration,
       } satisfies ProviderInstance;
     }),

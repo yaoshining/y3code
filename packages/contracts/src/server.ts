@@ -152,6 +152,31 @@ export const ServerProviderSkill = Schema.Struct({
 });
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 
+export const ProviderWorkspaceTrust = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  key: TrimmedNonEmptyString,
+  state: Schema.Literals(["pending", "trusted", "denied"]),
+});
+export type ProviderWorkspaceTrust = typeof ProviderWorkspaceTrust.Type;
+export const ProviderWorkspaceTrustDecision = Schema.Literals(["trust", "deny", "forget"]);
+export type ProviderWorkspaceTrustDecision = typeof ProviderWorkspaceTrustDecision.Type;
+
+export const ProviderWorkspaceTrustInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  cwd: TrimmedNonEmptyString,
+  expected: ProviderWorkspaceTrust,
+  decision: ProviderWorkspaceTrustDecision,
+});
+export type ProviderWorkspaceTrustInput = typeof ProviderWorkspaceTrustInput.Type;
+export class ProviderWorkspaceTrustError extends Schema.TaggedError<ProviderWorkspaceTrustError>()(
+  "ProviderWorkspaceTrustError",
+  { cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message() {
+    return "Could not change Codey workspace trust. Refresh and try again.";
+  }
+}
+
 export const ServerProviderWorkspaceSnapshot = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   /** The directory scanned in place of `cwd` while its folder was missing. */
@@ -159,6 +184,7 @@ export const ServerProviderWorkspaceSnapshot = Schema.Struct({
   checkedAt: IsoDateTime,
   slashCommands: Schema.Array(ServerProviderSlashCommand),
   slashCommandsPending: Schema.optional(Schema.Boolean),
+  workspaceTrust: Schema.optionalKey(ProviderWorkspaceTrust),
   skills: Schema.Array(ServerProviderSkill),
   optionDescriptors: Schema.optional(Schema.Array(ProviderOptionDescriptor)),
   // Absent means the provider's machine `models`, which keeps most snapshots small.

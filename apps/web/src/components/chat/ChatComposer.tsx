@@ -369,6 +369,7 @@ import {
 } from "./ComposerCommandMenuLayer";
 import { useRestingComposerControlsLayout } from "./useRestingComposerControlsLayout";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
+import { WorkspaceTrustControl } from "./WorkspaceTrustControl";
 import {
   RuntimeModeLimitsTargetContext,
   runtimeModeLimitsTarget,
@@ -1325,6 +1326,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const selectedProviderSlashCommands = selectedProviderStatus
     ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, gitCwd, compatibleRuntimeMode)
     : NO_PROVIDER_SLASH_COMMANDS;
+  const workspaceTrust =
+    compatibleRuntimeMode === "auto"
+      ? undefined
+      : selectedProviderStatus?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === gitCwd)
+          ?.workspaceTrust;
   const { refresh: refreshWorkspaceSnapshotOnTyping, scanning: workspaceSkillsScanning } =
     useProviderWorkspaceSnapshotRefresh({
       environmentId,
@@ -4902,6 +4908,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
+          {!backgroundThread &&
+          !hiddenThread &&
+          environmentId &&
+          selectedInstanceId &&
+          gitCwd &&
+          workspaceTrust ? (
+            <WorkspaceTrustControl
+              key={JSON.stringify([
+                environmentId,
+                selectedInstanceId,
+                gitCwd,
+                workspaceTrust.key,
+                workspaceTrust.state,
+              ])}
+              environmentId={environmentId}
+              instanceId={selectedInstanceId}
+              cwd={gitCwd}
+              trust={workspaceTrust}
+            />
+          ) : null}
           {pendingApprovals.length > 0 ? (
             <ComposerCommandApproval
               environmentId={environmentId}

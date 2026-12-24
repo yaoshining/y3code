@@ -1097,6 +1097,9 @@ export class ProviderAdapter extends Context.Service<
      * adapter opened finish their running turn, then are released so the next turn uses the new one.
      */
     readonly superseded?: Effect.Effect<void>;
+    readonly workspaceTrustRevision?: (
+      policy: ProviderAdapterRuntimePolicy,
+    ) => Effect.Effect<string | undefined>;
     /** The running process loads helpers from the installation that an update replaces. */
     readonly requiresInstallationWhileRunning?: boolean;
     /** Start importing code in the background without constructing a session or running the CLI. */

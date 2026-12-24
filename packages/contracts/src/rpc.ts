@@ -419,6 +419,8 @@ import {
   ServerRemoveKeybindingResult,
   ServerProviderUpdatedPayload,
   ProviderRuntimeModeLimitsInput,
+  ProviderWorkspaceTrustInput,
+  ProviderWorkspaceTrustError,
   ProviderRuntimeModeLimitsResult,
   ServerSelfUpdateError,
   ServerNpmRelease,
@@ -661,6 +663,7 @@ export const WS_METHODS = {
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
+  serverDecideWorkspaceTrust: "server.decideWorkspaceTrust",
   toolsList: "tools.list",
   toolsAgentMcpServers: "tools.agentMcpServers",
   serverGetProviderRuntimeModeLimits: "server.getProviderRuntimeModeLimits",
@@ -859,6 +862,12 @@ const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
   payload: Schema.Struct({}),
   success: ServerConfig,
   error: Schema.Union([KeybindingsConfigError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsServerDecideWorkspaceTrustRpc = Rpc.make(WS_METHODS.serverDecideWorkspaceTrust, {
+  payload: ProviderWorkspaceTrustInput,
+  success: Schema.Void,
+  error: Schema.Union([ProviderWorkspaceTrustError, EnvironmentAuthorizationError]),
 });
 
 export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, {
@@ -2834,6 +2843,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
+  WsServerDecideWorkspaceTrustRpc,
   WsToolsListRpc,
   WsToolsAgentMcpServersRpc,
   WsServerUpdateProviderRpc,

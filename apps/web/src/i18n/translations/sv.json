@@ -11109,6 +11109,22 @@
   "fc1ade45e18cea7e": ["Fasen ", ["title"]],
   "44ac2acedecb3119": "Visa hela skriptet",
   "24eea689f67a94a3": "Arbetsflödet startades",
+  "c9dc7dfeac4b1a0a": "Förtroende för Codey-arbetsytan",
+  "ac2dcb4c008b0a22": "Lita på den här Codey-arbetsytan?",
+  "9a1a8c75402e49b0": [
+    "Värddator: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8048c1ef9420dea5": "Om du litar på arbetsytan kan Codey läsa in dess kommandon, färdigheter, tillägg, MCP-servrar och andra projektinställningar. Tillägg och MCP-servrar kan köra kod på värddatorn.",
+  "77d8cb529e21393a": "Den här arbetsytan är betrodd. Rensa beslutet så frågar Codey igen. Pågående arbete kan slutföras innan ändringen börjar gälla.",
+  "5a0ddedcaf9b2ce0": "Codey hoppar över projektresurserna på den här arbetsytan. Rensa beslutet så frågar Codey igen.",
+  "649a83d1f0c67044": "Det gick inte att ändra arbetsytans förtroendeinställning. Uppdatera och försök igen.",
+  "adc0d4000c42d666": "Fortsätt utan projektresurser",
+  "df48ec54e471b7d3": "Lita på den här arbetsytan",
+  "cc29f251974ad8d9": "Rensa förtroendebeslut",
   "9ec40be10697b223": "Konfigurerar worktree…",
   "46f608cd8fa95054": "Worktree:n är redo, konfigurationsskriptet misslyckades",
   "969bb2ebedd0a18d": "Worktree:n är redo",

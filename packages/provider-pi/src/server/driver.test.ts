@@ -6,6 +6,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -22,6 +23,7 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { PiSettings } from "../settings.ts";
 import { CodeyDriver, PiDriver } from "./driver.ts";
+import { makeCodeyWorkspaceTrust } from "./workspaceTrust.ts";
 
 const layerTest = Layer.mergeAll(
   TestProviderHost.layer({
@@ -146,6 +148,52 @@ const create = (config: Partial<PiSettings> = {}, enabled = true) =>
   });
 
 it.layer(layerTest)("Pi-family workspace discovery", (it) => {
+  it.effect("saves only explicit, current Codey trust decisions in the selected profile", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const home = path.join(root, "home");
+      const agentDir = path.join(home, "codey");
+      const project = path.join(root, "checkout");
+      const worktree = path.join(root, "worktree");
+      for (const cwd of [project, worktree]) {
+        yield* fs.makeDirectory(path.join(cwd, ".pi", "prompts"), { recursive: true });
+      }
+      const manager = (yield* makeCodeyWorkspaceTrust(
+        "",
+        { HOME: home, CODEY_CODING_AGENT_DIR: agentDir },
+        home,
+      ))!;
+      const read = (cwd: string) =>
+        manager.read(cwd).pipe(Effect.map((value) => Option.getOrThrow(value).status!));
+      const pending = yield* read(project);
+      assert.equal(pending.state, "pending");
+      assert.isFalse(yield* fs.exists(path.join(agentDir, "trust.json")));
+      yield* manager.decide({ cwd: project, expected: pending, decision: "trust" });
+      const trusted = yield* read(project);
+      assert.equal(trusted.state, "trusted");
+      const other = yield* read(worktree);
+      assert.equal(other.state, "pending");
+      assert.isTrue(
+        (yield* manager
+          .decide({ cwd: worktree, expected: pending, decision: "trust" })
+          .pipe(Effect.result))._tag === "Failure",
+      );
+      yield* manager.decide({ cwd: worktree, expected: other, decision: "deny" });
+      assert.equal((yield* read(worktree)).state, "denied");
+      const reopened = (yield* makeCodeyWorkspaceTrust(
+        "",
+        { HOME: home, CODEY_CODING_AGENT_DIR: agentDir },
+        home,
+      ))!;
+      assert.equal(Option.getOrThrow(yield* reopened.read(project)).status?.state, "trusted");
+      yield* manager.decide({ cwd: project, expected: trusted, decision: "forget" });
+      assert.equal((yield* read(project)).state, "pending");
+      assert.equal(Option.getOrThrow(yield* reopened.read(worktree)).status?.state, "denied");
+    }),
+  );
+
   it.effect(
     "uses Codey's release version and isolates discovery from the host's Pi directories",
     () =>

@@ -139,6 +139,7 @@ import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
 import { watchShownPage } from "./threadForkNavigation";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
+import { WorkspaceTrustControl } from "./WorkspaceTrustControl";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
@@ -392,6 +393,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const selectedProviderStatus =
     workspaceConfig?.providers.find((p) => p.instanceId === currentModelSelection.instanceId) ??
     null;
+  const workspaceTrust =
+    props.selectedThread.runtimeMode === "auto"
+      ? undefined
+      : selectedProviderStatus?.workspaceSnapshots?.find(
+          (snapshot) => snapshot.cwd === props.projectCwd,
+        )?.workspaceTrust;
   const openDraftDocument = (attachment: ComposerDocumentAttachment) => {
     Keyboard.dismiss();
     navigation.navigate("ThreadAttachment", {
@@ -964,6 +971,21 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         style={{ maxWidth: props.contentMaxWidth }}
       >
         {props.draftControls}
+        {workspaceTrust && props.projectCwd ? (
+          <WorkspaceTrustControl
+            key={JSON.stringify([
+              props.environmentId,
+              currentModelSelection.instanceId,
+              workspaceTrust.key,
+              workspaceTrust.state,
+            ])}
+            environmentId={props.environmentId}
+            instanceId={currentModelSelection.instanceId}
+            cwd={props.projectCwd}
+            host={props.serverConfig?.environment.label ?? props.environmentId}
+            trust={workspaceTrust}
+          />
+        ) : null}
         {showsCommandMenu || showDictationLevel ? (
           <ComposerPopoverAnchor passthrough={!showsCommandMenu}>
             <Animated.View

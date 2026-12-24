@@ -12176,6 +12176,22 @@
   "fc1ade45e18cea7e": ["Faza ", ["title"]],
   "44ac2acedecb3119": "Pokaż pełny skrypt",
   "24eea689f67a94a3": "Uruchomiono przepływ pracy",
+  "c9dc7dfeac4b1a0a": "Zaufanie do obszaru roboczego Codey",
+  "ac2dcb4c008b0a22": "Zaufać temu obszarowi roboczemu Codey?",
+  "9a1a8c75402e49b0": [
+    "Host: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8048c1ef9420dea5": "Po udzieleniu zaufania Codey może wczytać polecenia, umiejętności, rozszerzenia, serwery MCP i inne ustawienia projektu z tego obszaru roboczego. Rozszerzenia i serwery MCP mogą wykonywać kod na hoście.",
+  "77d8cb529e21393a": "Ten obszar roboczy jest zaufany. Usuń decyzję, aby Codey zapytał ponownie. Trwające operacje mogą się zakończyć przed wprowadzeniem zmiany.",
+  "5a0ddedcaf9b2ce0": "Codey pomija zasoby projektu z tego obszaru roboczego. Usuń decyzję, aby Codey zapytał ponownie.",
+  "649a83d1f0c67044": "Nie udało się zmienić ustawień zaufania do obszaru roboczego. Odśwież widok i spróbuj ponownie.",
+  "adc0d4000c42d666": "Kontynuuj bez zasobów projektu",
+  "df48ec54e471b7d3": "Zaufaj temu obszarowi roboczemu",
+  "cc29f251974ad8d9": "Usuń decyzję o zaufaniu",
   "9ec40be10697b223": "Konfigurowanie worktree…",
   "46f608cd8fa95054": "Worktree gotowy, skrypt konfiguracji nie powiódł się",
   "969bb2ebedd0a18d": "Worktree gotowy",

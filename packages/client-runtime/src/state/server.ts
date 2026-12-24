@@ -1882,6 +1882,10 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
       },
     }),
+    decideWorkspaceTrust: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:decide-workspace-trust",
+      tag: WS_METHODS.serverDecideWorkspaceTrust,
+    }),
     refreshProviders: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-providers",
       tag: WS_METHODS.serverRefreshProviders,

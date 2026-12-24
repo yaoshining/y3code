@@ -10987,6 +10987,22 @@
   "fc1ade45e18cea7e": [["title"], " phase"],
   "44ac2acedecb3119": "Show full script",
   "24eea689f67a94a3": "Workflow started",
+  "c9dc7dfeac4b1a0a": "Codey workspace trust",
+  "ac2dcb4c008b0a22": "Trust this Codey workspace?",
+  "9a1a8c75402e49b0": [
+    "Host: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8048c1ef9420dea5": "Trust lets Codey load this workspace’s commands, skills, extensions, MCP servers, and other project settings. Extensions and MCP servers can execute code on the host.",
+  "77d8cb529e21393a": "This workspace is trusted. Forget the decision to ask again. Running turns can finish before the change takes effect.",
+  "5a0ddedcaf9b2ce0": "Codey skips this workspace’s project resources. Forget the decision to ask again.",
+  "649a83d1f0c67044": "Could not update workspace trust. Refresh and try again.",
+  "adc0d4000c42d666": "Continue without project resources",
+  "df48ec54e471b7d3": "Trust this workspace",
+  "cc29f251974ad8d9": "Forget trust decision",
   "9ec40be10697b223": "Setting up worktree…",
   "46f608cd8fa95054": "Worktree ready, setup script failed",
   "969bb2ebedd0a18d": "Worktree ready",
