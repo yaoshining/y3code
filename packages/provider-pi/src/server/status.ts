@@ -1,3 +1,4 @@
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   type CustomModelSetting,
@@ -7,8 +8,9 @@ import {
 } from "@t3tools/contracts";
 import type { PiSettings } from "../settings.ts";
 import { PI_FAMILY, type PiFamily } from "./family.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { causeErrorTag } from "@t3tools/shared/observability";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { resolveSpawnCommand, SpawnExecutableResolution } from "@t3tools/shared/shell";
 import {
   brokenVersionDetail,
   noCompatibilityPolicy,
@@ -20,6 +22,8 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -103,6 +107,7 @@ const decodeCodeySpeed = Schema.decodeUnknownOption(
   ),
 );
 type CodeySpeedModels = Readonly<Record<string, ReadonlyArray<"priority" | "ultrafast">>>;
+const encodeSpeedIdentity = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 const catalogText = (maxLength: number) =>
   Schema.String.check(
@@ -183,6 +188,14 @@ function piModelsFromSettings(
   );
 }
 
+function isCodeySpeedRoute(model: unknown) {
+  return (
+    recordString(model, "provider") === "openai-codex" &&
+    recordString(model, "api") === "openai-codex-responses" &&
+    recordString(model, "baseUrl") === "https://chatgpt.com/backend-api"
+  );
+}
+
 function parseDiscoveredModels(
   data: unknown,
   state: unknown,
@@ -212,10 +225,7 @@ function parseDiscoveredModels(
     seen.add(slug);
     const codexSpeedRoute = codeySpeed !== undefined && provider === "openai-codex";
     const tiers =
-      codexSpeedRoute &&
-      recordString(model, "api") === "openai-codex-responses" &&
-      recordString(model, "baseUrl") === "https://chatgpt.com/backend-api" &&
-      Object.hasOwn(codeySpeed, id)
+      codexSpeedRoute && isCodeySpeedRoute(model) && Object.hasOwn(codeySpeed, id)
         ? codeySpeed[id]
         : undefined;
     parsed.push({
@@ -337,12 +347,94 @@ const discoverPiTextGenerationModelSlugs = Effect.fn(
   return new Set(models.map((model) => model.slug));
 }, Effect.scoped);
 
+export const makeCodeySpeedCatalog = Effect.fn("PiProviderStatus.makeCodeySpeedCatalog")(function* (
+  home: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const resolveExecutable = yield* SpawnExecutableResolution;
+  const platform = yield* HostProcess.Platform;
+  // Each driver instance owns its cache, and managed refreshes run under its semaphore.
+  let cached: { identity: string; models: CodeySpeedModels } | undefined;
+  let failures = 0;
+  const fileRevision = Effect.fn("PiProviderStatus.speedFileRevision")(function* (file: string) {
+    const realPath = yield* fs.realPath(file);
+    const info = yield* fs.stat(realPath);
+    return info.type === "File" && Option.isSome(info.mtime) && Option.isSome(info.ino)
+      ? [
+          realPath,
+          String(info.dev),
+          String(info.ino.value),
+          String(info.size),
+          String(info.mtime.value.getTime()),
+        ]
+      : undefined;
+  });
+  const identify = Effect.fn("PiProviderStatus.identifySpeedCatalog")(function* (
+    settings: PiSettings,
+    environment: NodeJS.ProcessEnv,
+    cwd: string | undefined,
+    version: string,
+  ) {
+    const executable = yield* Effect.promise(async () =>
+      resolveExecutable(settings.binaryPath || "codey", platform, environment),
+    );
+    if (!executable || !path.isAbsolute(executable)) return undefined;
+    const probeHome = (platform === "win32" ? environment.USERPROFILE : environment.HOME) || home;
+    const agentDir = expandHomePath(
+      environment.CODEY_CODING_AGENT_DIR ||
+        environment.PI_CODING_AGENT_DIR ||
+        path.join(probeHome, ".codey", "agent"),
+      probeHome,
+    );
+    const [binary, auth] = yield* Effect.all([
+      fileRevision(executable),
+      fileRevision(path.resolve(cwd ?? ".", agentDir, "auth.json")),
+    ]).pipe(Effect.orElseSucceed(() => [undefined, undefined] as const));
+    return binary && auth ? encodeSpeedIdentity([version, ...binary, ...auth]) : undefined;
+  });
+  const resolve = Effect.fn("PiProviderStatus.resolveSpeedCatalog")(function* (
+    identity: string | undefined,
+    result: Option.Option<{ readonly models: CodeySpeedModels }>,
+    eligibleIds: ReadonlySet<string>,
+  ) {
+    const previous = cached?.identity === identity ? cached?.models : undefined;
+    if (Option.isSome(result)) {
+      if (failures > 0) yield* Effect.logInfo("Codey speed catalog probe recovered.");
+      failures = 0;
+    } else if (failures === 0) {
+      failures = 1;
+      yield* Effect.logWarning("Codey speed catalog probe failed.", {
+        retainingCatalog: previous !== undefined,
+      });
+    } else {
+      // After one early recheck, persistent failures return to the normal health cadence.
+      failures = 2;
+    }
+    const source = Option.isSome(result) ? result.value.models : previous;
+    const models = Object.fromEntries(
+      Object.entries(source ?? {}).filter(([id]) => eligibleIds.has(id)),
+    );
+    cached = identity !== undefined && source !== undefined ? { identity, models } : undefined;
+    return models;
+  });
+  return {
+    identify,
+    resolve,
+    retrySoon: () => failures === 1,
+  };
+});
+
+type CodeySpeedCatalog = Effect.Success<ReturnType<typeof makeCodeySpeedCatalog>>;
+
 const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function* (
   piSettings: PiSettings,
   environment: NodeJS.ProcessEnv,
   launchArgs: ReadonlyArray<string>,
   cwd: string | undefined,
   family: PiFamily,
+  version: string,
+  codeySpeed?: CodeySpeedCatalog,
 ) {
   const timeoutMs = resolveProviderProbeTimeoutMs(family, PI_RPC_DISCOVERY_TIMEOUT_MS, environment);
   // This optional probe must finish before the normal discovery deadline so
@@ -365,21 +457,20 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
           }),
           Effect.forkScoped,
         );
+  const identifySpeed = codeySpeed?.identify(piSettings, environment, cwd, version);
   const speedCatalog =
     family === "codey" && !launchArgs.includes("--api-key")
-      ? yield* runCodeyPassiveProbe(
-          piSettings,
-          environment,
-          cwd,
-          "--codex-speed-capabilities",
-          16_384,
-        ).pipe(
-          Effect.map(
-            (result) =>
-              Option.getOrUndefined(Option.flatMap(result, decodeCodeySpeed))?.models ?? {},
-          ),
-          Effect.forkScoped,
-        )
+      ? yield* Effect.gen(function* () {
+          const identity = yield* identifySpeed ?? Effect.undefined;
+          const output = yield* runCodeyPassiveProbe(
+            piSettings,
+            environment,
+            cwd,
+            "--codex-speed-capabilities",
+            16_384,
+          );
+          return { identity, result: Option.flatMap(output, decodeCodeySpeed) };
+        }).pipe(Effect.forkScoped)
       : undefined;
   const customCatalog =
     family === "codey"
@@ -424,12 +515,36 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
         ),
     ),
   );
+  const customModels = customCatalog === undefined ? [] : yield* Fiber.join(customCatalog);
+  let speedModels: CodeySpeedModels | undefined = family === "codey" ? {} : undefined;
+  if (speedCatalog !== undefined) {
+    const { identity, result } = yield* Fiber.join(speedCatalog);
+    if (codeySpeed === undefined) {
+      speedModels = Option.getOrUndefined(result)?.models ?? {};
+    } else {
+      const inventory = recordField(modelsData, "models");
+      const eligibleIds = new Set<string>();
+      const seen = new Set(
+        customModels.filter((model) => model.provider === "openai-codex").map((model) => model.id),
+      );
+      for (const model of Array.isArray(inventory) ? inventory : []) {
+        const id = recordString(model, "id");
+        if (id === undefined || recordString(model, "provider") !== "openai-codex" || seen.has(id))
+          continue;
+        seen.add(id);
+        if (isCodeySpeedRoute(model)) eligibleIds.add(id);
+      }
+      const currentIdentity = yield* codeySpeed.identify(piSettings, environment, cwd, version);
+      const unchanged = identity === currentIdentity;
+      speedModels = yield* codeySpeed.resolve(
+        unchanged ? identity : undefined,
+        unchanged ? result : Option.none(),
+        eligibleIds,
+      );
+    }
+  }
   const rpcModels = yield* Effect.fromResult(
-    parseDiscoveredModels(
-      modelsData,
-      stateData,
-      speedCatalog ? yield* Fiber.join(speedCatalog) : family === "codey" ? {} : undefined,
-    ),
+    parseDiscoveredModels(modelsData, stateData, speedModels),
   );
   const { slashCommands, skills } = parsePiDiscoveredCommands(commandsData);
   const textGenerationModelSlugs =
@@ -442,7 +557,7 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
   const activeProvider = recordString(activeModel, "provider");
   const activeModelId = recordString(activeModel, "id");
   const modelsBySlug = new Map(rpcModels.map((model) => [model.slug, model]));
-  for (const model of customCatalog === undefined ? [] : yield* Fiber.join(customCatalog)) {
+  for (const model of customModels) {
     const slug = `${model.provider}/${model.id}`;
     modelsBySlug.set(slug, {
       ...(modelsBySlug.get(slug) ?? { supportsTextGeneration: false }),
@@ -684,6 +799,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
   cwd?: string,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
   family: PiFamily = "pi",
+  codeySpeed?: CodeySpeedCatalog,
 ): Effect.fn.Return<ServerProviderDraft, never, ChildProcessSpawner.ChildProcessSpawner> {
   const { label } = PI_FAMILY[family];
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
@@ -848,6 +964,8 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
     resolvedLaunchArgs.args,
     cwd,
     family,
+    `${version}:${runtimeVersion}`,
+    codeySpeed,
   ).pipe(
     Effect.timeoutOption(
       resolveProviderProbeTimeoutMs(family, PI_RPC_DISCOVERY_TIMEOUT_MS, environment),

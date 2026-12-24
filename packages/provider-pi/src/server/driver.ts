@@ -29,6 +29,7 @@ import {
   checkPiProviderStatus,
   discoverPiCommandsForCwd,
   enrichPiSnapshot,
+  makeCodeySpeedCatalog,
 } from "./status.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import {
@@ -158,6 +159,7 @@ function makePiFamilyDriver<Config extends CodeySettings>(
           ),
         ),
       });
+      const codeySpeed = family === "codey" ? yield* makeCodeySpeedCatalog(home) : undefined;
       const checkProvider = fileSystem
         .makeDirectory(probeCwd, { recursive: true })
         .pipe(
@@ -169,6 +171,7 @@ function makePiFamilyDriver<Config extends CodeySettings>(
               probeCwd,
               host.compatibility,
               family,
+              codeySpeed,
             ),
           ),
           Effect.map(stampIdentity),
@@ -183,6 +186,7 @@ function makePiFamilyDriver<Config extends CodeySettings>(
         initialSnapshot: (settings) =>
           buildInitialPiProviderSnapshot(settings.provider, family).pipe(Effect.map(stampIdentity)),
         checkProvider,
+        ...(codeySpeed === undefined ? {} : { retryCheckSoon: codeySpeed.retrySoon }),
         awaitEnrichmentOnRefresh: true,
         enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
           resolveMaintenance().pipe(
