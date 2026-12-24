@@ -22,8 +22,9 @@ Codey **Auto** sessions intentionally run without T3 MCP tools. In modes with T3
 
 ## Project configuration
 
-With an updated Codey binary on the Y3 Code server, put project settings, prompts, skills,
-extensions, themes and MCP configuration in `.codey/` at the working directory root.
+Install a Codey build that includes [project configuration support](https://github.com/yaoshining/codey/pull/90)
+on the Y3 Code server. Then put project settings, prompts, skills, extensions, themes and MCP
+configuration in `.codey/` at the working directory root.
 For example, `.codey/prompts/polish-drafts.md` appears as `/polish-drafts` in the Y3 Code
 composer after you trust the workspace.
 

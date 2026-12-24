@@ -172,6 +172,11 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
       const pending = yield* read(project);
       assert.equal(pending.state, "pending");
       assert.isUndefined(Option.getOrThrow(yield* manager.read(shadowed)).status);
+      yield* fs.remove(path.join(shadowed, ".codey"));
+      yield* fs.writeFileString(path.join(shadowed, ".codey"), "not a directory");
+      assert.isUndefined(Option.getOrThrow(yield* manager.read(shadowed)).status);
+      yield* fs.makeDirectory(path.join(shadowed, ".agents", "skills"), { recursive: true });
+      assert.equal((yield* read(shadowed)).state, "pending");
       assert.isFalse(yield* fs.exists(path.join(agentDir, "trust.json")));
       yield* manager.decide({ cwd: project, expected: pending, decision: "trust" });
       const trusted = yield* read(project);
