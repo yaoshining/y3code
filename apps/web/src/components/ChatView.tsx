@@ -169,6 +169,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
   type SetStateAction,
   use,
   useEffect,
@@ -418,6 +419,7 @@ import {
   isThreadErrorBannerDismissedForSession,
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
+import { isBotOwnedThread } from "@t3tools/client-runtime/state/composer-dispatch";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
@@ -516,7 +518,14 @@ const EMPTY_DEADLINES: ReadonlyArray<number> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 
-type ChatViewProps =
+export interface ChatWorkspaceOptions {
+  hideHeader: boolean;
+  timelineAfter?: ReactNode;
+  modelSelection?: ModelSelection;
+  sendBlock?: string;
+}
+
+type ChatViewProps = { workspace?: ChatWorkspaceOptions | undefined } & (
   | {
       environmentId: EnvironmentId;
       threadId: ThreadId;
@@ -537,7 +546,8 @@ type ChatViewProps =
       embedded?: never;
       routeKind: "draft";
       draftId: DraftId;
-    };
+    }
+);
 
 const DismissedFallbackWindowSchema = Schema.NullOr(Schema.String);
 
@@ -619,7 +629,10 @@ export default function ChatView(props: ChatViewProps) {
     reserveTitleBarControlInset = true,
     forceExpandedMobileComposer = false,
     embedded: parentPanel,
+    workspace,
   } = props;
+  const hideHeader = workspace?.hideHeader === true;
+  const botOwned = routeKind === "server" && isBotOwnedThread(threadId);
   const embedded = parentPanel !== undefined;
   const view = useOwnerWindow();
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
@@ -1278,7 +1291,7 @@ export default function ChatView(props: ChatViewProps) {
   const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
     .settings.defaultRuntimeMode;
   const runtimeMode =
-    composerRuntimeMode ??
+    (botOwned ? undefined : composerRuntimeMode) ??
     (isServerThread ? activeThread?.runtimeMode : undefined) ??
     defaultRuntimeMode;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
@@ -1611,12 +1624,14 @@ export default function ChatView(props: ChatViewProps) {
   const selectedProviderByThreadId = composerModelSelectionApplies ? composerActiveProvider : null;
   // A handoff can start in the detail projection before the shell catches up.
   const composerThreadModelSelection =
-    serverProjection &&
+    workspace?.modelSelection ??
+    (botOwned ? serverThread?.modelSelection : undefined) ??
+    (serverProjection &&
     serverProjection.thread.modelSelection.instanceId !== activeThread?.modelSelection.instanceId &&
     serverLatestRun?.requestedAt &&
     serverLatestRun.requestedAt > (activeThread?.latestRun?.requestedAt ?? "")
       ? serverProjection.thread.modelSelection
-      : activeThread?.modelSelection;
+      : activeThread?.modelSelection);
   const threadProvider =
     composerThreadModelSelection?.instanceId ??
     activeProjectDefaultModelSelection?.instanceId ??
@@ -1864,11 +1879,13 @@ export default function ChatView(props: ChatViewProps) {
   const isCompacting =
     (isSendBusy || phase === "connecting" || phase === "running") &&
     (compactionRunning || compactCommandIsActive);
-  const canSteer = threadCanSteer(serverProjection, {
-    compactCommandIsActive,
-    compactionRunning,
-    activeRunId: activeRuntime?.activeRunId,
-  });
+  const canSteer =
+    !botOwned &&
+    threadCanSteer(serverProjection, {
+      compactCommandIsActive,
+      compactionRunning,
+      activeRunId: activeRuntime?.activeRunId,
+    });
   const isWorking = deriveTimelineWorking({
     phase,
     isSendBusy,
@@ -2365,7 +2382,7 @@ export default function ChatView(props: ChatViewProps) {
   const sendAppMessageStable = useStableCallback(sendAppMessage);
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>
-    routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
+    !botOwned && routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
   const steerNextQueuedMessageStable = useStableCallback(steerNextQueuedMessage);
 
   const {
@@ -2604,7 +2621,7 @@ export default function ChatView(props: ChatViewProps) {
     runtimeMode: RuntimeMode;
     interactionMode: ProviderInteractionMode;
   }): Promise<AtomCommandResult<void, unknown>> => {
-    if (!serverThread) {
+    if (!serverThread || botOwned) {
       return AsyncResult.success(undefined);
     }
 
@@ -3526,6 +3543,7 @@ export default function ChatView(props: ChatViewProps) {
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
   // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
   const sideChatsOffered =
+    workspace === undefined &&
     !embedded &&
     // A pop-out shows one conversation.
     !poppedOut &&
@@ -3691,6 +3709,8 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectDefaultModelSelection,
     activeMessageCount,
     isServerThread,
+    botOwned,
+    botInteractionMode: botOwned ? serverThread?.interactionMode : undefined,
     isLocalDraftThread,
     isGitRepo,
     knownIsGitRepo,
@@ -3895,7 +3915,8 @@ export default function ChatView(props: ChatViewProps) {
         <QueuedRunsControl
           ref={queuedRunsControlRef}
           canOperateThread={canOperateThread}
-          steerShortcut={steerShortcut}
+          queueOnly={botOwned}
+          steerShortcut={botOwned ? null : steerShortcut}
           editShortcutLabel={shortcutLabelForCommand(keybindings, "thread.editQueuedMessage", {
             context: { composerFocus: true },
           })}
@@ -4209,13 +4230,14 @@ export default function ChatView(props: ChatViewProps) {
         data-chat-column
         style={
           {
-            "--chat-header-height": embedded ? "0px" : "var(--workspace-topbar-height)",
+            "--chat-header-height":
+              embedded || hideHeader ? "0px" : "var(--workspace-topbar-height)",
           } as CSSProperties
         }
         inert={rightPanelMaximized}
         onMouseUp={preventMiddleClickPasteOutsideEditable}
       >
-        {embedded ? null : (
+        {embedded || hideHeader ? null : (
           <header
             ref={threadPanelPopoverAnchorRef}
             data-chat-header
@@ -4388,7 +4410,16 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
                   isPreparingWorktree={isPreparingWorktree}
-                  footer={timelineFooter}
+                  footer={
+                    workspace?.timelineAfter ? (
+                      <>
+                        {timelineFooter}
+                        {workspace.timelineAfter}
+                      </>
+                    ) : (
+                      timelineFooter
+                    )
+                  }
                   footerStatus={
                     shownThreadSyncPhase === null ? null : (
                       <ThreadSyncStatus phase={shownThreadSyncPhase} />
@@ -4412,7 +4443,9 @@ export default function ChatView(props: ChatViewProps) {
                   announceTurnStatus={!isProviderSubagent}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   // A fork would promote the side chat.
-                  {...(embedded ? {} : { onForkFromRun: onForkFromRunStable })}
+                  {...(embedded || workspace !== undefined
+                    ? {}
+                    : { onForkFromRun: onForkFromRunStable })}
                   onOpenThread={onOpenRelatedThreadStable}
                   subagentRequests={subagentRequests}
                   parentThreadLink={parentThreadLink}
@@ -4544,9 +4577,17 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}
-                                reportedModelSelection={reportedModelSelection}
+                                reportedModelSelection={
+                                  workspace?.modelSelection ?? reportedModelSelection
+                                }
+                                fixedModelSelection={
+                                  workspace?.modelSelection ??
+                                  (botOwned ? serverThread?.modelSelection : undefined)
+                                }
+                                botOwned={botOwned}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={
+                                  !botOwned &&
                                   serverConfig?.environment.capabilities
                                     .requiredWorktreeBootstrap === true
                                 }
@@ -4586,7 +4627,8 @@ export default function ChatView(props: ChatViewProps) {
                                 sendDisabledReason={
                                   !canOperateThread
                                     ? gt`This connection cannot change threads.`
-                                    : ((missingWorkspace && !queuedRunEdit.isEditing
+                                    : (workspace?.sendBlock ??
+                                      (missingWorkspace && !queuedRunEdit.isEditing
                                         ? gt`Workspace folder missing`
                                         : null) ??
                                       threadHandoffSendBlockReason(activeThreadShell, messages) ??
@@ -4614,7 +4656,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                 sideChatAvailable={sideChat.available}
                                 sideChatDisabledReason={sideChatDisabledReason}
-                                onForkLatest={onForkLatest}
+                                onForkLatest={workspace === undefined ? onForkLatest : undefined}
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
                                 }

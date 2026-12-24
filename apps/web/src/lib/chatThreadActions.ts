@@ -1,3 +1,4 @@
+import { isBotOwnedThread } from "@t3tools/client-runtime/state/composer-dispatch";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type {
@@ -14,6 +15,7 @@ type ComposerModelSelectionState = Pick<
 >;
 
 interface ThreadContextLike {
+  readonly id?: string;
   environmentId: EnvironmentId;
   projectId: ProjectId;
 }
@@ -34,6 +36,7 @@ export interface ChatThreadActionContext {
   readonly activeDraftThread: ThreadContextLike | null;
   readonly activeThread: ThreadContextLike | undefined;
   readonly defaultProjectRef: ScopedProjectRef | null;
+  readonly isProjectVisible?: (ref: ScopedProjectRef) => boolean;
   readonly handleNewThread: NewThreadHandler;
 }
 
@@ -89,14 +92,10 @@ export function draftModelSelectionApplies(
 export function resolveThreadActionProjectRef(
   context: ChatThreadActionContext,
 ): ScopedProjectRef | null {
-  if (context.activeThread) {
-    return scopeProjectRef(context.activeThread.environmentId, context.activeThread.projectId);
-  }
-  if (context.activeDraftThread) {
-    return scopeProjectRef(
-      context.activeDraftThread.environmentId,
-      context.activeDraftThread.projectId,
-    );
+  for (const thread of [context.activeThread, context.activeDraftThread]) {
+    if (!thread || isBotOwnedThread(thread.id ?? "")) continue;
+    const ref = scopeProjectRef(thread.environmentId, thread.projectId);
+    if (context.isProjectVisible?.(ref) !== false) return ref;
   }
   return context.defaultProjectRef;
 }
@@ -109,6 +108,5 @@ export async function startNewThreadFromContext(
     return false;
   }
 
-  await context.handleNewThread(projectRef);
-  return true;
+  return (await context.handleNewThread(projectRef)) !== null;
 }

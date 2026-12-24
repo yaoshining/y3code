@@ -1,0 +1,384 @@
+import { useAtomValue } from "@effect/atom-react";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import type { BotRecord, BotSummary, EnvironmentId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { useSidebarMobile } from "../components/ui/sidebar";
+import { formatEnvironmentQueryError } from "../state/query";
+import { T, Var, useGT, useMessages } from "gt-react";
+import {
+  ArchiveIcon,
+  EllipsisIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  Settings2Icon,
+  Trash2Icon,
+} from "lucide-react";
+import { useState } from "react";
+import { Button } from "../components/ui/button";
+import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../components/ui/menu";
+import { cn } from "../lib/utils";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
+import { useEnvironmentQuery } from "../state/query";
+import { useAtomCommand } from "../state/use-atom-command";
+import { BotAvatar, BotDialog, BotTime } from "./BotControls";
+import { BotStatusBadge } from "./BotStatusAlerts";
+import { CreateBotDialogHost, openCreateBot } from "./CreateBotDialog";
+import { DeleteBotDialog } from "./DeleteBotDialog";
+import { useBotsIndex, useBotWritableHosts, y3Bots } from "./state";
+
+export function BotMenu({
+  environmentId,
+  bot,
+  onSettings,
+  onDelete,
+}: {
+  environmentId: EnvironmentId;
+  bot: BotRecord;
+  onSettings: () => void;
+  onDelete: () => void;
+}) {
+  const gt = useGT();
+  const pause = useAtomCommand(y3Bots.pause);
+  const resume = useAtomCommand(y3Bots.resume);
+  const archive = useAtomCommand(y3Bots.archive);
+  const restore = useAtomCommand(y3Bots.restore);
+  const canPause = useAtomValue(y3Bots.pause.permissionAtom(environmentId));
+  const canResume = useAtomValue(y3Bots.resume.permissionAtom(environmentId));
+  const canArchive = useAtomValue(y3Bots.archive.permissionAtom(environmentId));
+  const canRestore = useAtomValue(y3Bots.restore.permissionAtom(environmentId));
+  const canDelete = useAtomValue(y3Bots.delete.permissionAtom(environmentId));
+  const target = { environmentId, input: { botId: bot.id } };
+  return (
+    <Menu>
+      <MenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={gt`Bot actions`} />}>
+        <EllipsisIcon />
+      </MenuTrigger>
+      <MenuPopup align="end">
+        <MenuItem onClick={onSettings}>
+          <Settings2Icon />
+          <T>Bot settings</T>
+        </MenuItem>
+        {bot.status === "active" && (
+          <MenuItem disabled={!canPause} onClick={() => void pause(target)}>
+            <PauseIcon />
+            <T>Pause Bot</T>
+          </MenuItem>
+        )}
+        {bot.status === "paused" && (
+          <MenuItem disabled={!canResume} onClick={() => void resume(target)}>
+            <PlayIcon />
+            <T>Resume Bot</T>
+          </MenuItem>
+        )}
+        {bot.status === "archived" ? (
+          <MenuItem disabled={!canRestore} onClick={() => void restore(target)}>
+            <RotateCcwIcon />
+            <T>Restore Bot</T>
+          </MenuItem>
+        ) : (
+          <MenuItem disabled={!canArchive} onClick={() => void archive(target)}>
+            <ArchiveIcon />
+            <T>Archive Bot</T>
+          </MenuItem>
+        )}
+        <MenuSeparator />
+        <MenuItem variant="destructive" disabled={!canDelete} onClick={onDelete}>
+          <Trash2Icon />
+          <T>Delete Bot</T>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+export function BotsSidebarSection({
+  excludedEnvironmentIds,
+}: {
+  excludedEnvironmentIds: ReadonlySet<EnvironmentId>;
+}) {
+  const gt = useGT();
+  const { hosts, bots, readyHosts } = useBotsIndex();
+  const connected = useConnectedEnvironmentIds();
+  const [expanded, setExpanded] = useState(true);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const visibleHosts = hosts.filter((id) => !excludedEnvironmentIds.has(id));
+  const writableHosts = useBotWritableHosts();
+  const canCreate = visibleHosts.some((id) => writableHosts.has(id));
+  const visibleBots = bots
+    .filter(
+      ({ environmentId, bot }) => visibleHosts.includes(environmentId) && bot.status !== "archived",
+    )
+    .toSorted((a, b) =>
+      (b.bot.latestActivityAt ?? b.bot.createdAt).localeCompare(
+        a.bot.latestActivityAt ?? a.bot.createdAt,
+      ),
+    );
+  if (hosts.length === 0) return null;
+  return (
+    <>
+      <CreateBotDialogHost />
+      {visibleHosts.length > 0 && (
+        <section className="mx-2 mb-2 border-b border-sidebar-border/60 pb-2" aria-label={gt`Bots`}>
+          <div className="flex items-center gap-0.5">
+            <div className="min-w-0 flex-1">
+              <CollapsibleSectionHeader expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                <T>Bots</T>
+              </CollapsibleSectionHeader>
+            </div>
+            <Menu>
+              <MenuTrigger
+                render={<Button size="icon-sm" variant="ghost" aria-label={gt`Bots menu`} />}
+              >
+                <EllipsisIcon />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuItem onClick={() => setArchivedOpen(true)}>
+                  <ArchiveIcon />
+                  <T>Archived Bots</T>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt`New Bot`}
+              disabled={!canCreate}
+              onClick={() => openCreateBot(visibleHosts.length === 1 ? visibleHosts[0] : null)}
+            >
+              <PlusIcon />
+            </Button>
+          </div>
+          {expanded && (
+            <ul className="grid gap-1">
+              {visibleBots.map(({ environmentId, bot }) => (
+                <BotRow
+                  key={`${environmentId}:${bot.id}`}
+                  bot={bot}
+                  environmentId={environmentId}
+                  offline={!connected.includes(environmentId)}
+                />
+              ))}
+              {visibleHosts.map((environmentId) => (
+                <BotIndexError key={environmentId} environmentId={environmentId} />
+              ))}
+              {visibleBots.length === 0 && visibleHosts.every((id) => readyHosts.has(id)) && (
+                <li className="px-2 py-1.5 text-xs text-sidebar-muted-foreground">
+                  <T>No active Bots</T>
+                </li>
+              )}
+            </ul>
+          )}
+        </section>
+      )}
+      {archivedOpen && (
+        <BotDialog
+          title={<T>Archived Bots</T>}
+          description={
+            <T>Restore a Bot to bring it back to the sidebar. Missed schedules are not replayed.</T>
+          }
+          onClose={() => setArchivedOpen(false)}
+        >
+          {visibleHosts.map((id) => (
+            <ArchivedHost key={id} environmentId={id} onOpen={() => setArchivedOpen(false)} />
+          ))}
+        </BotDialog>
+      )}
+    </>
+  );
+}
+
+function BotIndexError({ environmentId }: { environmentId: EnvironmentId }) {
+  const m = useMessages();
+  const result = useAtomValue(y3Bots.index(environmentId));
+  const label =
+    useEnvironmentIdentities().find((host) => host.environmentId === environmentId)?.label ??
+    environmentId;
+  if (!AsyncResult.isFailure(result) || result.waiting) return null;
+  return (
+    <li
+      role="alert"
+      className="flex items-center justify-between gap-1 px-2 text-xs text-sidebar-muted-foreground"
+    >
+      <span className="min-w-0 break-words">
+        <T>
+          Could not load Bots on <Var>{label}</Var>.
+        </T>
+        <span className="block">{formatEnvironmentQueryError(result.cause, m)}</span>
+      </span>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => y3Bots.retryIndex(environmentId, appAtomRegistry)}
+      >
+        <T>Retry</T>
+      </Button>
+    </li>
+  );
+}
+
+function BotRow({
+  bot,
+  environmentId,
+  offline,
+}: {
+  bot: BotSummary;
+  environmentId: EnvironmentId;
+  offline: boolean;
+}) {
+  const navigate = useNavigate();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const selected = useRouterState({
+    select: (state) =>
+      state.matches.some(
+        (match) =>
+          match.routeId === "/_chat/bots/$environmentId/$botId" &&
+          match.params.environmentId === environmentId &&
+          "botId" in match.params &&
+          match.params.botId === bot.id,
+      ),
+  });
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const params = { botId: bot.id, environmentId };
+  const status = offline ? "offline" : bot.runState;
+  return (
+    <li
+      className={cn(
+        "group/bot relative min-w-0 rounded-lg border border-transparent",
+        selected
+          ? "border-sidebar-border bg-sidebar-row-selected before:absolute before:inset-y-2 before:start-0 before:w-0.5 before:rounded-full before:bg-primary"
+          : "hover:bg-sidebar-row-hover",
+      )}
+    >
+      <Link
+        to="/bots/$environmentId/$botId"
+        params={params}
+        search={{}}
+        aria-current={selected ? "page" : undefined}
+        onClick={() => {
+          if (isMobile) setOpenMobile(false);
+        }}
+        className="flex min-h-14 min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <BotAvatar avatar={bot.avatar} unread={bot.unreadCount > 0} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-1">
+            <span className="truncate text-sm font-semibold">{bot.name}</span>
+            <div className="shrink-0">
+              {status === "idle" ? (
+                <span className="text-3xs text-sidebar-muted-foreground">
+                  <BotTime value={bot.latestActivityAt} relative />
+                </span>
+              ) : (
+                <BotStatusBadge status={status} />
+              )}
+            </div>
+          </div>
+          <p className="truncate pe-5 text-xs text-sidebar-muted-foreground">
+            {bot.latestMessagePreview ?? bot.role}
+          </p>
+        </div>
+      </Link>
+      <div className="absolute -bottom-0.5 end-0 hidden group-focus-within/bot:block group-hover/bot:block pointer-coarse:block">
+        <BotMenu
+          environmentId={environmentId}
+          bot={bot}
+          onSettings={() => {
+            if (isMobile) setOpenMobile(false);
+            void navigate({
+              to: "/bots/$environmentId/$botId",
+              params,
+              search: { tab: "settings" },
+            });
+          }}
+          onDelete={() => setDeleteOpen(true)}
+        />
+      </div>
+      {deleteOpen && (
+        <DeleteBotDialog
+          environmentId={environmentId}
+          bot={bot}
+          onClose={() => setDeleteOpen(false)}
+          onDeleted={() => {
+            if (selected) void navigate({ to: "/" });
+          }}
+        />
+      )}
+    </li>
+  );
+}
+
+function ArchivedHost({
+  environmentId,
+  onOpen,
+}: {
+  environmentId: EnvironmentId;
+  onOpen: () => void;
+}) {
+  const hosts = useEnvironmentIdentities();
+  const navigate = useNavigate();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const list = useEnvironmentQuery(y3Bots.list({ environmentId, input: {} }));
+  const canRead = useAtomValue(y3Bots.canReadAtom(environmentId));
+  const restore = useAtomCommand(y3Bots.restore);
+  const permitted = useAtomValue(y3Bots.restore.permissionAtom(environmentId));
+  const bots = list.data?.bots.filter((bot) => bot.status === "archived") ?? [];
+  return (
+    <section className="grid gap-2">
+      <h3 className="text-xs font-medium text-muted-foreground">
+        {hosts.find((host) => host.environmentId === environmentId)?.label ?? environmentId}
+      </h3>
+      {!canRead ? (
+        <p className="text-sm text-muted-foreground">
+          <T>This connection needs permission to read Bot sessions.</T>
+        </p>
+      ) : list.error ? (
+        <p role="alert" className="text-sm text-destructive-foreground">
+          {list.error}
+        </p>
+      ) : list.data === null ? (
+        <p className="text-sm text-muted-foreground">
+          <T>Loading Bots…</T>
+        </p>
+      ) : bots.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          <T>No archived Bots</T>
+        </p>
+      ) : (
+        bots.map((bot) => (
+          <div key={bot.id} className="flex items-center gap-2 rounded-lg border p-2">
+            <BotAvatar avatar={bot.avatar} />
+            <div className="min-w-0 flex-1 truncate font-medium">{bot.name}</div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                onOpen();
+                if (isMobile) setOpenMobile(false);
+                void navigate({
+                  to: "/bots/$environmentId/$botId",
+                  params: { environmentId, botId: bot.id },
+                  search: { tab: "settings" },
+                });
+              }}
+            >
+              <T>Open Bot</T>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!permitted}
+              onClick={() => void restore({ environmentId, input: { botId: bot.id } })}
+            >
+              <RotateCcwIcon />
+              <T>Restore</T>
+            </Button>
+          </div>
+        ))
+      )}
+    </section>
+  );
+}

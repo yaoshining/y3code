@@ -13,6 +13,9 @@ export const FORK_UNAVAILABLE = msg("Cannot fork from the last response.");
 /** History can load after navigation or another edit. Only consume the original command. */
 export type ForkLatest = (consumeCommand: () => boolean) => Promise<void>;
 
+// The server reserves this namespace for Bot Chats and Workers.
+export const isBotOwnedThread = (threadId: string) => threadId.startsWith("y3-bot-");
+
 export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
 

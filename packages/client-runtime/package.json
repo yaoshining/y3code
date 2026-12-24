@@ -632,6 +632,10 @@
       "types": "./src/state/turnItemPresentation.ts",
       "default": "./src/state/turnItemPresentation.ts"
     },
+    "./state/y3Bots": {
+      "types": "./src/state/y3Bots.ts",
+      "default": "./src/state/y3Bots.ts"
+    },
     "./state/vcs": {
       "types": "./src/state/vcs.ts",
       "default": "./src/state/vcs.ts"

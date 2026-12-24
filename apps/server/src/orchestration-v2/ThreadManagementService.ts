@@ -87,6 +87,7 @@ import {
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BotExecutionBridge from "../y3-bots/BotExecutionBridge.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -115,8 +116,19 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
+    case "thread.metadata.update":
+      return provenance.createdBy === "user"
+        ? Object.assign({}, command, { [BotExecutionBridge.NativeBotDispatch]: true as const })
+        : command;
     case "message.dispatch":
     case "runtime-request.respond":
+      return {
+        ...command,
+        ...provenance,
+        ...(provenance.createdBy === "user"
+          ? { [BotExecutionBridge.NativeBotDispatch]: true as const }
+          : {}),
+      };
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
@@ -692,6 +704,7 @@ const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const bots = yield* BotExecutionBridge.BotExecutionBridge;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const commandOutput = yield* CommandOutputHub.CommandOutputHub;
   const withLiveRows = (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) =>
@@ -883,7 +896,7 @@ const make = Effect.gen(function* () {
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
           Effect.flatMap((parent) =>
             assertProviderInstanceEnabled({
-              projectId: parent.thread.projectId,
+              projectId: command.botWorkerProjectId ?? parent.thread.projectId,
               commandId: command.commandId,
               instanceId: command.modelSelection.instanceId,
             }),
@@ -911,9 +924,22 @@ const make = Effect.gen(function* () {
   };
 
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
-    const result = ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command)),
+    const admission = bots.beforeDispatch(command);
+    const dispatchCommand = (admitted: OrchestrationV2ServerCommand) =>
+      ensureCommandTranscripts(admitted).pipe(
+        Effect.andThen(assertDispatchTargetEnabled(admitted)),
+        Effect.andThen(orchestrator.dispatch(admitted)),
+      );
+    const result = admission.pipe(
+      Effect.mapError(
+        (cause) =>
+          new Orchestrator.OrchestratorCommandRejectedError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          }),
+      ),
+      Effect.flatMap(dispatchCommand),
     );
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(

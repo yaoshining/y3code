@@ -1,0 +1,902 @@
+import {
+  BotClientRequestId,
+  BotWorkerId,
+  ThreadId,
+  type CommandId,
+  Y3BotsError,
+  isRuntimeModeAbove,
+  type BotModelSelection,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
+  type BotPermissionCeiling,
+  type BotRecord,
+  MessageId,
+  type ModelSelection,
+  type OrchestrationV2ServerCommand,
+  type RuntimeMode,
+  type ProjectId,
+  type RunId,
+} from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import type { ProviderAdapter } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ServerConfig from "../config.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { makePermissionResolver } from "./BotPermissions.ts";
+import { resolveNativeBotRun } from "./BotRunAttribution.ts";
+import * as BotMemory from "./BotMemory.ts";
+import { makeRunStore } from "./BotRunStore.ts";
+import * as BotStore from "./BotStore.ts";
+import { makeWorkerStore, type StoredBotWorker } from "./BotWorkerStore.ts";
+
+export const BOT_THREAD_PREFIX = "y3-bot-";
+export const BOT_WORKER_THREAD_PREFIX = `${BOT_THREAD_PREFIX}worker-`;
+export const isBotThread = (id: ThreadId) => id.startsWith(BOT_THREAD_PREFIX);
+
+export const toModelSelection = (model: BotModelSelection): ModelSelection => ({
+  instanceId: model.providerInstanceId,
+  model: model.model,
+  ...(model.options === undefined ? {} : { options: model.options }),
+});
+
+export const supportsStrictBotReadOnly = (adapter: ProviderAdapter["Service"] | undefined) =>
+  adapter?.supportsStrictBotReadOnly ?? Effect.succeed(false);
+
+type PermissionResolver = Effect.Success<typeof makePermissionResolver>;
+const disabledError = new Y3BotsError({ code: "disabled" });
+
+export const BotDispatch = Context.Reference<boolean>("t3/y3-bots/BotDispatch", {
+  defaultValue: () => false,
+});
+
+// Stamped at the authorized client entry point; the wire cannot supply this key.
+export const NativeBotDispatch = Symbol("NativeBotDispatch");
+type BotCommand = OrchestrationV2ServerCommand & { readonly [NativeBotDispatch]?: true };
+
+const isOwnerWorkerMessage = (
+  message: Pick<OrchestrationV2ConversationMessage, "createdBy" | "senderThreadId"> | undefined,
+) => message?.createdBy === "user" && message.senderThreadId === undefined;
+
+type WorkerReportControls = ProjectionStore.ProjectionRecords<
+  "runs" | "messages" | "subagents" | "providerThreads" | "turnItems"
+>;
+
+export const BotWorkerProject = Context.Reference<ProjectId | undefined>(
+  "t3/y3-bots/BotWorkerProject",
+  {
+    defaultValue: () => undefined,
+  },
+);
+
+const narrowerCeiling = (
+  left: BotPermissionCeiling,
+  right: BotPermissionCeiling,
+): BotPermissionCeiling =>
+  left === "read-only" || right === "read-only"
+    ? "read-only"
+    : isRuntimeModeAbove(left, right)
+      ? right
+      : left;
+
+const workerIsActive = (worker: StoredBotWorker) =>
+  worker.status === "running" || worker.status === "needs_you" || worker.status === "queued";
+
+type Policy = Effect.Success<ReturnType<PermissionResolver>>;
+type Check<A> = Effect.Effect<A, Y3BotsError>;
+interface ExecutionBridge {
+  readonly ownsThread: (threadId: ThreadId) => Check<boolean>;
+  readonly permissions: PermissionResolver;
+  readonly beforeTurn: (input: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+    readonly modelSelection: ModelSelection;
+    readonly runtimeMode: RuntimeMode;
+    readonly message?: Pick<
+      OrchestrationV2ConversationMessage,
+      "createdBy" | "creationSource" | "senderThreadId" | "delegatedCompletion"
+    >;
+    readonly run?: OrchestrationV2Run;
+    readonly completionParentRunId?: RunId;
+    readonly continuing?: boolean;
+  }) => Check<Policy | undefined>;
+  readonly context: (threadId: ThreadId, text: string) => Check<string>;
+  readonly tools: (threadId: ThreadId, runtimeMode: RuntimeMode) => Check<Policy | undefined>;
+  readonly beforeDispatch: (command: BotCommand) => Check<OrchestrationV2ServerCommand>;
+  readonly skipsDelegatedFollowup: (threadId: ThreadId) => Check<boolean>;
+  readonly workerReportControls: <A extends WorkerReportControls>(
+    threadId: ThreadId,
+    controls: A,
+  ) => Effect.Effect<A, ProjectionStore.ProjectionStoreV2Error>;
+  readonly reserveWorker: (input: {
+    readonly threadId: ThreadId;
+    readonly parentRun: OrchestrationV2Run;
+    readonly projectId: ProjectId;
+    readonly clientRequestId: string;
+    readonly commandId: CommandId;
+    readonly title: string;
+    readonly modelSelection: ModelSelection;
+    readonly runtimeMode: RuntimeMode;
+    readonly parentRuntimeMode: RuntimeMode;
+  }) => Check<{ readonly row: StoredBotWorker; readonly runtimeMode: RuntimeMode } | undefined>;
+  readonly recordWorker: (
+    row: StoredBotWorker,
+    task: OrchestrationV2Subagent | null,
+  ) => Effect.Effect<void, Y3BotsError>;
+}
+
+const protectedCommands: ReadonlySet<OrchestrationV2ServerCommand["type"]> = new Set([
+  "thread.archive",
+  "thread.unarchive",
+  "thread.delete",
+  "thread.workspace.move",
+  "thread.project.adopt-folder",
+  "thread.runtime-mode.set",
+  "thread.interaction-mode.set",
+  "thread.model-selection.set",
+  "thread.tool-overrides.set",
+  "provider.switch",
+  "message.dispatch",
+  "queued-run.edit",
+  "queued-run.start",
+  "queued-message.promote-to-steer",
+  "queue.resume",
+  "prepared-run.retry",
+  "thread.fork",
+  "thread.merge_back",
+  "checkpoint.rollback",
+  "delegated_task.request",
+  "thread.guest-share.open",
+]);
+
+const protectedThreads = (command: BotCommand): readonly ThreadId[] => {
+  if (command.type === "thread.fork" || command.type === "thread.merge_back")
+    return [command.sourceThreadId, command.targetThreadId];
+  if (command.type === "thread.metadata.update")
+    return command[NativeBotDispatch] === true &&
+      (command.branch !== undefined ||
+        command.worktreePath !== undefined ||
+        command.continuation !== undefined ||
+        command.limitRecovery !== undefined)
+      ? [command.threadId]
+      : [];
+  if (command.type === "runtime-request.respond")
+    return command[NativeBotDispatch] === true ? [command.threadId] : [];
+  if (!protectedCommands.has(command.type)) return [];
+  return [
+    ...("threadId" in command ? [command.threadId] : []),
+    ...("parentThreadId" in command ? [command.parentThreadId] : []),
+  ];
+};
+
+const disabled: ExecutionBridge = {
+  ownsThread: () => Effect.succeed(false),
+  permissions: () => Effect.fail(disabledError),
+  beforeTurn: () => Effect.undefined,
+  context: () => Effect.succeed(""),
+  tools: () => Effect.undefined,
+  beforeDispatch: Effect.succeed,
+  skipsDelegatedFollowup: () => Effect.succeed(false),
+  workerReportControls: (_threadId, controls) => Effect.succeed(controls),
+  reserveWorker: () => Effect.undefined,
+  recordWorker: () => Effect.fail(disabledError),
+};
+
+export const BotExecutionBridge = Context.Reference<ExecutionBridge>(
+  "t3/y3-bots/BotExecutionBridge",
+  { defaultValue: () => disabled },
+);
+
+const make = Effect.gen(function* () {
+  const store = yield* BotStore.BotStore;
+  const runs = yield* makeRunStore;
+  const workers = yield* makeWorkerStore;
+  const random = yield* SecureRandom.SecureRandom;
+  const memory = yield* BotMemory.BotMemory;
+  const providers = yield* ProviderRegistry.ProviderRegistry;
+  const projection = yield* ProjectionStore.ProjectionStoreV2;
+  const permissions = yield* makePermissionResolver;
+  const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+  const ownsThread = store.ownsThread;
+  const projectionError = (cause: ProjectionStore.ProjectionStoreV2Error) =>
+    Effect.logWarning("Could not read Bot thread state", { cause }).pipe(
+      Effect.andThen(Effect.fail(new Y3BotsError({ code: "internal" }))),
+    );
+  const checkChat = Effect.fn("BotExecutionBridge.checkChat")(function* (threadId: ThreadId) {
+    const chat = yield* store.findChatByThread(threadId);
+    if (!chat) return yield* new Y3BotsError({ code: "not_found" });
+    const bot = yield* store.find(chat.botId);
+    if (!bot || bot.status !== "active" || chat.status !== "active") {
+      return yield* new Y3BotsError({ code: "invalid_transition", botId: chat.botId });
+    }
+    return { bot, chat };
+  });
+  const checkOwnedThread = Effect.fn("BotExecutionBridge.checkOwnedThread")(function* (
+    threadId: ThreadId,
+    allowTerminal = false,
+  ) {
+    const worker = yield* workers.findByThread(threadId);
+    if (worker === undefined) return { ...(yield* checkChat(threadId)), worker };
+    if (!workerIsActive(worker) && (!allowTerminal || worker.taskId === null))
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        detail: "This Bot worker is no longer authorized.",
+      });
+    const owned = yield* checkChat(worker.originThreadId);
+    if (worker.botId !== owned.bot.id || worker.authVersion !== owned.bot.authVersion)
+      return yield* new Y3BotsError({ code: "forbidden", botId: owned.bot.id });
+    return { ...owned, worker };
+  });
+  const checkModel = Effect.fn("BotExecutionBridge.checkModel")(function* (
+    bot: BotRecord,
+    model: ModelSelection,
+  ) {
+    const provider = (yield* providers.getProviders).find(
+      (entry) => entry.instanceId === model.instanceId,
+    );
+    if (
+      !provider?.enabled ||
+      !provider.installed ||
+      provider.status === "error" ||
+      !provider.models.some(({ slug }) => slug === model.model)
+    ) {
+      return yield* new Y3BotsError({
+        code: "unavailable",
+        botId: bot.id,
+        detail: "The Bot model is unavailable.",
+      });
+    }
+    return provider;
+  });
+  const lookupNativeRun = (threadId: ThreadId, runId: RunId) =>
+    projection.getRun(threadId, runId).pipe(Effect.catch(projectionError));
+  const attributedRun = (threadId: ThreadId, run: OrchestrationV2Run) =>
+    resolveNativeBotRun({
+      run,
+      lookup: (runId) =>
+        lookupNativeRun(threadId, runId).pipe(Effect.map((row) => row ?? undefined)),
+      message: ({ id }) =>
+        projection.getRunMessage(threadId, id).pipe(Effect.catch(projectionError)),
+      root: runs.findByMessage,
+    });
+  const beforeTurn = Effect.fn("BotExecutionBridge.beforeTurn")(function* ({
+    threadId,
+    messageId,
+    modelSelection,
+    runtimeMode,
+    completionParentRunId,
+    continuing,
+    run: nativeRun,
+    message,
+  }: Parameters<ExecutionBridge["beforeTurn"]>[0]) {
+    const owned = isOwnerWorkerMessage(message);
+    const { bot, chat, worker } = yield* checkOwnedThread(threadId, owned);
+    const takeover = owned && worker !== undefined;
+    if (
+      owned &&
+      (nativeRun !== undefined ||
+        message?.creationSource === "web" ||
+        message?.creationSource === "mobile")
+    ) {
+      const root = (id: MessageId) => store.nativeMessageVersion(threadId, id, chat.id);
+      const version =
+        nativeRun === undefined
+          ? yield* root(messageId)
+          : yield* resolveNativeBotRun({
+              run: nativeRun,
+              root,
+              lookup: (id) => lookupNativeRun(threadId, id),
+              message: ({ id }) =>
+                projection.getRunMessage(threadId, id).pipe(Effect.catch(projectionError)),
+            });
+      if (version !== bot.authVersion)
+        return yield* new Y3BotsError({
+          code: "forbidden",
+          botId: bot.id,
+          detail: "The queued Bot message is no longer authorized.",
+        });
+    }
+    const completion = completionParentRunId ?? message?.delegatedCompletion?.parentRunId;
+    const run =
+      worker?.autonomousRunId != null
+        ? yield* runs.findRun(bot.id, worker.autonomousRunId)
+        : nativeRun !== undefined
+          ? yield* attributedRun(threadId, nativeRun)
+          : completion !== undefined
+            ? yield* lookupNativeRun(threadId, completion).pipe(
+                Effect.flatMap((parent) =>
+                  parent == null ? Effect.undefined : attributedRun(threadId, parent),
+                ),
+              )
+            : yield* runs.findByMessage(messageId);
+    const snapshot = run?.configSnapshot;
+    if (worker?.autonomousRunId != null && run === undefined)
+      return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+    if (
+      run &&
+      (run.botId !== bot.id ||
+        run.targetThreadId !== chat.threadId ||
+        snapshot?.authVersion !== bot.authVersion ||
+        (!takeover &&
+          ((run.status !== "running" && run.status !== "needs_you") ||
+            (!continuing &&
+              threadId === chat.threadId &&
+              completion !== undefined &&
+              run.turnsUsed >= run.configSnapshot.bounds.maxTurns) ||
+            (run.startedAt !== null &&
+              DateTime.toEpochMillis(yield* DateTime.now) - Date.parse(run.startedAt) >=
+                run.configSnapshot.bounds.maxElapsedMs))))
+    ) {
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        botId: bot.id,
+        detail: "The Bot run is no longer authorized.",
+      });
+    }
+    if (
+      worker === undefined
+        ? !modelSelectionsEqual(
+            modelSelection,
+            toModelSelection(snapshot?.modelSelection ?? chat.frozenModelSelection),
+          )
+        : modelSelection.instanceId !== worker.providerInstanceId ||
+          modelSelection.model !== worker.model
+    ) {
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        botId: bot.id,
+        detail: "Use the frozen Bot model.",
+      });
+    }
+    const provider = yield* checkModel(bot, modelSelection);
+    const target =
+      worker === undefined
+        ? chat.projectId
+        : (yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError)))
+            ?.projectId;
+    const policy = yield* permissions({
+      bot,
+      projectId: target,
+      ceiling:
+        worker === undefined
+          ? chat.permissionCeiling
+          : narrowerCeiling(chat.permissionCeiling, worker.permissionCeiling),
+      runtimeMode,
+      ...(snapshot === undefined ? {} : { snapshot }),
+    });
+    const strict = yield* adapters.get(provider.instanceId).pipe(
+      Effect.orElseSucceed(() => undefined),
+      Effect.flatMap(supportsStrictBotReadOnly),
+    );
+    if (!strict) {
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        botId: bot.id,
+        detail: "This provider cannot enforce gateway-only Bot MCP and a read-only sandbox.",
+      });
+    }
+    return policy;
+  });
+  const currentThreadMessage = Effect.fn("BotExecutionBridge.currentThreadMessage")(function* (
+    threadId: ThreadId,
+  ) {
+    const shell = yield* projection.getThreadShell(threadId);
+    const runId = shell?.activeRunId ?? shell?.latestRunId;
+    if (runId == null) return undefined;
+    return yield* projection.getRunMessage(threadId, runId);
+  }, Effect.catch(projectionError));
+  const checkInteractiveDispatch = Effect.fn("BotExecutionBridge.checkInteractiveDispatch")(
+    function* (
+      command: Extract<BotCommand, { type: "message.dispatch" | "runtime-request.respond" }>,
+    ) {
+      const { bot, chat, worker } = yield* checkOwnedThread(command.threadId, true);
+      const thread = yield* projection
+        .getThread(command.threadId)
+        .pipe(Effect.catch(projectionError));
+      const selection =
+        worker === undefined ? toModelSelection(chat.frozenModelSelection) : thread.modelSelection;
+      if (
+        command.modelSelection !== undefined &&
+        !modelSelectionsEqual(command.modelSelection, selection)
+      ) {
+        return yield* new Y3BotsError({
+          code: "forbidden",
+          botId: bot.id,
+          detail: "Use the frozen Bot model.",
+        });
+      }
+      if (
+        command.type === "message.dispatch" &&
+        (command.dispatchMode.type === "defer_start" ||
+          command.dispatchMode.type === "steer_active" ||
+          command.dispatchMode.type === "restart_active" ||
+          (command.deliveryIntent !== undefined && command.deliveryIntent !== "auto") ||
+          command.notification !== undefined ||
+          command.guestMessageId !== undefined ||
+          command.scheduledTaskId !== undefined ||
+          command.senderThreadId !== undefined ||
+          command.linkedSender !== undefined ||
+          command.delegatedCompletion !== undefined ||
+          command.restartContinuationOfRunId !== undefined ||
+          command.usageLimitContinuationOfRunId !== undefined ||
+          command.steerFollowUpOfRunId !== undefined ||
+          "runtimeMode" in command ||
+          "interactionMode" in command ||
+          "toolOverrides" in command)
+      ) {
+        return yield* new Y3BotsError({
+          code: "forbidden",
+          botId: bot.id,
+          detail: "Bot messages must start a new turn without changing its runtime or tools.",
+        });
+      }
+      const accepts =
+        command.type === "runtime-request.respond" && command.decision?.startsWith("accept");
+      const approvalMessage = accepts ? yield* currentThreadMessage(command.threadId) : undefined;
+      const policy = yield* beforeTurn({
+        threadId: command.threadId,
+        messageId:
+          command.type === "message.dispatch"
+            ? command.messageId
+            : (approvalMessage?.id ?? MessageId.make(`async-answer:${command.requestId}`)),
+        modelSelection: approvalMessage === undefined ? selection : thread.modelSelection,
+        runtimeMode: thread.runtimeMode,
+        message: approvalMessage ?? { createdBy: "user", creationSource: "server" },
+      });
+      if (command.type === "runtime-request.respond") {
+        if (
+          accepts &&
+          (policy.readOnly || isRuntimeModeAbove(thread.runtimeMode, policy.runtimeMode))
+        ) {
+          return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+        }
+        return { ...command, modelSelection: selection };
+      }
+      const { deliveryIntent: _deliveryIntent, ...message } = command;
+      // A live steer skips turn admission and could reach a session with stale permissions.
+      yield* store.authorizeNativeMessage(
+        command.threadId,
+        command.messageId,
+        chat.id,
+        bot.authVersion,
+      );
+      if (
+        (yield* store.nativeMessageVersion(command.threadId, command.messageId, chat.id)) !==
+        bot.authVersion
+      )
+        return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+      return {
+        ...message,
+        modelSelection: selection,
+        creationSource:
+          command.creationSource === "mobile" ? ("mobile" as const) : ("web" as const),
+      };
+    },
+    store.transaction,
+  );
+  const checkWorkerCompletionDispatch = Effect.fn(
+    "BotExecutionBridge.checkWorkerCompletionDispatch",
+  )(function* (command: Extract<BotCommand, { type: "message.dispatch" }>) {
+    const { bot, chat } = yield* checkChat(command.threadId);
+    const completion = command.delegatedCompletion;
+    const forbidden = new Y3BotsError({ code: "forbidden", botId: bot.id });
+    if (completion === undefined || command.attachments.length > 0) return yield* forbidden;
+    const { thread, runs: parentRuns } = yield* projection
+      .getThreadRecords(command.threadId, ["runs"], { runIds: [completion.parentRunId] })
+      .pipe(Effect.catch(projectionError));
+    const cohort = parentRuns[0]?.delegatedCompletion;
+    const delivery = cohort?.delivery;
+    if (
+      cohort?.disposition !== "open" ||
+      delivery?.messageId !== command.messageId ||
+      delivery.generation !== completion.generation
+    )
+      return yield* forbidden;
+    const modelSelection = toModelSelection(chat.frozenModelSelection);
+    yield* beforeTurn({
+      threadId: command.threadId,
+      messageId: command.messageId,
+      modelSelection,
+      runtimeMode: thread.runtimeMode,
+      completionParentRunId: completion.parentRunId,
+    });
+    return { ...command, modelSelection };
+  });
+  const reserveWorker = Effect.fn("BotExecutionBridge.reserveWorker")(function* (
+    input: Parameters<ExecutionBridge["reserveWorker"]>[0],
+  ) {
+    const { bot, chat } = yield* checkChat(input.threadId);
+    const key = BotClientRequestId.make(input.clientRequestId);
+    const existing = yield* workers.findByRequest(bot.id, key);
+    if (
+      existing &&
+      (existing.chatId !== chat.id ||
+        existing.commandId !== input.commandId ||
+        existing.providerInstanceId !== input.modelSelection.instanceId ||
+        existing.model !== input.modelSelection.model ||
+        existing.status === "failed" ||
+        existing.status === "stopped")
+    )
+      return yield* new Y3BotsError({
+        code: "invalid_transition",
+        botId: bot.id,
+        detail: "This worker request was already reserved.",
+      });
+    const run = yield* attributedRun(input.threadId, input.parentRun);
+    const snapshot = run?.configSnapshot;
+    if (
+      run &&
+      (run.botId !== bot.id ||
+        run.targetThreadId !== chat.threadId ||
+        snapshot?.authVersion !== bot.authVersion ||
+        (run.status !== "running" && run.status !== "needs_you") ||
+        (run.startedAt !== null &&
+          DateTime.toEpochMillis(yield* DateTime.now) - Date.parse(run.startedAt) >=
+            run.configSnapshot.bounds.maxElapsedMs))
+    )
+      return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+    const parent = yield* permissions({
+      bot,
+      projectId: chat.projectId,
+      ceiling: chat.permissionCeiling,
+      runtimeMode: input.parentRuntimeMode,
+      ...(snapshot === undefined ? {} : { snapshot }),
+    });
+    const child = yield* permissions({
+      bot,
+      projectId: input.projectId,
+      ceiling: parent.ceiling,
+      runtimeMode: input.runtimeMode,
+      ...(snapshot === undefined ? {} : { snapshot }),
+    });
+    if (child.readOnly)
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        botId: bot.id,
+        detail: "Read-only Bots cannot delegate worktree writes.",
+      });
+    yield* checkModel(bot, input.modelSelection);
+    if (existing) return { row: existing, runtimeMode: child.runtimeMode };
+    if (
+      run !== undefined &&
+      (yield* workers.list(bot.id, true)).filter(
+        ({ autonomousRunId }) => autonomousRunId === run.id,
+      ).length >= run.configSnapshot.bounds.maxConcurrentWorkers
+    )
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        botId: bot.id,
+        detail: "The Bot run reached its worker limit.",
+      });
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const workerThreadId = ThreadId.make(
+      `${BOT_WORKER_THREAD_PREFIX}${derive.delegatedTaskThread({ commandId: input.commandId })}`,
+    );
+    const row: StoredBotWorker = {
+      id: BotWorkerId.make(yield* random.uuidV4()),
+      botId: bot.id,
+      chatId: chat.id,
+      originThreadId: chat.threadId,
+      autonomousRunId: run?.id ?? null,
+      authVersion: bot.authVersion,
+      commandId: input.commandId,
+      taskId: null,
+      workerThreadId,
+      title: input.title.slice(0, 180),
+      providerInstanceId: input.modelSelection.instanceId,
+      model: input.modelSelection.model,
+      worktreePath: null,
+      branch: null,
+      prUrl: null,
+      permissionCeiling: child.ceiling,
+      status: "queued",
+      waitingReason: "queued",
+      summary: null,
+      reportedBackAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    yield* store.reserveThread(workerThreadId);
+    yield* workers.insert(row, key);
+    return { row, runtimeMode: child.runtimeMode };
+  }, store.transaction);
+  const workerReportControls = Effect.fn("BotExecutionBridge.workerReportControls")(function* <
+    A extends WorkerReportControls,
+  >(threadId: ThreadId, controls: A) {
+    const messages = yield* projection.getMessagesById(
+      threadId,
+      controls.runs.map((run) => run.userMessageId),
+    );
+    const takeover = new Set<RunId>();
+    for (const run of controls.runs) {
+      const message = messages.get(run.userMessageId);
+      if (
+        (isOwnerWorkerMessage(message) &&
+          (message?.creationSource === "web" || message?.creationSource === "mobile")) ||
+        [
+          run.restartContinuationOfRunId,
+          run.manualContinuationOfRunId,
+          run.usageLimitContinuationOfRunId,
+          message?.delegatedCompletion?.parentRunId,
+        ].some((source) => source !== undefined && takeover.has(source))
+      )
+        takeover.add(run.id);
+    }
+    if (takeover.size === 0) return controls;
+    const isDelegatedWork = ({ runId }: { readonly runId?: RunId | null | undefined }) =>
+      runId == null || !takeover.has(runId);
+    return {
+      ...controls,
+      runs: controls.runs.filter(({ id }) => !takeover.has(id)),
+      messages: controls.messages.filter(isDelegatedWork),
+      subagents: controls.subagents.filter(isDelegatedWork),
+      turnItems: controls.turnItems.filter(isDelegatedWork),
+      providerThreads: controls.providerThreads.map((thread) =>
+        thread.pendingBackgroundTasks === undefined
+          ? thread
+          : {
+              ...thread,
+              pendingBackgroundTasks: thread.pendingBackgroundTasks.filter(isDelegatedWork),
+            },
+      ),
+    };
+  });
+  return {
+    ownsThread,
+    permissions,
+    beforeTurn: (input) =>
+      ownsThread(input.threadId).pipe(
+        Effect.flatMap((owned) => (owned ? beforeTurn(input) : Effect.undefined)),
+      ),
+    skipsDelegatedFollowup: (threadId) =>
+      workers.findByThread(threadId).pipe(Effect.map((worker) => worker !== undefined)),
+    workerReportControls: <A extends WorkerReportControls>(threadId: ThreadId, controls: A) =>
+      workers.findByThread(threadId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectionStore.ProjectionStoreReadError({
+              threadId,
+              cause,
+            }),
+        ),
+        Effect.flatMap((worker) =>
+          worker === undefined
+            ? Effect.succeed(controls)
+            : workerReportControls(threadId, controls),
+        ),
+      ),
+    reserveWorker: (input) =>
+      ownsThread(input.threadId).pipe(
+        Effect.flatMap((owned) => (owned ? reserveWorker(input) : Effect.undefined)),
+      ),
+    recordWorker: Effect.fn("BotExecutionBridge.recordWorker")(function* (row, task) {
+      const current = yield* workers.find(row.botId, row.id);
+      if (current?.taskId !== null || current.status === "stopped") return;
+      if (task?.childThreadId != null) yield* store.reserveThread(task.childThreadId);
+      yield* workers.update({
+        ...current,
+        taskId: task?.id ?? null,
+        workerThreadId: task?.childThreadId ?? current.workerThreadId,
+        status: task === null ? "failed" : "running",
+        waitingReason: null,
+        updatedAt: DateTime.formatIso(yield* DateTime.now),
+      });
+    }, store.transaction),
+    context: Effect.fn("BotExecutionBridge.context")(function* (threadId: ThreadId, text: string) {
+      const { bot } = yield* checkOwnedThread(threadId, true);
+      const context = yield* memory.loadBoundedContext(bot.id, text);
+      return context.content;
+    }),
+    tools: Effect.fn("BotExecutionBridge.tools")(function* (
+      threadId: ThreadId,
+      runtimeMode: RuntimeMode,
+    ) {
+      if (!(yield* ownsThread(threadId))) return undefined;
+      const { bot, chat, worker } = yield* checkOwnedThread(threadId, true);
+      const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
+      const activeRun =
+        shell?.activeRunId == null
+          ? undefined
+          : yield* lookupNativeRun(threadId, shell.activeRunId);
+      if (activeRun !== undefined) {
+        const message = yield* projection
+          .getRunMessage(threadId, activeRun.id)
+          .pipe(Effect.catch(projectionError));
+        return yield* beforeTurn({
+          threadId,
+          messageId: activeRun.userMessageId,
+          modelSelection: activeRun.modelSelection,
+          runtimeMode,
+          run: activeRun,
+          continuing: activeRun.status === "running" || activeRun.status === "waiting",
+          ...(message === undefined ? {} : { message }),
+        });
+      }
+      if (worker !== undefined && (worker.autonomousRunId !== null || !workerIsActive(worker))) {
+        const message = yield* currentThreadMessage(threadId);
+        if (message !== undefined && isOwnerWorkerMessage(message)) {
+          const thread = yield* projection.getThread(threadId).pipe(Effect.catch(projectionError));
+          return yield* beforeTurn({
+            threadId,
+            messageId: message.id,
+            modelSelection: thread.modelSelection,
+            runtimeMode,
+            message,
+          });
+        }
+        if (!workerIsActive(worker))
+          return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+      }
+      const active = (yield* runs.listRuns(bot.id, true)).find(
+        (run) =>
+          (run.status === "running" || run.status === "needs_you") &&
+          (worker === undefined
+            ? run.targetThreadId === threadId
+            : run.id === worker.autonomousRunId),
+      );
+      if (
+        (worker?.autonomousRunId != null && active === undefined) ||
+        (active &&
+          (active.configSnapshot.authVersion !== bot.authVersion ||
+            (active.startedAt !== null &&
+              DateTime.toEpochMillis(yield* DateTime.now) - Date.parse(active.startedAt) >=
+                active.configSnapshot.bounds.maxElapsedMs)))
+      )
+        return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+      const projectId =
+        worker === undefined
+          ? chat.projectId
+          : (yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError)))
+              ?.projectId;
+      return yield* permissions({
+        bot,
+        projectId,
+        ceiling:
+          worker === undefined
+            ? chat.permissionCeiling
+            : narrowerCeiling(chat.permissionCeiling, worker.permissionCeiling),
+        runtimeMode,
+        ...(active === undefined ? {} : { snapshot: active.configSnapshot }),
+      });
+    }),
+    beforeDispatch: Effect.fn("BotExecutionBridge.beforeDispatch")(function* (command: BotCommand) {
+      const targets = protectedThreads(command);
+      if (targets.length === 0 || !(yield* Effect.forEach(targets, ownsThread)).some(Boolean))
+        return command;
+      if (
+        command[NativeBotDispatch] === true &&
+        (command.type === "message.dispatch" || command.type === "runtime-request.respond")
+      )
+        return yield* checkInteractiveDispatch(command);
+      if (
+        command.type === "message.dispatch" &&
+        command.delegatedCompletion !== undefined &&
+        command.createdBy === "agent" &&
+        command.creationSource === "server" &&
+        command.dispatchMode.type === "queue_after_active"
+      )
+        return yield* checkWorkerCompletionDispatch(command);
+      if (
+        !(yield* BotDispatch) ||
+        (command.type !== "message.dispatch" &&
+          command.type !== "delegated_task.request" &&
+          command.type !== "thread.runtime-mode.set" &&
+          command.type !== "thread.model-selection.set" &&
+          command.type !== "thread.interaction-mode.set")
+      ) {
+        return yield* new Y3BotsError({
+          code: "forbidden",
+          detail: "Use Y3 Bots to change Bot threads.",
+        });
+      }
+      if (command.type === "message.dispatch") {
+        yield* store.transaction(
+          Effect.gen(function* () {
+            const { chat, bot } = yield* checkChat(command.threadId);
+            const thread = yield* projection
+              .getThread(command.threadId)
+              .pipe(Effect.catch(projectionError));
+            yield* beforeTurn({
+              threadId: command.threadId,
+              messageId: command.messageId,
+              modelSelection: command.modelSelection ?? toModelSelection(chat.frozenModelSelection),
+              runtimeMode: thread.runtimeMode,
+            });
+            if (command.createdBy === "user" && command.senderThreadId === undefined)
+              yield* store.authorizeNativeMessage(
+                command.threadId,
+                command.messageId,
+                chat.id,
+                bot.authVersion,
+              );
+          }),
+        );
+      } else if (command.type !== "delegated_task.request") yield* checkChat(command.threadId);
+      else {
+        const workerThreadId = ThreadId.make(
+          `${BOT_WORKER_THREAD_PREFIX}${derive.delegatedTaskThread({ commandId: command.commandId })}`,
+        );
+        const { worker } = yield* checkOwnedThread(workerThreadId);
+        if (
+          worker?.originThreadId !== command.parentThreadId ||
+          worker.permissionCeiling === "read-only" ||
+          isRuntimeModeAbove(command.runtimeMode, worker.permissionCeiling) ||
+          (command.workspaceStrategy?.type !== "worktree" && worker.taskId === null)
+        ) {
+          return yield* new Y3BotsError({
+            code: "forbidden",
+            detail: "Bot workers require an authorized reservation and worktree.",
+          });
+        }
+      }
+      return command;
+    }),
+  } satisfies ExecutionBridge;
+});
+
+const makeDisabled = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql<{
+    name: string;
+  }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('y3_bot_owned_threads', 'y3_bot_chats', 'y3_bot_workers')`.pipe(
+    Effect.orDie,
+  );
+  if (tables.length === 0) return disabled;
+  const hasOwnership = tables.some(({ name }) => name === "y3_bot_owned_threads");
+  const hasChats = tables.some(({ name }) => name === "y3_bot_chats");
+  const hasWorkers = tables.some(({ name }) => name === "y3_bot_workers");
+  const owns = Effect.fn("BotExecutionBridge.disabledOwnership")(
+    function* (threadId: ThreadId) {
+      if (hasOwnership)
+        return (
+          (yield* sql`SELECT 1 FROM y3_bot_owned_threads WHERE thread_id = ${threadId}`).length > 0
+        );
+      return (
+        (hasChats &&
+          (yield* sql`SELECT 1 FROM y3_bot_chats WHERE thread_id = ${threadId} LIMIT 1`).length >
+            0) ||
+        (hasWorkers &&
+          (yield* sql`SELECT 1 FROM y3_bot_workers WHERE worker_thread_id = ${threadId} LIMIT 1`)
+            .length > 0)
+      );
+    },
+    Effect.mapError(() => disabledError),
+  );
+  const ensureUnowned = (threadId: ThreadId) =>
+    owns(threadId).pipe(
+      Effect.flatMap((owned) => (owned ? Effect.fail(disabledError) : Effect.void)),
+    );
+  return {
+    ...disabled,
+    ownsThread: owns,
+    beforeTurn: ({ threadId }) => ensureUnowned(threadId).pipe(Effect.as(undefined)),
+    tools: (threadId) => ensureUnowned(threadId).pipe(Effect.as(undefined)),
+    reserveWorker: ({ threadId }) => ensureUnowned(threadId).pipe(Effect.as(undefined)),
+    beforeDispatch: (command) =>
+      Effect.forEach(protectedThreads(command), ensureUnowned, { discard: true }).pipe(
+        Effect.as(command),
+      ),
+  } satisfies ExecutionBridge;
+});
+
+export const layer = Layer.unwrap(
+  Effect.map(ServerConfig.ServerConfig, ({ botsEnabled }) =>
+    botsEnabled
+      ? Layer.effect(BotExecutionBridge, make).pipe(
+          Layer.provide(BotMemory.layer),
+          Layer.provide(BotStore.layer),
+          Layer.provide(ProjectionStore.layer),
+          Layer.provide(ProjectStore.layer),
+        )
+      : Layer.effect(BotExecutionBridge, makeDisabled),
+  ),
+);

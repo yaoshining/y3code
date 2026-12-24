@@ -30,6 +30,9 @@ import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceReg
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as McpServerIcons from "./McpServerIcons.ts";
 
+// Discovery is best-effort and must never be used as a native MCP denylist.
+export const StrictBotMcp = Symbol("StrictBotMcp");
+
 /** One server as one config file states it. */
 export interface FoundMcpServer {
   readonly name: string;
@@ -342,6 +345,7 @@ export class AgentMcpServers extends Context.Service<
      * once, with each file it came from; a missing or unreadable file names none.
      */
     readonly list: Effect.Effect<{ readonly servers: ReadonlyArray<AgentMcpServer> }>;
+    readonly names?: Effect.Effect<ReadonlyArray<string>>;
   }
 >()("t3/mcp/AgentMcpServers") {}
 
@@ -350,18 +354,21 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const icons = yield* Effect.serviceOption(McpServerIcons.McpServerIcons);
   const serverSettings = yield* ServerSettingsService.ServerSettingsService;
-  const list = Effect.fn("AgentMcpServers.list")(function* () {
+  const list = Effect.fn("AgentMcpServers.list")(function* (withIcons = true) {
     // The instances the registry runs, project-enabled ones included. Unreadable settings name
     // no Claude or Codex instance, so no file of theirs is offered.
     const providerInstances = yield* serverSettings.getSettings.pipe(
       Effect.map(deriveProviderInstanceConfigMap),
       Effect.orElseSucceed((): ProviderInstanceConfigMap => ({})),
     );
-    return yield* listFrom(fs, icons, providerInstances).pipe(
+    return yield* listFrom(fs, withIcons ? icons : Option.none(), providerInstances).pipe(
       Effect.provideService(Path.Path, path),
     );
   });
-  return AgentMcpServers.of({ list: list() });
+  return AgentMcpServers.of({
+    list: list(),
+    names: list(false).pipe(Effect.map(({ servers }) => servers.map(({ name }) => name))),
+  });
 });
 
 export const layer = Layer.effect(AgentMcpServers, make);

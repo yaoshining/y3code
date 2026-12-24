@@ -144,6 +144,7 @@ import {
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
+  Y3_BOTS_WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import {
@@ -158,6 +159,7 @@ import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
+import * as BotRpc from "./y3-bots/BotRpc.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -235,6 +237,7 @@ import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
+import { supportsStrictBotReadOnly } from "./y3-bots/BotExecutionBridge.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -1292,6 +1295,7 @@ const TERMINAL_WS_RPC_TAGS = [
 export const TerminalWsRpcGroup = pickServerWsRpcGroup(TERMINAL_WS_RPC_TAGS);
 
 const EXTRACTED_WS_RPC_TAGS = new Set<string>([
+  ...Object.values(Y3_BOTS_WS_METHODS),
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
   ...AUTH_ACCESS_WS_RPC_TAGS,
@@ -1301,6 +1305,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...TERMINAL_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
+  | (typeof Y3_BOTS_WS_METHODS)[keyof typeof Y3_BOTS_WS_METHODS]
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
   | (typeof SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS)[number]
   | (typeof AUTH_ACCESS_WS_RPC_TAGS)[number]
@@ -2292,6 +2297,17 @@ export const layerServerConfigWsRpc = (options: {
                 : { ...provider, mcpStartupFailures };
             });
 
+      const withBotCapabilities = (providers: ReadonlyArray<ServerProvider>) =>
+        config.botsEnabled
+          ? Effect.forEach(providers, (provider) =>
+              providerInstances.getInstance(provider.instanceId).pipe(
+                Effect.flatMap((instance) =>
+                  supportsStrictBotReadOnly(instance?.orchestrationAdapter),
+                ),
+                Effect.map((supported) => ({ ...provider, supportsStrictBotReadOnly: supported })),
+              ),
+            )
+          : Effect.succeed(providers);
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (loadOptions: {
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
@@ -2376,7 +2392,7 @@ export const layerServerConfigWsRpc = (options: {
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
           issues: keybindingsConfig.issues,
-          providers,
+          providers: yield* withBotCapabilities(providers),
           ...discovery,
           observability: {
             logsDirectoryPath: config.logsDir,
@@ -2419,6 +2435,7 @@ export const layerServerConfigWsRpc = (options: {
           ...(serverSettings.managedPolicy === undefined
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
+          botsEnabled: config.botsEnabled,
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
@@ -2714,6 +2731,7 @@ export const layerServerConfigWsRpc = (options: {
                       )
                     : Effect.succeed(commandProviders),
                 ),
+                Stream.mapEffect(withBotCapabilities),
                 // Compare initial paired values with the snapshot; blindly dropping them loses changes between snapshot and subscription.
                 (updates) => Stream.concat(rpcInitialItems([serverConfig.providers]), updates),
                 Stream.changesWith((previous, next) => sameJsonValue(previous, next)),
@@ -3357,6 +3375,7 @@ const layerWsRpc = (
     }),
     layerVcsStatusAndWorkspaceWsRpc,
     layerTerminalWsRpc,
+    BotRpc.layer,
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;

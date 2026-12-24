@@ -3,8 +3,15 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+} from "./auth.ts";
+import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
+import { BotDeleteInput, BotUpsertAutomationInput, Y3_BOTS_WS_METHODS } from "./y3Bots.ts";
 
 describe("WebSocket RPC contracts", () => {
   it("only accepts asset and upload URLs on their own server routes", () => {
@@ -68,6 +75,88 @@ describe("WebSocket RPC contracts", () => {
         }),
       ),
     ).toBe(true);
+  });
+
+  it("registers every Bot method with the expected client scopes", () => {
+    const methods = Y3_BOTS_WS_METHODS;
+    const expected = {
+      read: [
+        methods.subscribeIndex,
+        methods.list,
+        methods.get,
+        methods.markChatRead,
+        methods.listTasks,
+        methods.listMemoryFiles,
+        methods.readMemoryFile,
+        methods.listMemoryRevisions,
+        methods.getMemoryRevision,
+        methods.listRuns,
+      ],
+      operate: [
+        methods.createChat,
+        methods.archiveChat,
+        methods.restoreChat,
+        methods.sendChatMessage,
+        methods.runAutomationNow,
+        methods.stopRun,
+        methods.delegateWorker,
+        methods.stopWorker,
+      ],
+      settings: [methods.writeMemoryFile, methods.createMemoryTopic, methods.rollbackMemoryFile],
+      both: [
+        methods.create,
+        methods.update,
+        methods.pause,
+        methods.resume,
+        methods.archive,
+        methods.restore,
+        methods.delete,
+        methods.migrateChatRuntime,
+        methods.upsertAutomation,
+        methods.deleteAutomation,
+        methods.setAutomationEnabled,
+      ],
+    };
+    const tags = Object.values(methods).sort();
+    expect(
+      [...WsRpcGroup.requests.keys()].filter((tag) => tag.startsWith("y3Bots.")).sort(),
+    ).toEqual(tags);
+    expect(Object.values(expected).flat().sort()).toEqual(tags);
+    for (const [group, scopes] of [
+      [expected.read, [AuthOrchestrationReadScope]],
+      [expected.operate, [AuthOrchestrationOperateScope]],
+      [expected.settings, [AuthSettingsWriteScope]],
+      [expected.both, [AuthSettingsWriteScope, AuthOrchestrationOperateScope]],
+    ] as const) {
+      for (const tag of group) {
+        expect(CLIENT_GUARDED_RPC_SCOPES[tag]).toBe(scopes[0]);
+        expect(clientRpcRequiredScopes(tag, undefined)).toEqual(scopes);
+      }
+    }
+  });
+
+  it("requires an explicit Bot delete confirmation and only accepts supported schedule definitions", () => {
+    const isDelete = Schema.is(BotDeleteInput);
+    expect(isDelete({ botId: "bot" })).toBe(false);
+    expect(isDelete({ botId: "bot", confirmName: "Bot" })).toBe(true);
+    const isDefinition = Schema.is(BotUpsertAutomationInput);
+    const definition = {
+      botId: "bot",
+      name: "Reminder",
+      prompt: "Summarize",
+      timezone: "Asia/Shanghai",
+      destination: { type: "home" },
+      enabled: false,
+      bounds: { maxTurns: 2, maxElapsedMs: 60_000, maxConcurrentWorkers: 0, maxQueueDepth: 0 },
+      scheduleKind: "once",
+      schedule: { type: "once", runAt: "2026-12-25T09:00:00+08:00" },
+    };
+    expect(isDefinition(definition)).toBe(true);
+    expect(isDefinition({ ...definition, timezone: "+08:00" })).toBe(false);
+    expect(isDefinition({ ...definition, scheduleKind: "recurring" })).toBe(false);
+    expect(
+      isDefinition({ ...definition, schedule: { type: "once", runAt: "2026-02-30T09:00:00Z" } }),
+    ).toBe(false);
   });
 
   it("lets the server pick a new worktree's folder", () => {

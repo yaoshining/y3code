@@ -1,0 +1,253 @@
+import {
+  Y3_BOTS_WS_METHODS as methods,
+  Y3BotsError,
+  type BotId,
+  type BotIndexEvent,
+  type BotIndexSnapshot,
+  type EnvironmentId,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { msg } from "gt-i18n";
+
+import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { EnvironmentSupervisor } from "../connection/supervisor.ts";
+import {
+  EnvironmentRpcUnavailableError,
+  type EnvironmentRpcInput,
+  type EnvironmentRpcSuccess,
+} from "../rpc/client.ts";
+import { translatableMessage } from "../errors/translatable.ts";
+import { createCommandPermissions } from "./commandPermissions.ts";
+import {
+  createEnvironmentQueryAtomFamily,
+  createEnvironmentRpcCommand,
+  createEnvironmentRpcSubscriptionAtomFamily,
+  requestScopedEnvironmentRead,
+} from "./runtime.ts";
+
+const emptyInput = {};
+const initial = Atom.make(AsyncResult.initial<never, never>());
+
+export function applyBotIndexEvent(
+  previous: BotIndexSnapshot | null,
+  event: BotIndexEvent,
+): BotIndexSnapshot | null {
+  // A new connection starts with an authoritative snapshot, even after a host restart.
+  if (event.type === "snapshot") return event;
+  if (previous === null) return null;
+  if (event.revision <= previous.revision) return previous;
+  if (event.fromRevision !== previous.revision) return null;
+  const bots = new Map(previous.bots.map((bot) => [bot.id, bot]));
+  for (const id of event.removed) bots.delete(id);
+  for (const bot of event.upserted) bots.set(bot.id, bot);
+  return { type: "snapshot", revision: event.revision, bots: [...bots.values()] };
+}
+
+export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>) {
+  const gap = new Y3BotsError({ code: "internal", detail: "Bot index revision gap." });
+  const apply = stream.pipe(
+    Stream.mapAccumEffect(
+      (): BotIndexSnapshot | null => null,
+      (previous, event) => {
+        const next = applyBotIndexEvent(previous, event);
+        return next === null
+          ? Effect.fail(gap)
+          : Effect.succeed([next, next === previous ? [] : [next]] as const);
+      },
+    ),
+  );
+  // Each resubscription must start from a fresh snapshot, not from the last applied delta.
+  const attempt = (retries: number): Stream.Stream<BotIndexSnapshot, E | Y3BotsError, R> =>
+    retries === 6
+      ? apply
+      : apply.pipe(
+          Stream.catchIf(
+            (error) => error === gap,
+            () =>
+              Stream.unwrap(
+                Effect.sleep(Math.min(250 * 2 ** retries, 4000)).pipe(
+                  Effect.as(attempt(retries + 1)),
+                ),
+              ),
+          ),
+        );
+  return attempt(0);
+}
+
+type ReadMethod = (typeof methods)[
+  | "list"
+  | "get"
+  | "listTasks"
+  | "listMemoryFiles"
+  | "readMemoryFile"
+  | "listMemoryRevisions"
+  | "getMemoryRevision"
+  | "listRuns"];
+type WriteMethod = Exclude<
+  (typeof methods)[keyof typeof methods],
+  ReadMethod | typeof methods.subscribeIndex
+>;
+
+export function createY3BotsEnvironmentAtoms<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  serverConfigValueAtom: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>,
+) {
+  const enabledAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(serverConfigValueAtom(environmentId))?.botsEnabled === true),
+  );
+  const unavailable = (environmentId: EnvironmentId, registry: AtomRegistry.AtomRegistry) =>
+    registry.get(enabledAtom(environmentId))
+      ? null
+      : new EnvironmentRpcUnavailableError({
+          environmentId,
+          ...translatableMessage(msg`Environment ${{ environmentId }} is blocked.`),
+        });
+  const read = createCommandPermissions(runtime, methods.subscribeIndex);
+  const canReadAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(enabledAtom(environmentId)) && get(read.permissionAtom(environmentId))),
+  );
+  const rawIndex = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "y3-bots:index",
+    tag: methods.subscribeIndex,
+    idleTtlMs: 0,
+    transform: recoverBotIndex,
+  });
+  const index = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      get(canReadAtom(environmentId))
+        ? get(rawIndex({ environmentId, input: emptyInput }))
+        : get(initial),
+    ),
+  );
+  const invalidation = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.family((_botId: BotId | null) => Atom.make<number>(0)),
+  );
+  const visibleBot = Atom.family((environmentId: EnvironmentId) =>
+    Atom.family((botId: BotId) =>
+      Atom.make((get) =>
+        AsyncResult.getOrElse(get(index(environmentId)), () => null)?.bots.find(
+          ({ id }) => id === botId,
+        ),
+      ),
+    ),
+  );
+  const liveIds = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const data = AsyncResult.getOrElse(get(index(environmentId)), () => null);
+      return data === null ? null : JSON.stringify(data.bots.map(({ id }) => id).sort());
+    }),
+  );
+  function query<Tag extends ReadMethod>(tag: Tag) {
+    const execute = Effect.fn("Y3Bots.query")(function* (input: EnvironmentRpcInput<Tag>) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      const supervisor = yield* EnvironmentSupervisor;
+      const blocked = unavailable(supervisor.target.environmentId, registry);
+      if (blocked) return yield* blocked;
+      return yield* requestScopedEnvironmentRead(runtime, tag, input);
+    });
+    const raw = createEnvironmentQueryAtomFamily<
+      R,
+      E,
+      EnvironmentRpcInput<Tag>,
+      EnvironmentRpcSuccess<Tag>,
+      Effect.Error<ReturnType<typeof execute>>
+    >(runtime, {
+      label: tag,
+      idleTtlMs: 0,
+      staleTimeMs: 0,
+      execute,
+      refreshTrigger: ({ environmentId, input }) => {
+        const botId = "botId" in input ? input.botId : null;
+        return Atom.make((get) => [
+          get(invalidation(environmentId)(botId)),
+          botId === null ? get(liveIds(environmentId)) : get(visibleBot(environmentId)(botId)),
+        ]);
+      },
+    });
+    const gated = Atom.family((id: EnvironmentId) =>
+      Atom.family((atom: ReturnType<typeof raw>) =>
+        Atom.transform(atom, (get) => (get(canReadAtom(id)) ? get(atom) : get(initial))),
+      ),
+    );
+    return (target: Parameters<typeof raw>[0] | null) =>
+      target === null ? initial : gated(target.environmentId)(raw(target));
+  }
+  function command<Tag extends WriteMethod>(tag: Tag) {
+    const rpc = createEnvironmentRpcCommand(runtime, {
+      label: tag,
+      tag,
+      unavailable,
+      onSuccess: ({ environmentId, input }, registry) =>
+        Effect.sync(() => {
+          if (tag === methods.markChatRead) return;
+          if (
+            tag === methods.create ||
+            tag === methods.update ||
+            tag === methods.archive ||
+            tag === methods.restore ||
+            tag === methods.delete
+          ) {
+            registry.update(invalidation(environmentId)(null), (value) => value + 1);
+          }
+          if ("botId" in input) {
+            registry.update(invalidation(environmentId)(input.botId), (value) => value + 1);
+          }
+        }),
+    });
+    return {
+      ...rpc,
+      permissionAtom: Atom.family((environmentId: EnvironmentId | null) =>
+        Atom.make(
+          (get) =>
+            environmentId !== null &&
+            get(enabledAtom(environmentId)) &&
+            get(rpc.permissionAtom(environmentId)),
+        ),
+      ),
+    };
+  }
+  return {
+    enabledAtom,
+    canReadAtom,
+    index,
+    retryIndex: (environmentId: EnvironmentId, registry: AtomRegistry.AtomRegistry) => {
+      if (registry.get(canReadAtom(environmentId))) {
+        registry.refresh(rawIndex({ environmentId, input: emptyInput }));
+      }
+    },
+    list: query(methods.list),
+    get: query(methods.get),
+    listTasks: query(methods.listTasks),
+    listMemoryFiles: query(methods.listMemoryFiles),
+    readMemoryFile: query(methods.readMemoryFile),
+    listMemoryRevisions: query(methods.listMemoryRevisions),
+    getMemoryRevision: query(methods.getMemoryRevision),
+    listRuns: query(methods.listRuns),
+    create: command(methods.create),
+    update: command(methods.update),
+    pause: command(methods.pause),
+    resume: command(methods.resume),
+    archive: command(methods.archive),
+    restore: command(methods.restore),
+    delete: command(methods.delete),
+    createChat: command(methods.createChat),
+    archiveChat: command(methods.archiveChat),
+    restoreChat: command(methods.restoreChat),
+    markChatRead: command(methods.markChatRead),
+    sendChatMessage: command(methods.sendChatMessage),
+    migrateChatRuntime: command(methods.migrateChatRuntime),
+    writeMemoryFile: command(methods.writeMemoryFile),
+    createMemoryTopic: command(methods.createMemoryTopic),
+    rollbackMemoryFile: command(methods.rollbackMemoryFile),
+    upsertAutomation: command(methods.upsertAutomation),
+    deleteAutomation: command(methods.deleteAutomation),
+    setAutomationEnabled: command(methods.setAutomationEnabled),
+    runAutomationNow: command(methods.runAutomationNow),
+    stopRun: command(methods.stopRun),
+    delegateWorker: command(methods.delegateWorker),
+    stopWorker: command(methods.stopWorker),
+  };
+}

@@ -1,3 +1,4 @@
+import { BotDispatch, BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -347,6 +348,7 @@ function failureDetail(error: unknown): string {
 
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
+  const bots = yield* BotExecutionBridge;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
   const terminals = yield* TerminalManager.TerminalManager;
@@ -397,6 +399,11 @@ const make = Effect.gen(function* () {
     input: PreparationInput,
     threadId: ThreadId,
   ) {
+    if (
+      (yield* BotDispatch) ||
+      (yield* bots.ownsThread(threadId).pipe(Effect.orElseSucceed(() => true)))
+    )
+      return "agent-below-full-access" as const;
     if (input.askedByAgent === undefined)
       return TaskFolders.projectCommandsForLink(input.linkOrigin);
     const live = (id: ThreadId) =>

@@ -47,6 +47,7 @@ const makeServerConfig = Effect.fn(function* (baseDir: string) {
     ...derivedPaths,
     logLevel: "Error",
     traceMinLevel: "Info",
+    botsEnabled: false,
     traceTimingEnabled: true,
     traceBatchWindowMs: 200,
     traceMaxBytes: 10 * 1024 * 1024,

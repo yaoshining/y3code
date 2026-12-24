@@ -159,7 +159,6 @@ import {
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
-  useProjects,
   useServerConfigs,
   useQuietThreadShells,
   readEnvironmentThreadGroupsEnabled,
@@ -254,6 +253,8 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
 import { Button } from "./ui/button";
 import { SidebarContent, SidebarGroup, SidebarMenuButton, useSidebarMobile } from "./ui/sidebar";
+import { BotsSidebarSection } from "../y3-bots/BotsSidebarSection";
+import { useNonBotProjects, useNonBotThreads } from "../y3-bots/state";
 import { textDirection } from "../textDirection";
 import {
   joinableGroups,
@@ -918,7 +919,7 @@ function isOptimisticDropReleased(input: {
 
 // Build maps in a hook so the compiler can prove they are frozen and cache them.
 function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
-  const projects = useProjects();
+  const projects = useNonBotProjects();
   const environments = useEnvironmentIdentities();
   const allServerConfigs = useServerConfigs();
   const serverConfigs =
@@ -1233,7 +1234,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
-  const allThreads = useQuietThreadShells(isSearchingThreads);
+  const allThreads = useNonBotThreads(useQuietThreadShells(isSearchingThreads));
   const threads =
     excludedEnvironmentIds.size === 0
       ? allThreads
@@ -3797,6 +3798,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
+        <BotsSidebarSection excludedEnvironmentIds={excludedEnvironmentIds} />
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (
             <>

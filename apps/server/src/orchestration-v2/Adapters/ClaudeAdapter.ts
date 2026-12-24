@@ -267,6 +267,7 @@ import {
   normalizeMcpText,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import { StrictBotMcp } from "../../mcp/AgentMcpServers.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -2720,6 +2721,7 @@ export function makeClaudeQueryOptions(input: {
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly strictBotMcp?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `preview` capability. */
   readonly browserToolsAvailable?: boolean;
@@ -2938,10 +2940,16 @@ export function makeClaudeQueryOptions(input: {
           },
         }
       : {}),
-    ...(pluginDirectories.length === 0
-      ? {}
-      : { plugins: pluginDirectories.map((path) => ({ type: "local" as const, path })) }),
-    ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
+    ...(input.strictBotMcp
+      ? { strictMcpConfig: true, settingSources: [], plugins: [] }
+      : {
+          ...(pluginDirectories.length === 0
+            ? {}
+            : {
+                plugins: pluginDirectories.map((path) => ({ type: "local" as const, path })),
+              }),
+          ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
+        }),
   };
   const additionalDirectories = [
     ...(input.cwd === null ? [] : [input.cwd]),
@@ -3044,6 +3052,14 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const builtinMcp = !(StrictBotMcp in tools) || tools[StrictBotMcp] === true;
+  if (!builtinMcp) {
+    return {
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
+      mcpServers: claudeUserMcpServers(tools.servers),
+      ...claudeToolSwitchSettings(tools),
+    };
+  }
   const mcpAllowedTools = input.readOnlySandbox
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
@@ -15249,6 +15265,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const strictBotMcp = mcpSession?.tools !== undefined && StrictBotMcp in mcpSession.tools;
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
           const onStop: HookCallback = (hookInput) =>
@@ -15528,11 +15545,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
             attachmentsDir,
-            settings: adapterOptions.settings,
+            settings: strictBotMcp
+              ? { ...adapterOptions.settings, launchArgs: "" }
+              : adapterOptions.settings,
+            strictBotMcp,
             // Delegated threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
-            ...(sdkSettings === undefined ? {} : { sdkSettings }),
+            ...(strictBotMcp
+              ? mcpOverrides.sdkSettings === undefined
+                ? {}
+                : { sdkSettings: mcpOverrides.sdkSettings }
+              : sdkSettings === undefined
+                ? {}
+                : { sdkSettings }),
             environment: claudeQueryEnvironment(
               {
                 ...adapterOptions.environment,

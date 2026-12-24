@@ -50,6 +50,7 @@ export interface LazyProviderAdapterOptions<Module, E, R> {
   readonly requiresInstallationWhileRunning?: boolean;
   readonly viewedIdlePolicy?: NonNullable<ProviderAdapter["Service"]["viewedIdlePolicy"]>;
   readonly retired?: Effect.Effect<void>;
+  readonly supportsStrictBotReadOnly?: ProviderAdapter["Service"]["supportsStrictBotReadOnly"];
   /**
    * Capabilities reported until the adapter loads. Omit to load the adapter on the first call.
    */
@@ -127,6 +128,9 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
     ...(options.viewedIdlePolicy && { viewedIdlePolicy: options.viewedIdlePolicy }),
     ...(options.requiresInstallationWhileRunning && { requiresInstallationWhileRunning: true }),
     ...(options.retired === undefined ? {} : { retired: options.retired }),
+    ...(options.supportsStrictBotReadOnly === undefined
+      ? {}
+      : { supportsStrictBotReadOnly: options.supportsStrictBotReadOnly }),
     // Once loaded, the adapter is authoritative: it can learn capabilities from the live runtime.
     getCapabilities: Effect.fn("ProviderAdapter.lazyGetCapabilities")(function* (runtimeMode) {
       if (loaded !== undefined) return yield* loaded.getCapabilities(runtimeMode);

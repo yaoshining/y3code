@@ -1,0 +1,267 @@
+import {
+  CircleAlertIcon,
+  CircleCheckIcon,
+  CirclePauseIcon,
+  CircleXIcon,
+  CloudOffIcon,
+  ListTodoIcon,
+  PlayIcon,
+  ShieldIcon,
+  TimerIcon,
+  XIcon,
+} from "lucide-react";
+import { useState } from "react";
+import { T, Var, msg, useGT, useMessages } from "gt-react";
+import type {
+  BotRunState,
+  BotRunStatus,
+  BotWaitingReason,
+  BotWorkerStatus,
+} from "@t3tools/contracts";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "../components/ui/alert";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+
+type Status = BotRunState | BotRunStatus | BotWorkerStatus | "archived" | "failed";
+const statusStyles = {
+  idle: { label: msg("Ready"), variant: "secondary" },
+  archived: { label: msg("Archived"), variant: "secondary" },
+  running: { label: msg("Running"), variant: "info", icon: PlayIcon },
+  waiting: { label: msg("Waiting"), variant: "secondary", icon: TimerIcon },
+  queued: { label: msg("Queued"), variant: "secondary", icon: ListTodoIcon },
+  needs_you: {
+    label: msg({ context: "Bot pending attention" })`Needs you`,
+    variant: "warning",
+    icon: ShieldIcon,
+  },
+  paused: { label: msg("Paused"), variant: "secondary", icon: CirclePauseIcon },
+  offline: { label: msg("Host offline"), variant: "secondary", icon: CloudOffIcon },
+  error: { label: msg("Failed"), variant: "error", icon: CircleXIcon },
+  failed: { label: msg("Failed"), variant: "error", icon: CircleXIcon },
+  completed: { label: msg("Completed"), variant: "success", icon: CircleCheckIcon },
+  stopped: { label: msg("Stopped"), variant: "secondary", icon: CirclePauseIcon },
+  skipped: { label: msg("Skipped"), variant: "secondary", icon: CloudOffIcon },
+} as const;
+
+export function BotStatusBadge({ status }: { status: Status }) {
+  const m = useMessages();
+  const item = statusStyles[status];
+  const Icon = "icon" in item ? item.icon : null;
+  return (
+    <Badge size="sm" variant={item.variant}>
+      {Icon && <Icon aria-hidden />}
+      {m(item.label)}
+    </Badge>
+  );
+}
+
+const waitingLabels = {
+  queued: msg("Waiting in the queue"),
+  bot_busy: msg("Waiting for the Bot’s current run"),
+  chat_busy: msg("Waiting for this chat’s current turn"),
+  approval: msg("Waiting for your approval"),
+  question: msg("Waiting for your answer"),
+  owner_action: msg("Waiting for you to act"),
+  worker_limit: msg("Waiting for a Worker slot"),
+  worker_running: msg("Waiting for a Worker to report back"),
+  host_offline: msg("The host is offline"),
+  model_unavailable: msg("The saved model is unavailable"),
+  bot_paused: msg("The Bot is paused"),
+  bot_archived: msg("The Bot is archived"),
+  chat_archived: msg("The destination chat is archived"),
+  automation_paused: msg("The schedule is paused"),
+  authorization_revoked: msg("Authorization changed"),
+  budget_exhausted: msg("The run reached its limits"),
+  queue_full: msg("The queue is full"),
+} satisfies Record<BotWaitingReason, string>;
+
+export function BotWaitingLabel({ reason }: { reason: BotWaitingReason | null }) {
+  const m = useMessages();
+  return reason ? m(waitingLabels[reason]) : null;
+}
+
+type Feedback =
+  | { kind: "model"; model: string; onConnection: () => void; onChoose?: () => void }
+  | {
+      kind: "queue";
+      onView: () => void;
+      onRetry: () => void;
+      retryDisabled?: boolean;
+      onDismiss: () => void;
+    }
+  | { kind: "missed"; onView: () => void }
+  | {
+      kind: "reported";
+      title: string;
+      chat: string;
+      summary: string | null;
+      onWorktree?: () => void;
+      onOpen: () => void;
+    }
+  | { kind: "paused"; onHistory: () => void; onResume: () => void; resumeDisabled: boolean }
+  | { kind: "failed"; message: string | null; onOpen: () => void; onRetry?: () => void };
+
+export function BotStatusAlert(props: Feedback) {
+  const gt = useGT();
+  const [dismissed, setDismissed] = useState(false);
+  const dismissible = props.kind !== "model" && props.kind !== "paused";
+  if (dismissible && dismissed) return null;
+  const dismiss = dismissible && (
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      aria-label={gt`Dismiss notification`}
+      onClick={props.kind === "queue" ? props.onDismiss : () => setDismissed(true)}
+    >
+      <XIcon />
+    </Button>
+  );
+  switch (props.kind) {
+    case "model":
+      return (
+        <Alert variant="warning" size="compact" controlAlignment="first-line">
+          <CircleAlertIcon />
+          <AlertTitle>
+            <T>
+              <Var>{props.model}</Var> is unavailable
+            </T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>Your model choice is kept. Check the host connection or choose another model.</T>
+          </AlertDescription>
+          <AlertAction>
+            <Button size="sm" variant="ghost" onClick={props.onConnection}>
+              <T>Check connection</T>
+            </Button>
+            <Button size="sm" variant="outline" disabled={!props.onChoose} onClick={props.onChoose}>
+              <T>Choose model</T>
+            </Button>
+          </AlertAction>
+        </Alert>
+      );
+    case "queue":
+      return (
+        <Alert variant="warning" size="compact" controlAlignment="first-line">
+          <ListTodoIcon />
+          <AlertTitle>
+            <T>Not added to the queue</T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>The queue is full. Your input is kept so you can retry.</T>
+          </AlertDescription>
+          <AlertAction>
+            <Button size="sm" variant="ghost" onClick={props.onView}>
+              <T>View queue</T>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={props.retryDisabled}
+              onClick={props.onRetry}
+            >
+              <T>Retry</T>
+            </Button>
+            {dismiss}
+          </AlertAction>
+        </Alert>
+      );
+    case "missed":
+      return (
+        <Alert size="compact" controlAlignment="first-line">
+          <CloudOffIcon />
+          <AlertTitle>
+            <T>Skipped while host was offline</T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>Reconnecting does not replay the missed run.</T>
+          </AlertDescription>
+          <AlertAction>
+            <Button size="sm" variant="ghost" onClick={props.onView}>
+              <T>View schedule</T>
+            </Button>
+            <Button variant="outline" size="sm" disabled>
+              <CloudOffIcon />
+              <T>Host offline at trigger</T>
+            </Button>
+            {dismiss}
+          </AlertAction>
+        </Alert>
+      );
+    case "reported":
+      return (
+        <Alert variant="success" size="compact" controlAlignment="first-line">
+          <CircleCheckIcon />
+          <AlertTitle>
+            <T>
+              <Var>{props.title}</Var> reported back
+            </T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>
+              Result sent to <Var>{props.chat}</Var>.
+            </T>
+            {props.summary && <span>{props.summary}</span>}
+          </AlertDescription>
+          <AlertAction>
+            {props.onWorktree && (
+              <Button size="sm" variant="ghost" onClick={props.onWorktree}>
+                <T>View worktree</T>
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={props.onOpen}>
+              <T>Open session</T>
+            </Button>
+            {dismiss}
+          </AlertAction>
+        </Alert>
+      );
+    case "paused":
+      return (
+        <Alert size="compact" controlAlignment="first-line">
+          <CirclePauseIcon />
+          <AlertTitle>
+            <T>Bot paused</T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>Resume the Bot to accept new work. Missed runs are not replayed.</T>
+          </AlertDescription>
+          <AlertAction>
+            <Button size="sm" variant="ghost" onClick={props.onHistory}>
+              <T>View history</T>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={props.resumeDisabled}
+              onClick={props.onResume}
+            >
+              <T>Resume Bot</T>
+            </Button>
+          </AlertAction>
+        </Alert>
+      );
+    case "failed":
+      return (
+        <Alert variant="error" size="compact" controlAlignment="first-line">
+          <CircleXIcon />
+          <AlertTitle>
+            <T>Run failed</T>
+          </AlertTitle>
+          <AlertDescription>
+            {props.message ?? <T>Open the session to inspect what happened.</T>}
+          </AlertDescription>
+          <AlertAction>
+            <Button size="sm" variant="ghost" onClick={props.onOpen}>
+              <T>Open session</T>
+            </Button>
+            {props.onRetry && (
+              <Button size="sm" variant="outline" onClick={props.onRetry}>
+                <T>Run once</T>
+              </Button>
+            )}
+            {dismiss}
+          </AlertAction>
+        </Alert>
+      );
+  }
+}

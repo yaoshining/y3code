@@ -1,0 +1,483 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  BotClientRequestId,
+  type BotChat,
+  type BotDetail,
+  type BotModelSelection,
+  type BotPermissionCeiling,
+  type EnvironmentId,
+  type ProjectId,
+} from "@t3tools/contracts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { T, Var, useGT } from "gt-react";
+import { ArchiveIcon, HomeIcon, MessageSquareIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
+import { useState } from "react";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Textarea } from "../components/ui/textarea";
+import { useAtomCommand } from "../state/use-atom-command";
+import { randomUUID } from "../lib/utils";
+import {
+  BotDialog,
+  BotField,
+  BotPermissionSelect,
+  BotProjectSelect,
+  BotRuntimeFields,
+  BotTime,
+  isBotModelAvailable,
+  isBotReadOnlyUnsupported,
+  useBotProviders,
+} from "./BotControls";
+import { y3Bots } from "./state";
+
+export const toThreadSelection = (selection: BotModelSelection) => ({
+  instanceId: selection.providerInstanceId,
+  model: selection.model,
+  ...(selection.options === undefined ? {} : { options: selection.options }),
+});
+
+export function ChatHistoryDialog({
+  environmentId,
+  detail,
+  selected,
+  onOpen,
+  onCreate,
+  onClose,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  selected: BotChat;
+  onOpen: (chat: BotChat) => void;
+  onCreate: () => void;
+  onClose: () => void;
+}) {
+  const gt = useGT();
+  const [search, setSearch] = useState("");
+  const permitted = useAtomValue(y3Bots.createChat.permissionAtom(environmentId));
+  const canArchive = useAtomValue(y3Bots.archiveChat.permissionAtom(environmentId));
+  const canRestore = useAtomValue(y3Bots.restoreChat.permissionAtom(environmentId));
+  const archive = useAtomCommand(y3Bots.archiveChat);
+  const restore = useAtomCommand(y3Bots.restoreChat);
+  const chats = detail.chats.filter((chat) =>
+    `${chat.title} ${chat.latestMessagePreview ?? ""}`
+      .toLocaleLowerCase()
+      .includes(search.trim().toLocaleLowerCase()),
+  );
+  return (
+    <BotDialog
+      title={<T>Chat history</T>}
+      description={<T>Return to a running conversation or restore an archived job chat.</T>}
+      onClose={onClose}
+      width="history"
+      footer={
+        <Button
+          size="sm"
+          disabled={!permitted || detail.bot.status !== "active"}
+          onClick={onCreate}
+        >
+          <PlusIcon />
+          <T>New Job Chat</T>
+        </Button>
+      }
+    >
+      <Input
+        aria-label={gt`Search Bot chats`}
+        placeholder={gt`Search chats…`}
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      {chats.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          <T>No matching chats</T>
+        </p>
+      )}
+      {(["active", "archived"] as const).map((status) => {
+        const group = chats.filter((chat) => chat.status === status);
+        if (group.length === 0) return null;
+        return (
+          <section key={status} className="grid gap-1.5">
+            <h3 className="text-xs font-medium text-muted-foreground">
+              {status === "active" ? <T>Active chats</T> : <T>Archived chats</T>}
+            </h3>
+            {group.map((chat) => (
+              <div
+                key={chat.id}
+                className="flex items-center gap-2 rounded-lg border bg-card/55 p-2.5"
+              >
+                {chat.kind === "home" ? (
+                  <HomeIcon className="size-4 shrink-0 text-primary" />
+                ) : (
+                  <MessageSquareIcon className="size-4 shrink-0 text-muted-foreground" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium">{chat.title}</span>
+                    {chat.id === selected.id && (
+                      <Badge size="sm" variant="secondary">
+                        <T>Current</T>
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {chat.latestMessagePreview ?? <BotTime value={chat.updatedAt} relative />}
+                  </p>
+                  <code className="block truncate text-xs text-muted-foreground">
+                    {chat.frozenModelSelection.providerInstanceId} /{" "}
+                    {chat.frozenModelSelection.model}
+                  </code>
+                </div>
+                {status === "archived" ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canRestore}
+                    onClick={async () => {
+                      const result = await restore({
+                        environmentId,
+                        input: { botId: detail.bot.id, chatId: chat.id },
+                      });
+                      if (result._tag === "Success") onOpen(result.value);
+                    }}
+                  >
+                    <RotateCcwIcon />
+                    <T>Restore</T>
+                  </Button>
+                ) : (
+                  <>
+                    <Button size="sm" variant="ghost" onClick={() => onOpen(chat)}>
+                      <T>Open chat</T>
+                    </Button>
+                    {chat.kind !== "home" && (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={gt`Archive ${{ title: chat.title }}`}
+                        disabled={!canArchive}
+                        onClick={async () => {
+                          const result = await archive({
+                            environmentId,
+                            input: { botId: detail.bot.id, chatId: chat.id },
+                          });
+                          const home = detail.chats.find((item) => item.kind === "home");
+                          if (result._tag === "Success" && chat.id === selected.id && home)
+                            onOpen(home);
+                        }}
+                      >
+                        <ArchiveIcon />
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
+            ))}
+          </section>
+        );
+      })}
+    </BotDialog>
+  );
+}
+
+export function NewJobChatDialog({
+  environmentId,
+  detail,
+  onCreated,
+  onClose,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  onCreated: (chat: BotChat) => void;
+  onClose: () => void;
+}) {
+  const gt = useGT();
+  const { bot } = detail;
+  const [title, setTitle] = useState("");
+  const [projectId, setProject] = useState<ProjectId | null>(bot.projectId ?? null);
+  const [model, setModel] = useState<BotModelSelection | null>(bot.defaultModelSelection);
+  const [ceiling, setCeiling] = useState(bot.permissionCeiling);
+  const [pending, setPending] = useState(false);
+  const providers = useBotProviders(environmentId);
+  const canCreate = useAtomValue(y3Bots.createChat.permissionAtom(environmentId));
+  const create = useAtomCommand(y3Bots.createChat);
+  const effectiveCeiling = bot.permissionCeiling === "read-only" ? "read-only" : ceiling;
+  const canSubmit =
+    !pending &&
+    bot.status === "active" &&
+    canCreate &&
+    isBotModelAvailable(providers, model) &&
+    !isBotReadOnlyUnsupported(providers, model?.providerInstanceId, effectiveCeiling) &&
+    title.trim() !== "";
+  return (
+    <BotDialog
+      title={<T>New Job Chat</T>}
+      description={
+        <T>
+          Keep a job separate from Home Chat. Its runtime stays fixed until you explicitly migrate
+          it.
+        </T>
+      }
+      width="job"
+      onClose={() => {
+        if (!pending) onClose();
+      }}
+      footer={
+        <Button type="submit" variant="silk" disabled={!canSubmit}>
+          <T>Create job chat</T>
+        </Button>
+      }
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (!canSubmit || model === null) return;
+        const usesDefaultModel = modelSelectionsEqual(
+          toThreadSelection(model),
+          toThreadSelection(bot.defaultModelSelection),
+        );
+        setPending(true);
+        const result = await create({
+          environmentId,
+          input: {
+            botId: bot.id,
+            title: title.trim(),
+            ...(projectId === null ? {} : { projectId }),
+            ...(usesDefaultModel ? {} : { modelSelection: model }),
+            ...(effectiveCeiling === bot.permissionCeiling
+              ? {}
+              : { permissionCeiling: effectiveCeiling }),
+          },
+        });
+        setPending(false);
+        if (result._tag === "Success") onCreated(result.value);
+      }}
+    >
+      <BotField label={gt`Chat title`}>
+        <Input
+          value={title}
+          maxLength={200}
+          required
+          disabled={pending}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+      </BotField>
+      <BotProjectSelect
+        environmentId={environmentId}
+        value={projectId}
+        onChange={setProject}
+        allowDefault
+      />
+      <BotRuntimeFields
+        providers={providers}
+        selection={model}
+        ceiling={effectiveCeiling}
+        onChange={setModel}
+      />
+      <BotPermissionSelect
+        value={effectiveCeiling}
+        onChange={setCeiling}
+        ceiling={bot.permissionCeiling}
+      />
+    </BotDialog>
+  );
+}
+
+export function MigrateChatDialog({
+  environmentId,
+  detail,
+  chat,
+  onClose,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  chat: BotChat;
+  onClose: () => void;
+}) {
+  const [model, setModel] = useState<BotModelSelection | null>(chat.frozenModelSelection);
+  const [ceiling, setCeiling] = useState<BotPermissionCeiling>(chat.permissionCeiling);
+  const [pending, setPending] = useState(false);
+  const providers = useBotProviders(environmentId);
+  const permitted = useAtomValue(y3Bots.migrateChatRuntime.permissionAtom(environmentId));
+  const migrate = useAtomCommand(y3Bots.migrateChatRuntime);
+  const effectiveCeiling = detail.bot.permissionCeiling === "read-only" ? "read-only" : ceiling;
+  const enabled =
+    permitted &&
+    !pending &&
+    detail.bot.status === "active" &&
+    chat.status === "active" &&
+    isBotModelAvailable(providers, model) &&
+    !isBotReadOnlyUnsupported(providers, model?.providerInstanceId, effectiveCeiling);
+  return (
+    <BotDialog
+      title={<T>Migrate chat runtime</T>}
+      description={
+        <T>
+          Change the saved runtime for <Var>{chat.title}</Var>. Existing messages are kept. The chat
+          must be idle.
+        </T>
+      }
+      onClose={() => {
+        if (!pending) onClose();
+      }}
+      footer={
+        <Button type="submit" disabled={!enabled}>
+          <T>Migrate runtime</T>
+        </Button>
+      }
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (!enabled || model === null) return;
+        setPending(true);
+        const result = await migrate({
+          environmentId,
+          input: {
+            botId: detail.bot.id,
+            chatId: chat.id,
+            modelSelection: model,
+            permissionCeiling: effectiveCeiling,
+          },
+        });
+        setPending(false);
+        if (result._tag === "Success") onClose();
+      }}
+    >
+      <BotRuntimeFields
+        providers={providers}
+        selection={model}
+        ceiling={effectiveCeiling}
+        onChange={setModel}
+      />
+      <BotPermissionSelect
+        value={effectiveCeiling}
+        onChange={setCeiling}
+        ceiling={detail.bot.permissionCeiling}
+      />
+    </BotDialog>
+  );
+}
+
+export function DelegateWorkerDialog({
+  environmentId,
+  detail,
+  chat,
+  onClose,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  chat: BotChat;
+  onClose: () => void;
+}) {
+  const gt = useGT();
+  const [title, setTitle] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [model, setModel] = useState<BotModelSelection | null>(null);
+  const [project, setProject] = useState<ProjectId | null>(
+    chat.projectId && chat.projectId !== detail.bot.backingProjectId ? chat.projectId : null,
+  );
+  const [ceiling, setCeiling] = useState<BotPermissionCeiling>("approval-required");
+  const [pending, setPending] = useState(false);
+  const [requestId, setRequestId] = useState<BotClientRequestId | null>(null);
+  const providers = useBotProviders(environmentId);
+  const permitted = useAtomValue(y3Bots.delegateWorker.permissionAtom(environmentId));
+  const delegate = useAtomCommand(y3Bots.delegateWorker);
+  const enabled =
+    permitted &&
+    !pending &&
+    detail.bot.status === "active" &&
+    chat.status === "active" &&
+    chat.permissionCeiling !== "read-only" &&
+    detail.bot.permissionCeiling !== "read-only" &&
+    title.trim() !== "" &&
+    prompt.trim() !== "" &&
+    project !== null &&
+    isBotModelAvailable(providers, model);
+  function changed() {
+    setRequestId(null);
+  }
+  return (
+    <BotDialog
+      title={<T>Delegate Worker</T>}
+      description={
+        <T>
+          Start a separate session in an isolated Git worktree. The result returns to this chat.
+        </T>
+      }
+      onClose={() => {
+        if (!pending) onClose();
+      }}
+      footer={
+        <Button type="submit" disabled={!enabled}>
+          <T>Delegate Worker</T>
+        </Button>
+      }
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (!enabled || model === null || project === null) return;
+        const clientRequestId = requestId ?? BotClientRequestId.make(randomUUID());
+        setRequestId(clientRequestId);
+        setPending(true);
+        const result = await delegate({
+          environmentId,
+          input: {
+            botId: detail.bot.id,
+            chatId: chat.id,
+            clientRequestId,
+            title: title.trim(),
+            prompt,
+            modelSelection: model,
+            projectId: project,
+            permissionCeiling: ceiling,
+          },
+        });
+        setPending(false);
+        if (result._tag === "Success") onClose();
+      }}
+    >
+      <BotField label={gt`Worker task title`}>
+        <Input
+          value={title}
+          maxLength={200}
+          required
+          onChange={(event) => {
+            changed();
+            setTitle(event.target.value);
+          }}
+        />
+      </BotField>
+      <BotField label={gt`Instructions`}>
+        <Textarea
+          value={prompt}
+          maxLength={32768}
+          required
+          rows={4}
+          onChange={(event) => {
+            changed();
+            setPrompt(event.target.value);
+          }}
+        />
+      </BotField>
+      <BotProjectSelect
+        environmentId={environmentId}
+        value={project}
+        onChange={(value) => {
+          changed();
+          setProject(value);
+        }}
+      />
+      <BotRuntimeFields
+        providers={providers}
+        selection={model}
+        onChange={(value) => {
+          changed();
+          setModel(value);
+        }}
+      />
+      <BotPermissionSelect
+        value={ceiling}
+        onChange={(value) => {
+          changed();
+          setCeiling(value);
+        }}
+        ceiling={chat.permissionCeiling}
+        includeReadOnly={false}
+      />
+    </BotDialog>
+  );
+}

@@ -1,3 +1,8 @@
+import {
+  BOT_WORKER_THREAD_PREFIX,
+  BotDispatch,
+  BotExecutionBridge,
+} from "../y3-bots/BotExecutionBridge.ts";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import type {
@@ -506,15 +511,26 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     options?: { readonly sourceRunId?: RunId; readonly completedRunId?: RunId },
   ) => Effect.Effect<void, OrchestratorProjectionError>;
-  /** Commits cancellation with the child's Stop after descendants accept stopping. */
-  readonly cancelDelegatedTask: <E, R>(input: {
-    readonly parentThreadId: ThreadId;
-    readonly taskId: NodeId;
-    readonly command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>;
-    readonly stopDescendants: (
-      dispatch: OrchestratorV2Shape["dispatch"],
-    ) => Effect.Effect<void, E, R>;
-  }) => Effect.Effect<void, E | OrchestratorV2Error, R>;
+  readonly cancelDelegatedTask: <E, R>(
+    input: {
+      readonly parentThreadId: ThreadId;
+      readonly taskId: NodeId;
+    } & (
+      | {
+          readonly exactRun: true;
+          readonly threadId: ThreadId;
+          readonly commandId: CommandId;
+          readonly reason: string;
+        }
+      | {
+          readonly exactRun?: false;
+          readonly command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>;
+          readonly stopDescendants: (
+            dispatch: OrchestratorV2Shape["dispatch"],
+          ) => Effect.Effect<void, E, R>;
+        }
+    ),
+  ) => Effect.Effect<void, E | OrchestratorV2Error, R>;
   readonly delegatedTaskResultPending: (
     childThreadId: ThreadId,
     taskId?: NodeId,
@@ -1923,6 +1939,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
+  const bots = yield* BotExecutionBridge;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
@@ -11269,6 +11286,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      const botParent = yield* bots
+        .ownsThread(command.parentThreadId)
+        .pipe(mapDispatchError(command));
+      if (
+        command.botWorkerProjectId !== undefined &&
+        (!botParent || command.workspaceStrategy?.type !== "worktree" || !(yield* BotDispatch))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Only Bot worktrees may target another local project.",
+        });
+      }
       const parentProjection = yield* projectionStore
         .getRunProviderRecords(command.parentThreadId, command.parentRunId, command.parentNodeId)
         .pipe(
@@ -11326,9 +11356,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const taskNodeId = idAllocator.derive.delegatedTaskNode({
         commandId: command.commandId,
       });
-      const childThreadId = idAllocator.derive.delegatedTaskThread({
+      const delegatedThreadId = idAllocator.derive.delegatedTaskThread({
         commandId: command.commandId,
       });
+      const childThreadId = botParent
+        ? ThreadId.make(`${BOT_WORKER_THREAD_PREFIX}${delegatedThreadId}`)
+        : delegatedThreadId;
       const childMessageId = idAllocator.derive.delegatedTaskMessage({
         commandId: command.commandId,
       });
@@ -11357,6 +11390,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        ...(command.botWorkerProjectId === undefined
+          ? {}
+          : { projectId: command.botWorkerProjectId }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -11534,7 +11570,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    if (!mayStartSubagentFollowup(command)) return;
+    if (
+      !mayStartSubagentFollowup(command) ||
+      (yield* bots.skipsDelegatedFollowup(command.threadId).pipe(mapDispatchError(command)))
+    )
+      return;
     const pending = yield* Ref.get(events);
     const message = pending
       .flatMap((event) =>
@@ -17429,19 +17469,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         return { ...read, messages: [...read.messages, ...messages] };
       });
-      const controls: DelegatedChildControls = yield* withHeldMessages(
-        yield* projectionStore.getDelegatedChildControls(childThreadId, {
+      const reportScope = <A extends Omit<DelegatedChildControls, "runsFloor">>(controls: A) =>
+        bots.workerReportControls(childThreadId, controls);
+      const controls: DelegatedChildControls = yield* projectionStore
+        .getDelegatedChildControls(childThreadId, {
           taskIds,
           windowSize: DELEGATED_CHILD_RUN_WINDOW,
-        }),
-      );
+        })
+        .pipe(Effect.flatMap(reportScope), Effect.flatMap(withHeldMessages));
       const progress = delegatedTaskProgress(controls, options);
       // The latest result may have ended before the runs read above; then read them all.
       if (
         controls.runsFloor !== undefined &&
         (progress.resultRun === undefined || !ranSince(progress.resultRun, controls.runsFloor))
       ) {
-        const all = yield* withHeldMessages(yield* readAllDelegatedChildControls(childThreadId));
+        const all = yield* readAllDelegatedChildControls(childThreadId).pipe(
+          Effect.flatMap(reportScope),
+          Effect.flatMap(withHeldMessages),
+        );
         return { controls: all, progress: delegatedTaskProgress(all, options) };
       }
       return { controls, progress };
@@ -20194,20 +20239,73 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const cancelDelegatedTask: OrchestratorV2Shape["cancelDelegatedTask"] = Effect.fn(
     "Orchestrator.cancelDelegatedTask",
   )(function* (input) {
-    const { command } = input;
+    const target = input.exactRun ? { ...input, type: "run.interrupt" as const } : input.command;
     return yield* threadDispatch.withLock(
       input.parentThreadId,
       Effect.gen(function* () {
         const { subagents } = yield* projectionStore
           .getThreadRecords(input.parentThreadId, ["subagents"], { subagentIds: [input.taskId] })
-          .pipe(mapDispatchError(command));
+          .pipe(mapDispatchError(target));
         const task = subagents.find(
           (candidate) =>
             candidate.id === input.taskId &&
             candidate.origin === "app_owned" &&
-            candidate.childThreadId === command.threadId &&
+            candidate.childThreadId === target.threadId &&
             isOrchestrationV2WorkActive(candidate.status),
         );
+        if (input.exactRun) {
+          if (task === undefined) return;
+          yield* threadDispatch.withLock(
+            input.threadId,
+            Effect.gen(function* () {
+              const child = yield* projectionStore
+                .getThreadRecords(input.threadId, ["runs", "messages"], {
+                  messageRoles: ["user"],
+                })
+                .pipe(mapDispatchError(target));
+              const delegated = delegatedTaskRuns(child, input.taskId);
+              const initial =
+                child.thread.forkedFrom?.type === "node" &&
+                child.thread.forkedFrom.nodeId === input.taskId
+                  ? child.runs.find((run) =>
+                      child.messages.some(
+                        (message) =>
+                          message.id === run.userMessageId &&
+                          message.senderThreadId === input.parentThreadId,
+                      ),
+                    )
+                  : undefined;
+              const owned =
+                initial === undefined || delegated.some(({ id }) => id === initial.id)
+                  ? delegated
+                  : [initial, ...delegated];
+              const selected = owned.filter((run) => run.completedAt === null);
+              const targets = selected.length > 0 ? selected : owned.slice(-1);
+              for (const run of targets) {
+                const specific = {
+                  commandId: CommandId.make(`${input.commandId}:${run.id}`),
+                  threadId: input.threadId,
+                  runId: run.id,
+                };
+                yield* dispatchWithReceiptEffect(
+                  run.status === "queued"
+                    ? { ...specific, type: "queued-run.cancel" }
+                    : {
+                        ...specific,
+                        type: "run.interrupt",
+                        reason: input.reason,
+                        allowAlreadySettled: true,
+                      },
+                  [],
+                  { ...task, cancelledRunId: run.id, updatedAt: yield* DateTime.now },
+                );
+              }
+            }),
+          );
+          yield* finalizeAppOwnedSubagent(input.threadId).pipe(mapDispatchError(target));
+          return;
+        }
+        const { command } = input;
         const child = yield* projectionStore
           .getThreadRecords(
             command.threadId,

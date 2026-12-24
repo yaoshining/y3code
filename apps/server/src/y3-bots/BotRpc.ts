@@ -1,0 +1,70 @@
+import { Y3_BOTS_WS_METHODS as methods, Y3BotsError, Y3BotsRpcGroup } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import * as Layer from "effect/Layer";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as ServerConfig from "../config.ts";
+import * as BotService from "./BotService.ts";
+
+const layerHandlers = (
+  botsEnabled: boolean,
+  mcp?: OrchestratorMcpService.OrchestratorMcpService["Service"],
+) =>
+  Y3BotsRpcGroup.toLayer(
+    Effect.gen(function* () {
+      const service = botsEnabled ? yield* BotService.BotService : null;
+      const error = new Y3BotsError({ code: botsEnabled ? "internal" : "disabled" });
+      const unavailable = () => Effect.fail(error);
+      return Y3BotsRpcGroup.of({
+        [methods.subscribeIndex]: () => service?.subscribeIndex ?? Stream.fail(error),
+        [methods.list]: service?.list ?? unavailable,
+        [methods.get]: service?.get ?? unavailable,
+        [methods.create]: service?.create ?? unavailable,
+        [methods.update]: service?.update ?? unavailable,
+        [methods.pause]: service?.pause ?? unavailable,
+        [methods.resume]: service?.resume ?? unavailable,
+        [methods.archive]: service?.archive ?? unavailable,
+        [methods.restore]: service?.restore ?? unavailable,
+        [methods.delete]: service?.remove ?? unavailable,
+        [methods.createChat]: service?.createChat ?? unavailable,
+        [methods.archiveChat]: service?.archiveChat ?? unavailable,
+        [methods.restoreChat]: service?.restoreChat ?? unavailable,
+        [methods.markChatRead]: service?.markChatRead ?? unavailable,
+        [methods.migrateChatRuntime]: service?.migrateChatRuntime ?? unavailable,
+        [methods.sendChatMessage]: service?.sendChatMessage ?? unavailable,
+        [methods.listTasks]: service?.listTasks ?? unavailable,
+        [methods.listMemoryFiles]: service?.listMemoryFiles ?? unavailable,
+        [methods.readMemoryFile]: service?.readMemoryFile ?? unavailable,
+        [methods.writeMemoryFile]: service?.writeMemoryFile ?? unavailable,
+        [methods.createMemoryTopic]: service?.createMemoryTopic ?? unavailable,
+        [methods.listMemoryRevisions]: service?.listMemoryRevisions ?? unavailable,
+        [methods.getMemoryRevision]: service?.getMemoryRevision ?? unavailable,
+        [methods.rollbackMemoryFile]: service?.rollbackMemoryFile ?? unavailable,
+        [methods.upsertAutomation]: service?.upsertAutomation ?? unavailable,
+        [methods.deleteAutomation]: service?.deleteAutomation ?? unavailable,
+        [methods.setAutomationEnabled]: service?.setAutomationEnabled ?? unavailable,
+        [methods.runAutomationNow]: service?.runAutomationNow ?? unavailable,
+        [methods.listRuns]: service?.listRuns ?? unavailable,
+        [methods.stopRun]: service?.stopRun ?? unavailable,
+        [methods.delegateWorker]: (input) =>
+          service === null || mcp === undefined
+            ? unavailable()
+            : service
+                .delegateWorker(input)
+                .pipe(Effect.provideService(OrchestratorMcpService.OrchestratorMcpService, mcp)),
+        [methods.stopWorker]: service?.stopWorker ?? unavailable,
+      });
+    }),
+  );
+
+export const layer = Layer.unwrap(
+  Effect.map(ServerConfig.ServerConfig, ({ botsEnabled }) =>
+    botsEnabled
+      ? Layer.unwrap(
+          Effect.map(OrchestratorMcpService.OrchestratorMcpService, (mcp) =>
+            layerHandlers(true, mcp),
+          ),
+        ).pipe(Layer.provide(OrchestratorMcpService.layerLocal))
+      : layerHandlers(false),
+  ),
+);

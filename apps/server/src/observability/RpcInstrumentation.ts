@@ -1,4 +1,9 @@
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS, type WsRpcGroup } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  WS_METHODS,
+  Y3_BOTS_WS_METHODS,
+  type WsRpcGroup,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -12,6 +17,38 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 // Trace queries and dashboards depend on these labels, including deviations from method prefixes.
 const RPC_AGGREGATES = {
+  [Y3_BOTS_WS_METHODS.subscribeIndex]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.list]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.get]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.create]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.update]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.pause]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.resume]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.archive]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.restore]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.delete]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.createChat]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.archiveChat]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.restoreChat]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.markChatRead]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.migrateChatRuntime]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.sendChatMessage]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.listTasks]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.listMemoryFiles]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.readMemoryFile]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.writeMemoryFile]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.createMemoryTopic]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.listMemoryRevisions]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.getMemoryRevision]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.rollbackMemoryFile]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.upsertAutomation]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.deleteAutomation]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.setAutomationEnabled]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.runAutomationNow]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.listRuns]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.stopRun]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.delegateWorker]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.stopWorker]: "y3Bots",
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",

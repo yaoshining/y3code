@@ -61,6 +61,8 @@ import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
+import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
+import { botReadOnlyMcpTools } from "../y3-bots/BotPermissions.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
@@ -1462,6 +1464,10 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const bots = yield* BotExecutionBridge;
+  const threads = Option.getOrUndefined(
+    yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+  );
   const tracingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1479,7 +1485,37 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            () =>
+              Effect.withFiber((fiber) => {
+                const caller = Context.getOrUndefined(
+                  fiber.context,
+                  McpInvocationContext.McpInvocationContext,
+                )?.thread;
+                if (caller === undefined) return options.handle(payload);
+                const denied = () =>
+                  new McpSchema.InvalidParams({ message: `Bot policy does not allow '${name}'.` });
+                return Effect.gen(function* () {
+                  if (!(yield* bots.ownsThread(caller.threadId).pipe(Effect.mapError(denied))))
+                    return yield* options.handle(payload);
+                  if (threads === undefined) return yield* denied();
+                  const shell = yield* threads
+                    .getThreadShell(caller.threadId)
+                    .pipe(Effect.mapError(denied));
+                  if (shell === null) return yield* denied();
+                  const policy = yield* bots
+                    .tools(caller.threadId, shell.runtimeMode)
+                    .pipe(Effect.mapError(denied));
+                  if (policy === undefined) return yield* denied();
+                  const names = policy.tools.mcpServers;
+                  const delegated =
+                    name === "delegate_task" && names.includes("t3-code/delegate_task");
+                  const read =
+                    botReadOnlyMcpTools.has(name) &&
+                    (names.includes("t3-code") || names.includes(`t3-code/${name}`));
+                  if (!read && !delegated) return yield* denied();
+                  return yield* options.handle(payload);
+                });
+              }),
           ),
       });
     }),

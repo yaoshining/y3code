@@ -250,6 +250,7 @@ export interface FakeThread {
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: OrchestrationV2ThreadShell["runtimeMode"];
+  readonly interactionMode?: OrchestrationV2ThreadShell["interactionMode"];
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
@@ -301,7 +302,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: thread.runtimeMode ?? "full-access",
-    interactionMode: "default",
+    interactionMode: thread.interactionMode ?? "default",
     branch: "main",
     worktreePath: null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
@@ -406,6 +407,7 @@ let shellSubscriber: Queue.Queue<OrchestrationV2ShellStreamItem> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
 let dispatched: OrchestrationV2Command[] = [];
 let acceptCommands = false;
+let rejectCommand: (command: OrchestrationV2Command) => string | undefined = () => undefined;
 let projects: ReadonlyArray<OrchestrationProjectShell> = [project];
 let holdCommand: (command: OrchestrationV2Command) => boolean = () => false;
 let pendingDispatches: Array<{
@@ -470,6 +472,15 @@ const handlers: Record<string, (input: never) => unknown> = {
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
     Effect.suspend(() => {
       dispatched.push(command);
+      const rejection = rejectCommand(command);
+      if (rejection !== undefined)
+        return Effect.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: command.commandId,
+            commandType: command.type,
+            message: rejection,
+          }),
+        );
       if (acceptCommands && !holdCommand(command)) {
         if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
@@ -613,6 +624,8 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
+    readonly rejectCommand?: typeof rejectCommand;
+    readonly botsEnabled?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
@@ -633,9 +646,11 @@ export function installFakeEnvironment(
       options?.providerInstances,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    ...(options?.botsEnabled === undefined ? {} : { botsEnabled: options.botsEnabled }),
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
+  rejectCommand = options?.rejectCommand ?? (() => undefined);
   projects = [
     project,
     ...(options?.extraProjects ?? []).map((extra) => ({
@@ -671,6 +686,7 @@ export function installFakeEnvironment(
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
       dispatched = [];
       acceptCommands = false;
+      rejectCommand = () => undefined;
       projects = [project];
       holdCommand = () => false;
       pendingDispatches = [];

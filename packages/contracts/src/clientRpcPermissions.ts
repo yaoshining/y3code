@@ -17,6 +17,21 @@ import {
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
+import { Y3_BOTS_WS_METHODS } from "./y3Bots.ts";
+
+const Y3_BOTS_AUTHORIZING_METHODS: ReadonlySet<string> = new Set([
+  Y3_BOTS_WS_METHODS.create,
+  Y3_BOTS_WS_METHODS.update,
+  Y3_BOTS_WS_METHODS.pause,
+  Y3_BOTS_WS_METHODS.resume,
+  Y3_BOTS_WS_METHODS.archive,
+  Y3_BOTS_WS_METHODS.restore,
+  Y3_BOTS_WS_METHODS.delete,
+  Y3_BOTS_WS_METHODS.migrateChatRuntime,
+  Y3_BOTS_WS_METHODS.upsertAutomation,
+  Y3_BOTS_WS_METHODS.deleteAutomation,
+  Y3_BOTS_WS_METHODS.setAutomationEnabled,
+]);
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
@@ -123,7 +138,44 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
-} as const;
+
+  [Y3_BOTS_WS_METHODS.subscribeIndex]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.list]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.get]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.markChatRead]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.listTasks]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.listMemoryFiles]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.readMemoryFile]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.listMemoryRevisions]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.getMemoryRevision]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.listRuns]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.createChat]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.archiveChat]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.restoreChat]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.sendChatMessage]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.runAutomationNow]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.stopRun]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.delegateWorker]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.stopWorker]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.create]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.update]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.pause]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.resume]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.archive]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.restore]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.delete]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.migrateChatRuntime]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.writeMemoryFile]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.createMemoryTopic]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.rollbackMemoryFile]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.upsertAutomation]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.deleteAutomation]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.setAutomationEnabled]: AuthSettingsWriteScope,
+} as const satisfies Record<
+  (typeof Y3_BOTS_WS_METHODS)[keyof typeof Y3_BOTS_WS_METHODS],
+  AuthEnvironmentScope
+> &
+  Record<string, AuthEnvironmentScope>;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
@@ -158,6 +210,9 @@ export function clientRpcRequiredScopes(
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  }
+  if (Y3_BOTS_AUTHORIZING_METHODS.has(method)) {
+    return [AuthSettingsWriteScope, AuthOrchestrationOperateScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]

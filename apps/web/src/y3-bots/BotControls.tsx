@@ -1,0 +1,610 @@
+import { useAtomValue } from "@effect/atom-react";
+import { BotIcon, ServerIcon, ShieldCheckIcon } from "lucide-react";
+import { T, msg, useGT, useMessages } from "gt-react";
+import { useId, useState, type FormEventHandler, type ReactNode } from "react";
+import { AsyncResult } from "effect/reactivity";
+import {
+  RuntimeMode,
+  isRuntimeModeAbove,
+  type BotAvatar as Avatar,
+  type BotModelSelection,
+  type BotPermissionCeiling,
+  type EnvironmentId,
+  type ProjectId,
+  type ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPopup,
+  DialogTitle,
+} from "../components/ui/dialog";
+import { Input } from "../components/ui/input";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../components/ui/select";
+import { useProjects } from "../state/entities";
+import { useEnvironmentProviders } from "../state/environments";
+import { serverEnvironment } from "../state/server";
+import { useRelativeTimeState } from "../hooks/useRelativeTimeState";
+import { useClientSettings } from "../hooks/useSettings";
+import { formatFullTimestamp, resolveHour12 } from "../timestampFormat";
+import { cn } from "../lib/utils";
+import { getProviderOptionDescriptors } from "@t3tools/shared/model";
+import { useBotBackingProjectKeys } from "./state";
+
+export function BotAvatar({ avatar, unread = false }: { avatar: Avatar; unread?: boolean }) {
+  const gt = useGT();
+  return (
+    <span className="relative grid size-9 shrink-0 place-items-center rounded-xl border border-primary/25 bg-primary/15 text-primary">
+      {avatar.kind === "emoji" ? (
+        <span aria-hidden>{avatar.value}</span>
+      ) : (
+        <BotIcon aria-hidden className="size-5" />
+      )}
+      {unread && (
+        <span
+          role="img"
+          aria-label={gt`Unread`}
+          className="absolute -end-0.5 -top-0.5 size-2.5 rounded-full border-2 border-sidebar bg-primary stock-dark:bg-(--silk-violet)"
+        />
+      )}
+    </span>
+  );
+}
+
+export function BotField({
+  label,
+  children,
+  hint,
+}: {
+  label: string;
+  children: ReactNode;
+  hint?: ReactNode;
+}) {
+  return (
+    <label className="grid min-w-0 gap-1.5 text-sm font-medium">
+      <span>{label}</span>
+      {children}
+      {hint && <span className="text-xs font-normal text-muted-foreground">{hint}</span>}
+    </label>
+  );
+}
+
+type Choice<Value extends string> = { value: Value; label: string; disabled?: boolean };
+export function BotSelect<Value extends string>({
+  label,
+  value,
+  choices,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  value: Value | null;
+  choices: ReadonlyArray<Choice<Value>>;
+  onChange: (value: Value) => void;
+  disabled?: boolean;
+}) {
+  const gt = useGT();
+  const id = useId();
+  return (
+    <div className="grid min-w-0 gap-1.5 text-sm font-medium">
+      <span id={id}>{label}</span>
+      <Select
+        value={value}
+        items={choices}
+        disabled={disabled}
+        onValueChange={(next) => {
+          if (next !== null) onChange(next);
+        }}
+      >
+        <SelectTrigger aria-labelledby={id}>
+          <SelectValue placeholder={gt`Select an option`} />
+        </SelectTrigger>
+        <SelectPopup>
+          {choices.map((choice) => (
+            <SelectItem key={choice.value} value={choice.value} disabled={choice.disabled}>
+              {choice.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    </div>
+  );
+}
+
+const permissionLabels = {
+  "read-only": msg("Read-only"),
+  "approval-required": msg("Approval required"),
+  "auto-accept-edits": msg("Auto-accept edits"),
+  auto: msg("Auto"),
+  "full-access": msg("Full access"),
+} satisfies Record<BotPermissionCeiling, string>;
+
+export function BotPermissionLabel({ mode }: { mode: BotPermissionCeiling }) {
+  const m = useMessages();
+  return m(permissionLabels[mode]);
+}
+
+export function BotPermissionSelect({
+  value,
+  onChange,
+  ceiling,
+  includeReadOnly = true,
+}: {
+  value: BotPermissionCeiling;
+  onChange: (value: BotPermissionCeiling) => void;
+  ceiling?: BotPermissionCeiling;
+  includeReadOnly?: boolean;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const choices = (["read-only", ...RuntimeMode.literals] as const).filter((mode) =>
+    mode === "read-only"
+      ? includeReadOnly
+      : ceiling !== "read-only" && !isRuntimeModeAbove(mode, ceiling),
+  );
+  return (
+    <BotSelect
+      label={gt`Permission ceiling`}
+      value={value}
+      choices={choices.map((mode) => ({ value: mode, label: m(permissionLabels[mode]) }))}
+      onChange={onChange}
+    />
+  );
+}
+
+export function BotProjectSelect({
+  environmentId,
+  value,
+  onChange,
+  backingProjectId,
+  allowDefault = false,
+}: {
+  environmentId: EnvironmentId;
+  value: ProjectId | null;
+  onChange: (value: ProjectId | null) => void;
+  backingProjectId?: ProjectId;
+  allowDefault?: boolean;
+}) {
+  const gt = useGT();
+  const backingProjectKeys = useBotBackingProjectKeys();
+  const projects = useProjects().filter(
+    (project) =>
+      project.environmentId === environmentId &&
+      project.archivedAt === null &&
+      project.id !== backingProjectId &&
+      !backingProjectKeys.has(`${environmentId}:${project.id}`),
+  );
+  const choices = projects.map((project) => ({
+    value: project.id as string,
+    label: project.title,
+  }));
+  return (
+    <BotSelect
+      label={gt`Workspace project`}
+      value={value ?? (allowDefault ? "" : null)}
+      choices={allowDefault ? [{ value: "", label: gt`Bot workspace` }, ...choices] : choices}
+      onChange={(next) => onChange(projects.find((project) => project.id === next)?.id ?? null)}
+    />
+  );
+}
+
+const providerUsable = (provider: ServerProvider) =>
+  provider.enabled && provider.installed && provider.status !== "error";
+export function isBotModelAvailable(
+  providers: ReadonlyArray<ServerProvider>,
+  model: BotModelSelection | null,
+) {
+  return (
+    model !== null &&
+    providers.some(
+      (provider) =>
+        providerUsable(provider) &&
+        provider.instanceId === model.providerInstanceId &&
+        provider.models.some(({ slug }) => slug === model.model),
+    )
+  );
+}
+export function useBotProviders(environmentId: EnvironmentId) {
+  return useEnvironmentProviders().get(environmentId) ?? [];
+}
+
+export function isBotReadOnlyUnsupported(
+  providers: ReadonlyArray<ServerProvider>,
+  providerId: ProviderInstanceId | null | undefined,
+  ceiling: BotPermissionCeiling,
+) {
+  return (
+    ceiling === "read-only" &&
+    providers.find(({ instanceId }) => instanceId === providerId)?.supportsStrictBotReadOnly ===
+      false
+  );
+}
+
+export function BotRuntimeFields({
+  providers,
+  selection,
+  onChange,
+  ceiling,
+}: {
+  providers: ReadonlyArray<ServerProvider>;
+  selection: BotModelSelection | null;
+  ceiling?: BotPermissionCeiling;
+  onChange: (selection: BotModelSelection | null) => void;
+}) {
+  const gt = useGT();
+  const [pickedProvider, setPickedProvider] = useState(selection?.providerInstanceId ?? null);
+  const providerId = selection?.providerInstanceId ?? pickedProvider;
+  const provider = providers.find(({ instanceId }) => instanceId === providerId);
+  const model = provider?.models.find(({ slug }) => slug === selection?.model);
+  const providerChoices = providers.map((item) => ({
+    value: item.instanceId,
+    label: item.displayName ?? item.instanceId,
+    disabled: !providerUsable(item),
+  }));
+  const modelChoices =
+    provider?.models.map(({ slug, name }) => ({
+      value: slug,
+      label: name,
+      disabled: !providerUsable(provider),
+    })) ?? [];
+  const modelMissing = selection !== null && !isBotModelAvailable(providers, selection);
+  const descriptors = model?.capabilities
+    ? getProviderOptionDescriptors({ caps: model.capabilities })
+    : [];
+  function setOption(id: string, value: string | boolean | null) {
+    if (selection === null) return;
+    const rest = (selection.options ?? []).filter((option) => option.id !== id);
+    onChange({ ...selection, options: value === null ? rest : [...rest, { id, value }] });
+  }
+  return (
+    <div className="grid gap-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <BotSelect
+          label={gt`Provider`}
+          value={providerId}
+          choices={
+            providerId !== null && !provider
+              ? [...providerChoices, { value: providerId, label: providerId, disabled: true }]
+              : providerChoices
+          }
+          onChange={(id) => {
+            setPickedProvider(id);
+            onChange(null);
+          }}
+        />
+        <BotSelect
+          label={gt`Model`}
+          value={selection?.model ?? null}
+          choices={
+            selection && !model
+              ? [
+                  ...modelChoices,
+                  { value: selection.model, label: selection.model, disabled: true },
+                ]
+              : modelChoices
+          }
+          disabled={!provider || !providerUsable(provider)}
+          onChange={(slug) => {
+            if (provider && provider.models.some((candidate) => candidate.slug === slug))
+              onChange({ providerInstanceId: provider.instanceId, model: slug });
+          }}
+        />
+      </div>
+      {ceiling !== undefined && isBotReadOnlyUnsupported(providers, providerId, ceiling) && (
+        <p role="status" className="text-xs text-warning-foreground">
+          <T>
+            This provider cannot enforce a read-only sandbox. Choose a provider that supports
+            read-only execution.
+          </T>
+        </p>
+      )}
+      {modelMissing && (
+        <p role="status" className="text-xs text-warning-foreground">
+          <T>The saved model is unavailable. It will not be replaced automatically.</T>
+        </p>
+      )}
+      {selection &&
+        model &&
+        descriptors
+          .filter(({ role }) => role !== "mode")
+          .map((option) => {
+            const value = selection.options?.find(({ id }) => id === option.id)?.value;
+            return option.type === "select" ? (
+              <BotSelect
+                key={option.id}
+                label={option.label}
+                value={typeof value === "string" ? value : ""}
+                choices={[
+                  { value: "", label: gt`Provider default` },
+                  ...option.options.map(({ id, label }) => ({ value: id, label })),
+                ]}
+                onChange={(next) => setOption(option.id, next || null)}
+              />
+            ) : (
+              <BotSelect
+                key={option.id}
+                label={option.label}
+                value={value === undefined ? "" : String(value)}
+                choices={[
+                  { value: "", label: gt`Provider default` },
+                  { value: "true", label: gt`On` },
+                  { value: "false", label: gt`Off` },
+                ]}
+                onChange={(next) => setOption(option.id, next === "" ? null : next === "true")}
+              />
+            );
+          })}
+    </div>
+  );
+}
+
+export function BotAllowlistFields({
+  environmentId,
+  providers,
+  skills,
+  mcpServers,
+  onSkills,
+  onMcpServers,
+}: {
+  environmentId: EnvironmentId;
+  providers: ReadonlyArray<ServerProvider>;
+  skills: readonly string[];
+  mcpServers: readonly string[];
+  onSkills: (values: readonly string[]) => void;
+  onMcpServers: (values: readonly string[]) => void;
+}) {
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const discovered = useAtomValue(serverEnvironment.agentMcpServers({ environmentId, input: {} }));
+  const skillOptions = new Set([
+    ...skills,
+    ...providers.flatMap((provider) =>
+      provider.skills.filter((skill) => skill.enabled).map((skill) => skill.name),
+    ),
+  ]);
+  const servers = new Set([
+    ...mcpServers,
+    ...Object.keys(config?.settings.mcpServers ?? {}),
+    ...(AsyncResult.getOrElse(discovered, () => null)
+      ?.servers.filter((server) => !server.unsupported)
+      .map(({ name }) => name) ?? []),
+  ]);
+  const change = (values: readonly string[], value: string, enabled: boolean) =>
+    enabled ? [...values, value] : values.filter((item) => item !== value);
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <fieldset className="min-w-0 rounded-lg border p-2">
+        <legend className="px-1 text-xs font-medium">
+          <T>Enabled skills</T>
+        </legend>
+        <div className="grid max-h-28 gap-2 overflow-auto px-1 py-0.5">
+          {[...skillOptions].map((value) => (
+            <label key={value} className="flex min-w-0 items-center gap-2 text-xs">
+              <Checkbox
+                checked={skills.includes(value)}
+                onCheckedChange={(enabled) => onSkills(change(skills, value, enabled))}
+              />
+              <span className="truncate">{value}</span>
+            </label>
+          ))}
+          {skillOptions.size === 0 && (
+            <p className="text-xs text-muted-foreground">
+              <T>No skills discovered</T>
+            </p>
+          )}
+        </div>
+      </fieldset>
+      <fieldset className="min-w-0 rounded-lg border p-2">
+        <legend className="px-1 text-xs font-medium">
+          <T>Enabled MCP servers</T>
+        </legend>
+        <div className="grid max-h-28 gap-2 overflow-auto px-1 py-0.5">
+          {[...servers].map((value) => (
+            <label key={value} className="flex min-w-0 items-center gap-2 text-xs">
+              <Checkbox
+                checked={mcpServers.includes(value)}
+                onCheckedChange={(enabled) => onMcpServers(change(mcpServers, value, enabled))}
+              />
+              <span className="truncate">{value}</span>
+            </label>
+          ))}
+          {servers.size === 0 && (
+            <p className="text-xs text-muted-foreground">
+              <T>No MCP servers discovered</T>
+            </p>
+          )}
+        </div>
+      </fieldset>
+    </div>
+  );
+}
+
+export function BotDialog({
+  title,
+  description,
+  children,
+  footer,
+  onClose,
+  onSubmit,
+  width = "standard",
+}: {
+  title: ReactNode;
+  description: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  onClose: () => void;
+  onSubmit?: FormEventHandler<HTMLFormElement>;
+  width?: "standard" | "history" | "job" | "schedule";
+}) {
+  return (
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogPopup
+        variant="silk"
+        className={cn(
+          width === "standard" && "max-w-[37.75rem]",
+          width === "history" && "max-w-[36.875rem]",
+          width === "job" && "max-w-[35.125rem]",
+          width === "schedule" && "max-w-[37.375rem]",
+        )}
+      >
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        {onSubmit ? (
+          <form onSubmit={onSubmit} className="flex min-h-0 flex-col overflow-hidden">
+            <div className="grid min-h-0 gap-4 overflow-auto px-6 py-1 pb-5">{children}</div>
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" type="button" />}>
+                <T>Cancel</T>
+              </DialogClose>
+              {footer}
+            </DialogFooter>
+          </form>
+        ) : (
+          <>
+            <div className="grid min-h-0 gap-3 overflow-auto px-6 pb-5">{children}</div>
+            {footer && <DialogFooter>{footer}</DialogFooter>}
+          </>
+        )}
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+export function BotIdentityFields({
+  name,
+  role,
+  avatar,
+  onName,
+  onRole,
+  onAvatar,
+}: {
+  name: string;
+  role: string;
+  avatar: Avatar;
+  onName: (value: string) => void;
+  onRole: (value: string) => void;
+  onAvatar: (avatar: Avatar) => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className="grid gap-3">
+      <div className="grid grid-cols-[1fr_6rem] gap-3">
+        <BotField label={gt`Name`}>
+          <Input
+            value={name}
+            onChange={(event) => onName(event.target.value)}
+            maxLength={100}
+            required
+          />
+        </BotField>
+        <BotField label={gt`Avatar emoji`}>
+          <Input
+            value={avatar.kind === "emoji" ? avatar.value : ""}
+            placeholder="🤖"
+            maxLength={32}
+            onChange={(event) => {
+              const value = event.target.value.trim();
+              onAvatar(value ? { kind: "emoji", value } : { kind: "icon", value: "bot" });
+            }}
+          />
+        </BotField>
+      </div>
+      <BotField label={gt`Role`}>
+        <Input value={role} maxLength={200} onChange={(event) => onRole(event.target.value)} />
+      </BotField>
+    </div>
+  );
+}
+
+export function BotTime({
+  value,
+  relative = false,
+  timezone,
+}: {
+  value: string | null;
+  relative?: boolean;
+  timezone?: string;
+}) {
+  const format = useClientSettings((settings) => settings.timestampFormat);
+  const state = useRelativeTimeState(relative ? value : null);
+  if (value === null) return null;
+  const absolute = timezone
+    ? new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: timezone,
+        hour12: resolveHour12(format),
+      }).format(new Date(value))
+    : formatFullTimestamp(value, format);
+  return (
+    <time dateTime={value} aria-label={absolute}>
+      {relative && state.status === "relative" ? state.label : absolute}
+    </time>
+  );
+}
+
+export function BotCard({
+  children,
+  className,
+  id,
+  tabIndex,
+}: {
+  children: ReactNode;
+  className?: string;
+  id?: string;
+  tabIndex?: number;
+}) {
+  return (
+    <div
+      id={id}
+      tabIndex={tabIndex}
+      className={cn(
+        "rounded-xl border border-border bg-card/65 text-card-foreground stock-dark:silk-workbench-canvas",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function BotFacts({
+  rows,
+}: {
+  rows: ReadonlyArray<{ id: string; label: ReactNode; value: ReactNode; icon?: ReactNode }>;
+}) {
+  return (
+    <dl className="grid gap-2 text-xs">
+      {rows.map(({ id, label, value, icon }) => (
+        <div key={id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-start gap-2">
+          <dt className="flex items-center gap-1.5 text-muted-foreground">
+            {icon}
+            {label}
+          </dt>
+          <dd className="m-0 text-end break-words">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export const HostIcon = ServerIcon;
+export const PermissionIcon = ShieldCheckIcon;

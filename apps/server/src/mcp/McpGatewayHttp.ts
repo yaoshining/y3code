@@ -25,6 +25,7 @@ import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
 import { isDirectLoopbackRequest } from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
 
@@ -95,6 +96,7 @@ const makeHandler = Effect.gen(function* () {
   const oauth = yield* McpClientOAuth.McpClientOAuth;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const client = yield* HttpClient.HttpClient;
+  const bots = yield* BotExecutionBridge;
 
   /**
    * Whether current settings still give the thread this server at the routed address. Routes are
@@ -102,9 +104,16 @@ const makeHandler = Effect.gen(function* () {
    */
   const stillAllowed = Effect.fn("McpGatewayHttp.stillAllowed")(
     function* (threadId: ThreadId, upstream: McpGateway.McpGatewayTarget) {
+      const thread = yield* projections.getThreadShell(threadId);
+      if (thread === null) return false;
+      const owned = yield* bots.ownsThread(threadId);
+      if (owned) {
+        const policy = yield* bots.tools(threadId, thread.runtimeMode);
+        if (!policy?.tools.mcpServers.includes(upstream.name)) return false;
+      }
       return gatewayStillAllows(
         yield* settings.getSettings,
-        yield* projections.getThreadShell(threadId),
+        owned ? { projectId: thread.projectId } : thread,
         upstream,
       );
     },
@@ -213,11 +222,18 @@ const makeHandler = Effect.gen(function* () {
     );
     // Scoped to this request, so an agent that hangs up cancels the upstream call too.
     const http = HttpClient.withScope(client);
-    const send = (token: string) => {
+    const send = (token: string | undefined) => {
       let outgoing = HttpClientRequest.make(method)(httpUpstream.transport.url).pipe(
         HttpClientRequest.setHeaders({ ...configured, ...forwarded }),
-        HttpClientRequest.bearerToken(token),
       );
+      if (token !== undefined) outgoing = HttpClientRequest.bearerToken(outgoing, token);
+      else {
+        const authorization = httpUpstream.transport.headers.find(
+          ({ name }) => name.toLowerCase() === "authorization",
+        );
+        if (authorization !== undefined)
+          outgoing = HttpClientRequest.setHeader(outgoing, "authorization", authorization.value);
+      }
       if (body !== undefined) {
         outgoing = HttpClientRequest.bodyUint8Array(
           outgoing,
@@ -263,14 +279,15 @@ const makeHandler = Effect.gen(function* () {
         route.ended.pipe(Effect.as(undefined)),
       );
 
+    const canSendWithoutOAuth = route.gatewayOnly && httpUpstream.transport.oauth === undefined;
     const token = yield* whileRouted(oauth.accessToken(httpUpstream));
     if (token === undefined) return revokedResponse;
-    if (token.value === undefined) return yield* signInRequired;
+    if (token.value === undefined && !canSendWithoutOAuth) return yield* signInRequired;
     if (!(yield* authorized)) return revokedResponse;
     const sent = yield* whileRouted(send(token.value));
     if (sent === undefined) return revokedResponse;
     let response = sent.value;
-    if (response.status === 401) {
+    if (response.status === 401 && token.value !== undefined) {
       // The upstream may have revoked it early: refresh once, then ask for a new sign-in.
       const next = yield* whileRouted(oauth.accessToken(httpUpstream, token.value));
       if (next === undefined) return revokedResponse;

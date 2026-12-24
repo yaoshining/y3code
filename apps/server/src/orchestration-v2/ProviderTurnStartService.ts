@@ -57,6 +57,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BotExecutionBridge from "../y3-bots/BotExecutionBridge.ts";
 import {
   makeFindRemovedWorktree,
   makeRestoreMissingWorktree,
@@ -298,6 +299,7 @@ function unsettledStoppedProviderTurn(
 export const isProviderTurnStartError = Schema.is(ProviderTurnStartError);
 const isProviderAdapterProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
 const isProviderAdapterTurnStartError = Schema.is(ProviderAdapter.ProviderAdapterTurnStartError);
+const isBotMcpSessionPolicyError = Schema.is(ProviderSessionManager.BotMcpSessionPolicyError);
 const isProviderAdapterOpenSessionError = Schema.is(
   ProviderAdapter.ProviderAdapterOpenSessionError,
 );
@@ -479,6 +481,7 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
     const launches = yield* DelegateLaunches.DelegateLaunches;
+    const bots = yield* BotExecutionBridge.BotExecutionBridge;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -967,12 +970,53 @@ export const layer: Layer.Layer<
         return;
       }
       captureStartingRun(run);
+      const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+      const botTurn = {
+        threadId,
+        messageId: run.userMessageId,
+        ...(message === undefined ? {} : { message }),
+        run,
+        modelSelection: run.modelSelection,
+        runtimeMode: projection.thread.runtimeMode,
+      };
+      const botAdmission = bots.beforeTurn(botTurn);
+      const admission = yield* Effect.result(botAdmission);
+      const botPolicy = admission._tag === "Success" ? admission.success : undefined;
+      const effectiveThread =
+        botPolicy === undefined
+          ? projection.thread
+          : {
+              ...projection.thread,
+              runtimeMode: botPolicy.runtimeMode,
+              interactionMode: botPolicy.readOnly
+                ? ("plan" as const)
+                : projection.thread.interactionMode,
+            };
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
+      if (admission._tag === "Failure") {
+        if (rootNode === undefined || attempt === undefined) return yield* admission.failure;
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "bot-turn-authorization-failure",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: run.providerThreadId,
+          item: {
+            type: "error",
+            title: "Bot turn refused",
+            failure: makeProviderFailure({ message: "This Bot turn is no longer authorized." }),
+          },
+        });
+        return;
+      }
       const providerThread = projection.providerThreads.find(
         (candidate) => candidate.id === run.providerThreadId,
       );
-      const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
       const checkpointScope = projection.checkpointScopes.find(
         (candidate) => candidate.id === rootNode?.checkpointScopeId,
       );
@@ -1471,7 +1515,7 @@ export const layer: Layer.Layer<
 
       const resolvedPolicy = yield* runtimePolicy
         .resolve({
-          thread: projection.thread,
+          thread: effectiveThread,
           modelSelection: run.modelSelection,
         })
         .pipe(Effect.result);
@@ -1488,6 +1532,9 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = {
         ...resolvedPolicy.success,
+        ...(botPolicy?.readOnly
+          ? { sandboxPolicy: { type: "readOnly" }, approvalPolicy: "never" }
+          : {}),
         ...(resolvedPolicy.success.codeyWorktreeTrust === undefined
           ? {}
           : {
@@ -1610,7 +1657,9 @@ export const layer: Layer.Layer<
           isProviderAdapterOpenSessionError(failure.cause) &&
           failure.cause.requiresSignIn === true;
         const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
-        if (input.willRetry === true && !requiresSignIn && !workspaceMissing) return yield* failure;
+        const botMcpDenied = "cause" in failure && isBotMcpSessionPolicyError(failure.cause);
+        if (input.willRetry === true && !requiresSignIn && !workspaceMissing && !botMcpDenied)
+          return yield* failure;
         yield* settleStartFailure({
           signal: "provider-session-open-failure",
           title: "Provider session failed to open",
@@ -1621,7 +1670,61 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const session = sessionResult.success;
+      const nativeSession = sessionResult.success;
+      const recheckBotAdmission =
+        botPolicy === undefined
+          ? Effect.void
+          : Effect.gen(function* () {
+              const live = yield* botAdmission;
+              if (
+                live === undefined ||
+                live.readOnly !== botPolicy.readOnly ||
+                live.runtimeMode !== botPolicy.runtimeMode ||
+                live.tools.skills.join("\0") !== botPolicy.tools.skills.join("\0") ||
+                live.tools.mcpServers.join("\0") !== botPolicy.tools.mcpServers.join("\0")
+              )
+                return yield* new ProviderTurnStartError({
+                  runId,
+                  cause: "Bot permissions changed while preparing this turn.",
+                });
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver: nativeSession.driver,
+                    threadId,
+                    providerThreadId: providerThread.id,
+                    runId,
+                    cause,
+                  }),
+              ),
+            );
+      const session: ProviderAdapter.ProviderAdapterSessionRuntime =
+        botPolicy === undefined
+          ? nativeSession
+          : {
+              ...nativeSession,
+              startTurn: (input) =>
+                recheckBotAdmission.pipe(
+                  Effect.andThen(Effect.suspend(() => nativeSession.startTurn(input))),
+                ),
+              ...(nativeSession.resumeTurn === undefined
+                ? {}
+                : {
+                    resumeTurn: (input) =>
+                      recheckBotAdmission.pipe(
+                        Effect.andThen(Effect.suspend(() => nativeSession.resumeTurn!(input))),
+                      ),
+                  }),
+              ...(nativeSession.compactThread === undefined
+                ? {}
+                : {
+                    compactThread: (input) =>
+                      recheckBotAdmission.pipe(
+                        Effect.andThen(Effect.suspend(() => nativeSession.compactThread!(input))),
+                      ),
+                  }),
+            };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
@@ -2981,8 +3084,8 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: now,
         startedModes: {
-          runtimeMode: projection.thread.runtimeMode,
-          interactionMode: projection.thread.interactionMode,
+          runtimeMode: effectiveThread.runtimeMode,
+          interactionMode: effectiveThread.interactionMode,
         },
       };
       const runningRootNode: OrchestrationV2ExecutionNode = {
@@ -3174,6 +3277,11 @@ export const layer: Layer.Layer<
         deliveredItemIds,
         retryHandoff,
       };
+      const resume = manualResume && unsentResumeMessage === undefined;
+      const botContext =
+        botPolicy === undefined || slashCommand || resume
+          ? undefined
+          : bots.context(threadId, userText);
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
@@ -3226,7 +3334,12 @@ export const layer: Layer.Layer<
             ),
             ...(pendingSideChatHandoff === undefined ? [] : [pendingSideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, turnContext]
+          const context = [
+            delivery.context,
+            sideChatContext,
+            turnContext,
+            compact || turnInput.resume || botContext === undefined ? "" : yield* botContext,
+          ]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -3457,9 +3570,10 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      const deliverySession =
+        carriesPendingContext || botContext !== undefined
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
@@ -3488,7 +3602,7 @@ export const layer: Layer.Layer<
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
-        resume: manualResume && unsentResumeMessage === undefined,
+        resume,
         nativeThreadHasTurns:
           nativeInputRunIds.size > 0 ||
           (legacyInputRunIds.size > 0 &&

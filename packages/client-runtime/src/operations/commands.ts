@@ -1,3 +1,4 @@
+import { isBotOwnedThread } from "../state/composerDispatch.ts";
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
@@ -955,7 +956,11 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     return yield* resend ? resendAfterSocketLoss(launch, maxResends) : launch;
   }
 
-  const requestedMode = input.dispatchMode ?? "auto";
+  const requestedMode =
+    isBotOwnedThread(input.threadId) &&
+    (input.dispatchMode === "steer" || input.dispatchMode === "restart")
+      ? "queue"
+      : (input.dispatchMode ?? "auto");
   if (requestedMode === "start") {
     return yield* dispatchMessage(
       {

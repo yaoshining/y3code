@@ -5,9 +5,16 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  BotChatId,
+  BotId,
+  BotWorkerId,
+  ProviderInstanceId,
+  Y3_BOTS_WS_METHODS,
   ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   WS_METHODS,
+  type BotDetail,
+  type BotIndexSnapshot,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -530,6 +537,207 @@ it("a rejected send leaves the timeline when a new draft was typed meanwhile", a
   await expect.element(page.getByText("Failed prompt")).not.toBeInTheDocument();
   expect(editor.element().textContent).toContain("Next draft");
 });
+
+it.each([
+  { session: "Home", running: false },
+  { session: "Home", running: true },
+  { session: "Worker", running: true },
+])(
+  "read-only Bot $session sends with its saved runtime (running=$running)",
+  async ({ session, running }) => {
+    const worker = session === "Worker";
+    const history = threadWithHistory(worker ? "y3-bot-worker-atlas" : "y3-bot-home-atlas", 1, {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.5",
+    });
+    const thread = {
+      ...history,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "plan" as const,
+      runs: running
+        ? [{ ...history.runs[0]!, status: "running" as const, completedAt: null }]
+        : history.runs,
+    };
+    using _environment = installFakeEnvironment([thread], {
+      botsEnabled: true,
+      acceptCommands: true,
+      rejectCommand: (command) => {
+        if (
+          command.type === "thread.interaction-mode.set" ||
+          command.type === "thread.runtime-mode.set"
+        ) {
+          return "The Bot owns the thread modes.";
+        }
+        if (
+          command.type === "message.dispatch" &&
+          (command.deliveryIntent === "steer" || command.deliveryIntent === "restart")
+        ) {
+          return "The Bot only supports queueing new turns.";
+        }
+        return undefined;
+      },
+    });
+    const timestamp = "2026-06-01T12:00:00.000Z";
+    const botId = BotId.make("atlas");
+    const chatId = BotChatId.make("atlas-chat");
+    const workerId = BotWorkerId.make("atlas-worker");
+    const homeThreadId = worker ? ThreadId.make("y3-bot-home-atlas") : thread.id;
+    const model = { providerInstanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+    const detail: BotDetail = {
+      bot: {
+        id: botId,
+        name: "Atlas",
+        role: "",
+        avatar: { kind: "icon", value: "bot" },
+        status: "active",
+        hostEnvironmentId: ENVIRONMENT_ID,
+        workspaceMode: "project",
+        projectId: PROJECT_ID,
+        defaultModelSelection: model,
+        permissionCeiling: "read-only",
+        enabledSkills: [],
+        enabledMcpServers: [],
+        homeChatId: chatId,
+        authVersion: 0,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+      chats: [
+        {
+          id: chatId,
+          botId,
+          kind: "home",
+          title: "Home",
+          threadId: homeThreadId,
+          projectId: PROJECT_ID,
+          workspaceLabel: "render",
+          frozenModelSelection: model,
+          permissionCeiling: "read-only",
+          status: "active",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          archivedAt: null,
+        },
+      ],
+      workers: worker
+        ? [
+            {
+              id: workerId,
+              botId,
+              chatId,
+              originThreadId: homeThreadId,
+              workerThreadId: thread.id,
+              taskId: null,
+              title: "Atlas Worker",
+              ...model,
+              worktreePath: null,
+              branch: null,
+              prUrl: null,
+              permissionCeiling: "read-only",
+              status: "running",
+              waitingReason: null,
+              summary: null,
+              reportedBackAt: null,
+              createdAt: timestamp,
+              updatedAt: timestamp,
+            },
+          ]
+        : [],
+      items: [],
+      memoryFiles: [],
+      automations: [],
+    };
+    const snapshot: BotIndexSnapshot = {
+      type: "snapshot",
+      revision: 1,
+      bots: [
+        {
+          ...detail.bot,
+          latestMessagePreview: null,
+          latestActivityAt: null,
+          unreadCount: 0,
+          needsYouCount: 0,
+          activeRunCount: 0,
+          runState: "idle",
+        },
+      ],
+    };
+    using _index = answerRpc(Y3_BOTS_WS_METHODS.subscribeIndex, () =>
+      Stream.make(snapshot).pipe(Stream.concat(Stream.never)),
+    );
+    using _list = answerRpc(Y3_BOTS_WS_METHODS.list, () =>
+      Effect.succeed({ revision: snapshot.revision, bots: snapshot.bots }),
+    );
+    const { promise: detailsReady, resolve: publishDetails } = Promise.withResolvers<void>();
+    using _details = answerRpc(Y3_BOTS_WS_METHODS.get, () =>
+      running ? Effect.succeed(detail) : Effect.promise(() => detailsReady).pipe(Effect.as(detail)),
+    );
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      followUpBehavior: "steer",
+      onboardingCompletedAt: timestamp,
+    });
+    const router = getRouter(
+      createMemoryHistory({
+        initialEntries: [
+          `/bots/${ENVIRONMENT_ID}/${botId}${worker ? `?worker=${workerId}` : running ? "" : "?chat=missing"}`,
+        ],
+      }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    using _uploads = acceptAttachmentUploads();
+    const editor = page.getByTestId("composer-editor");
+    if (!running) {
+      await expect.element(page.getByText("Opening Bot…", { exact: true })).toBeVisible();
+      await expect.element(editor).not.toBeInTheDocument();
+      publishDetails();
+      await expect.element(page.getByText("Chat not found", { exact: true })).toBeVisible();
+      await expect.element(editor).not.toBeInTheDocument();
+      await userEvent.click(page.getByRole("link", { name: "Back to Home Chat" }));
+    }
+    await expect.element(editor).toBeVisible();
+    await userEvent.click(editor);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([PNG], "bot-report.png", { type: "image/png" }));
+    editor
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    await expect.element(page.getByRole("img", { name: "bot-report.png" })).toBeVisible();
+    await insertText("Review the report");
+    if (running)
+      await expect.element(page.getByRole("button", { name: "Queue message" })).toBeEnabled();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      const sends = dispatchedCommands().filter((command) => command.type === "message.dispatch");
+      expect(sends).toHaveLength(1);
+      expect(sends[0]).toMatchObject({
+        threadId: thread.id,
+        text: "Review the report",
+        modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+      });
+      expect(sends[0]?.attachments.map((attachment) => attachment.name)).toEqual([
+        "bot-report.png",
+      ]);
+      expect(sends[0]?.dispatchMode.type).toBe(
+        running ? "queue_after_active" : "start_immediately",
+      );
+      expect([undefined, "auto"]).toContain(sends[0]?.deliveryIntent);
+      expect(
+        dispatchedCommands().filter(
+          (command) =>
+            command.type === "thread.interaction-mode.set" ||
+            command.type === "thread.runtime-mode.set",
+        ),
+      ).toEqual([]);
+    });
+  },
+);
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {
   const history = threadWithHistory("interrupted", 1);

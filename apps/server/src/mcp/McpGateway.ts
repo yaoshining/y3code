@@ -47,6 +47,7 @@ interface ThreadBinding {
   readonly sessions: Map<string, Set<string>>;
   /** Routed servers T3 holds no usable grant for, as the relay last found. */
   readonly signInRequired: Set<string>;
+  readonly gatewayOnly: boolean;
   /** Done once the binding is replaced or revoked; open relays end with it. */
   readonly revoked: Deferred.Deferred<void>;
   readonly stdioEpochs: Map<string, Deferred.Deferred<void>>;
@@ -55,6 +56,7 @@ interface ThreadBinding {
 export interface McpGatewayRouteInput {
   readonly enabled: boolean;
   readonly allowLocalStdio?: boolean;
+  readonly gatewayOnly?: boolean;
   readonly providerInstanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
   readonly credentialId: string;
@@ -66,6 +68,7 @@ export interface McpGatewayRouteInput {
 
 export interface McpGatewayRoute {
   readonly upstream: McpGatewayTarget;
+  readonly gatewayOnly?: boolean;
   /** Completes when the route stops being authorized: revoked, replaced, or settings changed. */
   readonly ended: Effect.Effect<void>;
   /** False once `ended` has completed. */
@@ -119,6 +122,8 @@ const asUpstream = (server: ResolvedMcpServer): McpGatewayUpstream | undefined =
     ? { name: server.name, transport: server.transport }
     : undefined;
 
+export const canProxyBotMcp = (server: ResolvedMcpServer) => asUpstream(server) !== undefined;
+
 /**
  * With the gateway on, every server the provider keeps for itself still loses a client secret
  * from settings: T3 alone decides where that may be sent, whatever the address or sign-in state.
@@ -166,15 +171,16 @@ const make = Effect.gen(function* () {
     );
 
   const route = Effect.fn("McpGateway.route")(function* (input: McpGatewayRouteInput) {
+    const gatewayOnly = input.gatewayOnly === true;
     if (!input.enabled) {
       yield* removeWhere((threadId) => threadId === input.threadId);
-      return input.tools;
+      return gatewayOnly ? agentTools([], input.tools.disabledSkills) : input.tools;
     }
     const candidates = new Map<string, McpGatewayTarget>();
     const routed = new Set<string>();
     const servers: Array<ResolvedMcpServer> = [];
     for (const server of input.tools.servers) {
-      if (input.allowLocalStdio && server.transport.type === "stdio") {
+      if (!gatewayOnly && input.allowLocalStdio && server.transport.type === "stdio") {
         candidates.set(server.name, { name: server.name, transport: server.transport });
         routed.add(server.name);
         servers.push({
@@ -189,11 +195,11 @@ const make = Effect.gen(function* () {
       }
       const upstream = asUpstream(server);
       if (upstream === undefined) {
-        servers.push(withoutConfiguredSecret(server));
+        if (!gatewayOnly) servers.push(withoutConfiguredSecret(server));
         continue;
       }
       candidates.set(server.name, upstream);
-      if (!(yield* oauth.holdsToken(server))) {
+      if (!gatewayOnly && !(yield* oauth.holdsToken(server))) {
         servers.push(withoutConfiguredSecret(server));
         continue;
       }
@@ -214,6 +220,7 @@ const make = Effect.gen(function* () {
         previous !== undefined &&
         previous.credentialId === input.credentialId &&
         previous.providerInstanceId === input.providerInstanceId &&
+        previous.gatewayOnly === gatewayOnly &&
         sameUpstreams(previous, candidates, routed);
       if (same) return [undefined, map] as const;
       const binding: ThreadBinding = {
@@ -223,6 +230,7 @@ const make = Effect.gen(function* () {
         routed,
         sessions: new Map(),
         signInRequired: new Set(),
+        gatewayOnly,
         revoked: freshRevoked,
         stdioEpochs: new Map(),
       };
@@ -270,6 +278,7 @@ const make = Effect.gen(function* () {
     binding.sessions.set(name, sessions);
     return {
       upstream: target,
+      gatewayOnly: binding.gatewayOnly,
       ended: Effect.raceAll([
         Deferred.await(binding.revoked),
         Deferred.await(epoch),

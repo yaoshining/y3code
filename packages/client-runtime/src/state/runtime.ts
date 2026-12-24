@@ -1038,6 +1038,23 @@ export const runEnvironmentRpcCommand = <TTag extends EnvironmentUnaryRpcTag>(
   input: EnvironmentRpcInput<TTag>,
 ) => runEnvironmentCommand(environmentId, requestGuarded(tag, input), { method: tag, input });
 
+/** Uses the same destination scope check for a read that is explicitly guarded by the wire contract. */
+export const requestScopedEnvironmentRead = <R, E, Tag extends EnvironmentUnaryRpcTag>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,
+  tag: Tag,
+  input: EnvironmentRpcInput<Tag>,
+) =>
+  AtomRegistry.AtomRegistry.pipe(
+    Effect.flatMap((registry) =>
+      requestGuarded(tag, input).pipe(
+        Effect.provideService(RpcPermissionGuard, {
+          authorize: (environmentId, method, payload) =>
+            createCommandPermissions(runtime, method).authorize(registry, environmentId, payload),
+        }),
+      ),
+    ),
+  );
+
 export function createEnvironmentRpcQueryAtomFamily<
   R,
   ER,
@@ -1142,6 +1159,10 @@ export function createEnvironmentRpcCommand<
   options: {
     readonly label: string;
     readonly tag: TTag;
+    readonly unavailable?: (
+      environmentId: EnvironmentIdType,
+      registry: AtomRegistry.AtomRegistry,
+    ) => EnvironmentRpcUnavailableError | null;
     /** Runs once authorized, as the request starts; what it returns reaches `onSuccess`. */
     readonly onStart?: (
       target: {
@@ -1194,10 +1215,14 @@ export function createEnvironmentRpcCommand<
         input,
       };
       let started: Started | undefined;
+      const unavailable = options.unavailable?.(environmentId, registry);
+      if (unavailable) return Effect.fail(unavailable);
       // Routing requires consent on the origin as well as the actual destination.
       // The transport check below deliberately checks the destination again.
       return permissions.authorize(registry, environmentId, input).pipe(
         Effect.andThen(() => {
+          const unavailable = options.unavailable?.(environmentId, registry);
+          if (unavailable) return Effect.fail(unavailable);
           started = options.onStart?.(target, registry);
           return (
             options.execute?.(input, registry, environmentId) ?? requestGuarded(options.tag, input)

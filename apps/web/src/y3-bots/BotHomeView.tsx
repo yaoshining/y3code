@@ -1,0 +1,1165 @@
+import { useAtomValue } from "@effect/atom-react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import {
+  isRuntimeModeAbove,
+  type BotChat,
+  type BotChatId,
+  type BotDetail,
+  type BotId,
+  type BotPermissionCeiling,
+  type BotRunState,
+  type BotWorker,
+  type BotWorkerId,
+  type EnvironmentId,
+} from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import * as DateTime from "effect/DateTime";
+import { AsyncResult } from "effect/reactivity";
+import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  BotIcon,
+  CalendarClockIcon,
+  CpuIcon,
+  FolderGit2Icon,
+  GitBranchIcon,
+  HistoryIcon,
+  HomeIcon,
+  ListChecksIcon,
+  MessageSquareIcon,
+  NotebookIcon,
+  PanelRightIcon,
+  PlusIcon,
+  Settings2Icon,
+  SquareIcon,
+  WorkflowIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ThreadRouteView } from "../components/ThreadRouteView";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
+import { SidebarInset } from "../components/ui/sidebar";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { cn } from "../lib/utils";
+import { useRightPanelStore } from "../rightPanelStore";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { useOwnerWindow } from "../lib/ownerWindow";
+import type { BotHomeTab } from "../routes/_chat.bots.$environmentId.$botId";
+import { useProjects, useQuietThreadShell, useQuietThreadShellSelector } from "../state/entities";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
+import { useManagedPolicy } from "../state/managedPolicy";
+import { useEnvironmentQuery } from "../state/query";
+import { useAtomCommand } from "../state/use-atom-command";
+import { BotAutomationsTab, BotCadence } from "./BotAutomationsTab";
+import {
+  ChatHistoryDialog,
+  DelegateWorkerDialog,
+  MigrateChatDialog,
+  NewJobChatDialog,
+  toThreadSelection,
+} from "./BotChatDialogs";
+import {
+  BotAvatar,
+  BotCard,
+  BotFacts,
+  BotPermissionLabel,
+  BotTime,
+  HostIcon,
+  isBotModelAvailable,
+  PermissionIcon,
+  useBotProviders,
+} from "./BotControls";
+import { BotMemoryTab } from "./BotMemoryTab";
+import { BotPauseButton, BotSettingsTab } from "./BotSettingsTab";
+import { BotStatusAlert, BotStatusBadge, BotWaitingLabel } from "./BotStatusAlerts";
+import { BotSessionLink, BotTasksTab } from "./BotTasksTab";
+import { BotWorkbench, type BotPanel } from "./BotWorkbench";
+import { BotMenu } from "./BotsSidebarSection";
+import { DeleteBotDialog } from "./DeleteBotDialog";
+import { y3Bots } from "./state";
+
+const tabs = [
+  { id: "chat", label: msg({ context: "Bot conversation tab" })`Chat`, icon: MessageSquareIcon },
+  { id: "tasks", label: msg("Tasks"), icon: ListChecksIcon },
+  { id: "automations", label: msg("Automations"), icon: CalendarClockIcon },
+  { id: "memory", label: msg({ context: "Bot private memory tab" })`Memory`, icon: NotebookIcon },
+  { id: "settings", label: msg("Settings"), icon: Settings2Icon },
+] as const satisfies ReadonlyArray<{ id: BotHomeTab; label: string | Msg; icon: typeof BotIcon }>;
+const narrowCeiling = (left: BotPermissionCeiling, right: BotPermissionCeiling) =>
+  left === "read-only" || right === "read-only"
+    ? "read-only"
+    : isRuntimeModeAbove(left, right)
+      ? right
+      : left;
+
+export function BotHomeView({
+  environmentId,
+  botId,
+  tab,
+  chatId,
+  workerId,
+}: {
+  environmentId: EnvironmentId;
+  botId: BotId;
+  tab: BotHomeTab;
+  chatId: BotChatId | null;
+  workerId: BotWorkerId | null;
+}) {
+  const enabled = useAtomValue(y3Bots.enabledAtom(environmentId));
+  const canRead = useAtomValue(y3Bots.canReadAtom(environmentId));
+  const query = useEnvironmentQuery(
+    y3Bots.get(enabled ? { environmentId, input: { botId } } : null),
+  );
+  const detail = query.data?.bot.id === botId ? query.data : undefined;
+  const worker = workerId ? detail?.workers.find(({ id }) => id === workerId) : undefined;
+  const requestedChatId = chatId ?? worker?.chatId;
+  const chat =
+    workerId && (!worker || (chatId && worker.chatId !== chatId))
+      ? undefined
+      : requestedChatId
+        ? detail?.chats.find(({ id }) => id === requestedChatId)
+        : detail?.chats.find(({ kind }) => kind === "home");
+  const selectionMissing =
+    enabled && canRead && !!detail && !chat && !query.isPending && !query.error;
+  return (
+    <SidebarInset className="h-svh min-h-0 overflow-hidden md:h-dvh">
+      {!enabled || !canRead || !detail || !chat ? (
+        <Empty className="flex-1">
+          <EmptyHeader>
+            <EmptyTitle>
+              {!enabled ? (
+                <T>Bots unavailable</T>
+              ) : !canRead ? (
+                <T>Bot access unavailable</T>
+              ) : selectionMissing ? (
+                workerId ? (
+                  <T>Worker not found</T>
+                ) : (
+                  <T>Chat not found</T>
+                )
+              ) : query.error ? (
+                <T>Could not open Bot</T>
+              ) : (
+                <T>Opening Bot…</T>
+              )}
+            </EmptyTitle>
+            <EmptyDescription>
+              {!enabled ? (
+                <T>This host has not enabled Y3 Bots.</T>
+              ) : !canRead ? (
+                <T>This connection needs permission to read Bot sessions.</T>
+              ) : (
+                query.error
+              )}
+            </EmptyDescription>
+          </EmptyHeader>
+          {selectionMissing && (chatId || workerId) ? (
+            <Button
+              variant="outline"
+              render={
+                <Link
+                  to="/bots/$environmentId/$botId"
+                  params={{ environmentId, botId }}
+                  search={{}}
+                />
+              }
+            >
+              <T>Back to Home Chat</T>
+            </Button>
+          ) : (
+            <Button variant="outline" render={<Link to="/" />}>
+              <T>Back to home</T>
+            </Button>
+          )}
+        </Empty>
+      ) : (
+        <BotHome
+          environmentId={environmentId}
+          detail={detail}
+          chat={chat}
+          tab={tab}
+          requestedWorker={worker}
+        />
+      )}
+    </SidebarInset>
+  );
+}
+
+function BotHome({
+  environmentId,
+  detail,
+  chat,
+  tab,
+  requestedWorker,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  chat: BotChat;
+  tab: BotHomeTab;
+  requestedWorker: BotWorker | undefined;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigate = useNavigate();
+  const { bot } = detail;
+  const [desktopPanelOpen, setDesktopPanelOpen] = useState<boolean | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const sheetFocusTarget = useRef<HTMLElement | null>(null);
+  const [dialog, setDialog] = useState<
+    "history" | "new" | "delegate" | "delete" | "migrate" | null
+  >(null);
+  const wide = useMediaQuery({ min: 1160 });
+  const panelOpen = wide ? desktopPanelOpen : sheetOpen;
+  const setPanelOpen = wide ? setDesktopPanelOpen : setSheetOpen;
+  const panel: BotPanel = {
+    open: panelOpen,
+    onOpenChange: setPanelOpen,
+    closeOnNavigation: (focusTarget) => {
+      if (!wide && sheetOpen) sheetFocusTarget.current = focusTarget ?? null;
+      setSheetOpen(false);
+    },
+    returnSheetFocus: () => {
+      const target = sheetFocusTarget.current;
+      sheetFocusTarget.current = null;
+      if (!target?.isConnected) return true;
+      target.scrollIntoView({ block: "nearest" });
+      return target;
+    },
+  };
+  const connected = useConnectedEnvironmentIds().includes(environmentId);
+  const summary = useAtomValue(y3Bots.index(environmentId), (result) =>
+    AsyncResult.getOrElse(result, () => null)?.bots.find(({ id }) => id === bot.id),
+  );
+  const status = !connected
+    ? "offline"
+    : bot.status === "archived"
+      ? "archived"
+      : bot.status === "paused"
+        ? "paused"
+        : (summary?.runState ?? "idle");
+  const worker = tab === "chat" ? requestedWorker : undefined;
+  const params = { environmentId, botId: bot.id };
+  const selectedChat = chat.kind === "job" ? { chat: chat.id } : {};
+  const botWorkers = detail.workers.filter(({ chatId }) => chatId === chat.id);
+  const canCreateChat = useAtomValue(y3Bots.createChat.permissionAtom(environmentId));
+  const canDelegate = useAtomValue(y3Bots.delegateWorker.permissionAtom(environmentId));
+  const active = bot.status === "active";
+  const title =
+    worker?.title ?? (tab === "chat" ? chat.title : m(tabs.find(({ id }) => id === tab)!.label));
+  function openChat(target: BotChat) {
+    setDialog(null);
+    panel.closeOnNavigation();
+    void navigate({
+      to: "/bots/$environmentId/$botId",
+      params,
+      search: target.kind === "home" ? {} : { chat: target.id },
+    });
+  }
+  function openWorker(target: BotWorker) {
+    panel.closeOnNavigation();
+    void navigate({
+      to: "/bots/$environmentId/$botId",
+      params,
+      search: { chat: target.chatId, worker: target.id },
+    });
+  }
+  function openSettings() {
+    void navigate({
+      to: "/bots/$environmentId/$botId",
+      params,
+      search: { ...selectedChat, tab: "settings" },
+    });
+  }
+  function openWorktree(target: BotWorker) {
+    if (!target.workerThreadId) return;
+    useRightPanelStore
+      .getState()
+      .open(scopeThreadRef(environmentId, target.workerThreadId), "diff");
+    openWorker(target);
+  }
+  const botSummary = (
+    <BotSummaryPanel environmentId={environmentId} detail={detail} status={status} />
+  );
+  return (
+    <>
+      <header
+        className={cn(
+          "drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 sm:px-5 wco:pr-(--workspace-native-controls-inset)",
+          COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground [-webkit-app-region:no-drag]">
+          <BotIcon className="size-4 shrink-0 text-primary" />
+          <span className="max-sm:sr-only">
+            <T>Bots</T>
+          </span>
+          <span aria-hidden className="max-sm:hidden">
+            /
+          </span>
+          <Link
+            to="/bots/$environmentId/$botId"
+            params={params}
+            search={{}}
+            className="min-w-0 truncate rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            {bot.name}
+          </Link>
+          <span aria-hidden>/</span>
+          <span className="min-w-0 truncate font-semibold text-foreground">{title}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+          <div className="hidden items-center gap-2 sm:flex">
+            <BotStatusBadge status={status} />
+            <BotPauseButton compact environmentId={environmentId} detail={detail} />
+          </div>
+          <BotMenu
+            environmentId={environmentId}
+            bot={bot}
+            onSettings={openSettings}
+            onDelete={() => setDialog("delete")}
+          />
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={gt`Toggle Bot details`}
+            aria-pressed={panelOpen ?? wide}
+            onClick={() => setPanelOpen(!(panelOpen ?? wide))}
+          >
+            <PanelRightIcon />
+          </Button>
+        </div>
+      </header>
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-border/55 px-3 py-2 sm:px-6">
+        <nav
+          className="flex min-w-0 flex-nowrap gap-1 overflow-x-auto"
+          aria-label={gt`Bot sections`}
+        >
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <Link
+              key={id}
+              to="/bots/$environmentId/$botId"
+              params={params}
+              search={id === "chat" ? selectedChat : { ...selectedChat, tab: id }}
+              onClick={() => panel.closeOnNavigation()}
+              aria-current={id === tab ? "page" : undefined}
+              className={cn(
+                "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent px-2 py-1.5 text-xs font-medium text-muted-foreground outline-none hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
+                id === tab && "border-border bg-accent text-foreground stock-dark:silk-active-tab",
+              )}
+            >
+              <Icon className="size-3.5" />
+              {m(label)}
+              {id === "tasks" && !!summary?.needsYouCount && (
+                <Badge size="pill-sm" variant="warning">
+                  {summary.needsYouCount}
+                </Badge>
+              )}
+            </Link>
+          ))}
+        </nav>
+        {tab === "chat" && !worker && (
+          <div className="flex shrink-0 gap-1">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt`Chat history`}
+              onClick={() => setDialog("history")}
+            >
+              <HistoryIcon />
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              aria-label={gt`New Job Chat`}
+              disabled={!active || !canCreateChat}
+              onClick={() => setDialog("new")}
+            >
+              <PlusIcon />
+              <span className="hidden lg:inline">
+                <T>New Job Chat</T>
+              </span>
+            </Button>
+          </div>
+        )}
+      </div>
+      {tab === "chat" &&
+        (worker ? (
+          <WorkerView
+            environmentId={environmentId}
+            detail={detail}
+            chat={chat}
+            worker={worker}
+            panel={panel}
+            onBack={() => openChat(chat)}
+            onWorktree={() => openWorktree(worker)}
+          />
+        ) : (
+          <BotChatView
+            environmentId={environmentId}
+            detail={detail}
+            chat={chat}
+            panel={panel}
+            context={
+              <>
+                {botSummary}
+                <BotChatTree
+                  detail={detail}
+                  current={chat}
+                  onChat={openChat}
+                  onWorker={openWorker}
+                  onHistory={() => setDialog("history")}
+                />
+              </>
+            }
+            workers={botWorkers}
+            canDelegate={active && chat.status === "active" && canDelegate}
+            onDelegate={() => setDialog("delegate")}
+            onHistory={() => setDialog("history")}
+            onMigrate={() => setDialog("migrate")}
+            onWorker={openWorker}
+            onWorktree={openWorktree}
+          />
+        ))}
+      {tab === "tasks" && (
+        <BotTasksTab
+          environmentId={environmentId}
+          detail={detail}
+          panel={panel}
+          onChat={openChat}
+          onWorker={openWorker}
+        />
+      )}
+      {tab === "automations" && (
+        <BotAutomationsTab
+          environmentId={environmentId}
+          detail={detail}
+          panel={panel}
+          onChat={openChat}
+        />
+      )}
+      {tab === "memory" && (
+        <BotMemoryTab environmentId={environmentId} botId={bot.id} panel={panel} />
+      )}
+      {tab === "settings" && (
+        <BotSettingsTab
+          environmentId={environmentId}
+          detail={detail}
+          panel={panel}
+          summary={botSummary}
+          onDelete={() => setDialog("delete")}
+        />
+      )}
+      {dialog === "history" && (
+        <ChatHistoryDialog
+          environmentId={environmentId}
+          detail={detail}
+          selected={chat}
+          onOpen={openChat}
+          onCreate={() => setDialog("new")}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "new" && (
+        <NewJobChatDialog
+          environmentId={environmentId}
+          detail={detail}
+          onCreated={openChat}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "delegate" && (
+        <DelegateWorkerDialog
+          environmentId={environmentId}
+          detail={detail}
+          chat={chat}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "migrate" && (
+        <MigrateChatDialog
+          environmentId={environmentId}
+          detail={detail}
+          chat={chat}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "delete" && (
+        <DeleteBotDialog
+          environmentId={environmentId}
+          bot={bot}
+          onClose={() => setDialog(null)}
+          onDeleted={() => void navigate({ to: "/" })}
+        />
+      )}
+    </>
+  );
+}
+
+function BotSummaryPanel({
+  environmentId,
+  detail,
+  status,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  status: BotRunState | "archived";
+}) {
+  const { bot } = detail;
+  const host = useEnvironmentIdentities().find((item) => item.environmentId === environmentId);
+  const project = useProjects().find(
+    (item) => item.environmentId === environmentId && item.id === bot.projectId,
+  );
+  const managed = useManagedPolicy(environmentId);
+  const ceiling = narrowCeiling(
+    bot.permissionCeiling,
+    managed?.limits?.maxRuntimeMode ?? "full-access",
+  );
+  return (
+    <div className="grid gap-4 p-4">
+      <div className="flex items-start gap-2.5">
+        <BotAvatar avatar={bot.avatar} />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate font-semibold">{bot.name}</h2>
+          <BotStatusBadge status={status} />
+        </div>
+      </div>
+      {bot.role && <p className="break-words text-xs text-muted-foreground">{bot.role}</p>}
+      <BotFacts
+        rows={[
+          {
+            id: "host",
+            label: <T>Host</T>,
+            value: host?.label ?? environmentId,
+            icon: <HostIcon className="size-3.5" />,
+          },
+          {
+            id: "workspace",
+            label: <T>Workspace</T>,
+            value:
+              project?.title ??
+              (bot.workspaceMode === "isolated" ? <T>Isolated Bot workspace</T> : bot.projectId),
+            icon: <FolderGit2Icon className="size-3.5" />,
+          },
+          {
+            id: "permission-ceiling",
+            label: <T>Permission ceiling</T>,
+            value: <BotPermissionLabel mode={ceiling} />,
+            icon: <PermissionIcon className="size-3.5" />,
+          },
+          {
+            id: "default-model",
+            label: <T>Default model</T>,
+            value: bot.defaultModelSelection.model,
+            icon: <CpuIcon className="size-3.5" />,
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
+function BotChatTree({
+  detail,
+  current,
+  onChat,
+  onWorker,
+  onHistory,
+}: {
+  detail: BotDetail;
+  current: BotChat;
+  onChat: (chat: BotChat) => void;
+  onWorker: (worker: BotWorker) => void;
+  onHistory: () => void;
+}) {
+  const gt = useGT();
+  const chats = detail.chats
+    .filter(({ status }) => status === "active")
+    .toSorted(
+      (a, b) =>
+        Number(b.kind === "home") - Number(a.kind === "home") ||
+        b.updatedAt.localeCompare(a.updatedAt),
+    );
+  return (
+    <section className="grid gap-2 border-t p-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">
+          <T>Conversations</T>
+        </h3>
+        <Button size="icon-sm" variant="ghost" aria-label={gt`Chat history`} onClick={onHistory}>
+          <HistoryIcon />
+        </Button>
+      </div>
+      <ul className="grid gap-1">
+        {chats.map((chat) => (
+          <li key={chat.id} className="min-w-0">
+            <button
+              type="button"
+              aria-current={current.id === chat.id ? "page" : undefined}
+              onClick={() => onChat(chat)}
+              className={cn(
+                "flex w-full cursor-pointer items-center gap-2 rounded-lg border border-transparent px-2 py-2 text-start text-xs outline-none hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                current.id === chat.id && "border-border bg-accent stock-dark:silk-active-tab",
+              )}
+            >
+              {chat.kind === "home" ? (
+                <HomeIcon className="size-3.5 shrink-0 text-primary" />
+              ) : (
+                <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0 flex-1 truncate">{chat.title}</span>
+            </button>
+            <ul className="ms-3 border-s border-border ps-2">
+              {detail.workers
+                .filter(({ chatId }) => chatId === chat.id)
+                .map((worker) => (
+                  <li key={worker.id}>
+                    <button
+                      type="button"
+                      onClick={() => onWorker(worker)}
+                      className="flex w-full cursor-pointer items-center gap-1.5 rounded-md p-1.5 text-start text-xs outline-none hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <WorkflowIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">{worker.title}</span>
+                      <BotStatusBadge status={worker.status} />
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function BotChatView({
+  environmentId,
+  detail,
+  chat,
+  panel,
+  context,
+  workers,
+  canDelegate,
+  onDelegate,
+  onHistory,
+  onMigrate,
+  onWorker,
+  onWorktree,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  chat: BotChat;
+  panel: BotPanel;
+  context: React.ReactNode;
+  workers: readonly BotWorker[];
+  canDelegate: boolean;
+  onDelegate: () => void;
+  onHistory: () => void;
+  onMigrate: () => void;
+  onWorker: (worker: BotWorker) => void;
+  onWorktree: (worker: BotWorker) => void;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const { bot } = detail;
+  const providers = useBotProviders(environmentId);
+  const connected = useConnectedEnvironmentIds().includes(environmentId);
+  const runs = useEnvironmentQuery(
+    y3Bots.listRuns(
+      chat.kind === "job"
+        ? { environmentId, input: { botId: bot.id, chatId: chat.id, limit: 30 } }
+        : null,
+    ),
+  );
+  const run = runs.data?.items.find((item) => item.automationId !== undefined);
+  const schedule = detail.automations.find(({ id }) => id === run?.automationId);
+  const resume = useAtomCommand(y3Bots.resume);
+  const canResume = useAtomValue(y3Bots.resume.permissionAtom(environmentId));
+  const canMigrate = useAtomValue(y3Bots.migrateChatRuntime.permissionAtom(environmentId));
+  const modelAvailable = isBotModelAvailable(providers, chat.frozenModelSelection);
+  const threadRef = scopeThreadRef(environmentId, chat.threadId);
+  const runningParent = useQuietThreadShellSelector(
+    threadRef,
+    (shell) => shell?.source.activityRunStatus === "running",
+  );
+  const managed = useManagedPolicy(environmentId);
+  const ceiling = narrowCeiling(
+    narrowCeiling(bot.permissionCeiling, chat.permissionCeiling),
+    managed?.limits?.maxRuntimeMode ?? "full-access",
+  );
+  const delegateReady = canDelegate && runningParent && ceiling !== "read-only";
+  const sendBlock =
+    bot.status === "archived"
+      ? gt`Restore the Bot to continue chatting.`
+      : bot.status === "paused"
+        ? gt`Resume the Bot to continue chatting.`
+        : chat.status === "archived"
+          ? gt`Restore this job chat from history to continue.`
+          : connected && !modelAvailable
+            ? gt`The saved Bot model is unavailable.`
+            : undefined;
+  const isActiveWorker = (worker: BotWorker) =>
+    worker.status === "running" || worker.status === "needs_you";
+  const selectedWorkers = workers
+    .toSorted((a, b) => Number(isActiveWorker(b)) - Number(isActiveWorker(a)))
+    .slice(0, 8);
+  return (
+    <BotWorkbench
+      panel={panel}
+      context={
+        <>
+          {chat.kind === "job" && (
+            <section className="grid gap-2 border-b p-4">
+              <h3 className="text-sm font-semibold">
+                <T>Job chat runtime</T>
+              </h3>
+              <BotFacts
+                rows={[
+                  {
+                    id: "frozen-model",
+                    label: <T>Saved chat model</T>,
+                    value: `${chat.frozenModelSelection.providerInstanceId} / ${chat.frozenModelSelection.model}`,
+                  },
+                  {
+                    id: "effective-ceiling",
+                    label: <T>Effective permission ceiling</T>,
+                    value: <BotPermissionLabel mode={ceiling} />,
+                  },
+                ]}
+              />
+            </section>
+          )}
+          {context}
+        </>
+      }
+      scroll={false}
+      main={
+        <>
+          <div className="mx-auto grid w-full max-w-4xl shrink-0 gap-2 px-4 pt-3 sm:px-6 lg:px-10">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                <MessageSquareIcon className="size-3.5 shrink-0" />
+                <span className="truncate">{chat.workspaceLabel}</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => useRightPanelStore.getState().open(threadRef, "files")}
+                >
+                  <FolderGit2Icon />
+                  <T>Workspace</T>
+                </Button>
+                <Button size="sm" variant="outline" disabled={!delegateReady} onClick={onDelegate}>
+                  <WorkflowIcon />
+                  <T>Delegate Worker</T>
+                </Button>
+              </div>
+            </div>
+            {bot.status === "paused" && (
+              <BotStatusAlert
+                kind="paused"
+                onHistory={onHistory}
+                onResume={() => void resume({ environmentId, input: { botId: bot.id } })}
+                resumeDisabled={!canResume}
+              />
+            )}
+            {canDelegate && !delegateReady && (
+              <p className="text-xs text-muted-foreground">
+                {ceiling === "read-only" ? (
+                  <T>Read-only chats cannot delegate worktree changes.</T>
+                ) : (
+                  <T>Start a Bot turn before delegating a Worker.</T>
+                )}
+              </p>
+            )}
+            {connected && !modelAvailable && bot.status === "active" && (
+              <BotStatusAlert
+                kind="model"
+                model={chat.frozenModelSelection.model}
+                {...(canMigrate ? { onChoose: onMigrate } : {})}
+                onConnection={() => void navigate({ to: "/settings/connections" })}
+              />
+            )}
+            {run && (
+              <BotCard className="flex flex-wrap items-start justify-between gap-2 px-3 py-2 text-xs">
+                <div className="grid min-w-0 gap-1">
+                  <strong className="flex items-center gap-2 text-sm">
+                    <CalendarClockIcon className="size-4 text-primary" />
+                    {run.title ?? <T>Scheduled job chat</T>}
+                  </strong>
+                  <span className="text-muted-foreground">
+                    <BotTime
+                      value={run.configSnapshot.scheduledFor ?? run.createdAt}
+                      timezone={run.configSnapshot.timezone}
+                    />{" "}
+                    · {run.configSnapshot.timezone} ·{" "}
+                    <BotPermissionLabel mode={run.configSnapshot.permissionCeiling} />
+                  </span>
+                  {schedule && (
+                    <span className="text-muted-foreground">
+                      <T>Current cadence</T>: <BotCadence automation={schedule} />
+                    </span>
+                  )}
+                  <code className="break-all text-muted-foreground">{run.id}</code>
+                </div>
+                <div className="flex items-center gap-2">
+                  <BotStatusBadge status={run.status} />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      void navigate({
+                        to: "/bots/$environmentId/$botId",
+                        params: { environmentId, botId: bot.id },
+                        search: { tab: "automations", chat: chat.id },
+                      })
+                    }
+                  >
+                    <HistoryIcon />
+                    <T>Run history</T>
+                  </Button>
+                </div>
+              </BotCard>
+            )}
+          </div>
+          <MarkBotChatRead environmentId={environmentId} chat={chat} enabled={connected} />
+          <ThreadRouteView
+            target={{ kind: "server", threadRef }}
+            workspace={{
+              hideHeader: true,
+              modelSelection: toThreadSelection(chat.frozenModelSelection),
+              ...(sendBlock ? { sendBlock } : {}),
+              ...(selectedWorkers.length > 0
+                ? {
+                    timelineAfter: (
+                      <div className="grid gap-2 py-2">
+                        {selectedWorkers.map((worker) => (
+                          <WorkerCard
+                            key={worker.id}
+                            environmentId={environmentId}
+                            detail={detail}
+                            chat={chat}
+                            worker={worker}
+                            onOpen={() => onWorker(worker)}
+                            onWorktree={() => onWorktree(worker)}
+                          />
+                        ))}
+                        {workers.length > selectedWorkers.length && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            render={
+                              <Link
+                                to="/bots/$environmentId/$botId"
+                                params={{ environmentId, botId: bot.id }}
+                                search={{
+                                  tab: "tasks",
+                                  ...(chat.kind === "job" ? { chat: chat.id } : {}),
+                                }}
+                              />
+                            }
+                          >
+                            <T>View all workers</T>
+                          </Button>
+                        )}
+                      </div>
+                    ),
+                  }
+                : {}),
+            }}
+          />
+        </>
+      }
+    />
+  );
+}
+
+function MarkBotChatRead({
+  environmentId,
+  chat,
+  enabled,
+}: {
+  environmentId: EnvironmentId;
+  chat: BotChat;
+  enabled: boolean;
+}) {
+  const readThrough = useQuietThreadShellSelector(
+    scopeThreadRef(environmentId, chat.threadId),
+    (shell) =>
+      shell?.source.latestVisibleMessage?.role === "assistant"
+        ? DateTime.formatIso(shell.source.latestVisibleMessage.updatedAt)
+        : null,
+  );
+  const permitted = useAtomValue(y3Bots.markChatRead.permissionAtom(environmentId));
+  const view = useOwnerWindow();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records the visible chat’s unread watermark, independently of approval state
+  useEffect(() => {
+    if (!enabled || !permitted || readThrough === null) return;
+    const markVisible = () => {
+      if (view.document.visibilityState !== "visible") return;
+      void runAtomCommand(
+        appAtomRegistry,
+        y3Bots.markChatRead,
+        { environmentId, input: { botId: chat.botId, chatId: chat.id, readThrough } },
+        { reportFailure: false },
+      );
+    };
+    markVisible();
+    view.document.addEventListener("visibilitychange", markVisible);
+    return () => view.document.removeEventListener("visibilitychange", markVisible);
+  }, [chat.botId, chat.id, enabled, environmentId, permitted, readThrough, view]);
+  return null;
+}
+
+function WorkerCard({
+  environmentId,
+  detail,
+  chat,
+  worker,
+  onOpen,
+  onWorktree,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  chat: BotChat;
+  worker: BotWorker;
+  onOpen: () => void;
+  onWorktree: () => void;
+}) {
+  const providers = useBotProviders(environmentId);
+  const provider = providers.find(({ instanceId }) => instanceId === worker.providerInstanceId);
+  return (
+    <BotCard className="grid gap-2 p-3 sm:p-4">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+          <WorkflowIcon className="size-4 shrink-0 text-primary" />
+          <span className="truncate">{worker.title}</span>
+        </h3>
+        <BotStatusBadge status={worker.status} />
+      </div>
+      <p className="break-words text-xs text-muted-foreground">
+        <T>
+          Delegated by <Var>{detail.bot.name}</Var>
+        </T>{" "}
+        · {provider?.displayName ?? worker.providerInstanceId} · {worker.model} ·{" "}
+        <BotPermissionLabel mode={worker.permissionCeiling} />
+      </p>
+      {worker.waitingReason && (
+        <p className="text-xs text-warning-foreground">
+          <BotWaitingLabel reason={worker.waitingReason} />
+        </p>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          {worker.branch && (
+            <>
+              <GitBranchIcon className="size-3.5 shrink-0" />
+              <code className="truncate">{worker.branch}</code>
+            </>
+          )}
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          <WorkerPullRequestLink url={worker.prUrl} />
+          {worker.worktreePath && worker.workerThreadId && !worker.reportedBackAt && (
+            <Button size="sm" variant="ghost" onClick={onWorktree}>
+              <GitBranchIcon />
+              <T>View worktree</T>
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={worker.workerThreadId === null}
+            onClick={onOpen}
+          >
+            <ArrowUpRightIcon />
+            <T>Open session</T>
+          </Button>
+          {worker.workerThreadId && (
+            <BotSessionLink environmentId={environmentId} threadId={worker.workerThreadId}>
+              <T>Take over</T>
+            </BotSessionLink>
+          )}
+          <WorkerStopButton environmentId={environmentId} worker={worker} />
+        </div>
+      </div>
+      {worker.worktreePath && (
+        <code className="min-w-0 break-all text-xs text-muted-foreground">
+          {worker.worktreePath}
+        </code>
+      )}
+      {worker.reportedBackAt && worker.workerThreadId && (
+        <BotStatusAlert
+          kind="reported"
+          title={worker.title}
+          chat={chat.title}
+          summary={worker.summary}
+          onOpen={onOpen}
+          {...(worker.worktreePath ? { onWorktree } : {})}
+        />
+      )}
+    </BotCard>
+  );
+}
+
+function WorkerPullRequestLink({ url }: { url: string | null }) {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  return (
+    <Button size="sm" variant="outline" render={<a href={url} target="_blank" rel="noreferrer" />}>
+      <ArrowUpRightIcon />
+      <T>Open pull request</T>
+    </Button>
+  );
+}
+
+function WorkerStopButton({
+  environmentId,
+  worker,
+}: {
+  environmentId: EnvironmentId;
+  worker: BotWorker;
+}) {
+  const canStop = useAtomValue(y3Bots.stopWorker.permissionAtom(environmentId));
+  const stop = useAtomCommand(y3Bots.stopWorker);
+  if (worker.status !== "running" && worker.status !== "queued" && worker.status !== "needs_you")
+    return null;
+  return (
+    <Button
+      size="sm"
+      variant="destructive-outline"
+      disabled={!canStop}
+      onClick={() =>
+        void stop({ environmentId, input: { botId: worker.botId, workerId: worker.id } })
+      }
+    >
+      <SquareIcon />
+      <T>Stop Worker</T>
+    </Button>
+  );
+}
+
+function WorkerView({
+  environmentId,
+  detail,
+  chat,
+  worker,
+  panel,
+  onBack,
+  onWorktree,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  chat: BotChat;
+  worker: BotWorker;
+  panel: BotPanel;
+  onBack: () => void;
+  onWorktree: () => void;
+}) {
+  const gt = useGT();
+  const host = useEnvironmentIdentities().find((item) => item.environmentId === environmentId);
+  const ref = worker.workerThreadId ? scopeThreadRef(environmentId, worker.workerThreadId) : null;
+  const shell = useQuietThreadShell(ref);
+  const project = useProjects().find(
+    (item) =>
+      item.environmentId === environmentId && item.id === (shell?.projectId ?? chat.projectId),
+  );
+  const managed = useManagedPolicy(environmentId);
+  const ceiling = narrowCeiling(
+    narrowCeiling(
+      narrowCeiling(worker.permissionCeiling, chat.permissionCeiling),
+      detail.bot.permissionCeiling,
+    ),
+    managed?.limits?.maxRuntimeMode ?? "full-access",
+  );
+  const modelSelection =
+    shell?.modelSelection?.instanceId === worker.providerInstanceId &&
+    shell.modelSelection.model === worker.model
+      ? shell.modelSelection
+      : { instanceId: worker.providerInstanceId, model: worker.model };
+  return (
+    <BotWorkbench
+      panel={panel}
+      scroll={false}
+      context={
+        <section className="grid gap-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">
+              <T>Worker details</T>
+            </h3>
+            <BotStatusBadge status={worker.status} />
+          </div>
+          <BotFacts
+            rows={[
+              { id: "host", label: <T>Host</T>, value: host?.label ?? environmentId },
+              { id: "project", label: <T>Project</T>, value: project?.title ?? <T>Unknown</T> },
+              {
+                id: "worktree",
+                label: <T>Worktree</T>,
+                value: (
+                  <code className="break-all">{worker.worktreePath ?? <T>Not created</T>}</code>
+                ),
+              },
+              { id: "branch", label: <T>Branch</T>, value: worker.branch ?? <T>Not created</T> },
+              { id: "origin-chat", label: <T>Origin chat</T>, value: chat.title },
+              {
+                id: "permission-ceiling",
+                label: <T>Permission ceiling</T>,
+                value: <BotPermissionLabel mode={ceiling} />,
+              },
+              { id: "model", label: <T>Model</T>, value: worker.model },
+            ]}
+          />
+          <p className="text-xs text-muted-foreground">
+            <T>Taking over opens the same session with unchanged permissions.</T>
+          </p>
+          {worker.workerThreadId && (
+            <BotSessionLink
+              environmentId={environmentId}
+              threadId={worker.workerThreadId}
+              onOpen={panel.closeOnNavigation}
+            >
+              <T>Take over</T>
+            </BotSessionLink>
+          )}
+          {worker.worktreePath && ref && (
+            <Button size="sm" variant="outline" onClick={onWorktree}>
+              <GitBranchIcon />
+              <T>View worktree</T>
+            </Button>
+          )}
+          <WorkerPullRequestLink url={worker.prUrl} />
+          <WorkerStopButton environmentId={environmentId} worker={worker} />
+        </section>
+      }
+      main={
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5">
+            <Button size="sm" variant="ghost" onClick={onBack}>
+              <ArrowLeftIcon />
+              {gt`Back to ${{ bot: detail.bot.name }} / ${{ chat: chat.title }}`}
+            </Button>
+            <BotStatusBadge status={worker.status} />
+          </div>
+          {ref ? (
+            <ThreadRouteView
+              target={{ kind: "server", threadRef: ref }}
+              workspace={{ hideHeader: true, modelSelection }}
+            />
+          ) : (
+            <div className="p-4 text-sm text-muted-foreground">
+              <BotWaitingLabel reason={worker.waitingReason} />
+              <p>
+                <T>The Worker session is not available yet.</T>
+              </p>
+            </div>
+          )}
+        </>
+      }
+    />
+  );
+}

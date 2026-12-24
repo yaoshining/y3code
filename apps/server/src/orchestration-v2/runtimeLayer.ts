@@ -1,4 +1,6 @@
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
+import * as BotExecutionBridge from "../y3-bots/BotExecutionBridge.ts";
+import * as BotService from "../y3-bots/BotService.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -440,7 +442,7 @@ export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));
 
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
 
-export const layerProduction = Layer.mergeAll(
+const layerProductionCore = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerCore,
   layerManagedProjectFoldersProvided,
@@ -462,6 +464,14 @@ export const layerProduction = Layer.mergeAll(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),
-  Layer.provide(Scheduler.layer),
+  Layer.provideMerge(Scheduler.layer),
+  Layer.provideMerge(layerCommandReceiptStoreProvided),
   Layer.provideMerge(layerEventInfrastructure),
+  Layer.provideMerge(
+    BotExecutionBridge.layer.pipe(
+      Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+    ),
+  ),
 );
+
+export const layerProduction = BotService.layer.pipe(Layer.provideMerge(layerProductionCore));

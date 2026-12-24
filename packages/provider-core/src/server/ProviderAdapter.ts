@@ -1106,6 +1106,7 @@ export class ProviderAdapter extends Context.Service<
     readonly preload?: Effect.Effect<void>;
     /** Captured before opening each shared runtime. */
     readonly viewedIdlePolicy?: () => ViewedIdlePolicy;
+    readonly supportsStrictBotReadOnly?: Effect.Effect<boolean>;
     readonly getCapabilities: (
       runtimeMode?: RuntimeMode,
     ) => Effect.Effect<OrchestrationV2ProviderCapabilities, ProviderAdapterError>;

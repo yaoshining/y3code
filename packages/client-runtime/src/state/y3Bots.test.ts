@@ -1,0 +1,163 @@
+import {
+  BotChatId,
+  BotId,
+  EnvironmentId,
+  ProviderInstanceId,
+  Y3BotsError,
+  type BotSummary,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { EnvironmentRegistry } from "../connection/registry.ts";
+import { applyBotIndexEvent, createY3BotsEnvironmentAtoms, recoverBotIndex } from "./y3Bots.ts";
+
+function bot(name: string): BotSummary {
+  return {
+    id: BotId.make(name),
+    name,
+    avatar: { kind: "emoji", value: "🤖" },
+    role: "",
+    status: "active",
+    hostEnvironmentId: EnvironmentId.make("host"),
+    workspaceMode: "isolated",
+    homeChatId: BotChatId.make(`home-${name}`),
+    defaultModelSelection: {
+      providerInstanceId: ProviderInstanceId.make("provider"),
+      model: "model",
+    },
+    permissionCeiling: "read-only",
+    enabledMcpServers: [],
+    enabledSkills: [],
+    authVersion: 0,
+    createdAt: "2026-12-24T00:00:00.000Z",
+    updatedAt: "2026-12-24T00:00:00.000Z",
+    latestMessagePreview: null,
+    latestActivityAt: null,
+    unreadCount: 0,
+    needsYouCount: 0,
+    activeRunCount: 0,
+    runState: "idle",
+  };
+}
+
+it("replaces snapshots after host restart without merging stale Bot records", () => {
+  const atlas = bot("Atlas");
+  const echo = bot("Echo");
+  const initial = applyBotIndexEvent(null, { type: "snapshot", revision: 12, bots: [atlas, echo] });
+  const changed = applyBotIndexEvent(initial, {
+    type: "delta",
+    fromRevision: 12,
+    revision: 13,
+    removed: [echo.id],
+    upserted: [{ ...atlas, unreadCount: 0, needsYouCount: 1, runState: "needs_you" }],
+  });
+  expect(changed?.bots).toEqual([
+    { ...atlas, unreadCount: 0, needsYouCount: 1, runState: "needs_you" },
+  ]);
+  expect(
+    applyBotIndexEvent(changed, {
+      type: "delta",
+      fromRevision: 12,
+      revision: 13,
+      removed: [atlas.id],
+      upserted: [],
+    }),
+  ).toBe(changed);
+  expect(
+    applyBotIndexEvent(changed, {
+      type: "delta",
+      fromRevision: 14,
+      revision: 15,
+      removed: [],
+      upserted: [echo],
+    }),
+  ).toBeNull();
+  const restarted = applyBotIndexEvent(changed, { type: "snapshot", revision: 0, bots: [echo] });
+  expect(restarted?.bots).toEqual([echo]);
+});
+
+effectIt.effect("resubscribes to the Bot index after two consecutive revision gaps", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const echo = bot("Echo");
+    let subscriptions = 0;
+    const revisions: number[] = [];
+    const source = Stream.suspend(() => {
+      const revision = ++subscriptions * 10;
+      return Stream.make(
+        { type: "snapshot", revision, bots: [atlas] } as const,
+        {
+          type: "delta",
+          fromRevision: subscriptions < 3 ? revision + 1 : revision,
+          revision: subscriptions < 3 ? revision + 2 : revision + 1,
+          removed: [atlas.id],
+          upserted: [echo],
+        } as const,
+      );
+    });
+    const fiber = yield* recoverBotIndex(source).pipe(
+      Stream.tap((snapshot) => Effect.sync(() => revisions.push(snapshot.revision))),
+      Stream.runLast,
+      Effect.forkScoped,
+    );
+    yield* TestClock.adjust("249 millis");
+    expect(subscriptions).toBe(1);
+    yield* TestClock.adjust("1 millis");
+    expect(subscriptions).toBe(2);
+    yield* TestClock.adjust("499 millis");
+    expect(subscriptions).toBe(2);
+    yield* TestClock.adjust("1 millis");
+    const result = yield* Fiber.join(fiber);
+    expect(result).toMatchObject({ _tag: "Some", value: { bots: [echo] } });
+    expect(revisions).toEqual([10, 20, 30, 31]);
+  }),
+);
+
+effectIt.effect("does not retry a Bot index authorization error", () =>
+  Effect.gen(function* () {
+    const forbidden = new Y3BotsError({ code: "forbidden" });
+    const source = vi.fn(() => Stream.fail(forbidden));
+    const result = yield* Effect.exit(Stream.runCollect(recoverBotIndex(Stream.suspend(source))));
+    expect(result._tag).toBe("Failure");
+    expect(source).toHaveBeenCalledTimes(1);
+  }),
+);
+
+effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("disabled");
+    const calls = vi.fn(() => {
+      throw new Error("Unexpected RPC");
+    });
+    const transport = EnvironmentRegistry.of({
+      followStream: calls,
+      run: calls,
+    } as unknown as EnvironmentRegistry["Service"]);
+    const runtime = Atom.runtime(Layer.succeed(EnvironmentRegistry, transport));
+    const config = Atom.make({ botsEnabled: false } as ServerConfig);
+    const bots = createY3BotsEnvironmentAtoms(runtime, () => config);
+    const registry = AtomRegistry.make();
+    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+    const index = bots.index(environmentId);
+    const list = bots.list({ environmentId, input: {} });
+    const detail = bots.get({ environmentId, input: { botId: BotId.make("Atlas") } });
+    registry.mount(index);
+    registry.mount(list);
+    registry.mount(detail);
+    bots.retryIndex(environmentId, registry);
+    yield* TestClock.adjust(0);
+    expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
+    expect(registry.get(bots.create.permissionAtom(environmentId))).toBe(false);
+    expect(AsyncResult.isInitial(registry.get(index))).toBe(true);
+    expect(AsyncResult.isInitial(registry.get(list))).toBe(true);
+    expect(AsyncResult.isInitial(registry.get(detail))).toBe(true);
+    expect(calls).not.toHaveBeenCalled();
+  }),
+);

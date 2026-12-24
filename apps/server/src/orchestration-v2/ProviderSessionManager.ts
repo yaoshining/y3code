@@ -1,3 +1,6 @@
+import { BotExecutionBridge, supportsStrictBotReadOnly } from "../y3-bots/BotExecutionBridge.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { StrictBotMcp } from "../mcp/AgentMcpServers.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -189,6 +192,15 @@ const activeTurnItemStatuses: ReadonlyArray<OrchestrationV2TurnItem["status"]> =
   "running",
   "waiting",
 ];
+
+export class BotMcpSessionPolicyError extends Schema.TaggedError<BotMcpSessionPolicyError>()(
+  "BotMcpSessionPolicyError",
+  { cause: Schema.Defect() },
+) {
+  override get message() {
+    return typeof this.cause === "string" ? this.cause : "Could not enforce the Bot MCP policy.";
+  }
+}
 
 export class ProviderSessionOpenError extends Schema.TaggedError<ProviderSessionOpenError>()(
   "ProviderSessionOpenError",
@@ -529,6 +541,8 @@ export const layerWithOptions = (
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+      const bots = yield* BotExecutionBridge;
+      const botCatalog = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
@@ -599,14 +613,17 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => "off" as const),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
-          if (Option.isNone(serverSettings))
+        function* (threadId: ThreadId, strict: boolean) {
+          const denied = () => new Error("Could not enforce Bot MCP policy.");
+          if (Option.isNone(serverSettings)) {
+            if (strict) return yield* Effect.fail(denied());
             return {
               mcpProject: undefined,
               browser: true,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
             };
+          }
           let settingsRead: ServerSettingsValue | undefined;
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
@@ -620,6 +637,43 @@ export const layerWithOptions = (
                 ).flatMap(([name, config]) => (config.transport ? [name] : [])),
               ),
             };
+            if (strict) {
+              const policy = yield* bots.tools(threadId, thread.runtimeMode);
+              if (policy === undefined || Option.isNone(botCatalog))
+                return yield* Effect.fail(denied());
+              const base = resolveAgentTools(settings, thread.projectId);
+              const allowed = policy.tools;
+              const configured = base.servers.filter(({ name }) =>
+                allowed.mcpServers.includes(name),
+              );
+              const skills = (yield* botCatalog.value.getProviders).flatMap((provider) => [
+                ...provider.skills,
+                ...(provider.workspaceSnapshots ?? []).flatMap(
+                  (workspace) => workspace.skills ?? [],
+                ),
+              ]);
+              const tools = yield* withEnvironmentReferences(
+                threadId,
+                agentTools(configured, [
+                  ...base.disabledSkills,
+                  ...skills.flatMap(({ name }) => (allowed.skills.includes(name) ? [] : [name])),
+                ]),
+              );
+              if (
+                tools.servers.length !== configured.length ||
+                tools.servers.some((server) => !McpGateway.canProxyBotMcp(server))
+              )
+                return yield* Effect.fail(denied());
+              return {
+                mcpProject,
+                browser: false,
+                device: false,
+                tools,
+                botBuiltinMcp: allowed.mcpServers.some(
+                  (name) => name === "t3-code" || name.startsWith("t3-code/"),
+                ),
+              };
+            }
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -659,6 +713,7 @@ export const layerWithOptions = (
           }).pipe(
             Effect.catch((cause) =>
               Effect.gen(function* () {
+                if (strict) return yield* Effect.fail(cause);
                 yield* Effect.logWarning(
                   "Could not resolve agent access; withholding browser, device and user MCP servers.",
                   { threadId, cause },
@@ -836,18 +891,29 @@ export const layerWithOptions = (
           },
           tools: McpProviderSessionTools,
           allowLocalStdio: boolean,
+          strict: boolean,
+          botBuiltinMcp: boolean,
         ) {
-          if (Option.isNone(mcpGateway)) return tools;
-          return yield* mcpGateway.value.route({
-            enabled: yield* mcpGatewayEnabled,
-            allowLocalStdio,
-            providerInstanceId,
-            threadId,
-            credentialId: credential.providerSessionId,
-            endpoint: credential.endpoint,
-            authorizationHeader: credential.authorizationHeader,
-            tools,
-          });
+          const routed = Option.isNone(mcpGateway)
+            ? tools
+            : yield* mcpGateway.value.route({
+                enabled: strict || (yield* mcpGatewayEnabled),
+                gatewayOnly: strict,
+                allowLocalStdio,
+                providerInstanceId,
+                threadId,
+                credentialId: credential.providerSessionId,
+                endpoint: credential.endpoint,
+                authorizationHeader: credential.authorizationHeader,
+                tools,
+              });
+          return strict
+            ? {
+                ...routed,
+                [StrictBotMcp]: botBuiltinMcp,
+                fingerprint: `bot:${botBuiltinMcp}:${routed.fingerprint}`,
+              }
+            : routed;
         },
       );
       const gatewaySignInRequiredFor = (threadId: ThreadId) =>
@@ -859,12 +925,30 @@ export const layerWithOptions = (
             };
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
-      const prepareMcpSession = (
+      const prepareMcpSession = Effect.fn("ProviderSessionManagerV2.prepareMcpSession")(function* (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
         driverKind: ProviderAdapter.ProviderAdapter["Service"]["driver"],
-      ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false
+        providerSessionId: ProviderSessionId,
+      ) {
+        const denied = (cause: unknown) =>
+          new ProviderSessionOpenError({
+            instanceId: providerInstanceId,
+            providerSessionId,
+            cause: new BotMcpSessionPolicyError({ cause }),
+          });
+        const strict = yield* bots.ownsThread(threadId).pipe(Effect.mapError(denied));
+        if (
+          strict &&
+          (options.configureMcp === false ||
+            !(yield* registry
+              .get(providerInstanceId)
+              .pipe(Effect.mapError(denied), Effect.flatMap(supportsStrictBotReadOnly))))
+        )
+          return yield* denied(
+            "This provider cannot guarantee a gateway-only Bot MCP configuration.",
+          );
+        return yield* options.configureMcp === false
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
@@ -872,12 +956,22 @@ export const layerWithOptions = (
               threadId,
               Effect.gen(function* () {
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
+                const access = yield* agentAccessSettings(threadId, strict).pipe(
+                  Effect.mapError(denied),
+                );
                 const {
                   mcpProject,
                   browser: browserToolsAvailable,
                   device: deviceToolsAvailable,
                   tools,
-                } = yield* agentAccessSettings(threadId);
+                } = access;
+                const botBuiltinMcp = "botBuiltinMcp" in access && access.botBuiltinMcp === true;
+                if (
+                  strict &&
+                  tools.servers.length > 0 &&
+                  (Option.isNone(mcpGateway) || !(yield* mcpGatewayEnabled))
+                )
+                  return yield* denied("Bot MCP servers require the MCP gateway.");
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
@@ -941,6 +1035,8 @@ export const layerWithOptions = (
                           existing,
                           tools,
                           localStdioEligible,
+                          strict,
+                          botBuiltinMcp,
                         ),
                       });
                     }).pipe(
@@ -985,6 +1081,8 @@ export const layerWithOptions = (
                     credential.config,
                     tools,
                     localStdioEligible,
+                    strict,
+                    botBuiltinMcp,
                   ),
                   hasPendingWake: projectionStore
                     .getThreadRecords(threadId, ["runs", "subagents"])
@@ -997,6 +1095,7 @@ export const layerWithOptions = (
                 return { mcpCredentialId: credential.config.providerSessionId, issued: true };
               }),
             );
+      });
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
         mcpCredentialId === undefined
           ? mcpSessionRegistry.revokeThread(threadId).pipe(
@@ -2351,6 +2450,15 @@ export const layerWithOptions = (
                 input.threadId,
                 input.providerInstanceId,
                 attached.driver,
+                input.providerSessionId,
+              ).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionActivityError({
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
               );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
@@ -3846,6 +3954,7 @@ export const layerWithOptions = (
                 input.threadId,
                 input.modelSelection.instanceId,
                 adapter.driver,
+                input.providerSessionId,
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
