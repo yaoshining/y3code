@@ -625,7 +625,14 @@ describe("PiProvider", () => {
         const auth = path.join(home, "auth.json");
         yield* fs.writeFileString(binaryPath, "fixture");
         yield* fs.writeFileString(auth, "original fixture account");
-        const cache = yield* makeCodeySpeedCatalog(home);
+        let holdIdentity: Effect.Effect<void> | undefined;
+        const cache = yield* makeCodeySpeedCatalog(home).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            realPath: (file) =>
+              (holdIdentity ?? Effect.void).pipe(Effect.andThen(fs.realPath(file))),
+          }),
+        );
         const stock = {
           provider: "openai-codex",
           id: "fixture",
@@ -639,16 +646,19 @@ describe("PiProvider", () => {
         const success = catalog({ fixture: tiers });
         const refresh = Effect.fnUntraced(function* (
           output: string | undefined,
-          baseUrl = stock.baseUrl,
+          baseUrl: string | null = stock.baseUrl,
           onSpeedProbe = Effect.void,
         ) {
           const spawner = yield* piDiscoverySpawner(
             {
-              models: [
-                { ...stock, baseUrl },
-                { ...stock, provider: "openai", api: "openai-responses" },
-                { ...stock, provider: "litellm", api: "openai-responses" },
-              ],
+              models:
+                baseUrl === null
+                  ? null
+                  : [
+                      { ...stock, baseUrl },
+                      { ...stock, provider: "openai", api: "openai-responses" },
+                      { ...stock, provider: "litellm", api: "openai-responses" },
+                    ],
             },
             undefined,
             Effect.void,
@@ -663,6 +673,13 @@ describe("PiProvider", () => {
             cache,
           ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
           assert.equal(snapshot.status, "ready");
+          if (baseUrl === null) {
+            assert.deepEqual(
+              snapshot.models.map((model) => model.slug),
+              ["default"],
+            );
+            return [];
+          }
           assert.deepEqual(
             snapshot.models.map((model) => model.slug),
             ["default", "openai-codex/fixture", "openai/fixture", "litellm/fixture"],
@@ -693,9 +710,11 @@ describe("PiProvider", () => {
         assert.deepEqual(yield* timeout, []);
         assert.deepEqual(yield* refresh(success), ["default", ...tiers]);
         assert.deepEqual(yield* timeout, ["default", ...tiers]);
-        assert.isTrue(cache.retrySoon());
+        assert.isTrue(cache.takeRetrySoon());
+        yield* refresh(success, null);
+        assert.isFalse(cache.takeRetrySoon());
         assert.deepEqual(yield* refresh("malformed JSON"), ["default", ...tiers]);
-        assert.isFalse(cache.retrySoon());
+        assert.isFalse(cache.takeRetrySoon());
         assert.deepEqual(yield* refresh(catalog({ fixture: ["priority"] })), [
           "default",
           "priority",
@@ -712,6 +731,15 @@ describe("PiProvider", () => {
         assert.deepEqual(yield* refresh(success), ["default", ...tiers]);
         yield* fs.writeFileString(binaryPath, "replaced installation");
         assert.deepEqual(yield* refresh(undefined), []);
+
+        const identityStarted = yield* Deferred.make<void>();
+        holdIdentity = Deferred.succeed(identityStarted, undefined).pipe(
+          Effect.andThen(Effect.never),
+        );
+        const slowIdentityRefresh = yield* refresh(success).pipe(Effect.forkScoped);
+        yield* Deferred.await(identityStarted);
+        yield* TestClock.adjust("1 second");
+        assert.deepEqual(yield* Fiber.join(slowIdentityRefresh), []);
       }).pipe(
         Effect.provideService(SpawnExecutableResolution, (command) => command),
         Effect.provide(NodeServices.layer),

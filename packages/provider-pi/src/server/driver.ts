@@ -186,7 +186,7 @@ function makePiFamilyDriver<Config extends CodeySettings>(
         initialSnapshot: (settings) =>
           buildInitialPiProviderSnapshot(settings.provider, family).pipe(Effect.map(stampIdentity)),
         checkProvider,
-        ...(codeySpeed === undefined ? {} : { retryCheckSoon: codeySpeed.retrySoon }),
+        ...(codeySpeed === undefined ? {} : { retryCheckSoon: codeySpeed.takeRetrySoon }),
         awaitEnrichmentOnRefresh: true,
         enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
           resolveMaintenance().pipe(

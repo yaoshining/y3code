@@ -87,6 +87,7 @@ const CODEY_PASSIVE_PROBE_ARGS = [
   "--offline",
 ] as const;
 const CODEY_PASSIVE_PROBE_TIMEOUT_MS = 5_000;
+const CODEY_SPEED_IDENTITY_TIMEOUT_MS = 1_000;
 const CODEY_CUSTOM_CATALOG_MAX_BYTES = 256 * 1024;
 
 const decodePiAuthCheck = Schema.decodeUnknownOption(
@@ -196,22 +197,14 @@ function isCodeySpeedRoute(model: unknown) {
   );
 }
 
-function parseDiscoveredModels(
-  data: unknown,
-  state: unknown,
-  codeySpeed?: CodeySpeedModels,
-): Result.Result<ReadonlyArray<ServerProviderModel>, PiRpcError> {
+function readDiscoveredModels(data: unknown) {
   const models = recordField(data, "models");
   if (!Array.isArray(models)) {
     return Result.fail(
       new PiRpcError({ operation: "get_available_models", detail: "Invalid model inventory" }),
     );
   }
-  const activeModel = recordField(state, "model");
-  const activeProvider = recordString(activeModel, "provider");
-  const activeModelId = recordString(activeModel, "id");
-  const seen = new Set<string>();
-  const parsed: Array<ServerProviderModel> = [];
+  const discovered = new Map<string, { model: unknown; provider: string; id: string }>();
   for (const model of models) {
     const provider = recordString(model, "provider");
     const id = recordString(model, "id");
@@ -221,14 +214,26 @@ function parseDiscoveredModels(
       );
     }
     const slug = `${provider}/${id}`;
-    if (seen.has(slug)) continue;
-    seen.add(slug);
+    if (!discovered.has(slug)) discovered.set(slug, { model, provider, id });
+  }
+  return Result.succeed(discovered);
+}
+
+function describeDiscoveredModels(
+  models: Result.Result.Success<ReturnType<typeof readDiscoveredModels>>,
+  state: unknown,
+  codeySpeed?: CodeySpeedModels,
+): ReadonlyArray<ServerProviderModel> {
+  const activeModel = recordField(state, "model");
+  const activeProvider = recordString(activeModel, "provider");
+  const activeModelId = recordString(activeModel, "id");
+  return Array.from(models, ([slug, { model, provider, id }]) => {
     const codexSpeedRoute = codeySpeed !== undefined && provider === "openai-codex";
     const tiers =
       codexSpeedRoute && isCodeySpeedRoute(model) && Object.hasOwn(codeySpeed, id)
         ? codeySpeed[id]
         : undefined;
-    parsed.push({
+    return {
       slug,
       name: recordString(model, "name") ?? slug,
       subProvider: provider,
@@ -249,9 +254,8 @@ function parseDiscoveredModels(
             }
           : undefined,
       ),
-    });
-  }
-  return Result.succeed(parsed);
+    };
+  });
 }
 
 const makePiDiscoveryConnection = Effect.fnUntraced(function* (
@@ -343,8 +347,8 @@ const discoverPiTextGenerationModelSlugs = Effect.fn(
     true,
   );
   const modelsData = yield* connection.request({ type: "get_available_models" });
-  const models = yield* Effect.fromResult(parseDiscoveredModels(modelsData, undefined));
-  return new Set(models.map((model) => model.slug));
+  const models = yield* Effect.fromResult(readDiscoveredModels(modelsData));
+  return new Set(models.keys());
 }, Effect.scoped);
 
 export const makeCodeySpeedCatalog = Effect.fn("PiProviderStatus.makeCodeySpeedCatalog")(function* (
@@ -376,10 +380,31 @@ export const makeCodeySpeedCatalog = Effect.fn("PiProviderStatus.makeCodeySpeedC
     cwd: string | undefined,
     version: string,
   ) {
+    const command = settings.binaryPath || "codey";
+    if (
+      !path.isAbsolute(command) &&
+      platform !== "win32" &&
+      (command.includes("/") ||
+        environment.PATH?.split(":").some((entry) => !path.isAbsolute(entry)))
+    ) {
+      return undefined;
+    }
     const executable = yield* Effect.promise(async () =>
-      resolveExecutable(settings.binaryPath || "codey", platform, environment),
+      resolveExecutable(command, platform, environment),
     );
     if (!executable || !path.isAbsolute(executable)) return undefined;
+    if (platform === "win32") {
+      // The Windows launcher may still use a cached PATH result or dispatch through a shim.
+      const actual = yield* resolveSpawnCommand(command, [], { env: environment });
+      const expected = yield* resolveSpawnCommand(executable, [], { env: environment });
+      if (
+        actual.command !== expected.command ||
+        actual.shell !== expected.shell ||
+        actual.args.length !== expected.args.length ||
+        actual.args.some((arg, index) => arg !== expected.args[index])
+      )
+        return undefined;
+    }
     const probeHome = (platform === "win32" ? environment.USERPROFILE : environment.HOME) || home;
     const agentDir = expandHomePath(
       environment.CODEY_CODING_AGENT_DIR ||
@@ -407,9 +432,6 @@ export const makeCodeySpeedCatalog = Effect.fn("PiProviderStatus.makeCodeySpeedC
       yield* Effect.logWarning("Codey speed catalog probe failed.", {
         retainingCatalog: previous !== undefined,
       });
-    } else {
-      // After one early recheck, persistent failures return to the normal health cadence.
-      failures = 2;
     }
     const source = Option.isSome(result) ? result.value.models : previous;
     const models = Object.fromEntries(
@@ -421,7 +443,11 @@ export const makeCodeySpeedCatalog = Effect.fn("PiProviderStatus.makeCodeySpeedC
   return {
     identify,
     resolve,
-    retrySoon: () => failures === 1,
+    takeRetrySoon: () => {
+      if (failures !== 1) return false;
+      failures = 2;
+      return true;
+    },
   };
 });
 
@@ -457,11 +483,15 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
           }),
           Effect.forkScoped,
         );
-  const identifySpeed = codeySpeed?.identify(piSettings, environment, cwd, version);
+  const identifySpeed =
+    codeySpeed
+      ?.identify(piSettings, environment, cwd, version)
+      .pipe(Effect.timeoutOption(CODEY_SPEED_IDENTITY_TIMEOUT_MS)) ?? Effect.succeedSome(undefined);
   const speedCatalog =
     family === "codey" && !launchArgs.includes("--api-key")
       ? yield* Effect.gen(function* () {
-          const identity = yield* identifySpeed ?? Effect.undefined;
+          const identity = yield* identifySpeed;
+          if (Option.isNone(identity)) return { identity, result: Option.none() };
           const output = yield* runCodeyPassiveProbe(
             piSettings,
             environment,
@@ -515,6 +545,7 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
         ),
     ),
   );
+  const inventory = yield* Effect.fromResult(readDiscoveredModels(modelsData));
   const customModels = customCatalog === undefined ? [] : yield* Fiber.join(customCatalog);
   let speedModels: CodeySpeedModels | undefined = family === "codey" ? {} : undefined;
   if (speedCatalog !== undefined) {
@@ -522,30 +553,26 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
     if (codeySpeed === undefined) {
       speedModels = Option.getOrUndefined(result)?.models ?? {};
     } else {
-      const inventory = recordField(modelsData, "models");
       const eligibleIds = new Set<string>();
-      const seen = new Set(
-        customModels.filter((model) => model.provider === "openai-codex").map((model) => model.id),
-      );
-      for (const model of Array.isArray(inventory) ? inventory : []) {
-        const id = recordString(model, "id");
-        if (id === undefined || recordString(model, "provider") !== "openai-codex" || seen.has(id))
-          continue;
-        seen.add(id);
+      for (const { model, id } of inventory.values()) {
         if (isCodeySpeedRoute(model)) eligibleIds.add(id);
       }
-      const currentIdentity = yield* codeySpeed.identify(piSettings, environment, cwd, version);
-      const unchanged = identity === currentIdentity;
+      for (const { provider, id } of customModels) {
+        if (provider === "openai-codex") eligibleIds.delete(id);
+      }
+      const currentIdentity = Option.isSome(identity) ? yield* identifySpeed : Option.none();
+      const unchanged =
+        Option.isSome(identity) &&
+        Option.isSome(currentIdentity) &&
+        identity.value === currentIdentity.value;
       speedModels = yield* codeySpeed.resolve(
-        unchanged ? identity : undefined,
+        unchanged ? identity.value : undefined,
         unchanged ? result : Option.none(),
         eligibleIds,
       );
     }
   }
-  const rpcModels = yield* Effect.fromResult(
-    parseDiscoveredModels(modelsData, stateData, speedModels),
-  );
+  const rpcModels = describeDiscoveredModels(inventory, stateData, speedModels);
   const { slashCommands, skills } = parsePiDiscoveredCommands(commandsData);
   const textGenerationModelSlugs =
     textGenerationModelSlugsFiber === undefined
