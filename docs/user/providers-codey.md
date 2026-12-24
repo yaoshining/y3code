@@ -20,6 +20,21 @@ If Codey returns unrelated results when searching again for `link_pull_request` 
 
 Codey **Auto** sessions intentionally run without T3 MCP tools. In modes with T3 MCP, a delegated child can link a PR, but watching must be started from a top-level thread.
 
+## Project configuration
+
+Install a Codey build that includes [project configuration support](https://github.com/yaoshining/codey/pull/90)
+on the Y3 Code server. Then put project settings, prompts, skills, extensions, themes and MCP
+configuration in `.codey/` at the working directory root.
+For example, `.codey/prompts/polish-drafts.md` appears as `/polish-drafts` in the Y3 Code
+composer after you trust the workspace.
+
+If `.codey/` is absent, Codey uses the project's existing `.pi/`. If both exist, Codey
+uses only `.codey/`, even if it is empty. To migrate, move the Codey project files
+yourself, or copy them if you still use Pi in the same checkout. If `.codey/` already
+exists, review what to copy rather than replacing it. Then restart Codey and start a new
+Y3 Code thread. Neither the user directory (`~/.codey/agent`) nor `.agents/skills/` changes;
+the native Pi provider still uses `.pi/`.
+
 ## Workspace trust
 
 When a Codey checkout has project resources and no saved decision, Y3 Code asks whether to trust it. Check the host and directory before approving: project extensions and MCP servers can execute code on that host. Choose **Continue without project resources** to save a refusal, or close the prompt without saving anything.
