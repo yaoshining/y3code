@@ -4,6 +4,9 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as TestClock from "effect/testing/TestClock";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -12,7 +15,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { checkPiProviderStatus } from "./status.ts";
+import { checkPiProviderStatus, makeCodeySpeedCatalog } from "./status.ts";
 
 const encoder = new TextEncoder();
 const decodeRpcRequest = Schema.decodeSync(
@@ -131,6 +134,7 @@ const piDiscoverySpawner = (
     readonly state?: unknown;
     readonly authCheck?: string | undefined;
     readonly codeySpeed?: string;
+    readonly onSpeedProbe?: Effect.Effect<void>;
     readonly codeyCatalog?: Parameters<typeof processHandle>[0];
     readonly codeyCatalogEnvironment?: NodeJS.ProcessEnv;
     /** Without `--no-approve`, print a project-trust dialog and exit 0 as Pi 1.x does. */
@@ -169,6 +173,7 @@ const piDiscoverySpawner = (
       if (args[0] === "--codex-speed-capabilities") {
         return Effect.succeed(
           processHandle({
+            answered: options.onSpeedProbe ?? Effect.void,
             stdout: options.codeySpeed,
             exitCode: options.codeySpeed === undefined ? 1 : 0,
           }),
@@ -607,6 +612,138 @@ describe("PiProvider", () => {
         currentValue: "default",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retains only previously discovered Codey speed tiers across a passive probe timeout",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const binaryPath = path.join(home, "codey");
+        const auth = path.join(home, "auth.json");
+        yield* fs.writeFileString(binaryPath, "fixture");
+        yield* fs.writeFileString(auth, "original fixture account");
+        let holdIdentity: Effect.Effect<void> | undefined;
+        const cache = yield* makeCodeySpeedCatalog(home).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            realPath: (file) =>
+              (holdIdentity ?? Effect.void).pipe(Effect.andThen(fs.realPath(file))),
+          }),
+        );
+        const stock = {
+          provider: "openai-codex",
+          id: "fixture",
+          api: "openai-codex-responses",
+          baseUrl: "https://chatgpt.com/backend-api",
+          reasoning: true,
+        };
+        const tiers = ["priority", "ultrafast"];
+        const catalog = (models: unknown) =>
+          JSON.stringify({ version: 1, auth: "chatgpt-oauth", eligibility: "unverified", models });
+        const success = catalog({ fixture: tiers });
+        const refresh = Effect.fnUntraced(function* (
+          output: string | undefined,
+          baseUrl: string | null = stock.baseUrl,
+          onSpeedProbe = Effect.void,
+        ) {
+          const spawner = yield* piDiscoverySpawner(
+            {
+              models:
+                baseUrl === null
+                  ? null
+                  : [
+                      { ...stock, baseUrl },
+                      { ...stock, provider: "openai", api: "openai-responses" },
+                      { ...stock, provider: "litellm", api: "openai-responses" },
+                    ],
+            },
+            undefined,
+            Effect.void,
+            { ...(output === undefined ? {} : { codeySpeed: output }), onSpeedProbe },
+          );
+          const snapshot = yield* checkPiProviderStatus(
+            { ...settings, binaryPath },
+            { CODEY_CODING_AGENT_DIR: home },
+            undefined,
+            undefined,
+            "codey",
+            cache,
+          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+          assert.equal(snapshot.status, "ready");
+          if (baseUrl === null) {
+            assert.deepEqual(
+              snapshot.models.map((model) => model.slug),
+              ["default"],
+            );
+            return [];
+          }
+          assert.deepEqual(
+            snapshot.models.map((model) => model.slug),
+            ["default", "openai-codex/fixture", "openai/fixture", "litellm/fixture"],
+          );
+          const options = snapshot.models[1]?.capabilities?.optionDescriptors;
+          assert.isTrue(options?.some((option) => option.id === "thinking"));
+          for (const model of snapshot.models.slice(2)) {
+            assert.isFalse(
+              model.capabilities?.optionDescriptors?.some(
+                (option) => option.id === "serviceTier",
+              ) ?? false,
+            );
+          }
+          const speed = options?.find((option) => option.id === "serviceTier");
+          return speed?.type === "select" ? speed.options.map((option) => option.id) : [];
+        });
+        const timeout = Effect.gen(function* () {
+          const started = yield* Deferred.make<void>();
+          const fiber = yield* refresh(
+            undefined,
+            stock.baseUrl,
+            Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+          ).pipe(Effect.forkScoped);
+          yield* Deferred.await(started);
+          yield* TestClock.adjust("5 seconds");
+          return yield* Fiber.join(fiber);
+        });
+        assert.deepEqual(yield* timeout, []);
+        assert.deepEqual(yield* refresh(success), ["default", ...tiers]);
+        assert.deepEqual(yield* timeout, ["default", ...tiers]);
+        assert.isTrue(cache.takeRetrySoon());
+        yield* refresh(success, null);
+        assert.isFalse(cache.takeRetrySoon());
+        assert.deepEqual(yield* refresh("malformed JSON"), ["default", ...tiers]);
+        assert.isFalse(cache.takeRetrySoon());
+        assert.deepEqual(yield* refresh(catalog({ fixture: ["priority"] })), [
+          "default",
+          "priority",
+        ]);
+        assert.deepEqual(yield* refresh(catalog({})), []);
+        assert.deepEqual(yield* refresh(undefined), []);
+
+        assert.deepEqual(yield* refresh(success), ["default", ...tiers]);
+        assert.deepEqual(yield* refresh(undefined, "https://example.test"), []);
+        assert.deepEqual(yield* refresh(undefined), []);
+        assert.deepEqual(yield* refresh(success), ["default", ...tiers]);
+        yield* fs.writeFileString(auth, "different fixture account with a different revision");
+        assert.deepEqual(yield* refresh(undefined), []);
+        assert.deepEqual(yield* refresh(success), ["default", ...tiers]);
+        yield* fs.writeFileString(binaryPath, "replaced installation");
+        assert.deepEqual(yield* refresh(undefined), []);
+
+        const identityStarted = yield* Deferred.make<void>();
+        holdIdentity = Deferred.succeed(identityStarted, undefined).pipe(
+          Effect.andThen(Effect.never),
+        );
+        const slowIdentityRefresh = yield* refresh(success).pipe(Effect.forkScoped);
+        yield* Deferred.await(identityStarted);
+        yield* TestClock.adjust("1 second");
+        assert.deepEqual(yield* Fiber.join(slowIdentityRefresh), []);
+      }).pipe(
+        Effect.provideService(SpawnExecutableResolution, (command) => command),
+        Effect.provide(NodeServices.layer),
+      ),
   );
 
   it.effect.each([
