@@ -1,4 +1,9 @@
-import { botCapabilityResult } from "./botCapability";
+import {
+  botActivationCapability,
+  botCapabilityMessage,
+  botCapabilityResult,
+  savedBotProviderReason,
+} from "./botCapability";
 import { BotAvatarDraftField } from "./BotAvatarPickerDialog";
 import { sameBotAvatar } from "./botAvatar.logic";
 import { BotImageGenSettingsDialog } from "./BotImageGenSettingsDialog";
@@ -17,7 +22,7 @@ import type {
   BotUpsertRolePresetInput,
   EnvironmentId,
 } from "@t3tools/contracts";
-import { T } from "gt-react";
+import { T, useMessages } from "gt-react";
 import { ArchiveIcon, PauseIcon, PlayIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button";
@@ -28,6 +33,7 @@ import {
   BotIdentityFields,
   BotPermissionSelect,
   BotRuntimeFields,
+  BotModelDisplay,
   useBotGatewayAvailable,
   useBotProviders,
 } from "./BotControls";
@@ -46,6 +52,15 @@ export function BotPauseButton({
   compact?: boolean;
 }) {
   const { bot } = detail;
+  const resolve = useMessages();
+  const providers = useBotProviders(environmentId);
+  const gatewayAvailable = useBotGatewayAvailable(environmentId);
+  const activation = botActivationCapability(
+    providers,
+    bot,
+    gatewayAvailable,
+    detail.capabilityReason,
+  );
   const canPause = useAtomValue(y3Bots.pause.permissionAtom(environmentId));
   const canResume = useAtomValue(y3Bots.resume.permissionAtom(environmentId));
   const pause = useAtomCommand(y3Bots.pause);
@@ -53,29 +68,35 @@ export function BotPauseButton({
   const [pending, setPending] = useState(false);
   if (bot.status === "archived") return null;
   const active = bot.status === "active";
+  const blocked =
+    !active && activation !== "supported" ? botCapabilityMessage(resolve, activation) : undefined;
   return (
-    <Button
-      size={compact ? "sm" : "default"}
-      variant="outline"
-      disabled={pending || !(active ? canPause : canResume)}
-      onClick={async () => {
-        setPending(true);
-        await (active ? pause : resume)({ environmentId, input: { botId: bot.id } });
-        setPending(false);
-      }}
-    >
-      {active ? (
-        <>
-          <PauseIcon />
-          <T>Pause Bot</T>
-        </>
-      ) : (
-        <>
-          <PlayIcon />
-          <T>Resume Bot</T>
-        </>
-      )}
-    </Button>
+    <div className="grid justify-items-start gap-1">
+      <Button
+        size={compact ? "sm" : "default"}
+        variant="outline"
+        title={blocked}
+        disabled={pending || !(active ? canPause : canResume && blocked === undefined)}
+        onClick={async () => {
+          setPending(true);
+          await (active ? pause : resume)({ environmentId, input: { botId: bot.id } });
+          setPending(false);
+        }}
+      >
+        {active ? (
+          <>
+            <PauseIcon />
+            <T>Pause Bot</T>
+          </>
+        ) : (
+          <>
+            <PlayIcon />
+            <T>Resume Bot</T>
+          </>
+        )}
+      </Button>
+      {blocked && !compact && <p className="text-xs text-muted-foreground">{blocked}</p>}
+    </div>
   );
 }
 
@@ -96,6 +117,7 @@ export function BotSettingsTab({
   onDelete: () => void;
 }) {
   const { bot } = detail;
+  const resolve = useMessages();
   const [draft, setDraft] = useState<
     Omit<
       BotUpdateInput,
@@ -130,7 +152,17 @@ export function BotSettingsTab({
   const [presetCopyError, setPresetCopyError] = useState(false);
   const providers = useBotProviders(environmentId);
   const gatewayAvailable = useBotGatewayAvailable(environmentId);
-  const capability = botCapabilityResult(providers, model, ceiling, servers, gatewayAvailable);
+  const activation = botActivationCapability(
+    providers,
+    bot,
+    gatewayAvailable,
+    detail.capabilityReason,
+  );
+  const restoreBlock =
+    activation === "supported" ? undefined : botCapabilityMessage(resolve, activation);
+  const capability =
+    savedBotProviderReason(model, bot.defaultModelSelection, detail.capabilityReason) ??
+    botCapabilityResult(providers, model, ceiling, servers, gatewayAvailable);
   const update = useAtomCommand(y3Bots.update);
   const archive = useAtomCommand(y3Bots.archive);
   const restore = useAtomCommand(y3Bots.restore);
@@ -226,8 +258,11 @@ export function BotSettingsTab({
               {detail.chats.map((chat) => (
                 <div key={chat.id} className="grid min-w-0 gap-1.5 rounded-lg border p-2.5">
                   <span className="truncate text-sm font-medium">{chat.title}</span>
-                  <code className="truncate text-xs text-muted-foreground">
-                    {chat.frozenModelSelection.model}
+                  <code className="text-xs text-muted-foreground">
+                    <BotModelDisplay
+                      environmentId={environmentId}
+                      selection={chat.frozenModelSelection}
+                    />
                   </code>
                   <Button
                     size="sm"
@@ -380,6 +415,7 @@ export function BotSettingsTab({
                   </T>
                 </p>
                 <BotRuntimeFields
+                  environmentId={environmentId}
                   providers={providers}
                   selection={model}
                   capability={capability}
@@ -444,7 +480,8 @@ export function BotSettingsTab({
                 {bot.status === "archived" ? (
                   <Button
                     variant="outline"
-                    disabled={!canRestore}
+                    disabled={!canRestore || restoreBlock !== undefined}
+                    title={restoreBlock}
                     onClick={() => void restore({ environmentId, input: { botId: bot.id } })}
                   >
                     <RotateCcwIcon />
@@ -465,6 +502,9 @@ export function BotSettingsTab({
                   <T>Delete Bot</T>
                 </Button>
               </div>
+              {bot.status === "archived" && restoreBlock && (
+                <p className="text-xs text-muted-foreground">{restoreBlock}</p>
+              )}
             </BotCard>
           </BotPageBody>
         }

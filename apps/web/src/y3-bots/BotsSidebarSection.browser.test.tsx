@@ -80,7 +80,8 @@ it("keeps the Bot row menu clickable after the pointer leaves the row", async ()
     unreadCount: 0,
     needsYouCount: 0,
     activeRunCount: 0,
-    runState: "idle",
+    runState: "auth_pending",
+    capabilityReason: "provider_unauthenticated",
   } satisfies BotSummary;
   using cleanup = new DisposableStack();
   const fixtureValues = [
@@ -127,6 +128,8 @@ it("keeps the Bot row menu clickable after the pointer leaves the row", async ()
   using pause = vi.spyOn(y3Bots.pause, "run").mockReturnValue(Effect.succeed(bot));
   using archive = vi.spyOn(y3Bots.archive, "run").mockReturnValue(Effect.succeed(bot));
   const rowLink = screen.getByRole("link", { name: /Fixture Bot/ });
+  await expect.element(rowLink.getByText("待认证")).toBeVisible();
+  await expect.element(rowLink.getByText("就绪", { exact: true })).not.toBeInTheDocument();
   const row = screen.getByRole("listitem").element();
   const trigger = screen.getByRole("button", { name: "Bot 操作" });
   const menu = page.getByRole("menu");

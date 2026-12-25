@@ -184,7 +184,8 @@ export const make = Effect.gen(function* () {
         if (row.autonomousRunId === runId) yield* cancel(row);
     }),
     abortWorkers: Effect.fn("BotWorkers.abortWorkers")(function* (bot: BotRecord) {
-      for (const row of yield* workers.list(bot.id, true)) yield* cancel(row);
+      for (const row of yield* workers.list(bot.id, true))
+        yield* cancel(yield* recoverReservation(row));
     }),
     stopWorker: Effect.fn("BotWorkers.stopWorker")(function* (input: BotWorkerIdInput) {
       const row = yield* workers.find(input.botId, input.workerId);

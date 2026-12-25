@@ -1,6 +1,6 @@
 # Y3 Bots: upstream sync
 
-Y3 Bots (#46) owns its records, memory, authorization, and automation lifecycle. Bot Chats and Workers are ordinary orchestration threads with Bot-owned policy. On a rebase, keep ownership in the Bot registry and do not infer it from thread IDs on the server. The reserved ID namespace is a client presentation hint, not an authorization boundary.
+Y3 Bots (#46) owns its records, memory, authorization, and automation lifecycle. Bot Chats and Workers are ordinary orchestration threads with Bot-owned policy. On a rebase, keep ownership in the Bot registry and do not infer it from thread IDs on the server. The reserved ID namespace is a client presentation hint, not an authorization boundary. Keep permanent-delete tombstones in the Bot-owned database migrations: deleting a Bot must revoke its threads without deleting their history or the underlying workspace. The index snapshot contains all deleted backing project IDs; a delta only adds newly deleted IDs. `Orchestrator.dispatchCommandWithReceipt` rechecks deleted Bot ownership under the thread lock. The Claude driver reuses the passive `ClaudeAuth` status probe for Bot admission without launching a login flow.
 
 Bot-only code lives under `packages/y3-bots/`, `packages/contracts/src/y3Bots.ts`, `apps/server/src/y3-bots/`, `packages/client-runtime/src/state/y3Bots.ts`, and `apps/web/src/y3-bots/`. The shared upstream hooks are:
 

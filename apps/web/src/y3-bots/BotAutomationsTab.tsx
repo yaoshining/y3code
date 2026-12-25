@@ -35,7 +35,14 @@ import { useEnvironmentQuery } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { formatElapsedDurationLabel } from "../timestampFormat";
 import { AutomationEditorDialog } from "./AutomationEditorDialog";
-import { BotCard, BotDialog, BotFacts, BotPermissionLabel, BotTime } from "./BotControls";
+import {
+  BotCard,
+  BotDialog,
+  BotFacts,
+  BotModelDisplay,
+  BotPermissionLabel,
+  BotTime,
+} from "./BotControls";
 import { BotStatusAlert, BotStatusBadge, BotWaitingLabel } from "./BotStatusAlerts";
 import { BotSessionLink } from "./BotTasksTab";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -598,7 +605,13 @@ function AutomationRunDetails({
           },
           { id: "timezone", label: <T>Timezone</T>, value: config.timezone },
           { id: "destination", label: <T>Destination</T>, value: chat?.title ?? run.chatId },
-          { id: "model", label: <T>Model</T>, value: config.modelSelection.model },
+          {
+            id: "model",
+            label: <T>Model</T>,
+            value: (
+              <BotModelDisplay environmentId={environmentId} selection={config.modelSelection} />
+            ),
+          },
           {
             id: "permission-ceiling",
             label: <T>Permission ceiling</T>,

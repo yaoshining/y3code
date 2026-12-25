@@ -11,7 +11,8 @@ import {
 
 export function evaluateBotProviderCapability(input: {
   readonly provider:
-    | Pick<ServerProvider, "enabled" | "installed" | "status" | "driver" | "models">
+    | (Pick<ServerProvider, "enabled" | "installed" | "status" | "driver" | "models"> &
+        Partial<Pick<ServerProvider, "auth">>)
     | undefined;
   readonly model: string;
   readonly capabilities?: Partial<BotProviderCapabilities> | undefined;
@@ -20,10 +21,24 @@ export function evaluateBotProviderCapability(input: {
   readonly gatewayAvailable?: boolean;
 }): "supported" | BotProviderCapabilityReason {
   const { provider, capabilities, ceiling } = input;
-  if (!provider?.enabled || !provider.installed || provider.status === "error")
+  if (!provider?.enabled || !provider.installed) return "provider_unavailable";
+  const authState =
+    capabilities?.authState !== "network_error" && provider.auth?.status === "unauthenticated"
+      ? "unauthenticated"
+      : capabilities?.authState;
+  // Some drivers put a signed-out instance in the error state, not in the warning state.
+  if (
+    provider.status === "error" &&
+    authState !== "unauthenticated" &&
+    authState !== "network_error"
+  )
     return "provider_unavailable";
+  const isolation = evaluateBotIsolation({
+    ...capabilities,
+    ...(authState === undefined ? {} : { authState }),
+  });
+  if (isolation !== "supported" && isolation !== "capability_unknown") return isolation;
   if (!provider.models.some(({ slug }) => slug === input.model)) return "model_unavailable";
-  const isolation = evaluateBotIsolation(capabilities);
   if (isolation !== "supported") return isolation;
   if (input.externalMcpRequested && !input.gatewayAvailable) return "bot_mcp_gateway_unavailable";
   if (ceiling !== "read-only" && provider.driver === "codey") return "non_readonly_unsupported";

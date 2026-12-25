@@ -9,6 +9,7 @@ import {
   BotRecord,
   type ThreadId,
   type MessageId,
+  type ProjectId,
   Y3BotsError,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -23,6 +24,7 @@ import executionMigration from "./migrations/002_Execution.ts";
 import nativeMessageMigration from "./migrations/003_NativeMessageAuthorization.ts";
 import workerToolAuthorityMigration from "./migrations/004_WorkerToolAuthority.ts";
 import rolesAndAvatarsMigration from "./migrations/005_RolesAndAvatars.ts";
+import deletedBotTombstonesMigration from "./migrations/006_DeletedBotTombstones.ts";
 
 const BotRow = Schema.Struct({
   ...BotRecord.fields,
@@ -62,6 +64,9 @@ export class BotStore extends Context.Service<
     readonly insert: (bot: BotRecord) => Query<void>;
     readonly update: (bot: BotRecord, expected?: UpdateExpectation) => Query<void>;
     readonly delete: (id: BotId) => Query<void>;
+    readonly permanentlyDelete: (bot: BotRecord, deletedAt: string) => Query<ProjectId | undefined>;
+    readonly listDeletedBackingProjects: Query<ReadonlyArray<ProjectId>>;
+    readonly deletedThreadOwner: (threadId: ThreadId) => Query<{ botId: BotId | null } | undefined>;
     readonly listChats: (botId: BotId) => Query<ReadonlyArray<StoredBotChat>>;
     readonly findChat: (botId: BotId, chatId: BotChatId) => Query<StoredBotChat | undefined>;
     readonly findChatByThread: (threadId: ThreadId) => Query<StoredBotChat | undefined>;
@@ -107,6 +112,7 @@ const migrate = Effect.fn("BotStore.migrate")(function* () {
         [3, nativeMessageMigration],
         [4, workerToolAuthorityMigration],
         [5, rolesAndAvatarsMigration],
+        [6, deletedBotTombstonesMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -262,6 +268,69 @@ const make = Effect.gen(function* () {
     }),
     delete: Effect.fn("BotStore.delete")(
       (id: BotId) => sql`DELETE FROM y3_bot_bots WHERE id = ${id}`.pipe(Effect.asVoid),
+      mapStorageError,
+    ),
+    permanentlyDelete: Effect.fn("BotStore.permanentlyDelete")(
+      function* (bot: BotRecord, deletedAt: string) {
+        const id = bot.id;
+        // A turn that won the race with Stop must settle before the tombstone blocks interrupts.
+        const live = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_runs run
+          WHERE run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+            AND run.thread_id IN (
+              SELECT thread_id FROM y3_bot_chats WHERE bot_id = ${id}
+              UNION ALL
+              SELECT worker_thread_id FROM y3_bot_workers WHERE bot_id = ${id}
+            )
+          LIMIT 1
+        `;
+        if (live.length > 0) return yield* new Y3BotsError({ code: "conflict", botId: id });
+        let deletedBackingProjectId: ProjectId | undefined;
+        if (
+          bot.workspaceMode === "isolated" &&
+          bot.backingProjectId !== undefined &&
+          bot.backingProjectId !== bot.projectId
+        ) {
+          const [row] = yield* sql<{ projectId: ProjectId }>`
+            INSERT INTO y3_bot_deleted_backing_projects (projectId, botId, botName, deletedAt)
+            SELECT ${bot.backingProjectId}, ${id}, ${bot.name}, ${deletedAt}
+            WHERE NOT EXISTS (
+              SELECT 1 FROM y3_bot_bots WHERE project_id = ${bot.backingProjectId}
+            )
+            RETURNING projectId
+          `;
+          deletedBackingProjectId = row?.projectId;
+        }
+        yield* sql`
+          INSERT OR IGNORE INTO y3_bot_deleted_threads (threadId, botId, chatId, deletedAt)
+          SELECT thread_id, bot_id, id, ${deletedAt} FROM y3_bot_chats WHERE bot_id = ${id}
+          UNION ALL
+          SELECT worker_thread_id, bot_id, chat_id, ${deletedAt} FROM y3_bot_workers
+            WHERE bot_id = ${id} AND worker_thread_id IS NOT NULL
+          UNION ALL
+          SELECT origin_thread_id, bot_id, chat_id, ${deletedAt} FROM y3_bot_workers
+            WHERE bot_id = ${id}
+        `;
+        yield* sql`DELETE FROM y3_bot_bots WHERE id = ${id}`;
+        return deletedBackingProjectId;
+      },
+      sql.withTransaction,
+      mapStorageError,
+    ),
+    listDeletedBackingProjects: mapStorageError(
+      sql<{
+        projectId: ProjectId;
+      }>`SELECT projectId FROM y3_bot_deleted_backing_projects ORDER BY deletedAt, projectId`.pipe(
+        Effect.map((rows) => rows.map(({ projectId }) => projectId)),
+      ),
+    ),
+    deletedThreadOwner: Effect.fn("BotStore.deletedThreadOwner")(
+      (threadId: ThreadId) =>
+        sql<{
+          botId: BotId | null;
+        }>`SELECT botId FROM y3_bot_deleted_threads WHERE threadId = ${threadId}`.pipe(
+          Effect.map((rows) => rows[0]),
+        ),
       mapStorageError,
     ),
     listChats: Effect.fn("BotStore.listChats")(

@@ -1,6 +1,8 @@
 import {
   type BotModelSelection,
   type BotPermissionCeiling,
+  type BotRecord,
+  type BotRunState,
   BotProviderCapabilityReason,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -13,6 +15,12 @@ import type { MessageResolver } from "../i18n/messages";
 
 const messages = {
   provider_unavailable: msg("The Bot provider is unavailable."),
+  provider_unauthenticated: msg(
+    "Sign in to the provider on the Bot host, then refresh its status.",
+  ),
+  provider_network_error: msg(
+    "The provider could not be reached. Check the Bot host’s network connection and try again.",
+  ),
   model_unavailable: msg("The selected Bot model is unavailable."),
   sandbox_unavailable: msg(
     "The strict read-only sandbox is unavailable on this platform or provider version.",
@@ -44,6 +52,31 @@ export function botCapabilityMessage(resolve: MessageResolver, reason: BotCapabi
     : resolve(messages[reason]);
 }
 
+export function botDisplayStatus(
+  status: BotRunState | "archived",
+  reason: BotCapabilityFailure | undefined,
+) {
+  if (status === "offline" || status === "archived") return status;
+  if (reason === "provider_network_error") return "network_error";
+  if (reason === "provider_unauthenticated") return "auth_pending";
+  return status;
+}
+
+export function isBotProviderAuthBlocked(reason: BotCapabilityResult | undefined) {
+  return reason === "provider_unauthenticated" || reason === "provider_network_error";
+}
+
+export function savedBotProviderReason(
+  selection: BotModelSelection | null,
+  saved: BotModelSelection,
+  reason: BotCapabilityFailure | undefined,
+) {
+  return selection?.providerInstanceId === saved.providerInstanceId &&
+    isBotProviderAuthBlocked(reason)
+    ? reason
+    : undefined;
+}
+
 const isCapabilityReason = Schema.is(BotProviderCapabilityReason);
 
 export function botCapabilityFailureReason(cause: Cause.Cause<unknown>) {
@@ -51,6 +84,25 @@ export function botCapabilityFailureReason(cause: Cause.Cause<unknown>) {
   return error && typeof error === "object" && "reason" in error && isCapabilityReason(error.reason)
     ? error.reason
     : null;
+}
+
+export function botActivationCapability(
+  providers: readonly ServerProvider[],
+  bot: Pick<BotRecord, "defaultModelSelection" | "permissionCeiling" | "enabledMcpServers">,
+  gatewayAvailable: boolean,
+  serverReason: BotCapabilityFailure | undefined,
+): BotCapabilityResult {
+  const local = botCapabilityResult(
+    providers,
+    bot.defaultModelSelection,
+    bot.permissionCeiling,
+    bot.enabledMcpServers,
+    gatewayAvailable,
+  );
+  return (
+    savedBotProviderReason(bot.defaultModelSelection, bot.defaultModelSelection, serverReason) ??
+    (local === "supported" ? (serverReason ?? local) : local)
+  );
 }
 
 export function botCapabilityResult(

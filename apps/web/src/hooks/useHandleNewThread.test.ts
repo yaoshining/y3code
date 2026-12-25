@@ -262,7 +262,7 @@ vi.mock("../state/entities", () => {
   };
 });
 vi.mock("../y3-bots/state", async () => ({
-  isBotBackingProject: () => false,
+  canOpenNonBotProject: () => true,
   readNonBotProjects: (await import("../state/entities")).readProjects,
 }));
 vi.mock("../state/projects", () => ({ defaultProjectFallbackReadyAtom: () => true }));

@@ -1,6 +1,10 @@
 import {
   BotClientRequestId,
   BotWorkerId,
+  type BotProviderAuthState,
+  type BotProviderCapabilityReason,
+  type ProviderInstanceId,
+  type ServerProvider,
   ThreadId,
   type CommandId,
   Y3BotsError,
@@ -26,6 +30,8 @@ import {
   isExternalBotMcp,
 } from "@t3tools/y3-bots/permissions";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -63,8 +69,17 @@ const unknownBotCapabilities: BotProviderCapabilities = {
   mcpIsolation: "unknown",
   skillsIsolation: "unknown",
 };
-export const readBotCapabilities = (adapter: ProviderAdapter["Service"] | undefined) =>
-  adapter?.botCapabilities ?? Effect.succeed(unknownBotCapabilities);
+export const readBotCapabilities = (
+  adapter: ProviderAdapter["Service"] | undefined,
+  provider?: Pick<ServerProvider, "auth">,
+) =>
+  (adapter?.botCapabilities ?? Effect.succeed(unknownBotCapabilities)).pipe(
+    Effect.map((capabilities): BotProviderCapabilities =>
+      capabilities.authState !== "network_error" && provider?.auth.status === "unauthenticated"
+        ? { ...capabilities, authState: "unauthenticated" }
+        : capabilities,
+    ),
+  );
 
 type PermissionResolver = Effect.Success<typeof makePermissionResolver>;
 const disabledError = new Y3BotsError({ code: "disabled" });
@@ -118,12 +133,19 @@ type Check<A> = Effect.Effect<A, Y3BotsError>;
 interface ExecutionBridge {
   readonly ownsThread: (threadId: ThreadId) => Check<boolean>;
   readonly permissions: PermissionResolver;
-  readonly requireCapability: (input: {
+  readonly beforeThreadMutation: (
+    command: OrchestrationV2ServerCommand,
+    cascadeIds?: readonly ThreadId[],
+  ) => Check<void>;
+  readonly authStateChanges: Stream.Stream<ProviderInstanceId>;
+  readonly capability: (input: {
     readonly model: ModelSelection;
     readonly ceiling: BotPermissionCeiling;
     readonly mcpServers: readonly string[];
-    readonly botId?: BotRecord["id"];
-  }) => Check<void>;
+  }) => Effect.Effect<"supported" | BotProviderCapabilityReason>;
+  readonly requireCapability: (
+    input: Parameters<ExecutionBridge["capability"]>[0] & { readonly botId?: BotRecord["id"] },
+  ) => Check<void>;
   readonly beforeTurn: (input: {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
@@ -206,9 +228,22 @@ const protectedThreads = (command: BotCommand): readonly ThreadId[] => {
   ];
 };
 
+const mutationThreads = (command: BotCommand): readonly ThreadId[] => {
+  if (command.type === "thread.visit") return [];
+  if ("sourceThreadId" in command && "targetThreadId" in command)
+    return [command.sourceThreadId, command.targetThreadId];
+  return [
+    ...("threadId" in command ? [command.threadId] : []),
+    ...("parentThreadId" in command ? [command.parentThreadId] : []),
+  ];
+};
+
 const disabled: ExecutionBridge = {
   ownsThread: () => Effect.succeed(false),
   permissions: () => Effect.fail(disabledError),
+  beforeThreadMutation: () => Effect.void,
+  authStateChanges: Stream.empty,
+  capability: () => Effect.succeed("provider_unavailable"),
   requireCapability: () => Effect.fail(disabledError),
   beforeTurn: () => Effect.undefined,
   context: () => Effect.succeed(""),
@@ -238,11 +273,25 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const gateway = yield* Effect.serviceOption(McpGateway.McpGateway);
   const ownsThread = store.ownsThread;
+  const authChanges = yield* PubSub.sliding<ProviderInstanceId>(64);
+  const lastAuth = new Map<ProviderInstanceId, BotProviderAuthState>();
+  const beforeThreadMutation = Effect.fn("BotExecutionBridge.beforeThreadMutation")(function* (
+    threadId: ThreadId,
+  ) {
+    const tombstone = yield* store.deletedThreadOwner(threadId);
+    if (tombstone !== undefined)
+      return yield* new Y3BotsError({
+        code: "deleted",
+        ...(tombstone.botId === null ? {} : { botId: tombstone.botId }),
+        detail: "This thread is read-only because its Bot was permanently deleted.",
+      });
+  });
   const projectionError = (cause: ProjectionStore.ProjectionStoreV2Error) =>
     Effect.logWarning("Could not read Bot thread state", { cause }).pipe(
       Effect.andThen(Effect.fail(new Y3BotsError({ code: "internal" }))),
     );
   const checkChat = Effect.fn("BotExecutionBridge.checkChat")(function* (threadId: ThreadId) {
+    yield* beforeThreadMutation(threadId);
     const chat = yield* store.findChatByThread(threadId);
     if (!chat) return yield* new Y3BotsError({ code: "not_found" });
     const bot = yield* store.find(chat.botId);
@@ -256,6 +305,7 @@ const make = Effect.gen(function* () {
     allowTerminal = false,
   ) {
     const worker = yield* workers.findByThread(threadId);
+    if (worker !== undefined) yield* beforeThreadMutation(threadId);
     if (worker === undefined) return { ...(yield* checkChat(threadId)), worker };
     if (!workerIsActive(worker) && (!allowTerminal || worker.taskId === null))
       return yield* new Y3BotsError({
@@ -267,27 +317,28 @@ const make = Effect.gen(function* () {
       return yield* new Y3BotsError({ code: "forbidden", botId: owned.bot.id });
     return { ...owned, worker };
   });
-  const requireCapability = Effect.fn("BotExecutionBridge.requireCapability")(function* ({
+  const capability = Effect.fn("BotExecutionBridge.capability")(function* ({
     model,
     ceiling,
     mcpServers,
-    botId,
-  }: Parameters<ExecutionBridge["requireCapability"]>[0]) {
+  }: Parameters<ExecutionBridge["capability"]>[0]) {
     const provider = (yield* providers.getProviders).find(
       ({ instanceId }) => instanceId === model.instanceId,
     );
     const externalMcpRequested = mcpServers.some(isExternalBotMcp);
     const capabilities =
-      provider?.enabled &&
-      provider.installed &&
-      provider.status !== "error" &&
-      provider.models.some(({ slug }) => slug === model.model)
+      provider?.enabled && provider.installed
         ? yield* adapters.get(model.instanceId).pipe(
             Effect.orElseSucceed(() => undefined),
-            Effect.flatMap(readBotCapabilities),
+            Effect.flatMap((adapter) => readBotCapabilities(adapter, provider)),
           )
         : undefined;
-    const reason = evaluateBotProviderCapability({
+    const authState = capabilities?.authState;
+    if (authState !== undefined && lastAuth.get(model.instanceId) !== authState) {
+      lastAuth.set(model.instanceId, authState);
+      yield* PubSub.publish(authChanges, model.instanceId);
+    }
+    return evaluateBotProviderCapability({
       provider,
       model: model.model,
       capabilities,
@@ -301,10 +352,21 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => false),
         )),
     });
+  });
+  const requireCapability = Effect.fn("BotExecutionBridge.requireCapability")(function* ({
+    botId,
+    ...input
+  }: Parameters<ExecutionBridge["requireCapability"]>[0]) {
+    const reason = yield* capability(input);
     if (reason !== "supported")
       return yield* new Y3BotsError({
         code: "unavailable",
         reason,
+        ...(reason === "provider_unauthenticated"
+          ? { detail: "Sign in to this provider in its settings to use the Bot." }
+          : reason === "provider_network_error"
+            ? { detail: "The provider could not be reached. Check the connection and try again." }
+            : {}),
         ...(botId === undefined ? {} : { botId }),
       });
   });
@@ -722,9 +784,16 @@ const make = Effect.gen(function* () {
   return {
     ownsThread,
     permissions,
+    beforeThreadMutation: (command, cascadeIds = []) =>
+      Effect.forEach(new Set([...mutationThreads(command), ...cascadeIds]), beforeThreadMutation, {
+        discard: true,
+      }),
+    authStateChanges: Stream.fromPubSub(authChanges),
+    capability,
     requireCapability,
     beforeTurn: (input) =>
-      ownsThread(input.threadId).pipe(
+      beforeThreadMutation(input.threadId).pipe(
+        Effect.andThen(ownsThread(input.threadId)),
         Effect.flatMap((owned) => (owned ? beforeTurn(input) : Effect.undefined)),
       ),
     skipsDelegatedFollowup: (threadId) =>
@@ -839,6 +908,7 @@ const make = Effect.gen(function* () {
       });
     }),
     beforeDispatch: Effect.fn("BotExecutionBridge.beforeDispatch")(function* (command: BotCommand) {
+      yield* Effect.forEach(mutationThreads(command), beforeThreadMutation, { discard: true });
       const targets = protectedThreads(command);
       if (targets.length === 0 || !(yield* Effect.forEach(targets, ownsThread)).some(Boolean))
         return command;
@@ -917,13 +987,27 @@ const makeDisabled = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql<{
     name: string;
-  }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('y3_bot_owned_threads', 'y3_bot_chats', 'y3_bot_workers')`.pipe(
+  }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('y3_bot_owned_threads', 'y3_bot_chats', 'y3_bot_workers', 'y3_bot_deleted_threads')`.pipe(
     Effect.orDie,
   );
   if (tables.length === 0) return disabled;
   const hasOwnership = tables.some(({ name }) => name === "y3_bot_owned_threads");
   const hasChats = tables.some(({ name }) => name === "y3_bot_chats");
   const hasWorkers = tables.some(({ name }) => name === "y3_bot_workers");
+  const hasTombstones = tables.some(({ name }) => name === "y3_bot_deleted_threads");
+  const beforeThreadMutation = hasTombstones
+    ? Effect.fn("BotExecutionBridge.disabledBeforeThreadMutation")(function* (threadId: ThreadId) {
+        const rows =
+          yield* sql`SELECT 1 FROM y3_bot_deleted_threads WHERE threadId = ${threadId}`.pipe(
+            Effect.mapError(() => disabledError),
+          );
+        if (rows.length > 0)
+          return yield* new Y3BotsError({
+            code: "deleted",
+            detail: "This thread is read-only because its Bot was permanently deleted.",
+          });
+      })
+    : () => Effect.void;
   const owns = Effect.fn("BotExecutionBridge.disabledOwnership")(
     function* (threadId: ThreadId) {
       if (hasOwnership)
@@ -948,11 +1032,20 @@ const makeDisabled = Effect.gen(function* () {
   return {
     ...disabled,
     ownsThread: owns,
-    beforeTurn: ({ threadId }) => ensureUnowned(threadId).pipe(Effect.as(undefined)),
+    beforeThreadMutation: (command, cascadeIds = []) =>
+      Effect.forEach(new Set([...mutationThreads(command), ...cascadeIds]), beforeThreadMutation, {
+        discard: true,
+      }),
+    beforeTurn: ({ threadId }) =>
+      beforeThreadMutation(threadId).pipe(
+        Effect.andThen(ensureUnowned(threadId)),
+        Effect.as(undefined),
+      ),
     tools: (threadId) => ensureUnowned(threadId).pipe(Effect.as(undefined)),
     reserveWorker: ({ threadId }) => ensureUnowned(threadId).pipe(Effect.as(undefined)),
     beforeDispatch: (command) =>
-      Effect.forEach(protectedThreads(command), ensureUnowned, { discard: true }).pipe(
+      Effect.forEach(mutationThreads(command), beforeThreadMutation, { discard: true }).pipe(
+        Effect.andThen(Effect.forEach(protectedThreads(command), ensureUnowned, { discard: true })),
         Effect.as(command),
       ),
   } satisfies ExecutionBridge;

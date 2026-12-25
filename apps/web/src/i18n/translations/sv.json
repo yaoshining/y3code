@@ -13744,6 +13744,8 @@
   "0885a4295919cfe1": "Botens identitet, privata minne och automatiseringar tas bort permanent. Länkade projekttrådar, arbetsträd och pull requests behålls. Arkivera Boten i stället om du kan vilja återställa den senare.",
   "e5494edf915c0b7b": "Ta bort permanent",
   "ba79963085400663": "Botens leverantör är inte tillgänglig.",
+  "3c08cdda30b24a0e": "Logga in hos leverantören på botens värd och uppdatera sedan dess status.",
+  "fab5caf68eec3e99": "Det gick inte att nå leverantören. Kontrollera nätverksanslutningen på botens värd och försök igen.",
   "e851adbe51635e06": "Den valda botmodellen är inte tillgänglig.",
   "46078f709fa161e4": "Den strikta skrivskyddade sandlådan är inte tillgänglig på den här plattformen eller i den här leverantörsversionen.",
   "0967df35abe4fbec": "Den här leverantörsversionen stöder inte MCP-isolering för botar.",
@@ -18701,8 +18703,22 @@
   "f57ddcfde6b816ea": "Körningen har nått sin gräns",
   "d236f5088f046aba": "Kön är full",
   "9712679d21d068c8": "Bottens körmiljö är inte tillgänglig",
+  "533d3ba1f3d1035e": [
+    "Kör följande kommando på botens värd:",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
   "91778bf3b53184e9": "Öppna gatewayinställningar",
   "87463471eef8d5c0": "Kontrollera anslutningen",
+  "a045cf0856cdb4f3": "Öppna leverantörens inloggningsinställningar",
   "2bba8490579e4c32": "Välj modell",
   "2e2abdc28f6288db": "Lades inte till i kön",
   "e787fdbeb5edd5a1": "Kön är full. Din inmatning sparas så att du kan försöka igen.",
@@ -24398,6 +24414,8 @@
   "fe9cabbbe42f9dab": "Den här Git-versionen kan inte utföra borttagningen säkert.",
   "0325345a208bc875": "Aktiv",
   "512c0fd8ae5f4b68": "Arkiverad",
+  "3df972bea4a1e056": "Inloggning krävs",
+  "8e2a076e9d28e581": "Nätverksfel hos leverantören",
   "8e4718c779c60cce": "Avslutad",
   "a994d4e4accede16": "Borttagen",
   "956adcc722552806": "Borttagen",

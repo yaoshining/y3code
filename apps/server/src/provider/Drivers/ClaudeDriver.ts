@@ -72,7 +72,10 @@ import {
 } from "./ClaudeHome.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { makeClaudeBotProbe } from "../../y3-bots/ClaudeBotIsolation.ts";
+import {
+  makeClaudeBotProbe,
+  strictClaudeBotEnvironment,
+} from "../../y3-bots/ClaudeBotIsolation.ts";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -131,10 +134,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const modelCatalog = catalogService
       .current(DRIVER_KIND)
       .pipe(Effect.map(resolveClaudeModelCatalog));
+    const hostEnvironment = yield* HostProcess.Environment;
     const processEnv = yield* mergeClaudeProcessEnvironment(
       { ...config, enabled },
       environment,
-      process.env,
+      hostEnvironment,
     );
     const fallbackContinuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
@@ -181,7 +185,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
     const customHome =
       effectiveConfig.homePath.trim().length > 0 ||
-      processEnv.CLAUDE_CONFIG_DIR !== (yield* HostProcess.Environment).CLAUDE_CONFIG_DIR;
+      processEnv.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
     // Only a successful probe records routes, so a failed one never sends turns back to slugs
     // the backend rejects.
     const modelRoutes = yield* makeClaudeCodeModelRoutes(
@@ -198,9 +202,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Retain reports until the registry subscribes; end its listener on teardown.
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
+    const claudeEnvironment = yield* makeClaudeEnvironment(effectiveConfig, processEnv);
     const botCapabilities = makeClaudeBotProbe(
       effectiveConfig.binaryPath,
-      yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+      claudeEnvironment,
+      undefined,
+      Effect.suspend(() => auth.status),
     ).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
@@ -459,7 +466,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       instanceId,
       credentialKey: continuationGroupKey,
       binaryPath: effectiveConfig.binaryPath,
-      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+      environment: claudeEnvironment,
+      statusEnvironment: strictClaudeBotEnvironment(claudeEnvironment),
       onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
         Effect.andThen(snapshot.refresh),
         Effect.ignore,
@@ -586,7 +594,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       textGeneration,
       investigatesCheckout: true,
       consumeResetCredit,
-      auth,
+      auth: auth.controller,
     } satisfies ProviderInstance;
   }),
 };

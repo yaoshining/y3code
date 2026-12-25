@@ -36,6 +36,30 @@ describe("Bot provider capability admission", () => {
     [{ provider: { ...provider, status: "error" } }, "provider_unavailable"],
     [{ model: "missing", capabilities: undefined }, "model_unavailable"],
     [
+      { capabilities: { ...capabilities, authState: "unauthenticated" } },
+      "provider_unauthenticated",
+    ],
+    [{ capabilities: { ...capabilities, authState: "network_error" } }, "provider_network_error"],
+    [{ capabilities: { ...capabilities, authState: "authenticated" } }, "supported"],
+    [{ capabilities: { ...capabilities, authState: "unknown" } }, "capability_unknown"],
+    [
+      {
+        provider: { ...provider, status: "error", auth: { status: "unauthenticated" }, models: [] },
+      },
+      "provider_unauthenticated",
+    ],
+    [
+      {
+        provider: {
+          ...provider,
+          driver: ProviderDriverKind.make("codex"),
+          auth: { status: "unauthenticated" },
+        },
+        capabilities: { ...capabilities, mcpIsolation: "unsupported", authState: "network_error" },
+      },
+      "bot_mcp_isolation_unsupported",
+    ],
+    [
       {
         capabilities: {
           readOnlySandbox: "unavailable",

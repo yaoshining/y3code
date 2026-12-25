@@ -14952,6 +14952,8 @@
   "0885a4295919cfe1": "Spowoduje to trwałe usunięcie tożsamości, prywatnej pamięci i automatyzacji Bota. Powiązane wątki projektu, drzewa robocze i pull requesty pozostaną. Zamiast usuwać Bota, zarchiwizuj go, jeśli zechcesz go przywrócić.",
   "e5494edf915c0b7b": "Usuń trwale",
   "ba79963085400663": "Dostawca bota jest niedostępny.",
+  "3c08cdda30b24a0e": "Zaloguj się do dostawcy na hoście Bota, a następnie odśwież jego stan.",
+  "fab5caf68eec3e99": "Nie można połączyć się z dostawcą. Sprawdź połączenie sieciowe hosta Bota i spróbuj ponownie.",
   "e851adbe51635e06": "Wybrany model bota jest niedostępny.",
   "46078f709fa161e4": "Ścisła izolacja w trybie tylko do odczytu jest niedostępna na tej platformie lub w tej wersji dostawcy.",
   "0967df35abe4fbec": "Ta wersja dostawcy nie obsługuje izolacji MCP dla botów.",
@@ -20261,8 +20263,22 @@
   "f57ddcfde6b816ea": "Wykonanie osiągnęło limit",
   "d236f5088f046aba": "Kolejka jest pełna",
   "9712679d21d068c8": "Środowisko wykonawcze bota jest niedostępne",
+  "533d3ba1f3d1035e": [
+    "Na hoście Bota uruchom polecenie",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
   "91778bf3b53184e9": "Otwórz ustawienia bramy",
   "87463471eef8d5c0": "Sprawdź połączenie",
+  "a045cf0856cdb4f3": "Otwórz ustawienia logowania do dostawcy",
   "2bba8490579e4c32": "Wybierz model",
   "2e2abdc28f6288db": "Nie dodano do kolejki",
   "e787fdbeb5edd5a1": "Kolejka jest pełna. Zachowano Twoje dane, aby można było ponowić próbę.",
@@ -26253,6 +26269,8 @@
   "fe9cabbbe42f9dab": "Ta wersja Git nie może bezpiecznie wykonać usunięcia.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
+  "3df972bea4a1e056": "Wymagane logowanie",
+  "8e2a076e9d28e581": "Błąd sieci dostawcy",
   "8e4718c779c60cce": "Settled",
   "a994d4e4accede16": "Usunięto",
   "956adcc722552806": "Usunięto",

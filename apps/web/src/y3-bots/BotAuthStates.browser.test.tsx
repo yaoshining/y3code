@@ -1,0 +1,408 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  BotChatId,
+  BotId,
+  DEFAULT_CLIENT_SETTINGS,
+  ProviderInstanceId,
+  Y3_BOTS_WS_METHODS as methods,
+  Y3BotsError,
+  type BotDetail,
+  type BotIndexEvent,
+  type BotIndexSnapshot,
+  type BotSummary,
+} from "@t3tools/contracts";
+import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { AppRoot } from "~/AppRoot";
+import "~/components/ChatView";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { getRouter } from "~/router";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { providerManualRefreshStampAtom } from "~/state/server";
+import {
+  CLAUDE_PROVIDER,
+  CODEX_PROVIDER,
+  ENVIRONMENT_ID,
+  PROJECT_ID,
+  answerRpc,
+  installFakeEnvironment,
+  threadWithHistory,
+  type FakeDriver,
+} from "../../test/fakeEnvironment";
+import { act, render } from "../../test/render";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Use the production dialogs, views and atoms with a deterministic socket.
+vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
+  const [actual, { fakeDriver }, Layer] = await Promise.all([
+    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+    import("../../test/fakeEnvironment"),
+    import("effect/Layer"),
+  ]);
+  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+});
+
+it("blocks create and resume and distinguishes sign-in, network and isolation recovery", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1250, 900);
+  const at = "2026-01-01T00:00:00.000Z";
+  const signedOutId = ProviderInstanceId.make("signed-out");
+  const models = [{ slug: "fixture", name: "Fixture", isCustom: false, capabilities: null }];
+  const verified = {
+    readOnlySandbox: "supported",
+    mcpIsolation: "gateway_only",
+    skillsIsolation: "allowlist_only",
+  };
+  const providers = [
+    CODEX_PROVIDER,
+    {
+      ...CLAUDE_PROVIDER,
+      instanceId: signedOutId,
+      displayName: "Signed-out Claude",
+      auth: { status: "unauthenticated" },
+      status: "error",
+      models,
+      botCapabilities: { ...verified, authState: "unauthenticated" },
+    },
+    {
+      ...CLAUDE_PROVIDER,
+      instanceId: "unreachable",
+      displayName: "Unreachable Claude",
+      status: "error",
+      models,
+      botCapabilities: { ...verified, authState: "network_error" },
+    },
+    {
+      ...CLAUDE_PROVIDER,
+      instanceId: "older-claude",
+      displayName: "Older Claude",
+      models,
+      botCapabilities: { ...verified, mcpIsolation: "unsupported" },
+    },
+    {
+      ...CODEX_PROVIDER,
+      driver: "codey",
+      instanceId: "codey",
+      displayName: "Verified Codey",
+      models,
+      botCapabilities: verified,
+    },
+  ];
+  const thread = threadWithHistory("bot-auth-states", 0);
+  using _environment = installFakeEnvironment([thread], { botsEnabled: true, providers });
+  const botId = BotId.make("signed-out-bot");
+  const chatId = BotChatId.make("signed-out-home");
+  const selection = { providerInstanceId: signedOutId, model: "fixture" };
+  const detail: BotDetail = {
+    capabilityReason: "provider_unauthenticated",
+    bot: {
+      id: botId,
+      name: "Signed-out Bot",
+      avatar: { kind: "emoji", emoji: "🤖" },
+      role: "",
+      status: "paused",
+      hostEnvironmentId: ENVIRONMENT_ID,
+      workspaceMode: "project",
+      projectId: PROJECT_ID,
+      homeChatId: chatId,
+      authVersion: 0,
+      defaultModelSelection: selection,
+      permissionCeiling: "read-only",
+      enabledSkills: [],
+      enabledMcpServers: [],
+      createdAt: at,
+      updatedAt: at,
+    },
+    chats: [
+      {
+        id: chatId,
+        botId,
+        kind: "home",
+        title: "Home Chat",
+        threadId: thread.id,
+        projectId: PROJECT_ID,
+        workspaceLabel: "render",
+        frozenModelSelection: selection,
+        permissionCeiling: "read-only",
+        status: "active",
+        createdAt: at,
+        updatedAt: at,
+        archivedAt: null,
+      },
+    ],
+    workers: [],
+    items: [],
+    memoryFiles: [],
+    automations: [],
+  };
+  const index: BotIndexSnapshot = {
+    type: "snapshot",
+    revision: 1,
+    bots: [
+      {
+        ...detail.bot,
+        capabilityReason: "provider_unauthenticated",
+        runState: "paused",
+        latestMessagePreview: null,
+        latestActivityAt: null,
+        needsYouCount: 0,
+        unreadCount: 0,
+        activeRunCount: 0,
+      },
+    ],
+  };
+  using _index = answerRpc(methods.subscribeIndex, () =>
+    Stream.make(index).pipe(Stream.concat(Stream.never)),
+  );
+  const archived = {
+    ...index.bots[0]!,
+    name: "Older Claude Bot",
+    id: BotId.make("archived-older-bot"),
+    status: "archived" as const,
+    capabilityReason: "bot_mcp_isolation_unsupported" as const,
+    defaultModelSelection: {
+      providerInstanceId: ProviderInstanceId.make("older-claude"),
+      model: "fixture",
+    },
+  };
+  using _list = answerRpc(methods.list, () =>
+    Effect.succeed({ revision: index.revision, bots: [...index.bots, archived] }),
+  );
+  const createRejected = vi.fn(() =>
+    Effect.fail(new Y3BotsError({ code: "unavailable", reason: "provider_unauthenticated" })),
+  );
+  using _create = answerRpc(methods.create, createRejected);
+  using _get = answerRpc(methods.get, () => Effect.succeed(detail));
+  using _presets = answerRpc(methods.listRolePresets, () => Effect.succeed([]));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: at });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _screen = await render(<AppRoot router={router} />, { router: false });
+  await userEvent.click(page.getByRole("button", { name: "New Bot", exact: true }));
+  const dialog = page.getByRole("dialog", { name: "New Bot" });
+  await userEvent.fill(dialog.getByRole("textbox", { name: "Name", exact: true }), "Auth test");
+  const create = dialog.getByRole("button", { name: "Create & Enable" });
+  const login = dialog.getByRole("button", { name: "Open provider sign-in settings" });
+  const connection = dialog.getByRole("button", { name: "Check connection" });
+  const alert = dialog.getByRole("alert");
+  async function pickProvider(name: string) {
+    await userEvent.click(dialog.getByRole("combobox", { name: "Provider", exact: true }));
+    await userEvent.click(page.getByRole("option", { name, exact: true }));
+  }
+  async function pickModel() {
+    await userEvent.click(dialog.getByRole("combobox", { name: "Model", exact: true }));
+    await userEvent.click(page.getByRole("option", { name: "Fixture · fixture", exact: true }));
+  }
+  await pickProvider("Signed-out Claude");
+  await expect.element(alert.getByText("Sign-in required", { exact: false })).toBeVisible();
+  await expect.element(alert.getByText("claude auth login", { exact: false })).toBeVisible();
+  await expect.element(login).toBeVisible();
+  await expect.element(connection).not.toBeInTheDocument();
+  await pickModel();
+  await expect.element(create).toBeDisabled();
+  await expect.element(dialog.getByText("Ready", { exact: true })).not.toBeInTheDocument();
+
+  await pickProvider("Unreachable Claude");
+  await pickModel();
+  await expect.element(alert.getByText("Provider network error", { exact: false })).toBeVisible();
+  await expect.element(alert.getByText("isolation", { exact: false })).not.toBeInTheDocument();
+  await expect.element(connection).toBeVisible();
+  await expect.element(login).not.toBeInTheDocument();
+  await expect.element(create).toBeDisabled();
+
+  await pickProvider("Older Claude");
+  await pickModel();
+  await expect
+    .element(alert.getByText("Bot MCP isolation is not supported", { exact: false }))
+    .toBeVisible();
+  await expect.element(login).not.toBeInTheDocument();
+  await expect.element(connection).not.toBeInTheDocument();
+  await expect.element(create).toBeDisabled();
+
+  await pickProvider("Verified Codey");
+  await pickModel();
+  await expect.element(login).not.toBeInTheDocument();
+  await expect.element(alert).not.toBeInTheDocument();
+  await expect.element(create).toBeEnabled();
+  await userEvent.click(create);
+  await expect.element(login).toBeVisible();
+  await expect.element(create).toBeDisabled();
+  expect(createRejected).toHaveBeenCalledTimes(1);
+  await act(() =>
+    appAtomRegistry.set(providerManualRefreshStampAtom(ENVIRONMENT_ID), {
+      refreshedAt: at,
+      serverCheckedAt: null,
+    }),
+  );
+  await expect.element(create).toBeEnabled();
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "Bots menu", exact: true }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Archived Bots", exact: true }));
+  const archive = page.getByRole("dialog", { name: "Archived Bots" });
+  await expect
+    .element(archive.getByRole("button", { name: "Restore", exact: true }))
+    .toBeDisabled();
+  await expect
+    .element(archive.getByText("Bot MCP isolation is not supported", { exact: false }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  const botRow = page.getByRole("link", { name: /Signed-out Bot/ });
+  await expect.element(botRow.getByText("Sign-in required", { exact: true })).toBeVisible();
+  await userEvent.click(botRow);
+  const nameInHeader = page.getByRole("link", { name: "Signed-out Bot", exact: true });
+  await expect.element(nameInHeader).toBeVisible();
+  const heading = page.elementLocator(nameInHeader.element().closest("header")!);
+  await expect.element(heading.getByText("Sign-in required", { exact: true })).toBeVisible();
+  await expect.element(heading.getByText("Ready", { exact: true })).not.toBeInTheDocument();
+  await userEvent.click(page.getByRole("link", { name: "Settings", exact: true }));
+  await expect
+    .element(page.getByRole("heading", { name: "Bot settings", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Resume Bot", exact: true }).last())
+    .toBeDisabled();
+  const signIn = page.getByRole("button", { name: "Open provider sign-in settings", exact: true });
+  await userEvent.click(signIn);
+  expect(router.state.location.pathname).toBe("/settings/providers");
+  expect(router.state.location.search).toMatchObject({
+    environmentId: ENVIRONMENT_ID,
+    instanceId: signedOutId,
+  });
+});
+
+it("enables both Restore buttons after the only Bot's provider signs in", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1250, 900);
+  const providerId = ProviderInstanceId.make(CLAUDE_PROVIDER.instanceId);
+  const thread = threadWithHistory("archived-bot-auth-recovery", 0);
+  using _environment = installFakeEnvironment([thread], {
+    botsEnabled: true,
+    providers: [
+      {
+        ...CLAUDE_PROVIDER,
+        botCapabilities: {
+          readOnlySandbox: "supported",
+          mcpIsolation: "gateway_only",
+          skillsIsolation: "allowlist_only",
+        },
+      },
+    ],
+  });
+  const at = "2026-01-01T00:00:00.000Z";
+  const botId = BotId.make("archived-sign-in");
+  const chatId = BotChatId.make("archived-home");
+  const selection = { providerInstanceId: providerId, model: "claude-opus-4-6" };
+  const bot: BotDetail["bot"] = {
+    id: botId,
+    name: "Archived sign-in Bot",
+    avatar: { kind: "emoji", emoji: "🤖" },
+    role: "",
+    status: "archived",
+    hostEnvironmentId: ENVIRONMENT_ID,
+    workspaceMode: "project",
+    projectId: PROJECT_ID,
+    homeChatId: chatId,
+    authVersion: 0,
+    defaultModelSelection: selection,
+    permissionCeiling: "read-only",
+    enabledSkills: [],
+    enabledMcpServers: [],
+    createdAt: at,
+    updatedAt: at,
+  };
+  const summary: BotSummary = {
+    ...bot,
+    runState: "paused",
+    latestMessagePreview: null,
+    latestActivityAt: null,
+    needsYouCount: 0,
+    unreadCount: 0,
+    activeRunCount: 0,
+  };
+  const detail: BotDetail = {
+    bot,
+    chats: [
+      {
+        id: chatId,
+        botId,
+        kind: "home",
+        title: "Home Chat",
+        threadId: thread.id,
+        projectId: PROJECT_ID,
+        workspaceLabel: "render",
+        frozenModelSelection: selection,
+        permissionCeiling: "read-only",
+        status: "active",
+        createdAt: at,
+        updatedAt: at,
+        archivedAt: null,
+      },
+    ],
+    workers: [],
+    items: [],
+    memoryFiles: [],
+    automations: [],
+  };
+  // The execution probe can recover without the provider catalog changing.
+  let auth: "unauthenticated" | "authenticated" = "unauthenticated";
+  const capability = () =>
+    auth === "unauthenticated" ? { capabilityReason: "provider_unauthenticated" as const } : {};
+  const recovery = Promise.withResolvers<BotIndexEvent>();
+  using _index = answerRpc(methods.subscribeIndex, () =>
+    Stream.concat(
+      Stream.succeed({ type: "snapshot", revision: 1, bots: [] } satisfies BotIndexSnapshot),
+      Stream.fromEffect(Effect.promise(() => recovery.promise)).pipe(Stream.concat(Stream.never)),
+    ),
+  );
+  using _list = answerRpc(methods.list, () =>
+    Effect.sync(() => ({
+      revision: auth === "unauthenticated" ? 1 : 2,
+      bots: [{ ...summary, ...capability() }],
+    })),
+  );
+  using _get = answerRpc(methods.get, () => Effect.sync(() => ({ ...detail, ...capability() })));
+  using _presets = answerRpc(methods.listRolePresets, () => Effect.succeed([]));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: at });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/bots/${ENVIRONMENT_ID}/${botId}?tab=settings`] }),
+  );
+  await router.load();
+  // AppRoot owns the router so the details and archive dialog share one real app registry.
+  await using _screen = await render(<AppRoot router={router} />, { router: false });
+  const detailRestore = page.getByRole("button", { name: "Restore Bot", exact: true }).last();
+  await expect.element(detailRestore).toBeDisabled();
+  await userEvent.click(page.getByRole("button", { name: "Bots menu", exact: true }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Archived Bots", exact: true }));
+  const archive = page.getByRole("dialog", { name: "Archived Bots" });
+  const listRestore = archive.getByRole("button", { name: "Restore", exact: true });
+  await expect.element(listRestore).toBeDisabled();
+  await expect
+    .element(archive.getByText("Sign in to the provider", { exact: false }))
+    .toBeVisible();
+  auth = "authenticated";
+  await act(() =>
+    recovery.resolve({
+      type: "delta",
+      fromRevision: 1,
+      revision: 2,
+      upserted: [],
+      removed: [],
+      availabilityChanged: true,
+    }),
+  );
+  await expect.element(listRestore).toBeEnabled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(detailRestore).toBeEnabled();
+});

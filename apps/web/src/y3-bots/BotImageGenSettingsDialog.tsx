@@ -6,6 +6,7 @@ import type {
   EnvironmentId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
+import { botModelLabel } from "./botModelDisplay";
 import { useState } from "react";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
@@ -214,7 +215,7 @@ function ImageGenSettings({
             disabled={pending}
             choices={capabilities.harnesses.map((entry) => ({
               value: harnessKey(entry),
-              label: `${entry.label} · ${entry.model}`,
+              label: `${entry.label} · ${botModelLabel(entry.model)}`,
             }))}
             onChange={setHarness}
           />

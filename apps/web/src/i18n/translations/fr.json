@@ -24280,6 +24280,8 @@
   "fe9cabbbe42f9dab": "Cette version de Git ne peut pas effectuer la suppression en toute sécurité.",
   "0325345a208bc875": "Actif",
   "512c0fd8ae5f4b68": "Archivé",
+  "3df972bea4a1e056": "Connexion requise",
+  "8e2a076e9d28e581": "Erreur réseau du fournisseur",
   "8e4718c779c60cce": "Terminé",
   "a994d4e4accede16": "Supprimé",
   "956adcc722552806": "Supprimé",
@@ -25001,6 +25003,8 @@
   "0885a4295919cfe1": "Cette action supprime définitivement l’identité, la mémoire privée et les automatisations du Bot. Les fils de projet, arbres de travail et pull requests liés sont conservés. Archivez plutôt le Bot si vous souhaitez pouvoir le restaurer plus tard.",
   "e5494edf915c0b7b": "Supprimer définitivement",
   "ba79963085400663": "Le fournisseur du Bot est indisponible.",
+  "3c08cdda30b24a0e": "Connectez-vous au fournisseur sur la machine du Bot, puis actualisez son état.",
+  "fab5caf68eec3e99": "Le fournisseur est inaccessible. Vérifiez la connexion réseau de la machine du Bot, puis réessayez.",
   "e851adbe51635e06": "Le modèle sélectionné pour le Bot est indisponible.",
   "46078f709fa161e4": "Le bac à sable strict en lecture seule est indisponible sur cette plateforme ou cette version du fournisseur.",
   "0967df35abe4fbec": "Cette version du fournisseur ne prend pas en charge l’isolation MCP du Bot.",
@@ -25125,8 +25129,22 @@
   "f57ddcfde6b816ea": "L’exécution a atteint ses limites",
   "d236f5088f046aba": "La file d’attente est pleine",
   "9712679d21d068c8": "Environnement d’exécution du bot indisponible",
+  "533d3ba1f3d1035e": [
+    "Sur la machine du Bot, exécutez",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
   "91778bf3b53184e9": "Ouvrir les paramètres de la passerelle",
   "87463471eef8d5c0": "Vérifier la connexion",
+  "a045cf0856cdb4f3": "Ouvrir les paramètres de connexion au fournisseur",
   "2bba8490579e4c32": "Choisir un modèle",
   "2e2abdc28f6288db": "Ajout à la file d’attente impossible",
   "e787fdbeb5edd5a1": "La file d’attente est pleine. Votre saisie est conservée pour vous permettre de réessayer.",

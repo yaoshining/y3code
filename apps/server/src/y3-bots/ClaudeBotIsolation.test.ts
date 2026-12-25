@@ -1,13 +1,21 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as FileSystem from "effect/FileSystem";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { evaluateBotIsolation, ProviderInstanceId } from "@t3tools/contracts";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { makeClaudeAuth } from "../provider/ClaudeAuth.ts";
 
 import {
   makeClaudeBotProbe,
   stageClaudeBotSkills,
+  strictClaudeBotEnvironment,
   strictClaudeBotOptions,
   verifyClaudeBotGateway,
 } from "./ClaudeBotIsolation.ts";
@@ -114,80 +122,140 @@ describe("Claude Bot isolation", () => {
     }),
   );
 
-  it.effect.each(["supported", "sandbox_unavailable", "bot_mcp_isolation_unsupported"] as const)(
-    "probes and reports %s without sending a prompt",
-    (expected) =>
-      Effect.gen(function* () {
-        let probes = 0;
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const { cwd } = yield* makeSkillFixture();
-        const binary = path.join(cwd, "claude");
-        yield* fs.writeFileString(binary, "unused mocked executable", { mode: 0o700 });
-        const testFs = FileSystem.FileSystem.of({
-          ...fs,
-          lstat: (file) =>
-            file.startsWith("/Library/")
-              ? fs.lstat(path.join(cwd, path.basename(file)))
-              : fs.lstat(file),
-        });
-        if (expected === "bot_mcp_isolation_unsupported")
-          yield* fs.writeFileString(path.join(cwd, "managed-mcp.json"), "{}");
-        const probe = makeClaudeBotProbe(
-          binary,
-          { HOME: cwd, CLAUDE_CONFIG_DIR: cwd },
-          async () => ({
-            resolveSettings: async () => ({ sources: [] }),
-            query: ({ options = {}, prompt }) => {
-              probes += 1;
-              assert.notTypeOf(prompt, "string");
-              const skills = options.skills === "all" ? [] : (options.skills ?? []);
-              return {
-                initializationResult: async () => ({
-                  hooks_applied: true,
-                  hook_on_failure_supported: true,
-                  commands: skills.map((name) => ({ name, description: "Test", argumentHint: "" })),
-                }),
-                getSettings: async () => ({
-                  sources: [{ source: "flagSettings" }],
-                  effective: {
-                    ...(typeof options.settings === "object" ? options.settings : {}),
-                    sandbox: { ...options.sandbox, enabled: expected === "supported" },
-                  },
-                }),
-                mcpServerStatus: async () => [],
-                [Symbol.asyncDispose]: async () => {},
-              };
-            },
+  it.effect.each([
+    ["supported", "authenticated"],
+    ["provider_unauthenticated", "unauthenticated", "env-only-test-token"],
+    ["provider_network_error", "network_error"],
+    ["sandbox_unavailable", "authenticated"],
+    ["bot_mcp_isolation_unsupported", "unauthenticated"],
+  ] as const)("probes and reports %s without sending a prompt", ([expected, authState, envToken]) =>
+    Effect.gen(function* () {
+      let probes = 0;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { cwd } = yield* makeSkillFixture();
+      const binary = path.join(cwd, "claude");
+      yield* fs.writeFileString(binary, "unused mocked executable", { mode: 0o700 });
+      const testFs = FileSystem.FileSystem.of({
+        ...fs,
+        lstat: (file) =>
+          file.startsWith("/Library/")
+            ? fs.lstat(path.join(cwd, path.basename(file)))
+            : fs.lstat(file),
+      });
+      if (expected === "bot_mcp_isolation_unsupported")
+        yield* fs.writeFileString(path.join(cwd, "managed-mcp.json"), "{}");
+      const env = { HOME: cwd, CLAUDE_CONFIG_DIR: cwd, CLAUDE_CODE_OAUTH_TOKEN: envToken };
+      const { status } = yield* makeClaudeAuth({
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        credentialKey: cwd,
+        binaryPath: binary,
+        environment: env,
+        statusEnvironment: strictClaudeBotEnvironment(env),
+        onChanged: Effect.void,
+      }).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, cwd),
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) => {
+            assert(ChildProcess.isStandardCommand(command));
+            assert.deepEqual(command.args, ["auth", "status", "--json"]);
+            assert.equal(command.options.extendEnv, false);
+            assert.deepEqual(command.options.env, strictClaudeBotEnvironment(env));
+            const loggedIn =
+              authState === "authenticated" ||
+              command.options.env?.CLAUDE_CODE_OAUTH_TOKEN !== undefined;
+            const code = ChildProcessSpawner.ExitCode(loggedIn ? 0 : 1);
+            return Effect.succeed(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(1),
+                exitCode: Effect.succeed(code),
+                exitStatus: Effect.succeed({ _tag: "Exited", code }),
+                isRunning: Effect.succeed(false),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout:
+                  authState === "network_error"
+                    ? Stream.empty
+                    : Stream.make(
+                        JSON.stringify({
+                          loggedIn,
+                        }),
+                      ).pipe(Stream.encodeText),
+                stderr:
+                  authState === "network_error"
+                    ? Stream.make("fetch failed: ENOTFOUND").pipe(Stream.encodeText)
+                    : Stream.empty,
+                all: Stream.empty,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              }),
+            );
           }),
-        ).pipe(
-          Effect.provideService(FileSystem.FileSystem, testFs),
-          Effect.provideService(HostProcess.Platform, "darwin"),
-        );
-        const result = yield* probe;
-        switch (expected) {
-          case "supported":
-            assert.deepEqual(result, {
-              readOnlySandbox: "supported",
-              mcpIsolation: "gateway_only",
-              skillsIsolation: "allowlist_only",
-              reasons: [],
-            });
-            assert.deepEqual(yield* probe, result);
-            assert.equal(probes, 2);
-            yield* fs.writeFileString(path.join(cwd, "managed-mcp.json"), "{}");
-            assert.deepEqual((yield* probe).reasons, ["bot_mcp_isolation_unsupported"]);
-            break;
-          case "sandbox_unavailable":
-            assert.deepEqual(result.reasons, [expected]);
-            assert.equal(result.readOnlySandbox, "unavailable");
-            break;
-          case "bot_mcp_isolation_unsupported":
-            assert.deepEqual(result.reasons, [expected]);
-            assert.equal(result.mcpIsolation, "unsupported");
-            assert.equal(probes, 0);
-            break;
-        }
-      }).pipe(Effect.provide(NodeServices.layer)),
+        ),
+      );
+      const probe = makeClaudeBotProbe(
+        binary,
+        env,
+        async () => ({
+          resolveSettings: async () => ({ sources: [] }),
+          query: ({ options = {}, prompt }) => {
+            probes += 1;
+            assert.notTypeOf(prompt, "string");
+            const skills = options.skills === "all" ? [] : (options.skills ?? []);
+            return {
+              initializationResult: async () => ({
+                hooks_applied: true,
+                hook_on_failure_supported: true,
+                commands: skills.map((name) => ({ name, description: "Test", argumentHint: "" })),
+              }),
+              getSettings: async () => ({
+                sources: [{ source: "flagSettings" }],
+                effective: {
+                  ...(typeof options.settings === "object" ? options.settings : {}),
+                  sandbox: { ...options.sandbox, enabled: expected !== "sandbox_unavailable" },
+                },
+              }),
+              mcpServerStatus: async () => [],
+              [Symbol.asyncDispose]: async () => {},
+            };
+          },
+        }),
+        status,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, testFs),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+      );
+      const result = yield* probe;
+      assert.equal(result.authState, authState);
+      assert.equal(evaluateBotIsolation(result), expected);
+      switch (expected) {
+        case "supported":
+        case "provider_unauthenticated":
+        case "provider_network_error":
+          assert.deepEqual(result, {
+            readOnlySandbox: "supported",
+            mcpIsolation: "gateway_only",
+            skillsIsolation: "allowlist_only",
+            reasons: [],
+            authState,
+          });
+          assert.deepEqual(yield* probe, result);
+          assert.equal(probes, 2);
+          yield* fs.writeFileString(path.join(cwd, "managed-mcp.json"), "{}");
+          assert.deepEqual((yield* probe).reasons, ["bot_mcp_isolation_unsupported"]);
+          break;
+        case "sandbox_unavailable":
+          assert.deepEqual(result.reasons, [expected]);
+          assert.equal(result.readOnlySandbox, "unavailable");
+          break;
+        case "bot_mcp_isolation_unsupported":
+          assert.deepEqual(result.reasons, [expected]);
+          assert.equal(result.mcpIsolation, "unsupported");
+          assert.equal(probes, 0);
+          break;
+      }
+    }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer])),
   );
 });

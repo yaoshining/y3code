@@ -24172,6 +24172,8 @@
   "fe9cabbbe42f9dab": "Esta versión de Git no puede realizar la eliminación de forma segura.",
   "0325345a208bc875": "Activo",
   "512c0fd8ae5f4b68": "Archivado",
+  "3df972bea4a1e056": "Inicio de sesión requerido",
+  "8e2a076e9d28e581": "Error de red del proveedor",
   "8e4718c779c60cce": "Resuelto",
   "a994d4e4accede16": "Eliminado",
   "956adcc722552806": "Eliminado",
@@ -24893,6 +24895,8 @@
   "0885a4295919cfe1": "Esto elimina permanentemente la identidad, la memoria privada y las automatizaciones del Bot. Se conservan los hilos, los árboles de trabajo y las pull requests vinculados. Si quieres poder recuperarlo más adelante, archívalo.",
   "e5494edf915c0b7b": "Eliminar definitivamente",
   "ba79963085400663": "El proveedor del Bot no está disponible.",
+  "3c08cdda30b24a0e": "Inicia sesión en el proveedor desde el equipo del Bot y actualiza su estado.",
+  "fab5caf68eec3e99": "No se pudo conectar con el proveedor. Revisa la conexión de red del equipo del Bot y vuelve a intentarlo.",
   "e851adbe51635e06": "El modelo seleccionado para el Bot no está disponible.",
   "46078f709fa161e4": "El entorno aislado de solo lectura estricto no está disponible en esta plataforma o versión del proveedor.",
   "0967df35abe4fbec": "Esta versión del proveedor no admite el aislamiento de MCP para Bots.",
@@ -25017,8 +25021,22 @@
   "f57ddcfde6b816ea": "La ejecución alcanzó sus límites",
   "d236f5088f046aba": "La cola está llena",
   "9712679d21d068c8": "Entorno de ejecución del bot no disponible",
+  "533d3ba1f3d1035e": [
+    "En el equipo del Bot, ejecuta",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
   "91778bf3b53184e9": "Abrir configuración de la pasarela",
   "87463471eef8d5c0": "Comprobar conexión",
+  "a045cf0856cdb4f3": "Abrir la configuración de inicio de sesión del proveedor",
   "2bba8490579e4c32": "Elegir modelo",
   "2e2abdc28f6288db": "No se añadió a la cola",
   "e787fdbeb5edd5a1": "La cola está llena. Se conserva tu entrada para que puedas volver a intentarlo.",

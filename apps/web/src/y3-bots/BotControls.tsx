@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import {
   Select,
   SelectItem,
@@ -32,7 +33,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
-import { useProjects } from "../state/entities";
 import { useEnvironmentProviders } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { useRelativeTimeState } from "../hooks/useRelativeTimeState";
@@ -40,8 +40,14 @@ import { useClientSettings } from "../hooks/useSettings";
 import { formatFullTimestamp, resolveHour12 } from "../timestampFormat";
 import { cn } from "../lib/utils";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
-import { useBotBackingProjectKeys } from "./state";
-import { botCapabilityMessage, type BotCapabilityResult } from "./botCapability";
+import { useNonBotProjects } from "./state";
+import {
+  botCapabilityResult,
+  isBotProviderAuthBlocked,
+  type BotCapabilityResult,
+} from "./botCapability";
+import { BotCapabilityAlert } from "./BotStatusAlerts";
+import { botModelLabel, botProviderLabel, botRuntimeLabel } from "./botModelDisplay";
 
 export function BotField({
   label,
@@ -97,10 +103,17 @@ export function BotSelect<Value extends string>({
         <SelectTrigger aria-labelledby={id}>
           <SelectValue placeholder={gt`Select an option`} />
         </SelectTrigger>
-        <SelectPopup>
+        <SelectPopup alignItemWithTrigger={false}>
           {choices.map((choice) => (
-            <SelectItem key={choice.value} value={choice.value} disabled={choice.disabled}>
-              {choice.label}
+            <SelectItem
+              key={choice.value}
+              value={choice.value}
+              label={choice.label}
+              disabled={choice.disabled}
+            >
+              <span className="block max-w-[min(26rem,calc(var(--available-width)-1rem))] wrap-anywhere">
+                {choice.label}
+              </span>
             </SelectItem>
           ))}
         </SelectPopup>
@@ -164,13 +177,11 @@ export function BotProjectSelect({
   allowDefault?: boolean;
 }) {
   const gt = useGT();
-  const backingProjectKeys = useBotBackingProjectKeys();
-  const projects = useProjects().filter(
+  const projects = useNonBotProjects().filter(
     (project) =>
       project.environmentId === environmentId &&
       project.archivedAt === null &&
-      project.id !== backingProjectId &&
-      !backingProjectKeys.has(`${environmentId}:${project.id}`),
+      project.id !== backingProjectId,
   );
   const choices = projects.map((project) => ({
     value: project.id as string,
@@ -186,10 +197,39 @@ export function BotProjectSelect({
   );
 }
 
-const providerUsable = (provider: ServerProvider) =>
-  provider.enabled && provider.installed && provider.status !== "error";
+const providerAuthFailure = (provider: ServerProvider) => {
+  const reason = botCapabilityResult(
+    [provider],
+    { providerInstanceId: provider.instanceId, model: "" },
+    "read-only",
+    [],
+    true,
+  );
+  return isBotProviderAuthBlocked(reason) ? reason : undefined;
+};
+const providerSelectable = (provider: ServerProvider) =>
+  provider.enabled &&
+  provider.installed &&
+  (provider.status !== "error" || providerAuthFailure(provider) !== undefined);
 export function useBotProviders(environmentId: EnvironmentId) {
   return useEnvironmentProviders().get(environmentId) ?? [];
+}
+
+export function BotModelDisplay({
+  environmentId,
+  selection,
+}: {
+  environmentId: EnvironmentId;
+  selection: Pick<BotModelSelection, "providerInstanceId" | "model">;
+}) {
+  const providers = useBotProviders(environmentId);
+  const label = botRuntimeLabel(providers, selection);
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="wrap-anywhere" />}>{label}</TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
+  );
 }
 
 export function useBotGatewayAvailable(environmentId: EnvironmentId) {
@@ -199,32 +239,46 @@ export function useBotGatewayAvailable(environmentId: EnvironmentId) {
 }
 
 export function BotRuntimeFields({
+  environmentId,
   providers,
   selection,
   onChange,
   capability,
 }: {
+  environmentId: EnvironmentId;
   providers: ReadonlyArray<ServerProvider>;
   selection: BotModelSelection | null;
   capability: BotCapabilityResult;
   onChange: (selection: BotModelSelection | null) => void;
 }) {
   const gt = useGT();
-  const resolve = useMessages();
   const [pickedProvider, setPickedProvider] = useState(selection?.providerInstanceId ?? null);
   const providerId = selection?.providerInstanceId ?? pickedProvider;
   const provider = providers.find(({ instanceId }) => instanceId === providerId);
+  const failure = selection
+    ? capability === "supported"
+      ? undefined
+      : capability
+    : provider && providerAuthFailure(provider);
   const model = provider?.models.find(({ slug }) => slug === selection?.model);
   const providerChoices = providers.map((item) => ({
     value: item.instanceId,
-    label: item.displayName ?? item.instanceId,
-    disabled: !providerUsable(item),
+    label: botProviderLabel(providers, item),
+    disabled: !providerSelectable(item),
   }));
+  const names = new Set<string>();
+  const duplicateNames = new Set<string>();
+  for (const instance of providers) {
+    for (const { name } of instance.models) {
+      if (names.has(name)) duplicateNames.add(name);
+      names.add(name);
+    }
+  }
   const modelChoices =
-    provider?.models.map(({ slug, name }) => ({
-      value: slug,
-      label: name,
-      disabled: !providerUsable(provider),
+    provider?.models.map((item) => ({
+      value: item.slug,
+      label: botModelLabel(item.slug, item, { exact: duplicateNames.has(item.name) }),
+      disabled: !providerSelectable(provider),
     })) ?? [];
   const descriptors = model?.capabilities
     ? getProviderOptionDescriptors({ caps: model.capabilities })
@@ -257,21 +311,23 @@ export function BotRuntimeFields({
             selection && !model
               ? [
                   ...modelChoices,
-                  { value: selection.model, label: selection.model, disabled: true },
+                  {
+                    value: selection.model,
+                    label: botModelLabel(selection.model),
+                    disabled: true,
+                  },
                 ]
               : modelChoices
           }
-          disabled={!provider || !providerUsable(provider)}
+          disabled={!provider || !providerSelectable(provider)}
           onChange={(slug) => {
             if (provider && provider.models.some((candidate) => candidate.slug === slug))
               onChange({ providerInstanceId: provider.instanceId, model: slug });
           }}
         />
       </div>
-      {selection !== null && capability !== "supported" && (
-        <p role="status" className="text-xs text-warning-foreground">
-          {botCapabilityMessage(resolve, capability)}
-        </p>
+      {failure && (
+        <BotCapabilityAlert reason={failure} environmentId={environmentId} provider={provider} />
       )}
       {selection &&
         model &&

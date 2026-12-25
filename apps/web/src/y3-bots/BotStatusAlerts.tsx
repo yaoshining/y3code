@@ -5,6 +5,7 @@ import {
   CircleXIcon,
   CloudOffIcon,
   ListTodoIcon,
+  LogInIcon,
   PlayIcon,
   ShieldIcon,
   TimerIcon,
@@ -18,13 +19,15 @@ import type {
   BotRunStatus,
   BotWaitingReason,
   BotWorkerStatus,
+  EnvironmentId,
+  ServerProvider,
 } from "@t3tools/contracts";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { botCapabilityMessage, type BotCapabilityFailure } from "./botCapability";
 
-type Status = BotRunState | BotRunStatus | BotWorkerStatus | "archived" | "failed";
+type Status = BotRunState | BotRunStatus | BotWorkerStatus | "archived" | "network_error";
 const statusStyles = {
   idle: { label: msg("Ready"), variant: "secondary" },
   archived: { label: msg("Archived"), variant: "secondary" },
@@ -36,6 +39,8 @@ const statusStyles = {
     variant: "warning",
     icon: ShieldIcon,
   },
+  auth_pending: { label: msg("Sign-in required"), variant: "warning", icon: LogInIcon },
+  network_error: { label: msg("Provider network error"), variant: "error", icon: CloudOffIcon },
   paused: { label: msg("Paused"), variant: "secondary", icon: CirclePauseIcon },
   offline: { label: msg("Host offline"), variant: "secondary", icon: CloudOffIcon },
   error: { label: msg("Failed"), variant: "error", icon: CircleXIcon },
@@ -90,6 +95,7 @@ type Feedback =
       onProviders: () => void;
       onGateway: () => void;
       onChoose?: () => void;
+      driver?: ServerProvider["driver"] | undefined;
     }
   | {
       kind: "queue";
@@ -113,9 +119,13 @@ type Feedback =
 export function BotCapabilityAlert({
   reason,
   onChoose,
+  environmentId,
+  provider,
 }: {
   reason: BotCapabilityFailure;
   onChoose?: () => void;
+  environmentId?: EnvironmentId | undefined;
+  provider?: ServerProvider | undefined;
 }) {
   const navigate = useNavigate();
   return (
@@ -124,7 +134,16 @@ export function BotCapabilityAlert({
       reason={reason}
       {...(onChoose ? { onChoose } : {})}
       onConnection={() => void navigate({ to: "/settings/connections" })}
-      onProviders={() => void navigate({ to: "/settings/providers" })}
+      driver={provider?.driver}
+      onProviders={() =>
+        void navigate({
+          to: "/settings/providers",
+          search: {
+            ...(environmentId === undefined ? {} : { environmentId }),
+            ...(provider === undefined ? {} : { instanceId: provider.instanceId }),
+          },
+        })
+      }
       onGateway={() => void navigate({ to: "/settings/labs" })}
     />
   );
@@ -149,14 +168,36 @@ export function BotStatusAlert(props: Feedback) {
   switch (props.kind) {
     case "capability": {
       const gateway = props.reason === "bot_mcp_gateway_unavailable";
-      const connection = props.reason === "provider_unavailable";
+      const signedOut = props.reason === "provider_unauthenticated";
+      const networkError = props.reason === "provider_network_error";
+      const connection = props.reason === "provider_unavailable" || networkError;
+      const loginCommand = "claude auth login";
       return (
         <Alert variant="warning" size="compact" controlAlignment="first-line">
           <CircleAlertIcon />
           <AlertTitle>
-            <T>Bot runtime unavailable</T>
+            {signedOut ? (
+              <BotStatusBadge status="auth_pending" />
+            ) : networkError ? (
+              resolve(statusStyles.network_error.label)
+            ) : (
+              <T>Bot runtime unavailable</T>
+            )}
           </AlertTitle>
-          <AlertDescription>{botCapabilityMessage(resolve, props.reason)}</AlertDescription>
+          <AlertDescription>
+            {botCapabilityMessage(resolve, props.reason)}
+            {signedOut && props.driver === "claudeAgent" && (
+              <span>
+                <T>
+                  On the Bot host, run{" "}
+                  <code>
+                    <Var>{loginCommand}</Var>
+                  </code>
+                  .
+                </T>
+              </span>
+            )}
+          </AlertDescription>
           <AlertAction className="max-w-full flex-wrap">
             {gateway ? (
               <Button size="sm" variant="outline" onClick={props.onGateway}>
@@ -168,7 +209,7 @@ export function BotStatusAlert(props: Feedback) {
               </Button>
             ) : (
               <Button size="sm" variant="ghost" onClick={props.onProviders}>
-                <T>Provider settings</T>
+                {signedOut ? <T>Open provider sign-in settings</T> : <T>Provider settings</T>}
               </Button>
             )}
             {props.onChoose && !gateway && (

@@ -277,6 +277,7 @@ function RolePresetsEditor({
           </p>
           <BotRuntimeFields
             key={`runtime:${draft.id ?? "new"}`}
+            environmentId={environmentId}
             providers={providers}
             selection={model}
             capability={capability}

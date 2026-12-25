@@ -5,14 +5,22 @@ import {
   type ProjectId,
   type ScopedProjectRef,
 } from "@t3tools/contracts";
-import { createY3BotsEnvironmentAtoms } from "@t3tools/client-runtime/state/y3Bots";
+import {
+  botBackingProjectIds,
+  createBotBackingProjectCache,
+  createY3BotsEnvironmentAtoms,
+  isOrdinaryProject,
+} from "@t3tools/client-runtime/state/y3Bots";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { readProjects, useProjects } from "../state/entities";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isBotOwnedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { environmentPresentations } from "../state/presentation";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
+import { environmentSession } from "../state/session";
 
 export const y3Bots = createY3BotsEnvironmentAtoms(
   connectionAtomRuntime,
@@ -41,17 +49,31 @@ export function useBotsIndex() {
   return useAtomValue(botsIndexAtom);
 }
 
+const backingProjectCache = createBotBackingProjectCache(() => window.localStorage);
+const backingProjectsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const previous = get.self<readonly ProjectId[]>();
+    const cached =
+      previous._tag === "Some" ? previous.value : backingProjectCache.read(environmentId);
+    if (
+      get(environmentPresentations.connectionPhaseAtom(environmentId)) !== "connected" ||
+      get(serverEnvironment.configValueAtom(environmentId))?.botsEnabled !== true
+    )
+      return cached;
+    // Archived Bots leave the live index but remain in the full list.
+    const list = AsyncResult.getOrElse(get(y3Bots.list({ environmentId, input: {} })), () => null);
+    const live = AsyncResult.getOrElse(get(y3Bots.index(environmentId)), () => null);
+    const ids = botBackingProjectIds(cached, list, live);
+    if (ids !== cached) backingProjectCache.write(environmentId, ids);
+    return ids;
+  }),
+);
+
 const backingProjectKeysAtom = Atom.make((get) => {
   const keys = new Set<string>();
-  for (const environmentId of get(enabledHostsAtom)) {
-    // Archived Bots have left the live index, but still own their backing projects.
-    const records = AsyncResult.getOrElse(
-      get(y3Bots.list({ environmentId, input: {} })),
-      () => null,
-    );
-    const live = AsyncResult.getOrElse(get(y3Bots.index(environmentId)), () => null);
-    for (const bot of [...(records?.bots ?? []), ...(live?.bots ?? [])]) {
-      if (bot.backingProjectId !== undefined) keys.add(`${environmentId}:${bot.backingProjectId}`);
+  for (const environmentId of get(environmentCatalog.catalogValueAtom).entries.keys()) {
+    for (const projectId of get(backingProjectsAtom(environmentId))) {
+      keys.add(`${environmentId}:${projectId}`);
     }
   }
   const previous = get.self<ReadonlySet<string>>();
@@ -76,13 +98,16 @@ export function useBotsEnabledHosts() {
   return useAtomValue(enabledHostsAtom);
 }
 
+// The shell can arrive before permissions resolve. Don’t treat an unconfirmed Bot host as empty.
 const pendingBotProjectHostsAtom = Atom.make(
   (get) =>
     new Set(
       get(enabledHostsAtom).filter(
         (environmentId) =>
-          get(y3Bots.canReadAtom(environmentId)) &&
-          AsyncResult.isInitial(get(y3Bots.list({ environmentId, input: {} }))),
+          get(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected" &&
+          (AsyncResult.isInitial(get(environmentSession.sessionStateAtom(environmentId))) ||
+            (get(y3Bots.canReadAtom(environmentId)) &&
+              AsyncResult.isInitial(get(y3Bots.list({ environmentId, input: {} }))))),
       ),
     ),
 );
@@ -94,15 +119,18 @@ function visibleProjects(
 ) {
   return keys.size === 0 && pendingHosts.size === 0
     ? projects
-    : projects.filter(
-        (project) =>
-          !pendingHosts.has(project.environmentId) &&
-          !keys.has(`${project.environmentId}:${project.id}`),
+    : projects.filter((project) =>
+        isOrdinaryProject(project.environmentId, project.id, keys, pendingHosts),
       );
 }
 
-export function isBotBackingProject({ environmentId, projectId }: ScopedProjectRef) {
-  return appAtomRegistry.get(backingProjectKeysAtom).has(`${environmentId}:${projectId}`);
+export function canOpenNonBotProject({ environmentId, projectId }: ScopedProjectRef) {
+  return isOrdinaryProject(
+    environmentId,
+    projectId,
+    appAtomRegistry.get(backingProjectKeysAtom),
+    appAtomRegistry.get(pendingBotProjectHostsAtom),
+  );
 }
 
 export function readNonBotProjects() {

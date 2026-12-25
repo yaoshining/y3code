@@ -5,6 +5,7 @@ import {
   BotId,
   EnvironmentId,
   ProviderInstanceId,
+  ProjectId,
   Y3BotsError,
   type BotSummary,
   type ServerConfig,
@@ -29,7 +30,14 @@ import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { layerRemoteHttpClient } from "../rpc/http.ts";
 import type { RpcSession } from "../rpc/session.ts";
-import { applyBotIndexEvent, createY3BotsEnvironmentAtoms, recoverBotIndex } from "./y3Bots.ts";
+import {
+  applyBotIndexEvent,
+  botBackingProjectIds,
+  createBotBackingProjectCache,
+  createY3BotsEnvironmentAtoms,
+  isOrdinaryProject,
+  recoverBotIndex,
+} from "./y3Bots.ts";
 
 function bot(name: string): BotSummary {
   return {
@@ -59,6 +67,46 @@ function bot(name: string): BotSummary {
     runState: "idle",
   };
 }
+
+it("keeps cached ordinary projects visible during an offline cold start", () => {
+  const host = EnvironmentId.make("host");
+  const otherHost = EnvironmentId.make("other-host");
+  const ordinary = ProjectId.make("ordinary");
+  const backing = ProjectId.make("backing");
+  const deleted = ProjectId.make("deleted-backing");
+  const persisted = new Map<string, string>();
+  const storage = () => ({
+    getItem: (key: string) => persisted.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      persisted.set(key, value);
+    },
+  });
+  const writer = createBotBackingProjectCache(storage);
+  writer.write(
+    host,
+    botBackingProjectIds(
+      [],
+      {
+        bots: [{ ...bot("Atlas"), backingProjectId: backing }],
+        deletedBackingProjectIds: [deleted],
+      },
+      null,
+    ),
+  );
+  const cold = createBotBackingProjectCache(storage);
+  const cached = botBackingProjectIds(cold.read(host), null, null);
+  const keys = new Set(cached.map((id) => `${host}:${id}`));
+  expect(
+    [ordinary, backing, deleted].filter((id) => isOrdinaryProject(host, id, keys, new Set())),
+  ).toEqual([ordinary]);
+  expect(cold.read(otherHost)).toEqual([]);
+  expect(isOrdinaryProject(otherHost, backing, keys, new Set())).toBe(true);
+  const blockedStorage = createBotBackingProjectCache(() => {
+    throw new Error("storage blocked");
+  });
+  expect(blockedStorage.read(host)).toEqual([]);
+  expect(() => blockedStorage.write(host, cached)).not.toThrow();
+});
 
 it("replaces snapshots after host restart without merging stale Bot records", () => {
   const atlas = bot("Atlas");
@@ -94,6 +142,44 @@ it("replaces snapshots after host restart without merging stale Bot records", ()
   ).toBeNull();
   const restarted = applyBotIndexEvent(changed, { type: "snapshot", revision: 0, bots: [echo] });
   expect(restarted?.bots).toEqual([echo]);
+});
+
+it("keeps backing project tombstones from the snapshot and incremental deltas", () => {
+  const first = ProjectId.make("first-deleted");
+  const second = ProjectId.make("second-deleted");
+  const echo = bot("Echo");
+  const snapshot = applyBotIndexEvent(null, {
+    type: "snapshot",
+    revision: 1,
+    bots: [],
+    deletedBackingProjectIds: [first],
+  });
+  const deleted = applyBotIndexEvent(snapshot, {
+    type: "delta",
+    fromRevision: 1,
+    revision: 2,
+    upserted: [],
+    removed: [],
+    deletedBackingProjectIds: [first, second],
+  });
+  expect(deleted?.deletedBackingProjectIds).toEqual([first, second]);
+  expect(deleted?.bots).toBe(snapshot?.bots);
+  const updated = applyBotIndexEvent(deleted, {
+    type: "delta",
+    fromRevision: 2,
+    revision: 3,
+    upserted: [echo],
+    removed: [],
+  });
+  expect(updated?.deletedBackingProjectIds).toBe(deleted?.deletedBackingProjectIds);
+  expect(updated?.bots).toEqual([echo]);
+  const restarted = applyBotIndexEvent(updated, {
+    type: "snapshot",
+    revision: 0,
+    bots: [],
+    deletedBackingProjectIds: [second],
+  });
+  expect(restarted?.deletedBackingProjectIds).toEqual([second]);
 });
 
 effectIt.effect("resubscribes to the Bot index after two consecutive revision gaps", () =>

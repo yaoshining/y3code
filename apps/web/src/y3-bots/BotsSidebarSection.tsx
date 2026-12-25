@@ -25,9 +25,15 @@ import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/e
 import { useEnvironmentQuery } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotAvatar } from "./BotAvatar";
-import { BotDialog, BotTime } from "./BotControls";
+import { BotDialog, BotTime, useBotGatewayAvailable, useBotProviders } from "./BotControls";
 import { BotRolePresetsDialog } from "./BotRolePresetsDialog";
 import { BotStatusBadge } from "./BotStatusAlerts";
+import {
+  botActivationCapability,
+  botCapabilityMessage,
+  botDisplayStatus,
+  type BotCapabilityFailure,
+} from "./botCapability";
 import { CreateBotDialogHost, openCreateBot } from "./CreateBotDialog";
 import { DeleteBotDialog } from "./DeleteBotDialog";
 import { useBotsIndex, useBotWritableHosts, y3Bots } from "./state";
@@ -35,15 +41,23 @@ import { useBotsIndex, useBotWritableHosts, y3Bots } from "./state";
 export function BotMenu({
   environmentId,
   bot,
+  capabilityReason,
   onSettings,
   onDelete,
 }: {
   environmentId: EnvironmentId;
   bot: BotRecord;
+  capabilityReason?: BotCapabilityFailure | undefined;
   onSettings: () => void;
   onDelete: () => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
+  const providers = useBotProviders(environmentId);
+  const gatewayAvailable = useBotGatewayAvailable(environmentId);
+  const activation = botActivationCapability(providers, bot, gatewayAvailable, capabilityReason);
+  const blocked =
+    activation === "supported" ? undefined : botCapabilityMessage(resolve, activation);
   const pause = useAtomCommand(y3Bots.pause);
   const resume = useAtomCommand(y3Bots.resume);
   const archive = useAtomCommand(y3Bots.archive);
@@ -71,13 +85,21 @@ export function BotMenu({
           </MenuItem>
         )}
         {bot.status === "paused" && (
-          <MenuItem disabled={!canResume} onClick={() => void resume(target)}>
+          <MenuItem
+            disabled={!canResume || blocked !== undefined}
+            title={blocked}
+            onClick={() => void resume(target)}
+          >
             <PlayIcon />
             <T>Resume Bot</T>
           </MenuItem>
         )}
         {bot.status === "archived" ? (
-          <MenuItem disabled={!canRestore} onClick={() => void restore(target)}>
+          <MenuItem
+            disabled={!canRestore || blocked !== undefined}
+            title={blocked}
+            onClick={() => void restore(target)}
+          >
             <RotateCcwIcon />
             <T>Restore Bot</T>
           </MenuItem>
@@ -86,6 +108,9 @@ export function BotMenu({
             <ArchiveIcon />
             <T>Archive Bot</T>
           </MenuItem>
+        )}
+        {bot.status !== "active" && blocked && (
+          <div className="max-w-64 px-2 py-1 text-xs text-muted-foreground">{blocked}</div>
         )}
         <MenuSeparator />
         <MenuItem variant="destructive" disabled={!canDelete} onClick={onDelete}>
@@ -257,7 +282,7 @@ function BotRow({
   });
   const [deleteOpen, setDeleteOpen] = useState(false);
   const params = { botId: bot.id, environmentId };
-  const status = offline ? "offline" : bot.runState;
+  const status = botDisplayStatus(offline ? "offline" : bot.runState, bot.capabilityReason);
   return (
     <li
       className={cn(
@@ -305,6 +330,7 @@ function BotRow({
         <BotMenu
           environmentId={environmentId}
           bot={bot}
+          capabilityReason={bot.capabilityReason}
           onSettings={() => {
             if (isMobile) setOpenMobile(false);
             void navigate({
@@ -338,6 +364,9 @@ function ArchivedHost({
   onOpen: () => void;
 }) {
   const hosts = useEnvironmentIdentities();
+  const resolve = useMessages();
+  const providers = useBotProviders(environmentId);
+  const gatewayAvailable = useBotGatewayAvailable(environmentId);
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const list = useEnvironmentQuery(y3Bots.list({ environmentId, input: {} }));
@@ -367,36 +396,50 @@ function ArchivedHost({
           <T>No archived Bots</T>
         </p>
       ) : (
-        bots.map((bot) => (
-          <div key={bot.id} className="flex items-center gap-2 rounded-lg border p-2">
-            <BotAvatar avatar={bot.avatar} environmentId={environmentId} botId={bot.id} />
-            <div className="min-w-0 flex-1 truncate font-medium">{bot.name}</div>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                onOpen();
-                if (isMobile) setOpenMobile(false);
-                void navigate({
-                  to: "/bots/$environmentId/$botId",
-                  params: { environmentId, botId: bot.id },
-                  search: { tab: "settings" },
-                });
-              }}
-            >
-              <T>Open Bot</T>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!permitted}
-              onClick={() => void restore({ environmentId, input: { botId: bot.id } })}
-            >
-              <RotateCcwIcon />
-              <T>Restore</T>
-            </Button>
-          </div>
-        ))
+        bots.map((bot) => {
+          const activation = botActivationCapability(
+            providers,
+            bot,
+            gatewayAvailable,
+            bot.capabilityReason,
+          );
+          const blocked =
+            activation === "supported" ? undefined : botCapabilityMessage(resolve, activation);
+          return (
+            <div key={bot.id} className="grid gap-2 rounded-lg border p-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <BotAvatar avatar={bot.avatar} environmentId={environmentId} botId={bot.id} />
+                <div className="min-w-0 flex-1 truncate font-medium">{bot.name}</div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    onOpen();
+                    if (isMobile) setOpenMobile(false);
+                    void navigate({
+                      to: "/bots/$environmentId/$botId",
+                      params: { environmentId, botId: bot.id },
+                      search: { tab: "settings" },
+                    });
+                  }}
+                >
+                  <T>Open Bot</T>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!permitted || blocked !== undefined}
+                  title={blocked}
+                  onClick={() => void restore({ environmentId, input: { botId: bot.id } })}
+                >
+                  <RotateCcwIcon />
+                  <T>Restore</T>
+                </Button>
+              </div>
+              {blocked && <p className="text-xs text-muted-foreground">{blocked}</p>}
+            </div>
+          );
+        })
       )}
     </section>
   );

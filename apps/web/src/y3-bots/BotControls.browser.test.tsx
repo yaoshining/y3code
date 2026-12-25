@@ -1,4 +1,9 @@
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 import { render } from "../../test/render";
 import { BotRuntimeFields } from "./BotControls";
@@ -30,6 +35,7 @@ it("renders distinct Chinese Bot capability warnings and clears them only for a 
       botCapabilities === undefined ? [provider] : [{ ...provider, botCapabilities }];
     return (
       <BotRuntimeFields
+        environmentId={EnvironmentId.make("fixture")}
         providers={providers}
         selection={selection}
         onChange={() => {}}
@@ -37,9 +43,9 @@ it("renders distinct Chinese Bot capability warnings and clears them only for a 
       />
     );
   };
-  await using screen = await render(runtime(undefined), { locale: "zh", router: false });
-  const warning = screen.getByRole("status");
-  await expect.element(warning).toHaveTextContent("无法验证严格隔离能力。");
+  await using screen = await render(runtime(undefined), { locale: "zh" });
+  const warning = screen.getByRole("alert");
+  await expect.element(warning.getByText("无法验证严格隔离能力。", { exact: true })).toBeVisible();
   await screen.rerender(
     runtime({
       readOnlySandbox: "unknown",
@@ -49,10 +55,13 @@ it("renders distinct Chinese Bot capability warnings and clears them only for a 
     }),
   );
   await expect
-    .element(warning)
-    .toHaveTextContent(
-      '当前 Codey 二进制文件不支持 Bot 严格模式所需的 ACP v1（Codey PR #91+）。请在装有 Node.js 22.19 或更高版本的 macOS 主机上，检出包含 PR #91 的已审查 Codey 提交，并在该目录中运行官方安装脚本：bash codey/install.sh "$(git rev-parse HEAD)"。然后运行 codey acp --probe-bot-capabilities，确认输出包含 protocolVersion: 1，再刷新 Codey 提供方状态。',
-    );
+    .element(
+      warning.getByText(
+        '当前 Codey 二进制文件不支持 Bot 严格模式所需的 ACP v1（Codey PR #91+）。请在装有 Node.js 22.19 或更高版本的 macOS 主机上，检出包含 PR #91 的已审查 Codey 提交，并在该目录中运行官方安装脚本：bash codey/install.sh "$(git rev-parse HEAD)"。然后运行 codey acp --probe-bot-capabilities，确认输出包含 protocolVersion: 1，再刷新 Codey 提供方状态。',
+        { exact: true },
+      ),
+    )
+    .toBeVisible();
   await screen.rerender(
     runtime({
       ...verified,
@@ -60,13 +69,19 @@ it("renders distinct Chinese Bot capability warnings and clears them only for a 
       reasons: ["sandbox_preflight_failed"],
     }),
   );
-  await expect.element(warning).toHaveTextContent("当前平台或提供方版本的严格只读沙箱不可用。");
+  await expect
+    .element(warning.getByText("当前平台或提供方版本的严格只读沙箱不可用。", { exact: true }))
+    .toBeVisible();
   await screen.rerender(runtime({ ...verified, mcpIsolation: "unsupported" }));
-  await expect.element(warning).toHaveTextContent("此提供方版本尚未支持 Bot MCP 隔离。");
+  await expect
+    .element(warning.getByText("此提供方版本尚未支持 Bot MCP 隔离。", { exact: true }))
+    .toBeVisible();
   await screen.rerender(runtime({ ...verified, skillsIsolation: "unsupported" }));
-  await expect.element(warning).toHaveTextContent("此提供方版本尚未支持 Bot Skills 隔离。");
+  await expect
+    .element(warning.getByText("此提供方版本尚未支持 Bot Skills 隔离。", { exact: true }))
+    .toBeVisible();
   await screen.rerender(runtime(verified, false));
-  await expect.element(warning).toHaveTextContent("Bot MCP 网关不可用。");
+  await expect.element(warning.getByText("Bot MCP 网关不可用。", { exact: true })).toBeVisible();
   await screen.rerender(runtime(verified));
   await expect.element(warning).not.toBeInTheDocument();
 });

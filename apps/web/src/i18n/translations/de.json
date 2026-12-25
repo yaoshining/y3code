@@ -24234,6 +24234,8 @@
   "fe9cabbbe42f9dab": "Diese Git-Version kann das Entfernen nicht sicher ausführen.",
   "0325345a208bc875": "Aktiv",
   "512c0fd8ae5f4b68": "Archiviert",
+  "3df972bea4a1e056": "Anmeldung erforderlich",
+  "8e2a076e9d28e581": "Netzwerkfehler beim Anbieter",
   "8e4718c779c60cce": "Erledigt",
   "a994d4e4accede16": "Gelöscht",
   "956adcc722552806": "Entfernt",
@@ -24955,6 +24957,8 @@
   "0885a4295919cfe1": "Identität, privater Speicher und Automatisierungen des Bots werden dauerhaft gelöscht. Verknüpfte Projektthreads, Worktrees und Pull Requests bleiben erhalten. Archiviere den Bot stattdessen, wenn du ihn später wiederherstellen möchtest.",
   "e5494edf915c0b7b": "Dauerhaft löschen",
   "ba79963085400663": "Der Bot-Anbieter ist nicht verfügbar.",
+  "3c08cdda30b24a0e": "Melde dich auf dem Bot-Host beim Anbieter an und aktualisiere danach dessen Status.",
+  "fab5caf68eec3e99": "Der Anbieter ist nicht erreichbar. Prüfe die Netzwerkverbindung des Bot-Hosts und versuche es erneut.",
   "e851adbe51635e06": "Das ausgewählte Bot-Modell ist nicht verfügbar.",
   "46078f709fa161e4": "Die strikt schreibgeschützte Sandbox ist auf dieser Plattform oder in dieser Anbieterversion nicht verfügbar.",
   "0967df35abe4fbec": "Diese Anbieterversion unterstützt die MCP-Isolierung für Bots nicht.",
@@ -25079,8 +25083,22 @@
   "f57ddcfde6b816ea": "Der Lauf hat sein Limit erreicht",
   "d236f5088f046aba": "Die Warteschlange ist voll",
   "9712679d21d068c8": "Bot-Laufzeit nicht verfügbar",
+  "533d3ba1f3d1035e": [
+    "Führe auf dem Bot-Host folgenden Befehl aus:",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
   "91778bf3b53184e9": "Gateway-Einstellungen öffnen",
   "87463471eef8d5c0": "Verbindung prüfen",
+  "a045cf0856cdb4f3": "Anmeldeeinstellungen des Anbieters öffnen",
   "2bba8490579e4c32": "Modell auswählen",
   "2e2abdc28f6288db": "Nicht zur Warteschlange hinzugefügt",
   "e787fdbeb5edd5a1": "Die Warteschlange ist voll. Deine Eingabe bleibt für einen neuen Versuch erhalten.",

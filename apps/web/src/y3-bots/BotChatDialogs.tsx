@@ -1,4 +1,8 @@
-import { botCapabilityFailureReason, botCapabilityResult } from "./botCapability";
+import {
+  botCapabilityFailureReason,
+  botCapabilityResult,
+  savedBotProviderReason,
+} from "./botCapability";
 import { useAtomValue } from "@effect/atom-react";
 import {
   BotClientRequestId,
@@ -27,6 +31,7 @@ import {
   BotPermissionSelect,
   BotProjectSelect,
   BotRuntimeFields,
+  BotModelDisplay,
   BotTime,
   useBotGatewayAvailable,
   useBotProviders,
@@ -124,9 +129,11 @@ export function ChatHistoryDialog({
                   <p className="truncate text-xs text-muted-foreground">
                     {chat.latestMessagePreview ?? <BotTime value={chat.updatedAt} relative />}
                   </p>
-                  <code className="block truncate text-xs text-muted-foreground">
-                    {chat.frozenModelSelection.providerInstanceId} /{" "}
-                    {chat.frozenModelSelection.model}
+                  <code className="block text-xs text-muted-foreground">
+                    <BotModelDisplay
+                      environmentId={environmentId}
+                      selection={chat.frozenModelSelection}
+                    />
                   </code>
                 </div>
                 {status === "archived" ? (
@@ -203,13 +210,15 @@ export function NewJobChatDialog({
   const create = useAtomCommand(y3Bots.createChat);
   const effectiveCeiling = bot.permissionCeiling === "read-only" ? "read-only" : ceiling;
   const gatewayAvailable = useBotGatewayAvailable(environmentId);
-  const capability = botCapabilityResult(
-    providers,
-    model,
-    effectiveCeiling,
-    bot.enabledMcpServers,
-    gatewayAvailable,
-  );
+  const capability =
+    savedBotProviderReason(model, bot.defaultModelSelection, detail.capabilityReason) ??
+    botCapabilityResult(
+      providers,
+      model,
+      effectiveCeiling,
+      bot.enabledMcpServers,
+      gatewayAvailable,
+    );
   const canSubmit =
     !pending &&
     bot.status === "active" &&
@@ -274,6 +283,7 @@ export function NewJobChatDialog({
         allowDefault
       />
       <BotRuntimeFields
+        environmentId={environmentId}
         providers={providers}
         selection={model}
         capability={capability}
@@ -308,13 +318,15 @@ export function MigrateChatDialog({
   const [failure, setFailure] = useState<BotProviderCapabilityReason | null>(null);
   const effectiveCeiling = detail.bot.permissionCeiling === "read-only" ? "read-only" : ceiling;
   const gatewayAvailable = useBotGatewayAvailable(environmentId);
-  const capability = botCapabilityResult(
-    providers,
-    model,
-    effectiveCeiling,
-    detail.bot.enabledMcpServers,
-    gatewayAvailable,
-  );
+  const capability =
+    savedBotProviderReason(model, detail.bot.defaultModelSelection, detail.capabilityReason) ??
+    botCapabilityResult(
+      providers,
+      model,
+      effectiveCeiling,
+      detail.bot.enabledMcpServers,
+      gatewayAvailable,
+    );
   const enabled =
     permitted &&
     !pending &&
@@ -358,6 +370,7 @@ export function MigrateChatDialog({
       }}
     >
       <BotRuntimeFields
+        environmentId={environmentId}
         providers={providers}
         selection={model}
         capability={capability}
@@ -366,7 +379,13 @@ export function MigrateChatDialog({
           setFailure(null);
         }}
       />
-      {failure && <BotCapabilityAlert reason={failure} />}
+      {failure && failure !== capability && (
+        <BotCapabilityAlert
+          reason={failure}
+          environmentId={environmentId}
+          provider={providers.find(({ instanceId }) => instanceId === model?.providerInstanceId)}
+        />
+      )}
       <BotPermissionSelect
         value={effectiveCeiling}
         onChange={(value) => {
@@ -496,6 +515,7 @@ export function DelegateWorkerDialog({
         }}
       />
       <BotRuntimeFields
+        environmentId={environmentId}
         providers={providers}
         selection={model}
         capability={capability}

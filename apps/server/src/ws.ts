@@ -2308,7 +2308,7 @@ export const layerServerConfigWsRpc = (options: {
                       .getInstance(provider.instanceId)
                       .pipe(
                         Effect.flatMap((instance) =>
-                          readBotCapabilities(instance?.orchestrationAdapter),
+                          readBotCapabilities(instance?.orchestrationAdapter, provider),
                         ),
                       )
                   : readBotCapabilities(undefined)

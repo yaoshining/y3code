@@ -1,4 +1,10 @@
-import { botCapabilityMessage, botCapabilityResult } from "./botCapability";
+import {
+  botActivationCapability,
+  botCapabilityMessage,
+  botCapabilityResult,
+  botDisplayStatus,
+  savedBotProviderReason,
+} from "./botCapability";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarGenerationAction, BotAvatarProposals } from "./BotAvatarProposalCard";
 import { useAtomValue } from "@effect/atom-react";
@@ -10,7 +16,6 @@ import {
   type BotDetail,
   type BotId,
   type BotPermissionCeiling,
-  type BotRunState,
   type BotWorker,
   type BotWorkerId,
   type EnvironmentId,
@@ -68,6 +73,7 @@ import {
 import {
   BotCard,
   BotFacts,
+  BotModelDisplay,
   BotPermissionLabel,
   BotTime,
   HostIcon,
@@ -241,13 +247,17 @@ function BotHome({
   const summary = useAtomValue(y3Bots.index(environmentId), (result) =>
     AsyncResult.getOrElse(result, () => null)?.bots.find(({ id }) => id === bot.id),
   );
-  const status = !connected
-    ? "offline"
-    : bot.status === "archived"
-      ? "archived"
-      : bot.status === "paused"
-        ? "paused"
-        : (summary?.runState ?? "idle");
+  const capabilityReason = summary?.capabilityReason ?? detail.capabilityReason;
+  const status = botDisplayStatus(
+    !connected
+      ? "offline"
+      : bot.status === "archived"
+        ? "archived"
+        : bot.status === "paused"
+          ? "paused"
+          : (summary?.runState ?? "idle"),
+    capabilityReason,
+  );
   const worker = tab === "chat" ? requestedWorker : undefined;
   const params = { environmentId, botId: bot.id };
   const selectedChat = chat.kind === "job" ? { chat: chat.id } : {};
@@ -319,13 +329,22 @@ function BotHome({
           <span className="min-w-0 truncate font-semibold text-foreground">{title}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-          <div className="hidden items-center gap-2 sm:flex">
+          <div
+            className={
+              status === "auth_pending" || status === "network_error"
+                ? undefined
+                : "hidden sm:block"
+            }
+          >
             <BotStatusBadge status={status} />
+          </div>
+          <div className="hidden sm:block">
             <BotPauseButton compact environmentId={environmentId} detail={detail} />
           </div>
           <BotMenu
             environmentId={environmentId}
             bot={bot}
+            capabilityReason={capabilityReason}
             onSettings={openSettings}
             onDelete={() => setDialog("delete")}
           />
@@ -513,7 +532,7 @@ function BotSummaryPanel({
 }: {
   environmentId: EnvironmentId;
   detail: BotDetail;
-  status: BotRunState | "archived";
+  status: ReturnType<typeof botDisplayStatus>;
 }) {
   const { bot } = detail;
   const host = useEnvironmentIdentities().find((item) => item.environmentId === environmentId);
@@ -560,7 +579,12 @@ function BotSummaryPanel({
           {
             id: "default-model",
             label: <T>Default model</T>,
-            value: bot.defaultModelSelection.model,
+            value: (
+              <BotModelDisplay
+                environmentId={environmentId}
+                selection={bot.defaultModelSelection}
+              />
+            ),
             icon: <CpuIcon className="size-3.5" />,
           },
         ]}
@@ -700,13 +724,35 @@ function BotChatView({
     narrowCeiling(bot.permissionCeiling, chat.permissionCeiling),
     managed?.limits?.maxRuntimeMode ?? "full-access",
   );
-  const capability = botCapabilityResult(
-    providers,
-    chat.frozenModelSelection,
-    ceiling,
-    bot.enabledMcpServers,
-    gatewayAvailable,
+  const provider = providers.find(
+    ({ instanceId }) => instanceId === chat.frozenModelSelection.providerInstanceId,
   );
+  const capability =
+    savedBotProviderReason(
+      chat.frozenModelSelection,
+      bot.defaultModelSelection,
+      detail.capabilityReason,
+    ) ??
+    botCapabilityResult(
+      providers,
+      chat.frozenModelSelection,
+      ceiling,
+      bot.enabledMcpServers,
+      gatewayAvailable,
+    );
+  const activation = botActivationCapability(
+    providers,
+    bot,
+    gatewayAvailable,
+    detail.capabilityReason,
+  );
+  const recovery = bot.status === "paused" ? activation : capability;
+  const recoveryProvider =
+    bot.status === "paused"
+      ? providers.find(
+          ({ instanceId }) => instanceId === bot.defaultModelSelection.providerInstanceId,
+        )
+      : provider;
   const delegateReady = canDelegate && runningParent && ceiling !== "read-only";
   const sendBlock =
     bot.status === "archived"
@@ -738,7 +784,12 @@ function BotChatView({
                   {
                     id: "frozen-model",
                     label: <T>Saved chat model</T>,
-                    value: `${chat.frozenModelSelection.providerInstanceId} / ${chat.frozenModelSelection.model}`,
+                    value: (
+                      <BotModelDisplay
+                        environmentId={environmentId}
+                        selection={chat.frozenModelSelection}
+                      />
+                    ),
                   },
                   {
                     id: "effective-ceiling",
@@ -782,7 +833,7 @@ function BotChatView({
                 kind="paused"
                 onHistory={onHistory}
                 onResume={() => void resume({ environmentId, input: { botId: bot.id } })}
-                resumeDisabled={!canResume}
+                resumeDisabled={!canResume || activation !== "supported"}
               />
             )}
             {canDelegate && !delegateReady && (
@@ -794,10 +845,12 @@ function BotChatView({
                 )}
               </p>
             )}
-            {connected && capability !== "supported" && bot.status === "active" && (
+            {connected && recovery !== "supported" && bot.status !== "archived" && (
               <BotCapabilityAlert
-                reason={capability}
-                {...(canMigrate ? { onChoose: onMigrate } : {})}
+                environmentId={environmentId}
+                provider={recoveryProvider}
+                reason={recovery}
+                {...(canMigrate && bot.status === "active" ? { onChoose: onMigrate } : {})}
               />
             )}
             {run && (
@@ -951,8 +1004,6 @@ function WorkerCard({
   onOpen: () => void;
   onWorktree: () => void;
 }) {
-  const providers = useBotProviders(environmentId);
-  const provider = providers.find(({ instanceId }) => instanceId === worker.providerInstanceId);
   return (
     <BotCard className="grid gap-2 p-3 sm:p-4">
       <div className="flex items-center justify-between gap-2">
@@ -966,7 +1017,7 @@ function WorkerCard({
         <T>
           Delegated by <Var>{detail.bot.name}</Var>
         </T>{" "}
-        · {provider?.displayName ?? worker.providerInstanceId} · {worker.model} ·{" "}
+        · <BotModelDisplay environmentId={environmentId} selection={worker} /> ·{" "}
         <BotPermissionLabel mode={worker.permissionCeiling} />
       </p>
       {worker.waitingReason && (
@@ -1131,7 +1182,11 @@ function WorkerView({
                 label: <T>Permission ceiling</T>,
                 value: <BotPermissionLabel mode={ceiling} />,
               },
-              { id: "model", label: <T>Model</T>, value: worker.model },
+              {
+                id: "model",
+                label: <T>Model</T>,
+                value: <BotModelDisplay environmentId={environmentId} selection={worker} />,
+              },
             ]}
           />
           <p className="text-xs text-muted-foreground">

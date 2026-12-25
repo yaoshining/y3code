@@ -7,9 +7,10 @@ import type {
   EnvironmentId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
-import { Alert, AlertDescription } from "../components/ui/alert";
+import { BotCapabilityAlert } from "./BotStatusAlerts";
+import { botRuntimeLabel } from "./botModelDisplay";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { useSidebarMobile } from "../components/ui/sidebar";
@@ -20,7 +21,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarCandidates } from "./BotAvatarCandidates";
 import { avatarGenerationDraft, BotAvatarGenerator } from "./BotAvatarGenerator";
-import { botCapabilityMessage, botCapabilityResult } from "./botCapability";
+import { botCapabilityResult } from "./botCapability";
 import {
   BotCard,
   BotPermissionLabel,
@@ -79,7 +80,6 @@ function BotCreateProposalCard({
   onConflict: () => void;
 }) {
   const gt = useGT();
-  const resolve = useMessages();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const providers = useBotProviders(environmentId);
@@ -251,9 +251,7 @@ function BotCreateProposalCard({
               <dt className="text-xs text-muted-foreground">
                 <T>Provider and model</T>
               </dt>
-              <dd className="wrap-anywhere">
-                {provider?.displayName ?? selection.providerInstanceId} · {selection.model}
-              </dd>
+              <dd className="wrap-anywhere">{botRuntimeLabel(providers, selection)}</dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">
@@ -279,9 +277,11 @@ function BotCreateProposalCard({
             ))}
           </div>
           {capability !== "supported" && (
-            <Alert variant="warning">
-              <AlertDescription>{botCapabilityMessage(resolve, capability)}</AlertDescription>
-            </Alert>
+            <BotCapabilityAlert
+              reason={capability}
+              environmentId={environmentId}
+              provider={provider}
+            />
           )}
           <div className="grid gap-1 text-xs text-muted-foreground">
             <div className="wrap-anywhere">{gt`Skills: ${{ list: proposal.enabledSkills.join(", ") || gt`None` }}`}</div>

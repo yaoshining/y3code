@@ -13835,6 +13835,8 @@
   "0885a4295919cfe1": "Isso exclui permanentemente a identidade, a memória privada e as automações do Bot. Threads de projeto, árvores de trabalho e pull requests vinculados são mantidos. Arquive o Bot se quiser poder restaurá-lo depois.",
   "e5494edf915c0b7b": "Excluir permanentemente",
   "ba79963085400663": "O provedor do Bot está indisponível.",
+  "3c08cdda30b24a0e": "Faça login no provedor na máquina do Bot e atualize o status.",
+  "fab5caf68eec3e99": "Não foi possível acessar o provedor. Verifique a conexão de rede da máquina do Bot e tente novamente.",
   "e851adbe51635e06": "O modelo selecionado para o Bot está indisponível.",
   "46078f709fa161e4": "O sandbox estrito somente leitura está indisponível nesta plataforma ou versão do provedor.",
   "0967df35abe4fbec": "Esta versão do provedor não oferece suporte ao isolamento de MCP do Bot.",
@@ -18821,8 +18823,22 @@
   "f57ddcfde6b816ea": "A execução atingiu seus limites",
   "d236f5088f046aba": "A fila está cheia",
   "9712679d21d068c8": "Ambiente de execução do bot indisponível",
+  "533d3ba1f3d1035e": [
+    "Na máquina do Bot, execute",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
   "91778bf3b53184e9": "Abrir configurações do gateway",
   "87463471eef8d5c0": "Verificar conexão",
+  "a045cf0856cdb4f3": "Abrir configurações de login do provedor",
   "2bba8490579e4c32": "Escolher modelo",
   "2e2abdc28f6288db": "Não foi adicionado à fila",
   "e787fdbeb5edd5a1": "A fila está cheia. Sua entrada foi mantida para você tentar novamente.",
@@ -24566,6 +24582,8 @@
   "fe9cabbbe42f9dab": "Esta versão do Git não pode realizar a remoção com segurança.",
   "0325345a208bc875": "Ativo",
   "512c0fd8ae5f4b68": "Arquivado",
+  "3df972bea4a1e056": "Login necessário",
+  "8e2a076e9d28e581": "Erro de rede do provedor",
   "8e4718c779c60cce": "Resolvido",
   "a994d4e4accede16": "Excluído",
   "956adcc722552806": "Removido",

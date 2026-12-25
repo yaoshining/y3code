@@ -66,6 +66,7 @@ import * as McpGateway from "../mcp/McpGateway.ts";
 import { isInteractiveLocalMcpThread } from "../mcp/McpInvocationContext.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { makeRunStore } from "./BotRunStore.ts";
 import { resolveNativeBotRun } from "./BotRunAttribution.ts";
 import * as RolesAndAvatars from "./BotRolesAndAvatars.ts";
@@ -96,6 +97,7 @@ const make = Effect.gen(function* () {
   const runStore = yield* makeRunStore;
   const projection = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
+  const providers = yield* ProviderRegistry.ProviderRegistry;
   const automation = yield* BotAutomations.make(workers.cancelRunWorkers);
   const scheduler = yield* Scheduler.Scheduler;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -175,8 +177,13 @@ const make = Effect.gen(function* () {
       );
     }
   });
+  const capabilityInput = (bot: BotRecord) => ({
+    model: toModelSelection(bot.defaultModelSelection),
+    ceiling: bot.permissionCeiling,
+    mcpServers: bot.enabledMcpServers,
+  });
   const summarize = Effect.fn("BotService.summarize")(function* (bot: BotRecord) {
-    const modelAvailable = yield* sessions.isModelAvailable(bot.defaultModelSelection);
+    const reason = yield* bridge.capability(capabilityInput(bot));
     const { shells, requests } = yield* liveTasks(bot.id);
     const runs = yield* automation.list(bot.id, true);
     const running = runs.filter(BotAutomations.isActiveBotRun);
@@ -234,25 +241,29 @@ const make = Effect.gen(function* () {
       runState:
         bot.status !== "active"
           ? "paused"
-          : requests.length > 0
-            ? "needs_you"
-            : activeHuman ||
-                running.some(({ waitingReason }) => waitingReason === null) ||
-                liveWorkers.some(({ status }) => status === "running")
-              ? "running"
-              : runs.length > 0 || liveWorkers.length > 0
-                ? "waiting"
-                : modelAvailable
-                  ? "idle"
-                  : "error",
-      ...(modelAvailable
-        ? {}
-        : { modelUnavailableReason: "The selected model is unavailable on this host." }),
+          : reason === "provider_unauthenticated"
+            ? "auth_pending"
+            : reason !== "supported"
+              ? "error"
+              : requests.length > 0
+                ? "needs_you"
+                : activeHuman ||
+                    running.some(({ waitingReason }) => waitingReason === null) ||
+                    liveWorkers.some(({ status }) => status === "running")
+                  ? "running"
+                  : runs.length > 0 || liveWorkers.length > 0
+                    ? "waiting"
+                    : "idle",
+      ...(reason === "supported" ? {} : { capabilityReason: reason }),
+      ...(reason === "model_unavailable" || reason === "provider_unavailable"
+        ? { modelUnavailableReason: "The selected model is unavailable on this host." }
+        : {}),
     } satisfies BotSummary;
   });
   const publishIndexDelta = Effect.fn("BotService.publishIndexDelta")(function* (
     upserted: BotIndexDelta["upserted"],
     removed: BotIndexDelta["removed"],
+    metadata?: Pick<BotIndexDelta, "deletedBackingProjectIds" | "availabilityChanged">,
   ) {
     const fromRevision = yield* Ref.getAndUpdate(revision, (current) => current + 1);
     yield* PubSub.publish(updates, {
@@ -261,10 +272,11 @@ const make = Effect.gen(function* () {
       revision: fromRevision + 1,
       upserted,
       removed,
+      ...metadata,
     } satisfies BotIndexDelta);
   });
-  const publish = Effect.fn("BotService.publish")(function* (bot: BotRecord, removed = false) {
-    const upserted = removed || bot.status === "archived" ? [] : [yield* summarize(bot)];
+  const publish = Effect.fn("BotService.publish")(function* (bot: BotRecord) {
+    const upserted = bot.status === "archived" ? [] : [yield* summarize(bot)];
     yield* publishIndexDelta(upserted, upserted.length === 0 ? [bot.id] : []);
   });
   // An empty delta invalidates role presets without rewriting any Bot summaries.
@@ -273,7 +285,11 @@ const make = Effect.gen(function* () {
     includeArchived: boolean,
   ) {
     const bots = yield* store.list(includeArchived);
-    return { revision: yield* Ref.get(revision), bots: yield* Effect.forEach(bots, summarize) };
+    return {
+      revision: yield* Ref.get(revision),
+      bots: yield* Effect.forEach(bots, summarize),
+      deletedBackingProjectIds: yield* store.listDeletedBackingProjects,
+    };
   }, serialized);
   const list = () => listAtRevision(true);
   const subscribeIndex = Stream.unwrap(
@@ -423,8 +439,10 @@ const make = Effect.gen(function* () {
       ...tasks.filter((item) => !isActive(item)).slice(0, 30),
     ];
     const automations = yield* automation.listAutomations(botId);
+    const reason = yield* bridge.capability(capabilityInput(bot));
     return {
       bot,
+      ...(reason === "supported" ? {} : { capabilityReason: reason }),
       chats,
       workers: yield* workers.list(botId),
       items,
@@ -571,9 +589,11 @@ const make = Effect.gen(function* () {
     allowedFrom: ReadonlyArray<BotStatus>,
   ) {
     const previous = yield* needBot(botId);
-    if (status === previous.status) return previous;
-    if (!allowedFrom.includes(previous.status))
+    if (status !== previous.status && !allowedFrom.includes(previous.status))
       return yield* new Y3BotsError({ code: "invalid_transition", botId });
+    if (status === "active")
+      yield* bridge.requireCapability({ ...capabilityInput(previous), botId });
+    if (status === previous.status) return previous;
     const bot = {
       ...previous,
       status,
@@ -599,6 +619,66 @@ const make = Effect.gen(function* () {
     yield* publish(bot);
     return bot;
   }, serialized);
+  const stopOwnedThread = Effect.fn("BotService.stopOwnedThread")(function* (
+    botId: BotId,
+    threadId: ThreadId,
+  ) {
+    const failure = () => new Y3BotsError({ code: "conflict", botId });
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failure));
+    if (shell === null || shell.deletedAt !== null) return;
+    const stopped = yield* threads
+      .dispatch({
+        type: "thread.stop",
+        threadId,
+        commandId: CommandId.make(`y3-bot-delete-stop:${yield* random.uuidV4()}`),
+        reason: "Bot deleted",
+      })
+      .pipe(Effect.mapError(failure));
+    const requested = new Set(
+      stopped.storedEvents.flatMap(({ event }) =>
+        event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request"
+          ? [event.payload.runId]
+          : [],
+      ),
+    );
+    const { runs } = yield* orchestrator
+      .getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["queued", ...ThreadManagementService.ACTIVE_RUN_STATUSES],
+      })
+      .pipe(Effect.mapError(failure));
+    for (const run of runs) {
+      if (run.status !== "queued") continue;
+      yield* threads
+        .dispatch({
+          type: "queued-run.cancel",
+          threadId,
+          runId: run.id,
+          commandId: CommandId.make(`y3-bot-delete-cancel:${run.id}`),
+        })
+        .pipe(Effect.mapError(failure));
+    }
+    const active = runs.filter(ThreadManagementService.isActiveRun);
+    for (const run of active) {
+      if (requested.has(run.id)) continue;
+      yield* orchestrator
+        .dispatch({
+          type: "run.interrupt",
+          threadId,
+          runId: run.id,
+          commandId: CommandId.make(`y3-bot-delete-interrupt:${yield* random.uuidV4()}`),
+          reason: "Bot deleted",
+          holdQueue: true,
+          allowAlreadySettled: true,
+        })
+        .pipe(Effect.mapError(failure));
+    }
+    for (const run of active) {
+      const result = yield* threads
+        .waitForThread({ projectId: shell.projectId, threadId, runId: run.id, timeoutMs: 15_000 })
+        .pipe(Effect.mapError(failure));
+      if (result.timedOut) return yield* failure();
+    }
+  });
   const remove = Effect.fn("BotService.delete")(function* (input: BotDeleteInput) {
     const bot = yield* needBot(input.botId);
     if (bot.name !== input.confirmName)
@@ -612,10 +692,46 @@ const make = Effect.gen(function* () {
     yield* store.update(revoked);
     yield* invalidateThreadAuthority(revoked);
     yield* workers.abortWorkers(revoked);
+    const ownedThreads = new Set([
+      ...(yield* store.listChats(bot.id)).map(({ threadId }) => threadId),
+      ...(yield* workerStore.list(bot.id)).flatMap(({ workerThreadId }) =>
+        workerThreadId === null ? [] : [workerThreadId],
+      ),
+    ]);
+    yield* Effect.forEach(ownedThreads, (id) => stopOwnedThread(bot.id, id), {
+      concurrency: 4,
+      discard: true,
+    });
     yield* automation.abortRuns(revoked);
-    yield* memory.remove(bot.id);
-    yield* store.delete(bot.id);
-    yield* publish(bot, true);
+    const backingProjectId = yield* store.transaction(
+      Effect.gen(function* () {
+        const projectId = yield* store.permanentlyDelete(bot, revoked.updatedAt);
+        yield* memory.remove(bot.id);
+        return projectId;
+      }),
+    );
+    yield* publishIndexDelta(
+      [],
+      [bot.id],
+      backingProjectId === undefined ? undefined : { deletedBackingProjectIds: [backingProjectId] },
+    );
+    if (backingProjectId !== undefined) {
+      // Archiving is metadata-only; deleting a project would also delete its thread history.
+      yield* projects
+        .update({
+          projectId: backingProjectId,
+          commandId: CommandId.make(yield* random.uuidV4()),
+          archived: true,
+        })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not archive a deleted Bot's backing project", {
+              botId: bot.id,
+              cause,
+            }),
+          ),
+        );
+    }
     return { botId: bot.id };
   }, serialized);
   const createChat = Effect.fn("BotService.createChat")(function* (input: BotCreateChatInput) {
@@ -1015,8 +1131,6 @@ const make = Effect.gen(function* () {
       };
     const permissionCeiling = input.permissionCeiling ?? preset?.permissionCeiling ?? "read-only";
     const enabledMcpServers = input.enabledMcpServers ?? preset?.enabledMcpServers ?? [];
-    if (!(yield* sessions.isModelAvailable(defaultModelSelection)))
-      return yield* new Y3BotsError({ code: "unavailable" });
     yield* bridge.requireCapability({
       model: toModelSelection(defaultModelSelection),
       ceiling: permissionCeiling,
@@ -1326,6 +1440,33 @@ const make = Effect.gen(function* () {
         ),
       ),
       Effect.catch((cause) => Effect.logWarning("Bot index subscription stopped", { cause })),
+    ),
+  );
+  yield* forkParked(
+    Stream.merge(
+      providers.streamChanges.pipe(Stream.map(() => undefined)),
+      bridge.authStateChanges,
+    ).pipe(
+      Stream.runForEach((providerId) =>
+        serialized(
+          Effect.gen(function* () {
+            const bots = (yield* store.list(true)).filter(
+              (bot) =>
+                providerId === undefined ||
+                bot.defaultModelSelection.providerInstanceId === providerId,
+            );
+            if (bots.length === 0) return;
+            const activeBots = bots.filter(({ status }) => status !== "archived");
+            yield* publishIndexDelta(yield* Effect.forEach(activeBots, summarize), [], {
+              availabilityChanged: true,
+            });
+          }),
+        ).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not refresh Bot availability", { cause }),
+          ),
+        ),
+      ),
     ),
   );
   yield* scheduler.register(

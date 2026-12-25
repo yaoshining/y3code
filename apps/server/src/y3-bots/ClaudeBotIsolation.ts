@@ -6,7 +6,7 @@ import type {
   query,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { BotAdapterSessionPolicy } from "@t3tools/provider-core/server/ProviderAdapter";
-import type { BotProviderCapabilities } from "@t3tools/contracts";
+import type { BotProviderAuthState, BotProviderCapabilities } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
@@ -596,6 +596,7 @@ export function makeClaudeBotProbe(
   binaryPath: string,
   env: NodeJS.ProcessEnv,
   loadSdk = loadClaudeBotSdk,
+  authStatus?: Effect.Effect<BotProviderAuthState>,
 ) {
   let cached: { key: string; run: Effect.Effect<void, ClaudeBotIsolationError> } | undefined;
   const run = Effect.fn("ClaudeBotIsolation.capabilities")(function* () {
@@ -660,5 +661,17 @@ export function makeClaudeBotProbe(
         };
       },
     }),
+    (isolation) =>
+      authStatus === undefined
+        ? isolation
+        : Effect.zipWith(
+            isolation,
+            authStatus,
+            (capabilities, authState) => ({
+              ...capabilities,
+              authState,
+            }),
+            { concurrent: true },
+          ),
   );
 }

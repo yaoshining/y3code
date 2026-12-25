@@ -23879,6 +23879,8 @@
   "fe9cabbbe42f9dab": "This Git version cannot safely perform the removal.",
   "0325345a208bc875": "Active",
   "512c0fd8ae5f4b68": "Archived",
+  "3df972bea4a1e056": "Sign-in required",
+  "8e2a076e9d28e581": "Provider network error",
   "8e4718c779c60cce": "Settled",
   "a994d4e4accede16": "Deleted",
   "956adcc722552806": "Removed",
@@ -24599,6 +24601,8 @@
   "0885a4295919cfe1": "This permanently deletes the Bot’s identity, private memory, and automations. Linked project threads, worktrees, and pull requests are preserved. Archive the Bot instead if you might want to restore it later.",
   "e5494edf915c0b7b": "Permanently Delete",
   "ba79963085400663": "The Bot provider is unavailable.",
+  "3c08cdda30b24a0e": "Sign in to the provider on the Bot host, then refresh its status.",
+  "fab5caf68eec3e99": "The provider could not be reached. Check the Bot host’s network connection and try again.",
   "e851adbe51635e06": "The selected Bot model is unavailable.",
   "46078f709fa161e4": "The strict read-only sandbox is unavailable on this platform or provider version.",
   "0967df35abe4fbec": "Bot MCP isolation is not supported by this provider version.",
@@ -24723,8 +24727,22 @@
   "f57ddcfde6b816ea": "The run reached its limits",
   "d236f5088f046aba": "The queue is full",
   "9712679d21d068c8": "Bot runtime unavailable",
+  "533d3ba1f3d1035e": [
+    "On the Bot host, run",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
   "91778bf3b53184e9": "Open gateway settings",
   "87463471eef8d5c0": "Check connection",
+  "a045cf0856cdb4f3": "Open provider sign-in settings",
   "2bba8490579e4c32": "Choose model",
   "2e2abdc28f6288db": "Not added to the queue",
   "e787fdbeb5edd5a1": "The queue is full. Your input is kept so you can retry.",

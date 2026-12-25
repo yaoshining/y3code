@@ -142,6 +142,8 @@ import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as BotBridge from "./BotExecutionBridge.ts";
+import * as BotStore from "./BotStore.ts";
+import { vi } from "vite-plus/test";
 import * as BotRpc from "./BotRpc.ts";
 import * as BotService from "./BotService.ts";
 import { makeRunStore } from "./BotRunStore.ts";
@@ -245,15 +247,35 @@ const harness = (
           import("effect/Scope").Scope
         >;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+    readonly schedulerTicked?: Queue.Queue<void>;
+    readonly active?: boolean;
   },
 ) => {
   const sources = new Map<string, Effect.Effect<void>>();
-  const scheduler = Layer.succeed(Scheduler.Scheduler, {
-    register: Effect.fnUntraced(function* <E, R>(name: string, work: Effect.Effect<void, E, R>) {
-      const context = yield* Effect.context<R>();
-      sources.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
-    }),
-  });
+  const schedulerTicked = options?.schedulerTicked;
+  const scheduler =
+    schedulerTicked === undefined
+      ? Layer.succeed(Scheduler.Scheduler, {
+          register: Effect.fnUntraced(function* <E, R>(
+            name: string,
+            work: Effect.Effect<void, E, R>,
+          ) {
+            const context = yield* Effect.context<R>();
+            sources.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+          }),
+        })
+      : Layer.effect(
+          Scheduler.Scheduler,
+          Effect.map(Scheduler.Scheduler, (scheduler) => ({
+            register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+              scheduler.register(
+                name,
+                name === "y3-bots"
+                  ? work.pipe(Effect.tap(() => Queue.offer(schedulerTicked, undefined)))
+                  : work,
+              ),
+          })),
+        ).pipe(Layer.provide(Scheduler.layer));
   const catalog = Layer.effect(
     ProviderRegistry.ProviderRegistry,
     Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({ ...registry, getProviders })),
@@ -300,7 +322,10 @@ const harness = (
         ? options.adapters
         : Effect.succeed(options?.adapters ?? adapters),
     ),
-    Layer.succeed(ServerActivation, Effect.never),
+    Layer.succeed(
+      ServerActivation,
+      options?.active || schedulerTicked !== undefined ? Effect.void : Effect.never,
+    ),
     Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
       runForThread: () => Effect.succeed({ status: "no-script" }),
     }),
@@ -778,16 +803,25 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
     const simulateOldVersion = Effect.gen(function* () {
       const bots = yield* getBots;
       const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
-      const { bot } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const host = yield* identity.getEnvironmentId;
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(botInput(host));
+      const removed = yield* bots.create(botInput(host, "Legacy removed Bot"));
+      const removedThreadId = removed.chats[0]!.threadId;
       const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM y3_bot_bots WHERE id = ${removed.bot.id}`;
       yield* sql`DROP TABLE y3_bot_role_presets`;
       yield* sql`DROP TABLE y3_bot_image_gen_config`;
       yield* sql`DROP TABLE y3_bot_avatar_assets`;
       yield* sql`DROP TABLE y3_bot_avatar_proposals`;
       yield* sql`DROP TABLE y3_bot_avatar_history`;
       yield* sql`DROP TABLE y3_bot_create_proposals`;
-      yield* sql`DELETE FROM y3_bot_migrations WHERE version = 5`;
-      return bot;
+      yield* sql`DROP TABLE y3_bot_deleted_backing_projects`;
+      yield* sql`DROP TABLE y3_bot_deleted_threads`;
+      yield* sql`DELETE FROM y3_bot_migrations WHERE version >= 5`;
+      return { bot, removedThreadId, activeThreadId: home!.threadId };
     });
     const before = yield* simulateOldVersion.pipe(
       Effect.provide(harness(config).layer),
@@ -797,9 +831,22 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        [1, 2, 3, 4, 5].map((version) => ({ version })),
+        [1, 2, 3, 4, 5, 6].map((version) => ({ version })),
       );
-      expect((yield* bots.get({ botId: before.id })).bot).toEqual(before);
+      expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual(before.bot);
+      expect(yield* sql`SELECT threadId, botId FROM y3_bot_deleted_threads`).toEqual([
+        { threadId: before.removedThreadId, botId: null },
+      ]);
+      expect(yield* sql`SELECT projectId FROM y3_bot_deleted_backing_projects`).toEqual([]);
+      const bridge = yield* BotBridge.BotExecutionBridge;
+      const guard = (threadId: ThreadId) =>
+        bridge.beforeThreadMutation({
+          type: "thread.stop",
+          threadId,
+          commandId: CommandId.make("legacy-check"),
+        });
+      yield* expectCode(guard(before.removedThreadId), "deleted");
+      yield* guard(before.activeThreadId);
       expect(yield* bots.listRolePresets()).toEqual([]);
       expect((yield* bots.getAvatarCapabilities()).imageGenConfig).toEqual({
         mode: "builtin_local",
@@ -1791,6 +1838,489 @@ it.effect(
     }).pipe(Effect.provide(node)),
 );
 
+it.effect(
+  "tombstones deleted Bot projects and threads without deleting workspaces or history",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const persisted = yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const projects = yield* ProjectService.ProjectService;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const host = yield* identity.getEnvironmentId;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const userProject = yield* initGitProject();
+        const worktree = path.join(config.baseDir, "preserved-user-worktree");
+        yield* git.execute({
+          operation: "test.user-worktree",
+          cwd: userProject.workspaceRoot,
+          args: ["worktree", "add", "--detach", worktree, "HEAD"],
+        });
+        const user = yield* bots.create({
+          ...botInput(host, "User project Bot"),
+          workspaceMode: "project",
+          projectId: userProject.id,
+        });
+        const prUrl = "https://github.com/example/user-project/pull/8";
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make("link-user-project-pr"),
+          threadId: user.chats[0]!.threadId,
+          host: "github.com",
+          repository: "example/user-project",
+          number: 8,
+          url: prUrl,
+          source: "manual",
+        });
+        const isolated = yield* Effect.forEach(["Atlas", "Boreal"], (name) =>
+          Effect.gen(function* () {
+            const {
+              bot,
+              chats: [home],
+            } = yield* bots.create(botInput(host, name));
+            const projectId = bot.backingProjectId!;
+            const project = Option.getOrThrow(yield* projects.getById(projectId));
+            const artifact = path.join(project.workspaceRoot, "keep.txt");
+            yield* fs.writeFileString(artifact, name);
+            yield* threads.dispatch(
+              nativeMessage(home!.threadId, `retained-${name}`, "Keep this history"),
+            );
+            return { bot, projectId, artifact, threadId: home!.threadId };
+          }),
+        );
+        const events = yield* Queue.unbounded<Stream.Success<typeof bots.subscribeIndex>>();
+        yield* bots.subscribeIndex.pipe(
+          Stream.runForEach((event) => Queue.offer(events, event)),
+          Effect.forkScoped,
+        );
+        expect(yield* Queue.take(events)).toMatchObject({
+          type: "snapshot",
+          deletedBackingProjectIds: [],
+        });
+        for (const { bot, projectId, artifact, threadId } of isolated) {
+          yield* bots.remove({ botId: bot.id, confirmName: bot.name });
+          expect(yield* Queue.take(events)).toMatchObject({
+            type: "delta",
+            removed: [bot.id],
+            deletedBackingProjectIds: [projectId],
+          });
+          expect(Option.getOrThrow(yield* projects.getById(projectId)).archivedAt).not.toBeNull();
+          expect(yield* fs.readFileString(artifact)).toBe(bot.name);
+          const denial = yield* Effect.flip(
+            threads.dispatch(nativeMessage(threadId, `deleted-${bot.name}`)),
+          );
+          expect(denial).toMatchObject({
+            cause: { _tag: "Y3BotsError", code: "deleted", botId: bot.id },
+          });
+        }
+        yield* bots.remove({ botId: user.bot.id, confirmName: user.bot.name });
+        expect(yield* Queue.take(events)).toMatchObject({ type: "delta", removed: [user.bot.id] });
+        expect(Option.getOrThrow(yield* projects.getById(userProject.id)).archivedAt).toBeNull();
+        expect(yield* fs.exists(path.join(userProject.workspaceRoot, ".git"))).toBe(true);
+        expect(yield* fs.readFileString(path.join(worktree, "README.md"))).toBe(
+          "Initial Git fixture\n",
+        );
+        return { isolated, userThread: user.chats[0]!.threadId, prUrl };
+      }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const fs = yield* FileSystem.FileSystem;
+        const bridge = yield* BotBridge.BotExecutionBridge;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { isolated, userThread, prUrl } = persisted;
+        const snapshot = Option.getOrThrow(yield* bots.subscribeIndex.pipe(Stream.runHead));
+        expect(snapshot).toMatchObject({
+          type: "snapshot",
+          bots: [],
+          deletedBackingProjectIds: expect.arrayContaining(
+            isolated.map(({ projectId }) => projectId),
+          ),
+        });
+        expect(snapshot.deletedBackingProjectIds).toHaveLength(2);
+        for (const { bot, artifact, threadId } of isolated) {
+          expect(yield* fs.readFileString(artifact)).toBe(bot.name);
+          expect(
+            (yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages,
+          ).toContainEqual(expect.objectContaining({ text: "Keep this history" }));
+          const start = yield* Effect.flip(
+            bridge.beforeTurn({
+              threadId,
+              messageId: MessageId.make("already-queued"),
+              modelSelection: BotBridge.toModelSelection(models[0]),
+              runtimeMode: "approval-required",
+            }),
+          );
+          expect(start).toMatchObject({ code: "deleted", botId: bot.id });
+          const mutate = yield* Effect.flip(
+            orchestrator.dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make(`deleted-history-${bot.name}`),
+              threadId,
+            }),
+          );
+          expect(mutate).toMatchObject({ cause: { code: "deleted", botId: bot.id } });
+        }
+        expect((yield* orchestrator.getThreadShell(userThread))?.pullRequests).toContainEqual(
+          expect.objectContaining({ url: prUrl }),
+        );
+      }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect("deletes only after active Home and Job Chat runs stop and queued messages cancel", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const captured = yield* Ref.make<readonly CapturingCodex.CapturedTurn[]>([]);
+    const adapter = CapturingCodex.makeCapturingCodexAdapter(captured, {
+      modelSelection: BotBridge.toModelSelection(models[0]),
+      response: "Should never finish",
+      holdTurn: Effect.never,
+    });
+    const runtime = harness(config, {
+      adapters: [{ ...adapter, botCapabilities: verifiedBotCapabilities }],
+    });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const job = yield* bots.createChat({ botId: bot.id, title: "Job" });
+      const chats = [home!, job];
+      for (const chat of chats) {
+        const cursor = yield* orchestrator.getThreadEventSequence(chat.threadId);
+        yield* bots.sendChatMessage({
+          botId: bot.id,
+          chatId: chat.id,
+          text: "Running",
+          clientRequestId: BotClientRequestId.make(`running:${chat.id}`),
+        });
+        yield* worker.drain();
+        yield* waitFor(
+          chat.threadId,
+          cursor,
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        const queued = yield* bots.sendChatMessage({
+          botId: bot.id,
+          chatId: chat.id,
+          text: "Queued",
+          clientRequestId: BotClientRequestId.make(`queued:${chat.id}`),
+        });
+        expect(queued.status).toBe("queued");
+      }
+      const cursors = yield* Effect.forEach(chats, (chat) =>
+        orchestrator.getThreadEventSequence(chat.threadId),
+      );
+      const removal = yield* bots
+        .remove({ botId: bot.id, confirmName: bot.name })
+        .pipe(Effect.forkScoped);
+      for (const [index, chat] of chats.entries()) {
+        yield* waitFor(
+          chat.threadId,
+          cursors[index]!,
+          (event) =>
+            event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request",
+        );
+      }
+      yield* worker.drain();
+      yield* Fiber.join(removal);
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      for (const chat of chats) {
+        const { runs, providerTurns } = yield* orchestrator.getThreadRecords(chat.threadId, [
+          "runs",
+          "providerTurns",
+        ]);
+        expect(providerTurns).toMatchObject([{ status: "interrupted" }]);
+        expect(runs).toMatchObject([{ completedAt: expect.anything() }, { status: "cancelled" }]);
+        const cursor = yield* orchestrator.getThreadEventSequence(chat.threadId);
+        const denied = yield* Effect.flip(
+          threads.dispatch(nativeMessage(chat.threadId, "too-late")),
+        );
+        expect(denied).toMatchObject({ cause: { code: "deleted", botId: bot.id } });
+        expect(yield* orchestrator.getThreadEventSequence(chat.threadId)).toBe(cursor);
+      }
+      expect(yield* Ref.get(captured)).toHaveLength(2);
+    }).pipe(Effect.provide(runtime.layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect("rechecks a Bot tombstone inside the event transaction after command planning", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const threadId = home!.threadId;
+      const cursor = yield* orchestrator.getThreadEventSequence(threadId);
+      const commandId = CommandId.make("racing-bot-mutation");
+      const planned = yield* Deferred.make<void>();
+      const deleted = yield* Deferred.make<void>();
+      const commit = eventSink.commitCommand;
+      const spy = vi
+        .spyOn(eventSink, "commitCommand")
+        .mockImplementation((input) =>
+          input.commandId === commandId
+            ? Deferred.succeed(planned, undefined).pipe(
+                Effect.andThen(Deferred.await(deleted)),
+                Effect.andThen(commit(input)),
+              )
+            : commit(input),
+        );
+      yield* Effect.gen(function* () {
+        const dispatch = yield* orchestrator
+          .dispatch({
+            type: "thread.metadata.update",
+            commandId,
+            threadId,
+            title: "Too late to rename",
+          })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(planned);
+        yield* Effect.gen(function* () {
+          const store = yield* BotStore.BotStore;
+          yield* store.permanentlyDelete(bot, bot.updatedAt);
+        }).pipe(Effect.provide(BotStore.layer));
+        yield* Deferred.succeed(deleted, undefined);
+        expect(yield* Fiber.join(dispatch)).toMatchObject({
+          cause: { cause: { code: "deleted", botId: bot.id } },
+        });
+        expect(yield* orchestrator.getThreadEventSequence(threadId)).toBe(cursor);
+        expect(Option.isNone(yield* receipts.getByCommandId(commandId))).toBe(true);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            spy.mockRestore();
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect("blocks Claude Bot creation, chat launch and turns when provider sign-in expires", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const auth = yield* Ref.make<"authenticated" | "unauthenticated" | "network_error">(
+      "authenticated",
+    );
+    const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+    const adapter = {
+      ...scripted(1, config.baseDir, turns),
+      botCapabilities: Effect.zipWith(
+        verifiedBotCapabilities,
+        Ref.get(auth),
+        (capability, authState) => ({
+          ...capability,
+          authState,
+        }),
+      ),
+    };
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const input = {
+        ...botInput(yield* identity.getEnvironmentId),
+        defaultModelSelection: models[1],
+      };
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(input);
+      const botId = bot.id;
+      expect((yield* bots.list()).bots[0]).toMatchObject({ runState: "idle" });
+      const events = yield* Queue.unbounded<Stream.Success<typeof bots.subscribeIndex>>();
+      yield* bots.subscribeIndex.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      expect(yield* Queue.take(events)).toMatchObject({ type: "snapshot" });
+      yield* Ref.set(auth, "unauthenticated");
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const nativeSend = yield* Effect.flip(
+        threads.dispatch(nativeMessage(home!.threadId, "signed-out-native")),
+      );
+      expect(nativeSend).toMatchObject({ cause: { reason: "provider_unauthenticated" } });
+      const delta = yield* Stream.fromQueue(events).pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "delta" &&
+            event.upserted.some(
+              (summary) => summary.id === botId && summary.runState === "auth_pending",
+            ),
+        ),
+        Stream.runHead,
+      );
+      expect(Option.isSome(delta)).toBe(true);
+      expect((yield* bots.list()).bots[0]).toMatchObject({
+        runState: "auth_pending",
+        capabilityReason: "provider_unauthenticated",
+      });
+      expect(yield* bots.get({ botId })).toMatchObject({
+        capabilityReason: "provider_unauthenticated",
+      });
+      const failures: readonly Effect.Effect<unknown, Y3BotsError>[] = [
+        bots.create({ ...input, name: "Signed-out Bot" }),
+        bots.createChat({ botId, title: "Blocked job" }),
+        bots.sendChatMessage({
+          botId,
+          chatId: home!.id,
+          clientRequestId: BotClientRequestId.make("signed-out"),
+          text: "Do not start",
+        }),
+        bots.resume({ botId }),
+      ];
+      for (const operation of failures) {
+        const failure = yield* Effect.result(operation);
+        expect(failure).toMatchObject({
+          _tag: "Failure",
+          failure: { code: "unavailable", reason: "provider_unauthenticated" },
+        });
+      }
+      expect(turns).toHaveLength(0);
+      yield* Ref.set(auth, "network_error");
+      expect((yield* bots.list()).bots[0]).toMatchObject({
+        runState: "error",
+        capabilityReason: "provider_network_error",
+      });
+      yield* Stream.fromQueue(events).pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "delta" &&
+            event.upserted.some(
+              ({ capabilityReason }) => capabilityReason === "provider_network_error",
+            ),
+        ),
+        Stream.runHead,
+      );
+      yield* bots.archive({ botId });
+      expect(yield* Queue.take(events)).toMatchObject({ type: "delta", removed: [botId] });
+      yield* Ref.set(auth, "unauthenticated");
+      expect((yield* bots.list()).bots[0]).toMatchObject({
+        status: "archived",
+        capabilityReason: "provider_unauthenticated",
+      });
+      expect(yield* bots.get({ botId })).toMatchObject({
+        capabilityReason: "provider_unauthenticated",
+      });
+      expect(yield* Queue.take(events)).toMatchObject({ type: "delta", availabilityChanged: true });
+      const archivedIndex = yield* Queue.unbounded<Stream.Success<typeof bots.subscribeIndex>>();
+      yield* bots.subscribeIndex.pipe(
+        Stream.runForEach((event) => Queue.offer(archivedIndex, event)),
+        Effect.forkScoped,
+      );
+      expect(yield* Queue.take(archivedIndex)).toMatchObject({ type: "snapshot", bots: [] });
+      yield* Ref.set(auth, "authenticated");
+      const bridge = yield* BotBridge.BotExecutionBridge;
+      expect(
+        yield* bridge.capability({
+          model: { instanceId: models[1].providerInstanceId, model: models[1].model },
+          ceiling: bot.permissionCeiling,
+          mcpServers: bot.enabledMcpServers,
+        }),
+      ).toBe("supported");
+      expect(yield* Queue.take(archivedIndex)).toMatchObject({
+        type: "delta",
+        availabilityChanged: true,
+        upserted: [],
+        removed: [],
+      });
+      expect((yield* bots.list()).bots[0]?.capabilityReason).toBeUndefined();
+      expect((yield* bots.get({ botId })).capabilityReason).toBeUndefined();
+      expect(yield* bots.restore({ botId })).toMatchObject({ status: "active" });
+    }).pipe(Effect.provide(harness(config, { adapters: [adapter], active: true }).layer));
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "fires a Bot automation through the real scheduler and preserves its single slot after restart",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-08-03T00:59:55Z"));
+      const config = yield* makeConfig;
+      const schedulerTicked = yield* Queue.unbounded<void>();
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const schedulerOptions = { schedulerTicked, adapters: [scripted(0, config.baseDir, turns)] };
+      const first = yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const effectWorker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        yield* Queue.take(schedulerTicked);
+        const { bot } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+        const input = scheduled(bot.id);
+        const automation = yield* bots.upsertAutomation(input);
+        const query = { botId: bot.id };
+        expect((yield* bots.listRuns(query)).items).toEqual([]);
+        yield* TestClock.adjust("5 seconds");
+        yield* Queue.take(schedulerTicked);
+        const runs = (yield* bots.listRuns(query)).items;
+        expect(runs).toHaveLength(1);
+        const [run] = runs;
+        expect(run).toMatchObject({ triggerKind: "scheduled", automationId: automation.id });
+        expect(run!.configSnapshot).toMatchObject({
+          scheduledFor: "2026-08-03T01:00:00.000Z",
+          timezone: "Asia/Shanghai",
+          prompt: input.prompt,
+        });
+        yield* effectWorker.drain();
+        expect(turns.map(({ turn }) => turn.message.messageId)).toEqual([run!.messageId]);
+        yield* finishTurn(turns[0]!, "Scheduled work finished");
+        yield* waitFor(
+          run!.targetThreadId,
+          0,
+          (event) => event.type === "run.updated" && event.payload.status === "completed",
+        );
+        yield* effectWorker.drain();
+        yield* bots.upsertAutomation({
+          ...input,
+          id: automation.id,
+          prompt: "Changed for tomorrow",
+        });
+        yield* TestClock.adjust("5 seconds");
+        yield* Queue.take(schedulerTicked);
+        expect(
+          (yield* bots.listRuns(query)).items.map(({ id, configSnapshot }) => ({
+            id,
+            configSnapshot,
+          })),
+        ).toEqual([{ id: run!.id, configSnapshot: run!.configSnapshot }]);
+        return run!;
+      }).pipe(Effect.provide(harness(config, schedulerOptions).layer), Effect.scoped);
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* Queue.take(schedulerTicked);
+        yield* TestClock.adjust("5 seconds");
+        yield* Queue.take(schedulerTicked);
+        expect(
+          (yield* bots.listRuns({ botId: first.botId })).items.map(({ id, configSnapshot }) => ({
+            id,
+            configSnapshot,
+          })),
+        ).toEqual([{ id: first.id, configSnapshot: first.configSnapshot }]);
+        const history = yield* orchestrator.getThreadRecords(first.targetThreadId, ["messages"]);
+        expect(history.messages.filter(({ role }) => role === "user").map(({ id }) => id)).toEqual([
+          first.messageId,
+        ]);
+        expect(turns.map(({ turn }) => turn.message.messageId)).toEqual([first.messageId]);
+      }).pipe(Effect.provide(harness(config, schedulerOptions).layer), Effect.scoped);
+    }).pipe(Effect.provide(node)),
+);
+
 it.effect.each(["before", "after"] as const)(
   "restarts %s the dispatch receipt without duplicating an occurrence",
   (dispatchCrash) =>
@@ -2407,38 +2937,69 @@ it.effect(
         url: "https://notes.example.test/mcp",
         headers: [],
       } as const;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const interrupt = (
+        turns: McpToolkitSupport.ScriptedStartedTurn[],
+        providerTurnId: ProviderTurnId,
+      ) =>
+        Effect.gen(function* () {
+          interruptedTurns.push(providerTurnId);
+          const { turn, events } = turns.find(
+            ({ turn }) => `provider-turn:${turn.attemptId}` === providerTurnId,
+          )!;
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver: turn.providerThread.driver,
+            providerThreadId: turn.providerThread.id,
+            providerTurnId,
+            runOrdinal: turn.runOrdinal,
+            status: "interrupted",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+        });
+      const childAdapter = scripted(1, config.baseDir, childTurns, ({ providerTurnId }) =>
+        interrupt(childTurns, providerTurnId),
+      );
+      const writer = {
+        ...childAdapter,
+        openSession: (input: Parameters<typeof childAdapter.openSession>[0]) =>
+          childAdapter.openSession(input).pipe(
+            Effect.map((session) => ({
+              ...session,
+              startTurn: (turn: McpToolkitSupport.ScriptedStartedTurn["turn"]) =>
+                (turn.message.text.includes("Review this Git fixture")
+                  ? fs
+                      .writeFileString(
+                        path.join(turn.runtimePolicy.cwd!, "worker-output.txt"),
+                        "Written by the worker\n",
+                      )
+                      .pipe(Effect.orDie)
+                  : Effect.void
+                ).pipe(Effect.andThen(session.startTurn(turn))),
+            })),
+          ),
+      };
       const runtime = harness(config, {
         settings: {
+          defaultRuntimeMode: "auto",
           mcpServers: {
             shared: { enabled: true, transport },
             "target-only": { enabled: true, transport },
           },
           projectSettingsOverrides: {
+            [ProjectId.make("bot-worker-target")]: { defaultRuntimeMode: "auto-accept-edits" },
             [ProjectId.make("bot-git-project")]: {
               mcpServers: { "target-only": { enabled: false, transport } },
             },
           },
         },
         adapters: [
-          scripted(0, config.baseDir, mainTurns),
-          scripted(1, config.baseDir, childTurns, ({ providerTurnId }) =>
-            Effect.gen(function* () {
-              interruptedTurns.push(providerTurnId);
-              const { turn, events } = childTurns.find(
-                ({ turn }) => `provider-turn:${turn.attemptId}` === providerTurnId,
-              )!;
-              yield* Queue.offer(events, {
-                type: "turn.terminal",
-                driver: turn.providerThread.driver,
-                providerThreadId: turn.providerThread.id,
-                providerTurnId,
-                runOrdinal: turn.runOrdinal,
-                status: "interrupted",
-                failure: null,
-                threadDisposition: "reusable",
-              });
-            }),
+          scripted(0, config.baseDir, mainTurns, ({ providerTurnId }) =>
+            interrupt(mainTurns, providerTurnId),
           ),
+          writer,
         ],
       });
       yield* Effect.gen(function* () {
@@ -2457,7 +3018,7 @@ it.effect(
           chats: [home],
         } = yield* bots.create({
           ...botInput(yield* identity.getEnvironmentId),
-          permissionCeiling: "approval-required",
+          permissionCeiling: "auto",
           enabledMcpServers: ["shared", "target-only"],
         });
         const botId = bot.id;
@@ -2470,7 +3031,7 @@ it.effect(
             title: "Review in a checkout",
             prompt: "Review this Git fixture",
             modelSelection: models[1],
-            permissionCeiling: "approval-required",
+            permissionCeiling: "auto",
           });
         yield* expectCode(delegate(home!.id, "not-a-repo"), "invalid_input");
         expect((yield* bots.get({ botId })).workers).toEqual([]);
@@ -2535,7 +3096,7 @@ it.effect(
           chatId: job.id,
           originThreadId: job.threadId,
           providerInstanceId: models[1].providerInstanceId,
-          permissionCeiling: "approval-required",
+          permissionCeiling: "auto-accept-edits",
         });
         expect(childTurns).toHaveLength(0);
         expect((yield* bots.listTasks(chat)).items).toContainEqual(
@@ -2561,6 +3122,7 @@ it.effect(
         }
         expect(worktree).toBeTruthy();
         expect(worktree).not.toBe(project.workspaceRoot);
+        expect(worktree).not.toBe(target.workspaceRoot);
         expect(yield* fs.readFileString(path.join(worktree!, "README.md"))).toBe(
           "Initial Git fixture\n",
         );
@@ -2570,13 +3132,27 @@ it.effect(
           0,
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
         );
+        expect(yield* fs.readFileString(path.join(worktree!, "worker-output.txt"))).toBe(
+          "Written by the worker\n",
+        );
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        for (const { workspaceRoot } of [project, target]) {
+          expect(yield* fs.exists(path.join(workspaceRoot, "worker-output.txt"))).toBe(false);
+          expect(
+            (yield* git.execute({
+              operation: "test.clean-checkout",
+              cwd: workspaceRoot,
+              args: ["status", "--porcelain"],
+            })).stdout,
+          ).toBe("");
+        }
         const workerStore = yield* makeWorkerStore;
         expect((yield* workerStore.find(botId, started.id))?.toolAllowlist).toEqual({
           skills: [],
           mcpServers: ["shared"],
         });
         const bridge = yield* BotBridge.BotExecutionBridge;
-        const workerTools = yield* bridge.tools(threadId, "approval-required");
+        const workerTools = yield* bridge.tools(threadId, "auto-accept-edits");
         expect(workerTools?.tools.mcpServers).toEqual(["shared"]);
         const reserved = yield* workerStore.find(botId, started.id);
         const parentRun = ThreadManagementService.latestActiveRun(
@@ -2592,8 +3168,8 @@ it.effect(
           commandId: reserved.commandId,
           title: reserved.title,
           modelSelection: BotBridge.toModelSelection(models[1]),
-          runtimeMode: "approval-required",
-          parentRuntimeMode: "approval-required",
+          runtimeMode: "auto",
+          parentRuntimeMode: "auto",
         });
         const settings = yield* ServerSettings.ServerSettingsService;
         const sharedName = McpServerName.make("shared");
@@ -2605,12 +3181,12 @@ it.effect(
         expect((yield* workerStore.find(botId, started.id))?.toolAllowlist.mcpServers).toEqual([]);
         yield* settings.updateProjectMcpServer(project.id, sharedName, null);
         expect((yield* retry)?.row.toolAllowlist.mcpServers).toEqual([]);
-        expect((yield* bridge.tools(threadId, "approval-required"))?.tools.mcpServers).toEqual([]);
+        expect((yield* bridge.tools(threadId, "auto-accept-edits"))?.tools.mcpServers).toEqual([]);
         const [child] = childTurns;
         expect(child?.turn).toMatchObject({
           threadId,
           modelSelection: BotBridge.toModelSelection(models[1]),
-          runtimePolicy: { cwd: worktree, runtimeMode: "approval-required" },
+          runtimePolicy: { cwd: worktree, runtimeMode: "auto-accept-edits" },
         });
         const approval = yield* emitRequest(
           child!,
@@ -2738,7 +3314,7 @@ it.effect(
         );
         expect(takeover?.turn).toMatchObject({
           modelSelection: { instanceId: models[1].providerInstanceId, model: models[1].model },
-          runtimePolicy: { runtimeMode: "approval-required", cwd: worktree },
+          runtimePolicy: { runtimeMode: "auto-accept-edits", cwd: worktree },
         });
         yield* finishTurn(takeover!, "Owner follow-up done");
         yield* waitFor(
@@ -2791,7 +3367,7 @@ it.effect(
         );
         expect(yield* client[rpc.stopWorker]({ botId, workerId: stopped.id })).toMatchObject({
           status: "stopped",
-          permissionCeiling: "approval-required",
+          permissionCeiling: "auto-accept-edits",
         });
         yield* worker.drain();
         expect(interruptedTurns).toEqual([
@@ -2808,12 +3384,38 @@ it.effect(
           url: prUrl,
           source: "manual",
         });
-        yield* client[rpc.delete]({ botId, confirmName: bot.name });
+        const beforeDelete = yield* orchestrator.getThreadEventSequence(job.threadId);
+        const deletion = yield* client[rpc.delete]({ botId, confirmName: bot.name }).pipe(
+          Effect.forkScoped,
+        );
+        yield* waitFor(
+          job.threadId,
+          beforeDelete,
+          (event) =>
+            event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request",
+        );
+        yield* worker.drain();
+        yield* Fiber.join(deletion);
+        expect(interruptedTurns).toContain(
+          ProviderTurnId.make(
+            `provider-turn:${
+              mainTurns.find(
+                ({ turn }) => turn.message.messageId === secondParentRun?.userMessageId,
+              )!.turn.attemptId
+            }`,
+          ),
+        );
         expect(yield* orchestrator.getThreadShell(job.threadId)).not.toBeNull();
         expect((yield* orchestrator.getThreadShell(threadId))?.pullRequests).toContainEqual(
           expect.objectContaining({ url: prUrl }),
         );
         expect(yield* fs.exists(worktree!)).toBe(true);
+        expect(yield* fs.exists(path.join(worktree!, "worker-output.txt"))).toBe(true);
+        expect(yield* fs.exists(path.join(target.workspaceRoot, ".git"))).toBe(true);
+        const revoked = yield* Effect.flip(
+          bridge.beforeDispatch(nativeMessage(threadId, "deleted-worker")),
+        );
+        expect(revoked).toMatchObject({ code: "deleted", botId });
       }).pipe(Effect.provide(runtime.layer));
     }).pipe(Effect.provide(node)),
 );

@@ -133,12 +133,17 @@ export const BotRunState = Schema.Literals([
   "running",
   "waiting",
   "needs_you",
+  "auth_pending",
   "paused",
   "offline",
   "error",
 ]);
 export type BotRunState = typeof BotRunState.Type;
+const BotAvailabilityFields = {
+  capabilityReason: Schema.optionalKey(BotProviderCapabilityReason),
+};
 export const BotSummary = Schema.Struct({
+  ...BotAvailabilityFields,
   ...BotRecord.fields,
   latestMessagePreview: Schema.NullOr(BotPreview),
   latestActivityAt: Schema.NullOr(IsoDateTime),
@@ -429,6 +434,7 @@ export const BotTaskItem = Schema.Union([
 ]);
 export type BotTaskItem = typeof BotTaskItem.Type;
 export const BotDetail = Schema.Struct({
+  ...BotAvailabilityFields,
   bot: BotRecord,
   chats: Schema.Array(BotChat),
   workers: Schema.Array(BotWorker),
@@ -442,6 +448,7 @@ export const BotIndexSnapshot = Schema.Struct({
   type: Schema.Literal("snapshot"),
   revision: NonNegativeInt,
   bots: Schema.Array(BotSummary),
+  deletedBackingProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
 });
 export type BotIndexSnapshot = typeof BotIndexSnapshot.Type;
 export const BotIndexDelta = Schema.Struct({
@@ -450,6 +457,8 @@ export const BotIndexDelta = Schema.Struct({
   revision: NonNegativeInt,
   upserted: Schema.Array(BotSummary),
   removed: Schema.Array(BotId),
+  availabilityChanged: Schema.optionalKey(Schema.Literal(true)),
+  deletedBackingProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
 });
 export type BotIndexDelta = typeof BotIndexDelta.Type;
 export const BotIndexEvent = Schema.Union([BotIndexSnapshot, BotIndexDelta]);
@@ -464,6 +473,7 @@ export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError"
     "forbidden",
     "invalid_transition",
     "confirmation_mismatch",
+    "deleted",
     "conflict",
     "revision_conflict",
     "unsafe_memory",
@@ -498,6 +508,7 @@ const page = <S extends Schema.Top>(item: S) =>
 export const BotListResult = Schema.Struct({
   revision: NonNegativeInt,
   bots: Schema.Array(BotSummary),
+  deletedBackingProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
 });
 const BotCreateFields = {
   ...BotIdentityFields,

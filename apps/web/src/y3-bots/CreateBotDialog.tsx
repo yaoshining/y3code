@@ -17,11 +17,16 @@ import { useSidebarMobile } from "../components/ui/sidebar";
 import { Textarea } from "../components/ui/textarea";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
+import { providerManualRefreshStampAtom } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarDraftField, type BotAvatarCandidateSelection } from "./BotAvatarPickerDialog";
 import { DEFAULT_BOT_AVATAR, sameBotAvatar } from "./botAvatar.logic";
-import { botCapabilityResult } from "./botCapability";
+import {
+  botCapabilityFailureReason,
+  botCapabilityResult,
+  type BotCapabilityFailure,
+} from "./botCapability";
 import {
   botCreateDraft,
   createProposalAvatarInput,
@@ -124,7 +129,22 @@ export function CreateBotDialog({
     ceiling,
     avatarStylePrompt,
   } = draft;
-  const capability = botCapabilityResult(providers, selection, ceiling, servers, gatewayAvailable);
+  const refreshStamp = useAtomValue(providerManualRefreshStampAtom(environmentId));
+  const [rejection, setRejection] = useState<{
+    environmentId: EnvironmentId;
+    selection: NonNullable<BotCreateDraft["selection"]>;
+    refreshStamp: typeof refreshStamp;
+    reason: BotCapabilityFailure;
+  } | null>(null);
+  const liveReason =
+    rejection?.environmentId === environmentId &&
+    rejection.selection.providerInstanceId === selection?.providerInstanceId &&
+    rejection.selection.model === selection.model &&
+    rejection.refreshStamp === refreshStamp
+      ? rejection.reason
+      : undefined;
+  const capability =
+    liveReason ?? botCapabilityResult(providers, selection, ceiling, servers, gatewayAvailable);
   const canCreate = useAtomValue(y3Bots.create.permissionAtom(environmentId));
   const canConfirm = useAtomValue(y3Bots.confirmCreateProposal.permissionAtom(environmentId));
   const savePreset = useAtomValue(y3Bots.upsertRolePreset.permissionAtom(environmentId));
@@ -147,6 +167,11 @@ export function CreateBotDialog({
     setDraft((current) => ({ ...current, [key]: value }));
   }
   function pickPreset(next: BotRolePreset) {
+    if (
+      next.preferredModelSelection?.providerInstanceId !== selection?.providerInstanceId ||
+      next.preferredModelSelection?.model !== selection?.model
+    )
+      setRejection(null);
     setAvatarCandidate(null);
     setPreset(next);
     setAvatarError(false);
@@ -166,6 +191,7 @@ export function CreateBotDialog({
     setModelVersion((value) => value + 1);
   }
   function startBlank() {
+    setRejection(null);
     setAvatarCandidate(null);
     setPreset(null);
     setAvatarError(false);
@@ -255,6 +281,8 @@ export function CreateBotDialog({
               input: { ...input, avatar, hostEnvironmentId: environmentId },
             });
         if (result._tag === "Failure") {
+          const reason = botCapabilityFailureReason(result.cause);
+          if (reason !== null) setRejection({ environmentId, selection, refreshStamp, reason });
           if (proposal && isBotProposalConflict(result.cause)) {
             setConflicted(true);
             onConflict?.();
@@ -368,6 +396,7 @@ export function CreateBotDialog({
           }))}
           onChange={(id) => {
             setEnvironment(id);
+            setRejection(null);
             setPreset(null);
             setConfirmedCeiling(null);
             setModelVersion((value) => value + 1);
@@ -400,10 +429,18 @@ export function CreateBotDialog({
       )}
       <BotRuntimeFields
         key={modelVersion}
+        environmentId={environmentId}
         providers={providers}
         selection={selection}
         capability={capability}
-        onChange={(value) => edit("selection", value)}
+        onChange={(value) => {
+          if (
+            value?.providerInstanceId !== selection?.providerInstanceId ||
+            value?.model !== selection?.model
+          )
+            setRejection(null);
+          edit("selection", value);
+        }}
       />
       <BotField label={gt`Initial instructions (SOUL.md)`}>
         <Textarea

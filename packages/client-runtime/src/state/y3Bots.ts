@@ -1,6 +1,7 @@
 import {
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
+  ProjectId,
   type BotId,
   type BotIndexEvent,
   type BotIndexSnapshot,
@@ -9,6 +10,8 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-i18n";
 
@@ -30,6 +33,61 @@ import {
 
 const emptyInput = {};
 const initial = Atom.make(AsyncResult.initial<never, never>());
+const backingProjectCacheKey = (environmentId: EnvironmentId) =>
+  `t3.y3Bots.backingProjects:${environmentId}`;
+const decodeBackingProjectIds = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(ProjectId)),
+);
+
+type BotBackingProjectIndex = Pick<BotIndexSnapshot, "bots" | "deletedBackingProjectIds">;
+
+export function createBotBackingProjectCache(
+  getStorage: () => Pick<Storage, "getItem" | "setItem">,
+) {
+  return {
+    read(environmentId: EnvironmentId): readonly ProjectId[] {
+      try {
+        return Option.getOrElse(
+          decodeBackingProjectIds(getStorage().getItem(backingProjectCacheKey(environmentId))),
+          () => [],
+        );
+      } catch {
+        return [];
+      }
+    },
+    write(environmentId: EnvironmentId, ids: readonly ProjectId[]) {
+      try {
+        getStorage().setItem(backingProjectCacheKey(environmentId), JSON.stringify(ids));
+      } catch {
+        // Storage is optional; the live index still filters backing projects.
+      }
+    },
+  };
+}
+
+export function botBackingProjectIds(
+  cached: readonly ProjectId[],
+  list: BotBackingProjectIndex | null,
+  live: BotBackingProjectIndex | null,
+): readonly ProjectId[] {
+  const ids = new Set(list === null ? cached : []);
+  for (const index of [list, live]) {
+    for (const bot of index?.bots ?? []) {
+      if (bot.backingProjectId !== undefined) ids.add(bot.backingProjectId);
+    }
+    for (const id of index?.deletedBackingProjectIds ?? []) ids.add(id);
+  }
+  return ids.size === cached.length && cached.every((id) => ids.has(id)) ? cached : [...ids];
+}
+
+export function isOrdinaryProject(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  botBackingKeys: ReadonlySet<string>,
+  pendingHosts: ReadonlySet<EnvironmentId>,
+) {
+  return !pendingHosts.has(environmentId) && !botBackingKeys.has(`${environmentId}:${projectId}`);
+}
 
 export function applyBotIndexEvent(
   previous: BotIndexSnapshot | null,
@@ -40,18 +98,31 @@ export function applyBotIndexEvent(
   if (previous === null) return null;
   if (event.revision <= previous.revision) return previous;
   if (event.fromRevision !== previous.revision) return null;
-  if (event.upserted.length === 0 && event.removed.length === 0) {
-    return { type: "snapshot", revision: event.revision, bots: previous.bots };
-  }
+  const snapshot = {
+    ...previous,
+    revision: event.revision,
+    ...(event.deletedBackingProjectIds?.length
+      ? {
+          deletedBackingProjectIds: [
+            ...new Set([
+              ...(previous.deletedBackingProjectIds ?? []),
+              ...event.deletedBackingProjectIds,
+            ]),
+          ],
+        }
+      : {}),
+  };
+  if (event.upserted.length === 0 && event.removed.length === 0) return snapshot;
   const bots = new Map(previous.bots.map((bot) => [bot.id, bot]));
   for (const id of event.removed) bots.delete(id);
   for (const bot of event.upserted) bots.set(bot.id, bot);
-  return { type: "snapshot", revision: event.revision, bots: [...bots.values()] };
+  return { ...snapshot, bots: [...bots.values()] };
 }
 
 interface RecoveredBotIndex {
   readonly snapshot: BotIndexSnapshot;
   readonly rolePresetsVersion: object;
+  readonly availabilityVersion: object;
 }
 
 export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>) {
@@ -67,10 +138,17 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
         const rolePresetsVersion =
           previous !== null &&
           event.type === "delta" &&
-          (event.upserted.length !== 0 || event.removed.length !== 0)
+          (event.availabilityChanged ||
+            event.upserted.length !== 0 ||
+            event.removed.length !== 0 ||
+            !!event.deletedBackingProjectIds?.length)
             ? previous.rolePresetsVersion
             : {};
-        const recovered = { snapshot, rolePresetsVersion };
+        const availabilityVersion =
+          previous !== null && event.type === "delta" && !event.availabilityChanged
+            ? previous.availabilityVersion
+            : {};
+        const recovered = { snapshot, rolePresetsVersion, availabilityVersion };
         return Effect.succeed([recovered, [recovered]] as const);
       },
     ),
@@ -171,6 +249,12 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null)?.rolePresetsVersion,
     ),
   );
+  const availabilityVersion = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null)?.availabilityVersion,
+    ),
+  );
   const featureInvalidation = Atom.family((_environmentId: EnvironmentId) =>
     Atom.family((_tag: ReadMethod) => Atom.make<number>(0)),
   );
@@ -207,6 +291,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         return Atom.make((get) => [
           get(invalidation(environmentId)(botId)),
           botId === null ? get(liveIds(environmentId)) : get(visibleBot(environmentId)(botId)),
+          tag === methods.list || tag === methods.get
+            ? get(availabilityVersion(environmentId))
+            : undefined,
         ]);
       },
     });

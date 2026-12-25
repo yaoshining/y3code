@@ -52,7 +52,7 @@ import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
-import { isBotBackingProject, readNonBotProjects, useNonBotProjects } from "../y3-bots/state";
+import { canOpenNonBotProject, readNonBotProjects, useNonBotProjects } from "../y3-bots/state";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -117,7 +117,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       group?: ThreadGroup;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
-    if (isBotBackingProject(projectRef)) return Promise.resolve(null);
+    if (!canOpenNonBotProject(projectRef)) return Promise.resolve(null);
     const projects = readNonBotProjects();
     const projectGroupingSettings = selectProjectGroupingSettings(getClientSettings());
     // Read at call time; status pushes replace the config map and would recreate every sidebar handler.

@@ -16,7 +16,7 @@ import { Button } from "../components/ui/button";
 import { useEnvironmentQuery } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { cn } from "../lib/utils";
-import { BotCard, BotFacts, BotPermissionLabel, BotTime } from "./BotControls";
+import { BotCard, BotFacts, BotModelDisplay, BotPermissionLabel, BotTime } from "./BotControls";
 import { BotStatusBadge, BotWaitingLabel } from "./BotStatusAlerts";
 import { BotPageBody, BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { y3Bots } from "./state";
@@ -279,7 +279,11 @@ function TaskDetails({
           { id: "updated", label: <T>Updated</T>, value: <BotTime value={date} /> },
           ...(item.kind === "worker"
             ? [
-                { id: "model", label: <T>Model</T>, value: item.worker.model },
+                {
+                  id: "model",
+                  label: <T>Model</T>,
+                  value: <BotModelDisplay environmentId={environmentId} selection={item.worker} />,
+                },
                 {
                   id: "ceiling",
                   label: <T>Permission ceiling</T>,

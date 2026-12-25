@@ -1,4 +1,5 @@
 import { copySnapshot } from "./copySnapshot";
+import { BotModelDisplay } from "../../y3-bots/BotControls";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
@@ -3346,8 +3347,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? 0
       : expandedControlsIconOnlyBlockCount;
   const composerControls = props.fixedModelSelection ? (
-    <span className="truncate px-2 text-xs text-muted-foreground">
-      {props.fixedModelSelection.model}
+    <span className="min-w-0 px-2 text-xs whitespace-normal text-muted-foreground">
+      <BotModelDisplay
+        environmentId={environmentId}
+        selection={{
+          providerInstanceId: props.fixedModelSelection.instanceId,
+          model: props.fixedModelSelection.model,
+        }}
+      />
     </span>
   ) : (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
