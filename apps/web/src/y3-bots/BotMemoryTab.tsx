@@ -69,9 +69,8 @@ type Draft = {
 type FileSaveState = {
   pending: "write" | "rollback" | null;
   savedVersion: {
-    id: BotMemoryRevisionId;
+    revision: BotMemoryRevisionSummary;
     content: string;
-    version: number;
     updatedAt: string;
   } | null;
   conflict: boolean;
@@ -264,7 +263,7 @@ function MemoryEditor({
   botId,
   panel,
   file,
-  draft,
+  draft: storedDraft,
   updateDraft,
   saveState,
   updateSave,
@@ -300,7 +299,6 @@ function MemoryEditor({
       input: {
         botId,
         path: file.path,
-        limit: 30,
         ...(cursorHistory.length > 0 ? { cursor: cursorHistory[cursorHistory.length - 1]! } : {}),
       },
     }),
@@ -317,31 +315,45 @@ function MemoryEditor({
   )?.version;
   const accepted =
     savedVersion &&
-    (savedVersion.id === file.currentRevision ||
+    (savedVersion.revision.revisionId === file.currentRevision ||
       (currentVersion === undefined
         ? file.updatedAt <= savedVersion.updatedAt
-        : savedVersion.version > currentVersion))
+        : savedVersion.revision.version > currentVersion))
       ? savedVersion
       : null;
-  const base = accepted?.id ?? file.currentRevision;
+  const base = accepted?.revision.revisionId ?? file.currentRevision;
   const original = accepted?.content ?? file.content;
+  const draftForBase = (current: Draft | undefined) =>
+    current && (current.base === base || current.text !== current.original) ? current : undefined;
+  const draft = draftForBase(storedDraft);
   const text = draft?.text ?? original;
   const dirty = draft !== undefined && draft.text !== draft.original;
   const stale = dirty && draft.base !== base;
-  const version = accepted?.version ?? currentVersion;
+  const version = accepted?.revision.version ?? currentVersion;
+  const history = revisions.data?.items ?? [];
+  const committed = accepted?.revision;
+  const historyItems =
+    cursorHistory.length === 0 &&
+    committed &&
+    !history.some((row) => row.version >= committed.version)
+      ? [committed, ...history]
+      : history;
   const past = draft?.past ?? [];
   const future = draft?.future ?? [];
   const lines = text.split("\n").length;
   const gutter = useRef<HTMLDivElement>(null);
   const tooLarge = maxBytes(text) > MAX_BOT_MEMORY_FILE_BYTES;
   const edit = (next: string, previous: readonly string[], afterwards: readonly string[]) =>
-    updateDraft((current) => ({
-      base: current?.base ?? base,
-      original: current?.original ?? original,
-      text: next,
-      past: previous,
-      future: afterwards,
-    }));
+    updateDraft((stored) => {
+      const current = draftForBase(stored);
+      return {
+        base: current?.base ?? base,
+        original: current?.original ?? original,
+        text: next,
+        past: previous,
+        future: afterwards,
+      };
+    });
   const diff =
     compare && old.data
       ? (diffLines(old.data.content, original, { maxEditLength: 256 }) ?? [
@@ -366,39 +378,41 @@ function MemoryEditor({
           {revisions.error}
         </p>
       )}
-      {revisions.data?.items.map((item) => (
-        <div
-          key={item.revisionId}
-          className={cn(
-            "grid gap-1.5 rounded-lg border p-2.5",
-            compare?.revisionId === item.revisionId && "border-primary/40 bg-accent",
-          )}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <strong className="text-sm">v{item.version}</strong>
-            {item.revisionId === base ? (
-              <Badge size="sm" variant="success">
-                <T>Current</T>
-              </Badge>
-            ) : (
-              <Button size="xs" variant="ghost" onClick={() => setCompare(item)}>
-                <T>Compare</T>
-              </Button>
+      <ul className="grid gap-3">
+        {historyItems.map((item) => (
+          <li
+            key={item.revisionId}
+            className={cn(
+              "grid gap-1.5 rounded-lg border p-2.5",
+              compare?.revisionId === item.revisionId && "border-primary/40 bg-accent",
             )}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {item.author === "owner" ? (
-              <T>Owner</T>
-            ) : item.author === "bot" ? (
-              <T>Bot</T>
-            ) : (
-              <T>Restore</T>
-            )}{" "}
-            · <BotTime value={item.createdAt} />
-          </p>
-          {item.summary && <p className="break-words text-xs">{item.summary}</p>}
-        </div>
-      ))}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <strong className="text-sm">v{item.version}</strong>
+              {item.revisionId === base ? (
+                <Badge size="sm" variant="success">
+                  <T>Current</T>
+                </Badge>
+              ) : (
+                <Button size="xs" variant="ghost" onClick={() => setCompare(item)}>
+                  <T>Compare</T>
+                </Button>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {item.author === "owner" ? (
+                <T>Owner</T>
+              ) : item.author === "bot" ? (
+                <T>Bot</T>
+              ) : (
+                <T>Restore</T>
+              )}{" "}
+              · <BotTime value={item.createdAt} />
+            </p>
+            {item.summary && <p className="break-words text-xs">{item.summary}</p>}
+          </li>
+        ))}
+      </ul>
       <div className="flex flex-wrap gap-2">
         {cursorHistory.length > 0 && (
           <Button
@@ -576,9 +590,8 @@ function MemoryEditor({
                       if (old.data)
                         updateSave({
                           savedVersion: {
-                            id: result.value.file.currentRevision,
+                            revision: result.value.revision,
                             content: old.data.content,
-                            version: result.value.revision.version,
                             updatedAt: result.value.file.updatedAt,
                           },
                         });
@@ -662,9 +675,8 @@ function MemoryEditor({
                       return;
                     }
                     const saved = {
-                      id: result.value.file.currentRevision,
+                      revision: result.value.revision,
                       content: draft.text,
-                      version: result.value.revision.version,
                       updatedAt: result.value.file.updatedAt,
                     };
                     updateSave({ savedVersion: saved, conflict: false, error: null });
@@ -672,7 +684,7 @@ function MemoryEditor({
                       current === undefined ||
                       (current.base === draft.base && current.text === draft.text)
                         ? undefined
-                        : { ...current, base: saved.id, original: saved.content },
+                        : { ...current, base: saved.revision.revisionId, original: saved.content },
                     );
                     setSummary((current) => (current === summary ? "" : current));
                     setCursorHistory([]);

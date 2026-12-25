@@ -5,6 +5,7 @@ import {
   type BotId,
   type BotIndexEvent,
   type BotIndexSnapshot,
+  type BotMemoryMutationResult,
   type EnvironmentId,
   type ServerConfig,
 } from "@t3tools/contracts";
@@ -123,6 +124,8 @@ interface RecoveredBotIndex {
   readonly snapshot: BotIndexSnapshot;
   readonly rolePresetsVersion: object;
   readonly availabilityVersion: object;
+  readonly botChanges: ReadonlyMap<BotId, number>;
+  readonly snapshotVersion: object;
 }
 
 export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>) {
@@ -148,7 +151,23 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
           previous !== null && event.type === "delta" && !event.availabilityChanged
             ? previous.availabilityVersion
             : {};
-        const recovered = { snapshot, rolePresetsVersion, availabilityVersion };
+        const prior = event.type === "delta" ? previous : null;
+        const snapshotVersion = prior?.snapshotVersion ?? {};
+        let botChanges = prior?.botChanges ?? new Map<BotId, number>();
+        if (event.type === "delta" && (event.removed.length > 0 || event.upserted.length > 0)) {
+          const changes = new Map(botChanges);
+          for (const id of new Set([...event.removed, ...event.upserted.map((bot) => bot.id)])) {
+            changes.set(id, (changes.get(id) ?? 0) + 1);
+          }
+          botChanges = changes;
+        }
+        const recovered = {
+          snapshot,
+          rolePresetsVersion,
+          availabilityVersion,
+          botChanges,
+          snapshotVersion,
+        };
         return Effect.succeed([recovered, [recovered]] as const);
       },
     ),
@@ -237,6 +256,14 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       ),
     ),
   );
+  const botChangeVersion = Atom.family((environmentId: EnvironmentId) =>
+    Atom.family((botId: BotId) =>
+      Atom.make((get) => {
+        const data = AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null);
+        return data?.botChanges.get(botId) ?? data?.snapshotVersion;
+      }),
+    ),
+  );
   const liveIds = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const data = AsyncResult.getOrElse(get(index(environmentId)), () => null);
@@ -278,7 +305,16 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
-        if (tag === methods.listRolePresets) return undefined;
+        if (tag === methods.listRolePresets || tag === methods.getMemoryRevision) return undefined;
+        if (
+          (tag === methods.listMemoryFiles ||
+            tag === methods.readMemoryFile ||
+            tag === methods.listMemoryRevisions) &&
+          "botId" in input &&
+          input.botId != null
+        ) {
+          return botChangeVersion(environmentId)(input.botId);
+        }
         if (tag === methods.listAvatarProposals && "botId" in input && input.botId != null) {
           const botId = input.botId;
           return Atom.make((get) => {
@@ -310,14 +346,36 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       target === null ? initial : gated(target.environmentId)(raw(target));
   }
   const listRolePresets = query(methods.listRolePresets);
-  function command<Tag extends WriteMethod>(tag: Tag) {
+  const listMemoryFiles = query(methods.listMemoryFiles);
+  const readMemoryFile = query(methods.readMemoryFile);
+  const listMemoryRevisions = query(methods.listMemoryRevisions);
+  function refreshMemory(
+    { environmentId, input: { botId } }: { environmentId: EnvironmentId; input: { botId: BotId } },
+    registry: AtomRegistry.AtomRegistry,
+    { file: { path } }: BotMemoryMutationResult,
+  ) {
+    const file = { environmentId, input: { botId, path } };
+    registry.refresh(listMemoryFiles({ environmentId, input: { botId } }));
+    registry.refresh(readMemoryFile(file));
+    registry.refresh(listMemoryRevisions(file));
+  }
+  function command<Tag extends WriteMethod>(
+    tag: Tag,
+    refresh?: (
+      target: { environmentId: EnvironmentId; input: EnvironmentRpcInput<NoInfer<Tag>> },
+      registry: AtomRegistry.AtomRegistry,
+      result: EnvironmentRpcSuccess<NoInfer<Tag>>,
+    ) => void,
+  ) {
     const rpc = createEnvironmentRpcCommand(runtime, {
       label: tag,
       tag,
       unavailable,
-      onSuccess: ({ environmentId, input }, registry) =>
+      onSuccess: (target, registry, result) =>
         Effect.sync(() => {
+          const { environmentId, input } = target;
           if (tag === methods.markChatRead) return;
+          refresh?.(target, registry, result);
           if (
             tag === methods.upsertRolePreset ||
             tag === methods.duplicateRolePreset ||
@@ -391,9 +449,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     list: query(methods.list),
     get: query(methods.get),
     listTasks: query(methods.listTasks),
-    listMemoryFiles: query(methods.listMemoryFiles),
-    readMemoryFile: query(methods.readMemoryFile),
-    listMemoryRevisions: query(methods.listMemoryRevisions),
+    listMemoryFiles,
+    readMemoryFile,
+    listMemoryRevisions,
     getMemoryRevision: query(methods.getMemoryRevision),
     listRuns: query(methods.listRuns),
     create: command(methods.create),
@@ -409,9 +467,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     markChatRead: command(methods.markChatRead),
     sendChatMessage: command(methods.sendChatMessage),
     migrateChatRuntime: command(methods.migrateChatRuntime),
-    writeMemoryFile: command(methods.writeMemoryFile),
-    createMemoryTopic: command(methods.createMemoryTopic),
-    rollbackMemoryFile: command(methods.rollbackMemoryFile),
+    writeMemoryFile: command(methods.writeMemoryFile, refreshMemory),
+    createMemoryTopic: command(methods.createMemoryTopic, refreshMemory),
+    rollbackMemoryFile: command(methods.rollbackMemoryFile, refreshMemory),
     upsertAutomation: command(methods.upsertAutomation),
     deleteAutomation: command(methods.deleteAutomation),
     setAutomationEnabled: command(methods.setAutomationEnabled),

@@ -242,6 +242,30 @@ effectIt.effect(
     }),
 );
 
+effectIt.effect("tracks memory changes for removed Bots without restoring their index rows", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const echo = bot("Echo");
+    const events = yield* recoverBotIndex(
+      Stream.make(
+        { type: "snapshot", revision: 10, bots: [atlas, echo] },
+        { type: "delta", fromRevision: 10, revision: 11, removed: [], upserted: [atlas] },
+        { type: "delta", fromRevision: 11, revision: 12, removed: [atlas.id], upserted: [] },
+        { type: "delta", fromRevision: 12, revision: 13, removed: [], upserted: [echo] },
+        { type: "delta", fromRevision: 13, revision: 14, removed: [atlas.id], upserted: [] },
+      ),
+    ).pipe(Stream.runCollect);
+    expect(events.map(({ botChanges }) => botChanges.get(atlas.id))).toEqual([
+      undefined,
+      1,
+      2,
+      2,
+      3,
+    ]);
+    expect(events.at(-1)?.snapshot.bots).toEqual([echo]);
+  }),
+);
+
 effectIt.effect("does not retry a Bot index authorization error", () =>
   Effect.gen(function* () {
     const forbidden = new Y3BotsError({ code: "forbidden" });

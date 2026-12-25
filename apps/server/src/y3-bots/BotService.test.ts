@@ -2061,11 +2061,13 @@ it.effect("rechecks a Bot tombstone inside the event transaction after command p
       const eventSink = yield* EventSink.EventSinkV2;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const {
         bot,
         chats: [home],
       } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
       const threadId = home!.threadId;
+      yield* worker.drain();
       const cursor = yield* orchestrator.getThreadEventSequence(threadId);
       const commandId = CommandId.make("racing-bot-mutation");
       const planned = yield* Deferred.make<void>();

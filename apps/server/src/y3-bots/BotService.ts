@@ -807,18 +807,31 @@ const make = Effect.gen(function* () {
     yield* needBot(botId);
     return yield* memory.read(botId, path);
   }, serialized);
+  const commitMemory = Effect.fn("BotService.commitMemory")(function* (
+    input: Parameters<typeof memory.write>[0],
+  ) {
+    const bot = yield* needBot(input.botId);
+    const result = yield* memory.write(input);
+    yield* publish(bot).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not notify clients of a Bot memory change", {
+          botId: bot.id,
+          cause,
+        }),
+      ),
+    );
+    return result;
+  });
   const writeMemoryFile = Effect.fn("BotService.writeMemoryFile")(function* (
     input: BotWriteMemoryFileInput,
   ) {
-    yield* needBot(input.botId);
-    return yield* memory.write(input);
+    return yield* commitMemory(input);
   }, serialized);
   const createMemoryTopic = Effect.fn("BotService.createMemoryTopic")(function* ({
     slug,
     ...input
   }: BotCreateMemoryTopicInput) {
-    yield* needBot(input.botId);
-    return yield* memory.write({ ...input, path: `topics/${slug}.md`, expectedRevision: null });
+    return yield* commitMemory({ ...input, path: `topics/${slug}.md`, expectedRevision: null });
   }, serialized);
   const getMemoryRevision = Effect.fn("BotService.getMemoryRevision")(function* (
     input: BotGetMemoryRevisionInput,
@@ -852,7 +865,7 @@ const make = Effect.gen(function* () {
     input: BotRollbackMemoryFileInput,
   ) {
     const previous = yield* getMemoryRevision(input);
-    return yield* memory.write({
+    return yield* commitMemory({
       ...input,
       content: previous.content,
       rollbackVersion: previous.version,

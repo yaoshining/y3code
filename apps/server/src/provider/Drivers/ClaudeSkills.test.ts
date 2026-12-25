@@ -243,7 +243,7 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           skill.scope,
           skill.path,
         ]),
-        [["plugin:review", "project", path.join(projectInstall, "skills", "review", "SKILL.md")]],
+        [["plugin:review", "project", path.join(localInstall, "skills", "review", "SKILL.md")]],
       );
       yield* fs.writeFileString(
         path.join(workspace, ".claude", "settings.local.json"),
@@ -262,7 +262,7 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         localSettings.map((skill) => [skill.name, skill.scope, skill.path]),
         [
           ["local:review", "project", path.join(localInstall, "skills", "review", "SKILL.md")],
-          ["plugin:review", "project", path.join(projectInstall, "skills", "review", "SKILL.md")],
+          ["plugin:review", "project", path.join(localInstall, "skills", "review", "SKILL.md")],
         ],
       );
       assert.deepEqual(
@@ -308,12 +308,72 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         yield* discoverClaudeSkills({ homePath: configDir }, worktree),
         localSettings,
       );
+      const aliasedGitDirectory = path.join(tempDir, "linked-git-dir");
+      yield* fs.symlink(worktreeGitDirectory, aliasedGitDirectory);
+      yield* fs.writeFileString(path.join(worktree, ".git"), `gitdir: ../linked-git-dir\n`);
+      yield* fs.writeFileString(
+        path.join(worktreeGitDirectory, "gitdir"),
+        path.relative(worktreeGitDirectory, path.join(worktree, ".git")),
+      );
+      assert.deepEqual(
+        yield* discoverClaudeSkills({ homePath: configDir }, worktree),
+        localSettings,
+      );
+      const aliasedCommonDirectory = path.join(tempDir, "common-git-dir");
+      yield* fs.symlink(path.join(workspace, ".git"), aliasedCommonDirectory);
+      yield* fs.writeFileString(
+        path.join(worktreeGitDirectory, "commondir"),
+        aliasedCommonDirectory,
+      );
       const linkedWorktree = path.join(tempDir, "linked-worktree");
       yield* fs.symlink(worktree, linkedWorktree);
       assert.deepEqual(
         yield* discoverClaudeSkills({ homePath: configDir }, linkedWorktree),
         localSettings,
       );
+    }),
+  );
+
+  it.effect("matches symlinked workspaces and registry project paths in both directions", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const repo = path.join(tempDir, "repo");
+      const nested = path.join(repo, "nested");
+      const alias = path.join(tempDir, "alias");
+      const install = path.join(configDir, "plugins", "review");
+      yield* fs.makeDirectory(path.join(repo, ".git"), { recursive: true });
+      yield* fs.makeDirectory(nested);
+      yield* fs.symlink(nested, alias);
+      const canonical = yield* fs.realPath(nested);
+      yield* writeSkill(path.join(install, "skills"), "review", "# Review");
+      yield* fs.writeFileString(
+        path.join(configDir, "settings.json"),
+        '{"enabledPlugins":{"review@shop":true}}',
+      );
+      for (const [cwd, projectPath] of [
+        [alias, `${canonical}${path.sep}`],
+        [canonical, alias],
+        [repo, path.join(alias, "not-created")],
+        [path.join(alias, "not-created"), repo],
+      ] as const) {
+        yield* fs.writeFileString(
+          path.join(configDir, "plugins", "installed_plugins.json"),
+          JSON.stringify({
+            plugins: { "review@shop": [{ scope: "project", projectPath, installPath: install }] },
+          }),
+        );
+        assert.deepEqual(
+          (yield* discoverClaudeSkills({ homePath: configDir }, cwd)).map(({ name, scope }) => [
+            name,
+            scope,
+          ]),
+          [["review:review", "project"]],
+          `cwd=${cwd}, projectPath=${projectPath}`,
+        );
+      }
     }),
   );
 
