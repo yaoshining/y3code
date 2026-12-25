@@ -106,6 +106,8 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     const now = yield* timestamp;
     for (const row of yield* runs.listRuns(botId, true)) {
       if (
+        row.workerId === undefined &&
+        row.automationId !== undefined &&
         row.status === "queued" &&
         (filter.automationId === undefined || row.automationId === filter.automationId) &&
         (filter.chatId === undefined || row.chatId === filter.chatId)
@@ -265,7 +267,9 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     const chat = chatId === undefined ? undefined : yield* store.findChat(bot.id, chatId);
     if (chat === undefined) return yield* new Y3BotsError({ code: "not_found", botId: bot.id });
     const modelAvailable = yield* sessions.isModelAvailable(chat.frozenModelSelection);
-    const existing = yield* runs.listRuns(bot.id, true);
+    const existing = (yield* runs.listRuns(bot.id, true)).filter(
+      ({ workerId, automationId }) => workerId === undefined && automationId !== undefined,
+    );
     const shell = yield* orchestrator.getThreadShell(chat.threadId).pipe(Effect.mapError(internal));
     const chatBusy =
       shell != null &&
@@ -485,7 +489,8 @@ export const make = Effect.fn("BotAutomations.make")(function* (
           .map(({ id }) => id),
       );
       const children = (yield* workers.list(bot.id, true)).filter(
-        ({ autonomousRunId }) => autonomousRunId === run.id,
+        ({ autonomousRunId, latestFollowupRunId }) =>
+          autonomousRunId === run.id && latestFollowupRunId === undefined,
       );
       const activeNative = cohort.filter(
         (task) => task.origin === "provider_native" && task.completedAt === null,
@@ -624,7 +629,9 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     return yield* patchRun(active, { turnsUsed: 1 });
   });
   const promote = Effect.fn("BotAutomations.promote")(function* (bot: BotRecord) {
-    const pending = yield* runs.listRuns(bot.id, true);
+    const pending = (yield* runs.listRuns(bot.id, true)).filter(
+      ({ workerId, automationId }) => workerId === undefined && automationId !== undefined,
+    );
     let changed = false;
     for (const row of pending.filter(isActiveBotRun)) {
       const updated = yield* advance(bot, row);
@@ -677,17 +684,13 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     listAutomations: runs.listAutomations,
     abortRuns: Effect.fn("BotAutomations.abortRuns")(function* (bot: BotRecord) {
       for (const row of yield* runs.listRuns(bot.id, true))
-        if (isActiveBotRun(row)) yield* interrupt(row);
+        if (row.workerId === undefined && row.automationId !== undefined && isActiveBotRun(row))
+          yield* interrupt(row);
     }),
     list: runs.listRuns,
     listRuns: Effect.fn("BotAutomations.listRuns")(function* (input: BotListRunsInput) {
       yield* needBot(input.botId);
-      const rows = (yield* runs.listRuns(input.botId)).filter(
-        (row) =>
-          (input.automationId === undefined || row.automationId === input.automationId) &&
-          (input.chatId === undefined || row.chatId === input.chatId),
-      );
-      return yield* pageItems(rows, ({ id }) => id, input);
+      return yield* runs.pageRuns(input);
     }),
     runNow: Effect.fn("BotAutomations.runNow")(function* (input: BotRunAutomationNowInput) {
       const bot = yield* needBot(input.botId);
@@ -698,7 +701,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     }),
     stopRun: Effect.fn("BotAutomations.stopRun")(function* (input: BotRunIdInput) {
       const run = yield* runs.findRun(input.botId, input.runId);
-      if (run === undefined)
+      if (run === undefined || run.workerId !== undefined || run.automationId === undefined)
         return yield* new Y3BotsError({ code: "not_found", botId: input.botId });
       if (!isActiveBotRun(run) && run.status !== "queued") return run;
       if (isActiveBotRun(run)) yield* interrupt(run);

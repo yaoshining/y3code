@@ -250,6 +250,10 @@ export interface EventSinkV2Shape {
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     /** Checks authority inside the transaction before committing a new command. */
     readonly beforeCommit?: Effect.Effect<void, unknown>;
+    /** Persists extension state only after a new accepted command wins its receipt. */
+    readonly onAccepted?: (
+      events: readonly OrchestrationV2DomainEvent[],
+    ) => Effect.Effect<void, unknown>;
     readonly cancelUnsettledEffects?: EffectCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
@@ -1207,6 +1211,7 @@ const layerBase: Layer.Layer<
             storedEvents.at(-1)?.sequence ??
             (yield* eventStore.latestSequence({ threadId: input.threadId }));
           const outcomes = yield* applyStoredEvents(storedEvents);
+          if (input.onAccepted !== undefined) yield* input.onAccepted(normalized);
           const cancelledEffectIds = yield* cancelUnsettledEffects(
             input.threadId,
             input.cancelUnsettledEffects,

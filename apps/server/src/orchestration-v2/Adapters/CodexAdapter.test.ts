@@ -659,6 +659,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly backgroundCompaction?: Effect.Effect<boolean>;
     readonly attachmentsDir?: string;
     readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
+    readonly botPolicy?: ProviderAdapter.BotAdapterSessionPolicy;
     readonly ensureThread?: boolean;
   } = {},
 ) {
@@ -715,6 +716,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     providerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, ...options.runtimePolicy },
+    ...(options.botPolicy === undefined ? {} : { botPolicy: options.botPolicy }),
     promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
   });
@@ -744,9 +746,10 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
 });
 
 describe("CodexAdapter session lifecycle & initialize", () => {
-  it.effect("applies an explicit read-only sandbox before the first turn starts", () =>
+  it.effect("applies a read-only Bot sandbox before the first turn starts", () =>
     Effect.gen(function* () {
       const { controller } = yield* openCodexHarness({
+        botPolicy: { ceiling: "read-only", skills: [], builtinMcp: false },
         runtimePolicy: { sandboxPolicy: { type: "readOnly" } },
       });
       assert.include(

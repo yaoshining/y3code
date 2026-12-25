@@ -27,7 +27,7 @@ export const resolveNativeBotRun = Effect.fn("BotRunAttribution.resolveNativeBot
     Pick<OrchestrationV2ConversationMessage, "delegatedCompletion"> | undefined,
     E
   >;
-  readonly root: (id: MessageId) => Effect.Effect<A | undefined, E>;
+  readonly root: (id: MessageId, nativeRunId: RunId) => Effect.Effect<A | undefined, E>;
   readonly memo?: Map<RunId, A | undefined>;
 }) {
   let cursor: OrchestrationV2Run | undefined = input.run;
@@ -39,7 +39,7 @@ export const resolveNativeBotRun = Effect.fn("BotRunAttribution.resolveNativeBot
       break;
     }
     seen.add(cursor.id);
-    result = yield* input.root(cursor.userMessageId);
+    result = yield* input.root(cursor.userMessageId, cursor.id);
     if (result !== undefined) break;
     const source = botRunSource(cursor, yield* input.message(cursor));
     cursor = source === undefined ? undefined : yield* input.lookup(source);

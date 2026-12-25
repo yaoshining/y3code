@@ -1,5 +1,7 @@
 import {
   BotClientRequestId,
+  BotOccurrenceId,
+  BotRunId,
   BotWorkerId,
   type BotProviderAuthState,
   type BotProviderCapabilityReason,
@@ -20,6 +22,7 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationV2ServerCommand,
+  type OrchestrationV2DomainEvent,
   type RuntimeMode,
   type ProjectId,
   type RunId,
@@ -94,7 +97,17 @@ export const BotDispatch = Context.Reference<boolean>("t3/y3-bots/BotDispatch", 
 
 // Stamped at the authorized client entry point; the wire cannot supply this key.
 export const NativeBotDispatch = Symbol("NativeBotDispatch");
-type BotCommand = OrchestrationV2ServerCommand & { readonly [NativeBotDispatch]?: true };
+const BotMessageAdmission = Symbol("BotMessageAdmission");
+type BotCommand = OrchestrationV2ServerCommand & {
+  readonly [NativeBotDispatch]?: true;
+  readonly [BotMessageAdmission]?: {
+    readonly chatId: BotChat["id"];
+    readonly authVersion: number;
+    readonly revocationGeneration: number;
+    readonly workerId?: BotWorkerId;
+    readonly policy?: Policy;
+  };
+};
 
 const isOwnerWorkerMessage = (
   message: Pick<OrchestrationV2ConversationMessage, "createdBy" | "senderThreadId"> | undefined,
@@ -164,6 +177,10 @@ interface ExecutionBridge {
     (Policy & { readonly authVersion: number; readonly botId: BotRecord["id"] }) | undefined
   >;
   readonly beforeDispatch: (command: BotCommand) => Check<OrchestrationV2ServerCommand>;
+  readonly onMessageAccepted: (
+    command: Extract<BotCommand, { type: "message.dispatch" }>,
+    events: readonly OrchestrationV2DomainEvent[],
+  ) => Check<void>;
   readonly skipsDelegatedFollowup: (threadId: ThreadId) => Check<boolean>;
   readonly workerReportControls: <A extends WorkerReportControls>(
     threadId: ThreadId,
@@ -252,6 +269,7 @@ const disabled: ExecutionBridge = {
   capability: () => Effect.succeed("provider_unavailable"),
   requireCapability: () => Effect.fail(disabledError),
   beforeTurn: () => Effect.undefined,
+  onMessageAccepted: () => Effect.void,
   context: () => Effect.succeed(""),
   tools: () => Effect.undefined,
   beforeDispatch: Effect.succeed,
@@ -312,6 +330,7 @@ const make = Effect.gen(function* () {
   const checkOwnedThread = Effect.fn("BotExecutionBridge.checkOwnedThread")(function* (
     threadId: ThreadId,
     allowTerminal = false,
+    allowStaleWorker = false,
   ) {
     const worker = yield* workers.findByThread(threadId);
     if (worker !== undefined) yield* beforeThreadMutation(threadId);
@@ -322,7 +341,11 @@ const make = Effect.gen(function* () {
         detail: "This Bot worker is no longer authorized.",
       });
     const owned = yield* checkChat(worker.originThreadId);
-    if (worker.botId !== owned.bot.id || worker.authVersion !== owned.bot.authVersion)
+    if (
+      worker.authorityRevoked ||
+      worker.botId !== owned.bot.id ||
+      (!allowStaleWorker && worker.authVersion !== owned.bot.authVersion)
+    )
       return yield* new Y3BotsError({ code: "forbidden", botId: owned.bot.id });
     return { ...owned, worker };
   });
@@ -409,14 +432,21 @@ const make = Effect.gen(function* () {
   });
   const lookupNativeRun = (threadId: ThreadId, runId: RunId) =>
     projection.getRun(threadId, runId).pipe(Effect.catch(projectionError));
-  const attributedRun = (threadId: ThreadId, run: OrchestrationV2Run) =>
+  const attributedRun = (threadId: ThreadId, run: OrchestrationV2Run, workerId?: BotWorkerId) =>
     resolveNativeBotRun({
       run,
       lookup: (runId) =>
         lookupNativeRun(threadId, runId).pipe(Effect.map((row) => row ?? undefined)),
       message: ({ id }) =>
         projection.getRunMessage(threadId, id).pipe(Effect.catch(projectionError)),
-      root: runs.findByMessage,
+      root: (id, nativeRunId) =>
+        runs
+          .findByMessage(id, workerId)
+          .pipe(
+            Effect.map((run) =>
+              workerId === undefined || run?.nativeRunId === nativeRunId ? run : undefined,
+            ),
+          ),
     });
   const beforeTurn = Effect.fn("BotExecutionBridge.beforeTurn")(function* ({
     threadId,
@@ -427,12 +457,36 @@ const make = Effect.gen(function* () {
     continuing,
     run: nativeRun,
     message,
-  }: Parameters<ExecutionBridge["beforeTurn"]>[0]) {
-    const owned = isOwnerWorkerMessage(message);
-    const { bot, chat, worker } = yield* checkOwnedThread(threadId, owned);
-    const takeover = owned && worker !== undefined;
+    freshOwnerDispatch,
+  }: Parameters<ExecutionBridge["beforeTurn"]>[0] & { readonly freshOwnerDispatch?: true }) {
+    const ownerMessage = isOwnerWorkerMessage(message);
+    const { bot, chat, worker } = yield* checkOwnedThread(
+      threadId,
+      ownerMessage || nativeRun !== undefined,
+      true,
+    );
+    const followup =
+      worker === undefined
+        ? undefined
+        : nativeRun !== undefined
+          ? yield* attributedRun(threadId, nativeRun, worker.id)
+          : ownerMessage && !freshOwnerDispatch
+            ? yield* runs.findByMessage(messageId, worker.id)
+            : undefined;
+    const takeover = worker !== undefined && (ownerMessage || followup !== undefined);
+    // The original delegation never acquires a new auth version. Only a new owner
+    // message, or the exact follow-up it committed, can use the current version.
     if (
-      owned &&
+      worker !== undefined &&
+      worker.authVersion !== bot.authVersion &&
+      !(freshOwnerDispatch && ownerMessage) &&
+      followup?.configSnapshot.authVersion !== bot.authVersion
+    )
+      return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+    if (worker !== undefined && !workerIsActive(worker) && !takeover)
+      return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+    if (
+      (ownerMessage || followup !== undefined) &&
       (nativeRun !== undefined ||
         message?.creationSource === "web" ||
         message?.creationSource === "mobile")
@@ -456,8 +510,9 @@ const make = Effect.gen(function* () {
         });
     }
     const completion = completionParentRunId ?? message?.delegatedCompletion?.parentRunId;
-    const run =
-      worker?.autonomousRunId != null
+    const run = takeover
+      ? followup
+      : worker?.autonomousRunId != null
         ? yield* runs.findRun(bot.id, worker.autonomousRunId)
         : nativeRun !== undefined
           ? yield* attributedRun(threadId, nativeRun)
@@ -469,12 +524,12 @@ const make = Effect.gen(function* () {
               )
             : yield* runs.findByMessage(messageId);
     const snapshot = run?.configSnapshot;
-    if (worker?.autonomousRunId != null && run === undefined)
+    if (!takeover && worker?.autonomousRunId != null && run === undefined)
       return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
     if (
       run &&
       (run.botId !== bot.id ||
-        run.targetThreadId !== chat.threadId ||
+        run.targetThreadId !== (takeover ? threadId : chat.threadId) ||
         snapshot?.authVersion !== bot.authVersion ||
         (!takeover &&
           ((run.status !== "running" && run.status !== "needs_you") ||
@@ -528,7 +583,7 @@ const make = Effect.gen(function* () {
     function* (
       command: Extract<BotCommand, { type: "message.dispatch" | "runtime-request.respond" }>,
     ) {
-      const { bot, chat, worker } = yield* checkOwnedThread(command.threadId, true);
+      const { bot, chat, worker } = yield* checkOwnedThread(command.threadId, true, true);
       const thread = yield* projection
         .getThread(command.threadId)
         .pipe(Effect.catch(projectionError));
@@ -569,9 +624,46 @@ const make = Effect.gen(function* () {
           detail: "Bot messages must start a new turn without changing its runtime or tools.",
         });
       }
+      if (command.type === "message.dispatch" && worker !== undefined && !workerIsActive(worker)) {
+        const {
+          runs: [last],
+        } = yield* projection
+          .getThreadRecords(command.threadId, ["runs"], {
+            runStatuses: [],
+            includeLatestExecutedRun: true,
+          })
+          .pipe(Effect.catch(projectionError));
+        if (last?.completedAt == null)
+          return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
+      }
       const accepts =
         command.type === "runtime-request.respond" && command.decision?.startsWith("accept");
-      const approvalMessage = accepts ? yield* currentThreadMessage(command.threadId) : undefined;
+      const request =
+        command.type === "runtime-request.respond" && worker !== undefined
+          ? yield* projection
+              .getRuntimeRequest(command.threadId, command.requestId)
+              .pipe(Effect.catch(projectionError))
+          : undefined;
+      const workerApprovalRun =
+        request === undefined
+          ? undefined
+          : yield* projection
+              .getThreadRecords(command.threadId, ["nodes"], { nodeIds: [request.nodeId] })
+              .pipe(
+                Effect.catch(projectionError),
+                Effect.map(({ nodes }) => nodes[0]?.runId),
+              );
+      const approvalMessage =
+        workerApprovalRun != null
+          ? yield* projection
+              .getRunMessage(command.threadId, workerApprovalRun)
+              .pipe(Effect.catch(projectionError))
+          : accepts && worker === undefined
+            ? yield* currentThreadMessage(command.threadId)
+            : undefined;
+      const approvalRunId = workerApprovalRun ?? approvalMessage?.runId;
+      const approvalRun =
+        approvalRunId == null ? undefined : yield* lookupNativeRun(command.threadId, approvalRunId);
       const policy = yield* beforeTurn({
         threadId: command.threadId,
         messageId:
@@ -581,6 +673,8 @@ const make = Effect.gen(function* () {
         modelSelection: approvalMessage === undefined ? selection : thread.modelSelection,
         runtimeMode: thread.runtimeMode,
         message: approvalMessage ?? { createdBy: "user", creationSource: "server" },
+        ...(approvalRun === undefined ? {} : { run: approvalRun }),
+        ...(command.type === "message.dispatch" ? ({ freshOwnerDispatch: true } as const) : {}),
       });
       if (command.type === "runtime-request.respond") {
         if (
@@ -593,19 +687,14 @@ const make = Effect.gen(function* () {
       }
       const { deliveryIntent: _deliveryIntent, ...message } = command;
       // A live steer skips turn admission and could reach a session with stale permissions.
-      yield* store.authorizeNativeMessage(
-        command.threadId,
-        command.messageId,
-        chat.id,
-        bot.authVersion,
-      );
-      if (
-        (yield* store.nativeMessageVersion(command.threadId, command.messageId, chat.id)) !==
-        bot.authVersion
-      )
-        return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
       return {
         ...message,
+        [BotMessageAdmission]: {
+          chatId: chat.id,
+          authVersion: bot.authVersion,
+          revocationGeneration: chat.revocationGeneration,
+          ...(worker === undefined ? {} : { workerId: worker.id, policy }),
+        },
         modelSelection: selection,
         creationSource:
           command.creationSource === "mobile" ? ("mobile" as const) : ("web" as const),
@@ -741,6 +830,7 @@ const make = Effect.gen(function* () {
       chatId: chat.id,
       originThreadId: chat.threadId,
       autonomousRunId: run?.id ?? null,
+      authorityRevoked: 0,
       authVersion: bot.authVersion,
       commandId: input.commandId,
       taskId: null,
@@ -828,6 +918,104 @@ const make = Effect.gen(function* () {
     authStateChanges: Stream.fromPubSub(authChanges),
     capability,
     requireCapability,
+    onMessageAccepted: Effect.fn("BotExecutionBridge.onMessageAccepted")(
+      function* (command, events) {
+        const admitted = command[BotMessageAdmission];
+        if (admitted === undefined || !isOwnerWorkerMessage(command)) return;
+        const { bot, chat, worker } = yield* checkOwnedThread(command.threadId, true, true);
+        if (
+          admitted.chatId !== chat.id ||
+          admitted.authVersion !== bot.authVersion ||
+          admitted.revocationGeneration !== chat.revocationGeneration ||
+          admitted.workerId !== worker?.id
+        )
+          return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+        yield* store.authorizeNativeMessage(
+          command.threadId,
+          command.messageId,
+          chat.id,
+          admitted.authVersion,
+        );
+        if (
+          (yield* store.nativeMessageVersion(command.threadId, command.messageId, chat.id)) !==
+          bot.authVersion
+        )
+          return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+        if (worker === undefined || admitted.policy === undefined) return;
+        const native = events.find(
+          (event) =>
+            event.type === "run.created" &&
+            event.threadId === command.threadId &&
+            event.payload.userMessageId === command.messageId,
+        );
+        if (
+          native?.type !== "run.created" ||
+          (yield* runs.findByMessage(command.messageId, worker.id))
+        )
+          return;
+        const { payload: run } = native;
+        const id = BotRunId.make(`worker-followup:${run.id}`);
+        const at = DateTime.formatIso(native.occurredAt);
+        const status = run.status === "queued" ? "queued" : "running";
+        yield* runs.insertRun({
+          id,
+          workerId: worker.id,
+          botId: bot.id,
+          chatId: chat.id,
+          targetThreadId: command.threadId,
+          triggerKind: "manual",
+          occurrenceId: BotOccurrenceId.make(id),
+          title: worker.title,
+          commandId: command.commandId,
+          messageId: command.messageId,
+          nativeRunId: run.id,
+          configSnapshot: {
+            authVersion: admitted.authVersion,
+            permissionCeiling: admitted.policy.ceiling,
+            toolAllowlist: admitted.policy.tools,
+            modelSelection: {
+              providerInstanceId: run.modelSelection.instanceId,
+              model: run.modelSelection.model,
+              ...(run.modelSelection.options === undefined
+                ? {}
+                : { options: run.modelSelection.options }),
+            },
+            prompt: command.text.trim().slice(0, 32_768) || worker.title,
+            bounds: {
+              maxTurns: 100,
+              maxElapsedMs: 86_400_000,
+              maxConcurrentWorkers: 0,
+              maxQueueDepth: 32,
+            },
+            scheduledFor: null,
+            timezone: "UTC",
+          },
+          status,
+          waitingReason: null,
+          resultSummary: null,
+          errorMessage: null,
+          turnsUsed: 0,
+          startedAt: status === "running" ? at : null,
+          finishedAt: null,
+          createdAt: at,
+          updatedAt: at,
+        });
+        if (status === "running" || !workerIsActive(worker)) {
+          yield* workers.update(
+            {
+              ...worker,
+              latestFollowupRunId: id,
+              status,
+              waitingReason: null,
+              summary: null,
+              reportedBackAt: null,
+              updatedAt: at,
+            },
+            worker.latestFollowupRunId ?? null,
+          );
+        }
+      },
+    ),
     beforeTurn: (input) =>
       beforeThreadMutation(input.threadId).pipe(
         Effect.andThen(ownsThread(input.threadId)),
@@ -868,7 +1056,20 @@ const make = Effect.gen(function* () {
       });
     }, store.transaction),
     context: Effect.fn("BotExecutionBridge.context")(function* (threadId: ThreadId, text: string) {
-      const { bot } = yield* checkOwnedThread(threadId, true);
+      const { bot, worker } = yield* checkOwnedThread(threadId, true, true);
+      if (worker !== undefined && worker.authVersion !== bot.authVersion) {
+        const shell = yield* projection
+          .getThreadShell(threadId)
+          .pipe(Effect.catch(projectionError));
+        const run =
+          shell?.activeRunId == null
+            ? undefined
+            : yield* lookupNativeRun(threadId, shell.activeRunId);
+        const followup =
+          run === undefined ? undefined : yield* attributedRun(threadId, run, worker.id);
+        if (followup?.configSnapshot.authVersion !== bot.authVersion)
+          return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+      }
       const context = yield* memory.loadBoundedContext(bot.id, text);
       return context.content;
     }),
@@ -877,7 +1078,7 @@ const make = Effect.gen(function* () {
       runtimeMode: RuntimeMode,
     ) {
       if (!(yield* ownsThread(threadId))) return undefined;
-      const { bot, chat, worker } = yield* checkOwnedThread(threadId, true);
+      const { bot, chat, worker } = yield* checkOwnedThread(threadId, true, true);
       const withRevision = (policy: Policy) => ({
         ...policy,
         authVersion: bot.authVersion,
@@ -902,6 +1103,8 @@ const make = Effect.gen(function* () {
           ...(message === undefined ? {} : { message }),
         }).pipe(Effect.map(withRevision));
       }
+      if (worker !== undefined && worker.authVersion !== bot.authVersion)
+        return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
       if (worker !== undefined && (worker.autonomousRunId !== null || !workerIsActive(worker))) {
         const message = yield* currentThreadMessage(threadId);
         if (message !== undefined && isOwnerWorkerMessage(message)) {
@@ -974,7 +1177,7 @@ const make = Effect.gen(function* () {
         });
       }
       if (command.type === "message.dispatch") {
-        yield* store.transaction(
+        return yield* store.transaction(
           Effect.gen(function* () {
             const { chat, bot } = yield* checkChat(command.threadId);
             const thread = yield* projection
@@ -986,13 +1189,16 @@ const make = Effect.gen(function* () {
               modelSelection: command.modelSelection ?? toModelSelection(chat.frozenModelSelection),
               runtimeMode: thread.runtimeMode,
             });
-            if (command.createdBy === "user" && command.senderThreadId === undefined)
-              yield* store.authorizeNativeMessage(
-                command.threadId,
-                command.messageId,
-                chat.id,
-                bot.authVersion,
-              );
+            return isOwnerWorkerMessage(command)
+              ? {
+                  ...command,
+                  [BotMessageAdmission]: {
+                    chatId: chat.id,
+                    authVersion: bot.authVersion,
+                    revocationGeneration: chat.revocationGeneration,
+                  },
+                }
+              : command;
           }),
         );
       } else if (command.type !== "delegated_task.request") yield* checkChat(command.threadId);

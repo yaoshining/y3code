@@ -19292,6 +19292,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }).pipe(mapDispatchError(command)),
               ],
         effects: plan.effects,
+        ...(command.type === "message.dispatch"
+          ? {
+              onAccepted: (events) => bots.onMessageAccepted(command, events),
+            }
+          : {}),
         beforeCommit: bots.beforeThreadMutation(command, [
           ...cascadeIds,
           ...plan.events.map(({ threadId }) => threadId),
@@ -19570,7 +19575,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* threadDispatch.withLock(
         command.threadId,
         Effect.gen(function* () {
-          const projection = yield* loadProjectionForCommand(command, ["runs"]);
+          const projection = yield* loadProjectionForCommand(command, ["runs"], {
+            runIds: [command.runId],
+            includeRestartContinuations: true,
+          });
           const source = projection.runs.find((run) => run.id === command.runId);
           if (source === undefined) {
             return yield* new OrchestratorDispatchError({
@@ -19591,9 +19599,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return { run, dispatch };
           }
           if (isActiveRun(run)) {
-            if (
-              projection.runs.some((other) => other.ordinal > run.ordinal && isActiveRun(other))
-            ) {
+            const { runs: liveRuns } = yield* loadProjectionForCommand(command, ["runs"], {
+              runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+            });
+            if (liveRuns.some((other) => other.ordinal > run.ordinal && isActiveRun(other))) {
               return { run };
             }
             const dispatch = yield* dispatchWithReceiptEffect(target);

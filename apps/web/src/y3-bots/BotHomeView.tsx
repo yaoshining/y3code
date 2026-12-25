@@ -89,6 +89,7 @@ import {
   BotWaitingLabel,
 } from "./BotStatusAlerts";
 import { BotTasksTab } from "./BotTasksTab";
+import { BotWorkerFollowup, BotWorkersContext } from "./BotWorkerFollowup";
 import { useBotTargetCapabilities } from "./useBotTargetCapabilities";
 import { BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { BotMenu } from "./BotsSidebarSection";
@@ -890,56 +891,58 @@ function BotChatView({
             )}
           </div>
           <MarkBotChatRead environmentId={environmentId} chat={chat} enabled={connected} />
-          <ThreadRouteView
-            target={{ kind: "server", threadRef }}
-            workspace={{
-              hideHeader: true,
-              modelSelection: toThreadSelection(chat.frozenModelSelection),
-              ...(sendBlock ? { sendBlock } : {}),
-              timelineAfter: (
-                <>
-                  <BotAvatarProposals
-                    environmentId={environmentId}
-                    bot={bot}
-                    runRevision={activityStatus}
-                  />
-                  {selectedWorkers.length > 0 && (
-                    <div className="grid gap-2 py-2">
-                      {selectedWorkers.map((worker) => (
-                        <WorkerCard
-                          key={worker.id}
-                          environmentId={environmentId}
-                          detail={detail}
-                          chat={chat}
-                          worker={worker}
-                          onOpen={() => onWorker(worker)}
-                          onWorktree={() => onWorktree(worker)}
-                        />
-                      ))}
-                      {workers.length > selectedWorkers.length && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          render={
-                            <Link
-                              to="/bots/$environmentId/$botId"
-                              params={{ environmentId, botId: bot.id }}
-                              search={{
-                                tab: "tasks",
-                                ...(chat.kind === "job" ? { chat: chat.id } : {}),
-                              }}
-                            />
-                          }
-                        >
-                          <T>View all workers</T>
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </>
-              ),
-            }}
-          />
+          <BotWorkersContext value={{ environmentId, workers }}>
+            <ThreadRouteView
+              target={{ kind: "server", threadRef }}
+              workspace={{
+                hideHeader: true,
+                modelSelection: toThreadSelection(chat.frozenModelSelection),
+                ...(sendBlock ? { sendBlock } : {}),
+                timelineAfter: (
+                  <>
+                    <BotAvatarProposals
+                      environmentId={environmentId}
+                      bot={bot}
+                      runRevision={activityStatus}
+                    />
+                    {selectedWorkers.length > 0 && (
+                      <div className="grid gap-2 py-2">
+                        {selectedWorkers.map((worker) => (
+                          <WorkerCard
+                            key={worker.id}
+                            environmentId={environmentId}
+                            detail={detail}
+                            chat={chat}
+                            worker={worker}
+                            onOpen={() => onWorker(worker)}
+                            onWorktree={() => onWorktree(worker)}
+                          />
+                        ))}
+                        {workers.length > selectedWorkers.length && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            render={
+                              <Link
+                                to="/bots/$environmentId/$botId"
+                                params={{ environmentId, botId: bot.id }}
+                                search={{
+                                  tab: "tasks",
+                                  ...(chat.kind === "job" ? { chat: chat.id } : {}),
+                                }}
+                              />
+                            }
+                          >
+                            <T>View all workers</T>
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ),
+              }}
+            />
+          </BotWorkersContext>
         </>
       }
     />
@@ -1005,7 +1008,7 @@ function WorkerCard({
           <WorkflowIcon className="size-4 shrink-0 text-primary" />
           <span className="truncate">{worker.title}</span>
         </h3>
-        <BotStatusBadge status={worker.status} />
+        {worker.latestFollowupRunId === undefined && <BotStatusBadge status={worker.status} />}
       </div>
       <p className="break-words text-xs text-muted-foreground">
         <T>
@@ -1053,16 +1056,19 @@ function WorkerCard({
           {worker.worktreePath}
         </code>
       )}
-      {worker.reportedBackAt && worker.workerThreadId && (
-        <BotStatusAlert
-          kind="reported"
-          title={worker.title}
-          chat={chat.title}
-          summary={worker.summary}
-          onOpen={onOpen}
-          {...(worker.worktreePath ? { onWorktree } : {})}
-        />
-      )}
+      <BotWorkerFollowup worker={worker} />
+      {worker.latestFollowupRunId === undefined &&
+        worker.reportedBackAt &&
+        worker.workerThreadId && (
+          <BotStatusAlert
+            kind="reported"
+            title={worker.title}
+            chat={chat.title}
+            summary={worker.summary}
+            onOpen={onOpen}
+            {...(worker.worktreePath ? { onWorktree } : {})}
+          />
+        )}
     </BotCard>
   );
 }

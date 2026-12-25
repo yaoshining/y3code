@@ -27,6 +27,7 @@ import rolesAndAvatarsMigration from "./migrations/005_RolesAndAvatars.ts";
 import deletedBotTombstonesMigration from "./migrations/006_DeletedBotTombstones.ts";
 import deletedThreadWriteGuardsMigration from "./migrations/007_DeletedThreadWriteGuards.ts";
 import skillAuthorizationsMigration from "./migrations/008_SkillAuthorizations.ts";
+import workerFollowupRunsMigration from "./migrations/009_WorkerFollowupRuns.ts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -43,6 +44,7 @@ const ChatRow = Schema.Struct({
   ...BotChat.fields,
   frozenModelSelection: Schema.fromJsonString(BotChat.fields.frozenModelSelection),
   lastReadAt: Schema.NullOr(BotChat.fields.updatedAt),
+  revocationGeneration: Schema.Int,
 });
 export type StoredBotChat = typeof ChatRow.Type;
 
@@ -123,6 +125,7 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [6, deletedBotTombstonesMigration],
         [7, deletedThreadWriteGuardsMigration],
         [8, skillAuthorizationsMigration],
+        [9, workerFollowupRunsMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -150,6 +153,7 @@ const make = Effect.gen(function* () {
       workspace_label AS workspaceLabel, frozen_model_selection AS frozenModelSelection,
       latest_message_preview AS latestMessagePreview, latest_activity_at AS latestActivityAt,
       permission_ceiling AS permissionCeiling, status, last_read_at AS lastReadAt,
+      revocation_generation AS revocationGeneration,
       created_at AS createdAt, updated_at AS updatedAt, archived_at AS archivedAt
     FROM y3_bot_chats
   `;
@@ -421,9 +425,9 @@ const make = Effect.gen(function* () {
     ),
     updateChat: Effect.fn("BotStore.updateChat")(
       (chat: StoredBotChat) =>
-        sql`UPDATE y3_bot_chats SET ${sql.update(chatValues(chat), ["id", "bot_id"])} WHERE id = ${chat.id} AND bot_id = ${chat.botId}`.pipe(
-          Effect.asVoid,
-        ),
+        sql`UPDATE y3_bot_chats SET ${sql.update(chatValues(chat), ["id", "bot_id"])},
+          revocation_generation = revocation_generation + (status = 'active' AND ${chat.status} = 'archived')
+          WHERE id = ${chat.id} AND bot_id = ${chat.botId}`.pipe(Effect.asVoid),
       mapStorageError,
     ),
     memoryRevisions: Effect.fn("BotStore.memoryRevisions")(

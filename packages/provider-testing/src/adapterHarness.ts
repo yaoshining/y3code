@@ -179,6 +179,7 @@ function summarizeAdapterEvents(
 }
 
 export interface OpenHarnessOptions {
+  readonly botPolicy?: ProviderAdapter.BotAdapterSessionPolicy;
   readonly threadId?: ThreadId;
   readonly providerSessionId?: ProviderSessionId;
   readonly model?: string;
@@ -401,6 +402,7 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
     providerSessionId,
     modelSelection: defaultModelSelection,
     runtimePolicy: defaultRuntimePolicy,
+    ...(options.botPolicy === undefined ? {} : { botPolicy: options.botPolicy }),
     ...(options.promptSuggestions === undefined
       ? {}
       : { promptSuggestions: options.promptSuggestions }),

@@ -1,9 +1,12 @@
+import * as NodeModule from "node:module";
 import * as NodeZlib from "node:zlib";
 import {
   BOT_AVATAR_MAX_UPLOAD_BYTES,
   type BotAvatarCreativeInput,
   type ProjectIconColor,
 } from "@t3tools/contracts";
+
+const requireSharp = NodeModule.createRequire(import.meta.url);
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_SIDE = 1024;
@@ -41,7 +44,7 @@ export async function sanitizeAvatarImage(bytes: Buffer, expectedMime?: ImageMim
   if (format === null || (expectedMime !== undefined && imageMimeTypes[format] !== expectedMime)) {
     throw corrupt();
   }
-  const { default: sharp } = await import("sharp");
+  const sharp: typeof import("sharp").default = requireSharp("sharp");
   const input = sharp(bytes, { failOn: "warning", limitInputPixels: MAX_SIDE ** 2 });
   const metadata = await input.metadata();
   if (

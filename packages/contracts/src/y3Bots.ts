@@ -204,6 +204,7 @@ export const BotWorkerStatus = Schema.Literals([
 ]);
 export type BotWorkerStatus = typeof BotWorkerStatus.Type;
 export const BotWorker = Schema.Struct({
+  latestFollowupRunId: Schema.optionalKey(BotRunId),
   id: BotWorkerId,
   botId: BotId,
   chatId: BotChatId,
@@ -385,6 +386,7 @@ export const BotRunSummary = Schema.Struct({
   id: BotRunId,
   botId: BotId,
   automationId: Schema.optionalKey(BotAutomationId),
+  workerId: Schema.optionalKey(BotWorkerId),
   chatId: BotChatId,
   targetThreadId: ThreadId,
   triggerKind: BotTriggerKind,
@@ -630,6 +632,7 @@ export const BotRunAutomationNowInput = Schema.Struct({
   clientRequestId: BotClientRequestId,
 });
 export const BotListRunsInput = Schema.Struct({
+  scope: Schema.optionalKey(Schema.Literals(["automation", "worker_followup"])),
   ...BotIdInput.fields,
   ...PageFields,
   automationId: Schema.optionalKey(BotAutomationId),

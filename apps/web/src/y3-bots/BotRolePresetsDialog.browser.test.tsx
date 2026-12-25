@@ -96,7 +96,11 @@ it("shares role preset changes between the manager and an already open New Bot d
       presets.delete(input.id);
     }),
   );
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: at });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    language: "en",
+    onboardingCompletedAt: at,
+  });
   const router = getRouter(
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
   );

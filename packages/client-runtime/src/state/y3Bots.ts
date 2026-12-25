@@ -326,7 +326,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         const botId = "botId" in input ? (input.botId ?? null) : null;
         return Atom.make((get) => [
           get(invalidation(environmentId)(botId)),
-          botId === null ? get(liveIds(environmentId)) : get(visibleBot(environmentId)(botId)),
+          botId === null
+            ? get(liveIds(environmentId))
+            : get(botChangeVersion(environmentId)(botId)),
           tag === methods.list || tag === methods.get
             ? get(availabilityVersion(environmentId))
             : undefined,

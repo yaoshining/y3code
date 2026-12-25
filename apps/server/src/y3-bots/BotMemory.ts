@@ -35,23 +35,30 @@ interface WriteInput {
   readonly rollbackVersion?: number;
 }
 
+interface MemoryMutations {
+  readonly remove: (botId: BotId) => Effect.Effect<void, Y3BotsError>;
+  readonly write: (input: WriteInput) => Effect.Effect<
+    {
+      readonly file: BotMemoryFile;
+      readonly revision: Omit<BotMemoryRevision, "content">;
+    },
+    Y3BotsError
+  >;
+}
+
 export class BotMemory extends Context.Service<
   BotMemory,
   {
     readonly initialize: (botId: BotId, isolated: boolean) => Effect.Effect<string, Y3BotsError>;
-    readonly remove: (botId: BotId) => Effect.Effect<void, Y3BotsError>;
+    readonly withMutations: <A, E, R>(
+      use: (mutations: MemoryMutations) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
     readonly list: (botId: BotId) => Effect.Effect<ReadonlyArray<BotMemoryFile>, Y3BotsError>;
     readonly read: (
       botId: BotId,
       path: BotMemoryPath,
     ) => Effect.Effect<BotMemoryFile & { readonly content: string }, Y3BotsError>;
-    readonly write: (input: WriteInput) => Effect.Effect<
-      {
-        readonly file: BotMemoryFile;
-        readonly revision: Omit<BotMemoryRevision, "content">;
-      },
-      Y3BotsError
-    >;
+    readonly write: MemoryMutations["write"];
     readonly loadBoundedContext: (
       botId: BotId,
       query?: string,
@@ -195,6 +202,48 @@ const make = Effect.gen(function* () {
   const memoryFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.mapError(effect, (error) => (isBotsError(error) ? error : unsafe));
 
+  const mutations = {
+    remove: Effect.fn("BotMemory.remove")(function* (botId: BotId) {
+      const botRoot = yield* root(botId);
+      for (const name of ["SOUL.md", "MEMORY.md", "topics", "revisions"]) {
+        yield* fs.remove(path.join(botRoot, name), { recursive: true, force: true });
+      }
+      if ((yield* fs.readDirectory(botRoot)).length === 0)
+        yield* fs.remove(botRoot, { recursive: true });
+    }, memoryFailure),
+    write: Effect.fn("BotMemory.writeRevision")(function* (input) {
+      const { botId, content, expectedRevision, rollbackVersion, summary } = input;
+      if (!validateBotMemoryContent(content).ok) return yield* unsafe;
+      const [latest] = yield* store.memoryRevisions(botId, input.path, 1);
+      if ((latest?.revisionId ?? null) !== expectedRevision)
+        return yield* new Y3BotsError({ code: "revision_conflict", botId });
+      const { file, info } = yield* locate(botId, input.path);
+      if (latest === undefined && info !== undefined) return yield* unsafe;
+      if (latest !== undefined) yield* readRevisionFile(botId, latest);
+      const revision = {
+        path: input.path,
+        revisionId: BotMemoryRevisionId.make(yield* random.uuidV4()),
+        content,
+        version: (latest?.version ?? 0) + 1,
+        author: rollbackVersion === undefined ? "owner" : "rollback",
+        ...(rollbackVersion === undefined ? {} : { rolledBackFromVersion: rollbackVersion }),
+        ...(summary === undefined ? {} : { summary }),
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+      } satisfies BotMemoryRevision;
+      yield* store.insertMemoryRevision(botId, revision);
+      yield* atomicWrite(file, content).pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Could not refresh the Bot memory file mirror", {
+            botId,
+            path: input.path,
+          }),
+        ),
+      );
+      const { content: _content, ...metadata } = revision;
+      return { file: memoryFile(revision), revision: metadata };
+    }, memoryFailure),
+  } satisfies MemoryMutations;
+
   return BotMemory.of({
     initialize: Effect.fn("BotMemory.initialize")(function* (botId, isolated) {
       const botRoot = yield* root(botId, true);
@@ -203,59 +252,18 @@ const make = Effect.gen(function* () {
       if (isolated) yield* fs.makeDirectory(workspace, { mode: 0o700 });
       return workspace;
     }, memoryFailure),
-    remove: Effect.fn("BotMemory.remove")(
-      function* (botId) {
-        const botRoot = yield* root(botId);
-        for (const name of ["SOUL.md", "MEMORY.md", "topics", "revisions"]) {
-          yield* fs.remove(path.join(botRoot, name), { recursive: true, force: true });
-        }
-        if ((yield* fs.readDirectory(botRoot)).length === 0)
-          yield* fs.remove(botRoot, { recursive: true });
-      },
-      memoryFailure,
-      writeLock.withPermits(1),
+    // Keep the memory lock outside any SQLite transaction that will touch memory.
+    withMutations: Effect.fn("BotMemory.withMutations")(
+      <A, E, R>(use: (mutations: MemoryMutations) => Effect.Effect<A, E, R>) =>
+        writeLock.withPermits(1)(Effect.suspend(() => use(mutations))),
     ),
+    write: Effect.fn("BotMemory.write")(mutations.write, writeLock.withPermits(1)),
     list: store.latestMemoryFiles,
     read: Effect.fn("BotMemory.read")(
       function* (botId, memoryPath) {
         const [latest] = yield* store.memoryRevisions(botId, memoryPath, 1);
         if (!latest) return yield* new Y3BotsError({ code: "not_found", botId });
         return yield* readRevisionFile(botId, latest);
-      },
-      memoryFailure,
-      writeLock.withPermits(1),
-    ),
-    write: Effect.fn("BotMemory.write")(
-      function* (input) {
-        const { botId, content, expectedRevision, rollbackVersion, summary } = input;
-        if (!validateBotMemoryContent(content).ok) return yield* unsafe;
-        const [latest] = yield* store.memoryRevisions(botId, input.path, 1);
-        if ((latest?.revisionId ?? null) !== expectedRevision)
-          return yield* new Y3BotsError({ code: "revision_conflict", botId });
-        const { file, info } = yield* locate(botId, input.path);
-        if (latest === undefined && info !== undefined) return yield* unsafe;
-        if (latest !== undefined) yield* readRevisionFile(botId, latest);
-        const revision = {
-          path: input.path,
-          revisionId: BotMemoryRevisionId.make(yield* random.uuidV4()),
-          content,
-          version: (latest?.version ?? 0) + 1,
-          author: rollbackVersion === undefined ? "owner" : "rollback",
-          ...(rollbackVersion === undefined ? {} : { rolledBackFromVersion: rollbackVersion }),
-          ...(summary === undefined ? {} : { summary }),
-          createdAt: DateTime.formatIso(yield* DateTime.now),
-        } satisfies BotMemoryRevision;
-        yield* store.insertMemoryRevision(botId, revision);
-        yield* atomicWrite(file, content).pipe(
-          Effect.catch(() =>
-            Effect.logWarning("Could not refresh the Bot memory file mirror", {
-              botId,
-              path: input.path,
-            }),
-          ),
-        );
-        const { content: _content, ...metadata } = revision;
-        return { file: memoryFile(revision), revision: metadata };
       },
       memoryFailure,
       writeLock.withPermits(1),

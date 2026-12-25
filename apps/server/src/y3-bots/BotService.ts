@@ -77,7 +77,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
-import { makeWorkerStore } from "./BotWorkerStore.ts";
+import { makeWorkerStore, type StoredBotWorker } from "./BotWorkerStore.ts";
 import * as BotAutomations from "./BotAutomations.ts";
 import {
   BotDispatch,
@@ -213,7 +213,8 @@ const make = Effect.gen(function* () {
               Effect.mapError(() => new Y3BotsError({ code: "internal", botId: bot.id })),
             ),
     );
-    const latest = chatMessages
+    const publication = yield* runStore.latestWorkerPublication(bot.id);
+    const latestChat = chatMessages
       .flatMap(({ chat, visible }) => {
         const visibleAt =
           visible === undefined || visible === null ? null : DateTime.formatIso(visible.updatedAt);
@@ -229,6 +230,10 @@ const make = Effect.gen(function* () {
           : [{ text: chat.latestMessagePreview ?? null, at: chat.latestActivityAt }];
       })
       .sort((left, right) => right.at.localeCompare(left.at))[0];
+    const latest =
+      publication !== undefined && publication.at >= (latestChat?.at ?? "")
+        ? publication
+        : latestChat;
     const activeHuman = shells.some(
       ({ shell }) =>
         shell?.activityRunStatus === "starting" || shell?.activityRunStatus === "running",
@@ -334,33 +339,39 @@ const make = Effect.gen(function* () {
         threadId,
         status: "needs_you",
         createdAt: DateTime.formatIso(request.createdAt),
-        waitingReason:
-          request.kind === "user_input"
-            ? "question"
-            : request.kind === "command" ||
-                request.kind === "file-change" ||
-                request.kind === "file-read" ||
-                request.kind === "permission"
-              ? "approval"
-              : "owner_action",
+        waitingReason: BotWorkers.workerRequestReason(request.kind),
       });
     };
-    const workerShells = yield* Effect.forEach(yield* workers.list(botId, true), (worker) =>
-      worker.workerThreadId === null
-        ? Effect.succeed(null)
-        : orchestrator.getThreadShell(worker.workerThreadId).pipe(
-            Effect.tapError((cause) =>
-              Effect.logWarning("Could not read a Bot worker shell", { botId, cause }),
-            ),
-            Effect.mapError(() => new Y3BotsError({ code: "internal", botId })),
-            Effect.map((shell) => ({ chatId: worker.chatId, shell })),
+    const owner = yield* store.find(botId);
+    const workerShells = [];
+    const activeChats = new Set(chats.map(({ id }) => id));
+    for (const worker of yield* workers.list(botId, true)) {
+      const threadId = worker.workerThreadId;
+      if (
+        threadId === null ||
+        worker.authorityRevoked ||
+        owner?.status !== "active" ||
+        !activeChats.has(worker.chatId)
+      )
+        continue;
+      const scoped = yield* workers.followupRequests(worker, owner.authVersion);
+      if (scoped !== undefined) {
+        for (const request of scoped) add(worker.chatId, threadId, request);
+      } else {
+        const shell = yield* orchestrator.getThreadShell(threadId).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not read a Bot worker shell", { botId, cause }),
           ),
-    );
+          Effect.mapError(() => new Y3BotsError({ code: "internal", botId })),
+        );
+        workerShells.push({ chatId: worker.chatId, shell });
+      }
+    }
     for (const { chatId, shell } of [
       ...shells.map(({ chat, shell }) => ({ chatId: chat.id, shell })),
-      ...workerShells.filter((entry) => entry !== null),
+      ...workerShells,
     ]) {
-      if (shell?.pendingRuntimeRequest == null) continue;
+      if (owner?.status !== "active" || shell?.pendingRuntimeRequest == null) continue;
       add(chatId, shell.id, shell.pendingRuntimeRequest);
       const records = yield* orchestrator.getThreadRecords(shell.id, ["runtimeRequests"]).pipe(
         Effect.tapError((cause) =>
@@ -392,7 +403,8 @@ const make = Effect.gen(function* () {
       turnsUsed: _turns,
       ...run
     } of yield* automation.list(input.botId)) {
-      if (input.chatId !== undefined && input.chatId !== run.chatId) continue;
+      if (run.workerId !== undefined || (input.chatId !== undefined && input.chatId !== run.chatId))
+        continue;
       const item = { kind: "run", run } as const;
       if (
         input.filter === undefined ||
@@ -438,8 +450,10 @@ const make = Effect.gen(function* () {
     const files = yield* memory.list(botId);
     const tasks = yield* collectTasks({ botId });
     const isActive = (item: BotTaskItem) =>
-      item.kind === "run" &&
-      (item.run.status === "queued" || BotAutomations.isActiveBotRun(item.run));
+      item.kind === "runtime_request" ||
+      (item.kind === "run"
+        ? item.run.status === "queued" || BotAutomations.isActiveBotRun(item.run)
+        : item.worker.status === "queued" || BotAutomations.isActiveBotRun(item.worker));
     const items = [
       ...tasks.filter(isActive),
       ...tasks.filter((item) => !isActive(item)).slice(0, 30),
@@ -518,60 +532,62 @@ const make = Effect.gen(function* () {
       return yield* new Y3BotsError({ code: "unsafe_memory" });
     if (onProvisioned === undefined) yield* avatars.validateReference(input.avatar, null);
     const id = BotId.make(yield* random.uuidV4());
-    const provision = Effect.gen(function* () {
-      const isolated = input.workspaceMode === "isolated";
-      const projectId = input.workspaceMode === "project" ? input.projectId : undefined;
-      const workspace = yield* memory.initialize(id, isolated);
-      const workspaceProject = yield* sessions.resolveProject({
-        name: input.name,
-        workspace,
-        ...(projectId === undefined ? {} : { projectId }),
+    return yield* memory.withMutations(({ write, remove }) => {
+      const provision = Effect.gen(function* () {
+        const isolated = input.workspaceMode === "isolated";
+        const projectId = input.workspaceMode === "project" ? input.projectId : undefined;
+        const workspace = yield* memory.initialize(id, isolated);
+        const workspaceProject = yield* sessions.resolveProject({
+          name: input.name,
+          workspace,
+          ...(projectId === undefined ? {} : { projectId }),
+        });
+        const createdAt = yield* now;
+        const bot: BotRecord = {
+          id,
+          name: input.name,
+          avatar: input.avatar,
+          role: input.role ?? "",
+          defaultModelSelection: input.defaultModelSelection,
+          permissionCeiling: input.permissionCeiling ?? "read-only",
+          enabledSkills: input.enabledSkills ?? [],
+          enabledMcpServers: input.enabledMcpServers ?? [],
+          status: "active",
+          hostEnvironmentId,
+          workspaceMode: input.workspaceMode,
+          ...(isolated ? { backingProjectId: workspaceProject } : { projectId: workspaceProject }),
+          homeChatId: BotChatId.make(yield* random.uuidV4()),
+          authVersion: 0,
+          createdAt,
+          updatedAt: createdAt,
+        };
+        const pins = yield* resolveSkillPins(bot, bot.enabledSkills, false);
+        yield* store.transaction(
+          store
+            .insert(bot)
+            .pipe(
+              Effect.andThen(pins.length === 0 ? Effect.void : store.saveSkillPins(bot.id, pins)),
+            ),
+        );
+        yield* write({
+          botId: id,
+          path: "SOUL.md",
+          content: input.soul ?? "",
+          expectedRevision: null,
+        });
+        yield* write({ botId: id, path: "MEMORY.md", content: "", expectedRevision: null });
+        const home = yield* sessions.launch({ bot, kind: "home", title: "Home" });
+        yield* store.insertChat(home);
+        if (onProvisioned !== undefined) yield* onProvisioned(bot);
+        return bot;
       });
-      const createdAt = yield* now;
-      const bot: BotRecord = {
-        id,
-        name: input.name,
-        avatar: input.avatar,
-        role: input.role ?? "",
-        defaultModelSelection: input.defaultModelSelection,
-        permissionCeiling: input.permissionCeiling ?? "read-only",
-        enabledSkills: input.enabledSkills ?? [],
-        enabledMcpServers: input.enabledMcpServers ?? [],
-        status: "active",
-        hostEnvironmentId,
-        workspaceMode: input.workspaceMode,
-        ...(isolated ? { backingProjectId: workspaceProject } : { projectId: workspaceProject }),
-        homeChatId: BotChatId.make(yield* random.uuidV4()),
-        authVersion: 0,
-        createdAt,
-        updatedAt: createdAt,
-      };
-      const pins = yield* resolveSkillPins(bot, bot.enabledSkills, false);
-      yield* store.transaction(
-        store
-          .insert(bot)
-          .pipe(
-            Effect.andThen(pins.length === 0 ? Effect.void : store.saveSkillPins(bot.id, pins)),
-          ),
+      return (onProvisioned === undefined ? provision : store.transaction(provision)).pipe(
+        Effect.tapError(() =>
+          store.delete(id).pipe(Effect.ignore, Effect.andThen(remove(id).pipe(Effect.ignore))),
+        ),
+        Effect.uninterruptible,
       );
-      yield* memory.write({
-        botId: id,
-        path: "SOUL.md",
-        content: input.soul ?? "",
-        expectedRevision: null,
-      });
-      yield* memory.write({ botId: id, path: "MEMORY.md", content: "", expectedRevision: null });
-      const home = yield* sessions.launch({ bot, kind: "home", title: "Home" });
-      yield* store.insertChat(home);
-      if (onProvisioned !== undefined) yield* onProvisioned(bot);
-      return bot;
     });
-    return yield* (onProvisioned === undefined ? provision : store.transaction(provision)).pipe(
-      Effect.tapError(() =>
-        store.delete(id).pipe(Effect.ignore, Effect.andThen(memory.remove(id).pipe(Effect.ignore))),
-      ),
-      Effect.uninterruptible,
-    );
   });
   const create = Effect.fn("BotService.create")(function* (input: BotCreateInput) {
     const bot = yield* provisionBot(input);
@@ -804,12 +820,14 @@ const make = Effect.gen(function* () {
       discard: true,
     });
     yield* automation.abortRuns(revoked);
-    const backingProjectId = yield* store.transaction(
-      Effect.gen(function* () {
-        const projectId = yield* store.permanentlyDelete(bot, revoked.updatedAt);
-        yield* memory.remove(bot.id);
-        return projectId;
-      }),
+    const backingProjectId = yield* memory.withMutations(({ remove }) =>
+      store.transaction(
+        Effect.gen(function* () {
+          const projectId = yield* store.permanentlyDelete(bot, revoked.updatedAt);
+          yield* remove(bot.id);
+          return projectId;
+        }),
+      ),
     );
     yield* publishIndexDelta(
       [],
@@ -875,12 +893,16 @@ const make = Effect.gen(function* () {
           yield* store.updateChat(chat);
           if (status === "archived") {
             yield* store.revokeNativeMessages(chat.id);
+            yield* workerStore.revokeChatWorkers(chat.id);
             yield* automation.clearQueued(bot.id, "chat_archived", { chatId: chat.id });
           }
         }),
       ),
     );
-    if (status === "archived") yield* invalidateThreadAuthority(bot, chat.id);
+    if (status === "archived") {
+      yield* invalidateThreadAuthority(bot, chat.id);
+      yield* workers.tick(bot);
+    }
     yield* publish(bot);
     return chat;
   }, serialized);
@@ -1162,7 +1184,7 @@ const make = Effect.gen(function* () {
     if (bot !== undefined) {
       const automation = yield* resolveNativeBotRun({
         run: activeRun,
-        root: runStore.findByMessage,
+        root: (id) => runStore.findByMessage(id),
         lookup: (id) =>
           projection.getRun(threadId, id).pipe(
             Effect.map((entry) => entry ?? undefined),
@@ -1507,6 +1529,7 @@ const make = Effect.gen(function* () {
           isBotThread(event.threadId) &&
           (event.type === "message.updated" ||
             event.type === "runtime-request.updated" ||
+            event.type === "run.created" ||
             event.type === "run.updated" ||
             event.type === "provider-turn.updated" ||
             event.type === "subagent.updated" ||
@@ -1517,8 +1540,26 @@ const make = Effect.gen(function* () {
         serialized(
           Effect.gen(function* () {
             const botIds = new Set<BotId>();
+            const affectedWorkers = new Map<BotId, Map<string, StoredBotWorker>>();
+            const addWorker = (worker: StoredBotWorker) => {
+              botIds.add(worker.botId);
+              let affected = affectedWorkers.get(worker.botId);
+              if (affected === undefined) {
+                affected = new Map();
+                affectedWorkers.set(worker.botId, affected);
+              }
+              affected.set(worker.id, worker);
+            };
             const latestNativeMessages = new Map<ThreadId, { text: string; at: string }>();
             for (const event of events) {
+              if (event.type === "subagent.updated") {
+                const worker =
+                  (yield* workerStore.findByTask(event.payload.id)) ??
+                  (event.payload.childThreadId === null
+                    ? undefined
+                    : yield* workerStore.findByThread(event.payload.childThreadId));
+                if (worker !== undefined) addWorker(worker);
+              }
               if (event.type !== "message.updated") continue;
               const message = event.payload;
               if (
@@ -1541,13 +1582,17 @@ const make = Effect.gen(function* () {
                   latestMessagePreview: latest.text.slice(0, 512),
                 });
               }
-              const owner = chat ?? (yield* workerStore.findByThread(threadId));
-              if (owner !== undefined) botIds.add(owner.botId);
+              if (chat !== undefined) botIds.add(chat.botId);
+              else {
+                const worker = yield* workerStore.findByThread(threadId);
+                if (worker !== undefined) addWorker(worker);
+              }
             }
             for (const id of botIds) {
               const bot = yield* store.find(id);
               if (bot === undefined) continue;
-              yield* workers.tick(bot);
+              for (const worker of affectedWorkers.get(id)?.values() ?? [])
+                yield* workers.sync(bot, worker);
               yield* automation.reconcile(bot);
               yield* publish(bot);
             }

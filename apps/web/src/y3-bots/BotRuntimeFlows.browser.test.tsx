@@ -17,6 +17,7 @@ import {
   type BotCreateChatInput,
   type BotCreateInput,
   type BotDetail,
+  type BotIndexEvent,
   type BotMigrateChatRuntimeInput,
   type BotRolePreset,
   type BotRun,
@@ -544,14 +545,25 @@ it("gates schedules and Worker sending by their saved targets, and re-authorizes
     ],
   };
   const update = vi.fn((_input: BotUpdateInput) => Effect.succeed(detail.bot));
+  const indexUpdate = Promise.withResolvers<BotIndexEvent>();
+  const summary = {
+    ...detail.bot,
+    latestMessagePreview: null,
+    latestActivityAt: null,
+    unreadCount: 0,
+    needsYouCount: 0,
+    activeRunCount: 0,
+    runState: "idle",
+  } as const;
+  let current = detail;
   using _index = answerRpc(methods.subscribeIndex, () =>
     Stream.concat(
-      Stream.succeed({ type: "snapshot" as const, revision: 0, bots: [] }),
-      Stream.never,
+      Stream.succeed({ type: "snapshot", revision: 0, bots: [summary] } satisfies BotIndexEvent),
+      Stream.concat(Stream.fromEffect(Effect.promise(() => indexUpdate.promise)), Stream.never),
     ),
   );
-  using _list = answerRpc(methods.list, () => Effect.succeed({ revision: 0, bots: [] }));
-  using _get = answerRpc(methods.get, () => Effect.succeed(detail));
+  using _list = answerRpc(methods.list, () => Effect.succeed({ revision: 0, bots: [summary] }));
+  using _get = answerRpc(methods.get, () => Effect.succeed(current));
   using _runs = answerRpc(methods.listRuns, () =>
     Effect.succeed({ items: [failed], nextCursor: null }),
   );
@@ -616,6 +628,29 @@ it("gates schedules and Worker sending by their saved targets, and re-authorizes
   });
   await expect.element(blockedSend).toBeDisabled();
   await userEvent.click(page.getByRole("button", { name: /Back to Target fixture/ }));
+  await expect.element(page.getByText("Fixture Worker", { exact: true }).last()).toBeVisible();
+  current = {
+    ...detail,
+    workers: [
+      {
+        ...worker,
+        latestFollowupRunId: BotRunId.make("last-owner-followup"),
+        summary: "Follow-up changed the checkout",
+        reportedBackAt: at,
+      },
+    ],
+  };
+  indexUpdate.resolve({
+    type: "delta",
+    fromRevision: 0,
+    revision: 1,
+    upserted: [summary],
+    removed: [],
+  });
+  await expect.element(page.getByText("Latest follow-up", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("Follow-up changed the checkout", { exact: true }))
+    .toBeVisible();
   const homeEditor = page.getByRole("textbox", { name: `Message ${homeThread.title}` });
   await userEvent.fill(homeEditor, "A supported follow-up");
   await expect

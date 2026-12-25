@@ -4,6 +4,7 @@ import {
   BotWorker,
   CommandId,
   type BotClientRequestId,
+  type BotChatId,
   type BotId,
   type BotWorkerId,
   type NodeId,
@@ -20,11 +21,19 @@ const WorkerRow = Schema.Struct({
   ...BotWorker.fields,
   autonomousRunId: Schema.NullOr(BotRunId),
   authVersion: Schema.Int,
+  authorityRevoked: Schema.Literals([0, 1]),
   toolAllowlist: WorkerToolAllowlist,
   commandId: Schema.NullOr(CommandId),
 });
 export type StoredBotWorker = typeof WorkerRow.Type;
-const decode = Schema.decodeUnknownEffect(Schema.Array(WorkerRow));
+const parse = Schema.decodeUnknownEffect(Schema.Array(WorkerRow));
+const decode = (rows: readonly Record<string, unknown>[]) =>
+  parse(
+    rows.map(({ latestFollowupRunId, ...row }) => ({
+      ...row,
+      ...(latestFollowupRunId === null ? {} : { latestFollowupRunId }),
+    })),
+  );
 const failed = () => new Y3BotsError({ code: "internal" });
 
 export const makeWorkerStore = Effect.gen(function* () {
@@ -37,7 +46,8 @@ export const makeWorkerStore = Effect.gen(function* () {
       waiting_reason AS waitingReason, summary, reported_back_at AS reportedBackAt,
       created_at AS createdAt, updated_at AS updatedAt,
       autonomous_run_id AS autonomousRunId, auth_version AS authVersion, command_id AS commandId,
-      tool_allowlist AS toolAllowlist
+      tool_allowlist AS toolAllowlist, authority_revoked AS authorityRevoked,
+      latest_followup_run_id AS latestFollowupRunId
     FROM y3_bot_workers
   `;
   return {
@@ -45,6 +55,15 @@ export const makeWorkerStore = Effect.gen(function* () {
       const active = activeOnly ? sql`AND status IN ('queued', 'running', 'needs_you')` : sql``;
       return yield* decode(
         yield* sql`${select} WHERE bot_id = ${botId} ${active} ORDER BY created_at DESC, id DESC`,
+      );
+    }, Effect.mapError(failed)),
+    listUnsettled: Effect.fn("BotWorkerStore.listUnsettled")(function* (botId: BotId) {
+      return yield* decode(
+        yield* sql`${select} WHERE id IN (
+        SELECT id FROM y3_bot_workers WHERE bot_id = ${botId} AND status IN ('queued', 'running', 'needs_you')
+        UNION
+        SELECT worker_id FROM y3_bot_runs WHERE bot_id = ${botId} AND worker_id IS NOT NULL AND published_at IS NULL
+      )`,
       );
     }, Effect.mapError(failed)),
     find: Effect.fn("BotWorkerStore.find")(function* (botId: BotId, id: BotWorkerId) {
@@ -102,7 +121,13 @@ export const makeWorkerStore = Effect.gen(function* () {
         permission_ceiling = ${worker.permissionCeiling}, updated_at = ${worker.updatedAt}
         WHERE id = ${worker.id}`;
     }, Effect.mapError(failed)),
-    update: Effect.fn("BotWorkerStore.update")(function* (worker: StoredBotWorker) {
+    revokeChatWorkers: Effect.fn("BotWorkerStore.revokeChatWorkers")(function* (chatId: BotChatId) {
+      yield* sql`UPDATE y3_bot_workers SET authority_revoked = 1 WHERE chat_id = ${chatId}`;
+    }, Effect.mapError(failed)),
+    update: Effect.fn("BotWorkerStore.update")(function* (
+      worker: StoredBotWorker,
+      expectedRunId = worker.latestFollowupRunId ?? null,
+    ) {
       yield* sql`UPDATE y3_bot_workers SET ${sql.update({
         worker_thread_id: worker.workerThreadId,
         task_id: worker.taskId,
@@ -113,8 +138,9 @@ export const makeWorkerStore = Effect.gen(function* () {
         waiting_reason: worker.waitingReason,
         summary: worker.summary,
         reported_back_at: worker.reportedBackAt,
+        latest_followup_run_id: worker.latestFollowupRunId ?? null,
         updated_at: worker.updatedAt,
-      })} WHERE id = ${worker.id}`;
+      })} WHERE id = ${worker.id} AND latest_followup_run_id IS ${expectedRunId ?? null}`;
     }, Effect.mapError(failed)),
   };
 });

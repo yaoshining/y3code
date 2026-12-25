@@ -41,6 +41,7 @@ const workspaceFiles = [
   "packages/ssh/package.json",
   "packages/tailscale/package.json",
   "packages/terminal-ghostty/package.json",
+  "packages/y3-bots/package.json",
   "packages/provider-core/package.json",
   "packages/provider-testing/package.json",
   "packages/provider-pi/package.json",

@@ -38,6 +38,10 @@ Bot-only code lives under `packages/y3-bots/`, `packages/contracts/src/y3Bots.ts
 | `packages/contracts/src/{rpc,server}.test.ts`; `apps/server/src/{auth/RpcAuthorization,cli/config,cli/project,environment/ServerEnvironment}.test.ts`; `apps/server/testkit/ProviderReplayHarness.ts` | The wire and authorization suites cover `WsRpcGroup`, `ServerConfig`, and Bot scopes; CLI/test fixtures (`makeConfig`, `makeServerConfig`, `makeReplayServerConfig`) keep ordinary startup and pairing explicit.                                                                                                                                |
 | `apps/server/src/mcp/OrchestratorMcpService.test.ts`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/ChatView.browser.test.tsx`                                                         | The `cancelDelegatedTask` seam preserves ordinary delegated Stop; fake environment and native-composer tests cover Bot sends without replacing the thread, attachments or frozen model.                                                                                                                                                         |
 
+## Owner follow-up acceptance
+
+`Orchestrator` passes a Bot-only callback to `EventSink.commitCommand`. The sink runs it with the normalized events after the command wins its receipt and before publication, in the same SQLite transaction as the native run and its outbox. Keep this hook separate from `beforeCommit`, which also runs for a losing receipt. The Bot UI supplies Worker follow-up state to the shared lifecycle row and subagent panel; those components keep the original task result separate.
+
 ## Strict writable Codey
 
 The provider session manager binds native history to the current Bot grant and canonical workspace. Workspace skill digests come only from the user's allowlist save and live in Bot-owned SQLite. Reopening a session must not hash a writable skill to manufacture missing authority; Codey validates the pinned bytes before loading the skill.

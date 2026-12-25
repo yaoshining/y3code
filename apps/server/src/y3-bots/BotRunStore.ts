@@ -3,6 +3,9 @@ import {
   BotRun,
   CommandId,
   MessageId,
+  RunId,
+  type BotWorkerId,
+  type BotListRunsInput,
   Y3BotsError,
   type BotAutomationId,
   type BotId,
@@ -18,6 +21,8 @@ const StoredRun = Schema.Struct({
   commandId: CommandId,
   messageId: MessageId,
   turnsUsed: Schema.Int,
+  nativeRunId: Schema.optionalKey(RunId),
+  publishedAt: Schema.optionalKey(BotRun.fields.updatedAt),
   configSnapshot: Schema.fromJsonString(BotRun.fields.configSnapshot),
 });
 export type StoredBotRun = typeof StoredRun.Type;
@@ -56,11 +61,12 @@ export const makeRunStore = Effect.gen(function* () {
   const runSelect = sql`
     SELECT id, bot_id AS botId, automation_id AS automationId, chat_id AS chatId,
       target_thread_id AS targetThreadId, trigger_kind AS triggerKind,
-      occurrence_id AS occurrenceId, title, command_id AS commandId, message_id AS messageId,
+      occurrence_id AS occurrenceId, title, command_id AS commandId, COALESCE(root_message_id, message_id) AS messageId,
       status, waiting_reason AS waitingReason, config_snapshot_json AS configSnapshot,
       result_summary AS resultSummary, error_message AS errorMessage, turns_used AS turnsUsed,
       started_at AS startedAt, finished_at AS finishedAt, created_at AS createdAt,
-      updated_at AS updatedAt FROM y3_bot_runs
+      updated_at AS updatedAt, worker_id AS workerId, native_run_id AS nativeRunId,
+      published_at AS publishedAt FROM y3_bot_runs
   `;
   const listAutomations = Effect.fn("BotRunStore.listAutomations")(function* (botId: BotId) {
     const rows = yield* parseAutomations(
@@ -117,14 +123,24 @@ export const makeRunStore = Effect.gen(function* () {
   }, Effect.mapError(storageError));
   const parseRunRows = (rows: readonly Record<string, unknown>[]) =>
     parseRuns(
-      rows.map(({ automationId, title, ...row }) => ({
+      rows.map(({ automationId, title, workerId, nativeRunId, publishedAt, ...row }) => ({
+        ...(workerId === null ? {} : { workerId }),
+        ...(nativeRunId === null ? {} : { nativeRunId }),
+        ...(publishedAt === null ? {} : { publishedAt }),
         ...row,
         ...(automationId === null ? {} : { automationId }),
         ...(title === null ? {} : { title }),
       })),
     );
-  const findByMessage = Effect.fn("BotRunStore.findByMessage")(function* (id: MessageId) {
-    const [run] = yield* parseRunRows(yield* sql`${runSelect} WHERE message_id = ${id}`);
+  const findByMessage = Effect.fn("BotRunStore.findByMessage")(function* (
+    id: MessageId,
+    workerId?: BotWorkerId,
+  ) {
+    const filter =
+      workerId === undefined
+        ? sql`message_id = ${id} AND worker_id IS NULL`
+        : sql`worker_id = ${workerId} AND root_message_id = ${id}`;
+    const [run] = yield* parseRunRows(yield* sql`${runSelect} WHERE ${filter}`);
     return run;
   }, Effect.mapError(storageError));
   const listRuns = Effect.fn("BotRunStore.listRuns")(function* (botId: BotId, activeOnly = false) {
@@ -138,13 +154,18 @@ export const makeRunStore = Effect.gen(function* () {
       id: run.id,
       bot_id: run.botId,
       automation_id: run.automationId ?? null,
+      worker_id: run.workerId ?? null,
+      native_run_id: run.nativeRunId ?? null,
+      published_at: run.publishedAt ?? null,
+      started_at: run.startedAt,
       chat_id: run.chatId,
       target_thread_id: run.targetThreadId,
       trigger_kind: run.triggerKind,
       occurrence_id: run.occurrenceId,
       title: run.title ?? null,
       command_id: run.commandId,
-      message_id: run.messageId,
+      message_id: run.workerId === undefined ? run.messageId : run.id,
+      root_message_id: run.workerId === undefined ? null : run.messageId,
       config_snapshot_json: yield* encodeConfig(run.configSnapshot),
       status: run.status,
       waiting_reason: run.waitingReason,
@@ -162,6 +183,7 @@ export const makeRunStore = Effect.gen(function* () {
       result_summary: run.resultSummary,
       error_message: run.errorMessage,
       turns_used: run.turnsUsed,
+      published_at: run.publishedAt ?? null,
       started_at: run.startedAt,
       finished_at: run.finishedAt,
       updated_at: run.updatedAt,
@@ -171,6 +193,49 @@ export const makeRunStore = Effect.gen(function* () {
     listAutomations,
     saveAutomation,
     listRuns,
+    pageRuns: Effect.fn("BotRunStore.pageRuns")(function* (input: BotListRunsInput) {
+      const scope = input.scope === "worker_followup" ? sql`IS NOT NULL` : sql`IS NULL`;
+      const filter = sql`bot_id = ${input.botId} AND worker_id ${scope}
+        ${input.automationId === undefined ? sql`` : sql`AND automation_id = ${input.automationId}`}
+        ${input.chatId === undefined ? sql`` : sql`AND chat_id = ${input.chatId}`}`;
+      const [cursor] =
+        input.cursor === undefined
+          ? []
+          : yield* sql<{ readonly createdAt: string; readonly position: number }>`
+            SELECT created_at AS createdAt, rowid AS position FROM y3_bot_runs
+            WHERE ${filter} AND id = ${input.cursor}`.pipe(Effect.mapError(storageError));
+      if (input.cursor !== undefined && cursor === undefined)
+        return yield* new Y3BotsError({ code: "invalid_input", botId: input.botId });
+      const limit = input.limit ?? 30;
+      const rows = yield* sql`${runSelect} WHERE ${filter}
+        ${cursor === undefined ? sql`` : sql`AND (created_at, rowid) < (${cursor.createdAt}, ${cursor.position})`}
+        ORDER BY created_at DESC, rowid DESC LIMIT ${limit + 1}`.pipe(
+        Effect.mapError(storageError),
+      );
+      const items = yield* parseRunRows(rows.slice(0, limit)).pipe(Effect.mapError(storageError));
+      return { items, nextCursor: rows.length > limit ? (items.at(-1)?.id ?? null) : null };
+    }),
+    latestWorkerPublication: Effect.fn("BotRunStore.latestWorkerPublication")(function* (
+      botId: BotId,
+    ) {
+      const [publication] = yield* sql<{ readonly text: string; readonly at: string }>`
+        SELECT result_summary AS text, published_at AS at FROM y3_bot_runs
+        WHERE bot_id = ${botId} AND worker_id IS NOT NULL AND published_at IS NOT NULL
+          AND result_summary IS NOT NULL AND chat_id IN (
+            SELECT id FROM y3_bot_chats WHERE bot_id = ${botId} AND status = 'active'
+          )
+        ORDER BY published_at DESC, rowid DESC LIMIT 1`;
+      return publication;
+    }, Effect.mapError(storageError)),
+    listWorkerRuns: Effect.fn("BotRunStore.listWorkerRuns")(function* (
+      workerId: BotWorkerId,
+      latest?: BotRunId,
+    ) {
+      return yield* parseRunRows(
+        yield* sql`${runSelect} WHERE worker_id = ${workerId}
+        AND (published_at IS NULL OR id = ${latest ?? null}) ORDER BY rowid`,
+      );
+    }, Effect.mapError(storageError)),
     findByMessage,
     insertRun,
     updateRun,

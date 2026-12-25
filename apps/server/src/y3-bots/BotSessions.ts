@@ -145,6 +145,7 @@ const make = Effect.gen(function* () {
         updatedAt: createdAt,
         archivedAt: null,
         lastReadAt: null,
+        revocationGeneration: 0,
       };
     }),
   });

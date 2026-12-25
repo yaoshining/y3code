@@ -123,15 +123,15 @@ it("keeps the Bot row menu clickable after the pointer leaves the row", async ()
         </div>
       </SidebarProvider>
     </RegistryContext>,
-    { locale: "zh" },
+    { locale: "en" },
   );
   using pause = vi.spyOn(y3Bots.pause, "run").mockReturnValue(Effect.succeed(bot));
   using archive = vi.spyOn(y3Bots.archive, "run").mockReturnValue(Effect.succeed(bot));
   const rowLink = screen.getByRole("link", { name: /Fixture Bot/ });
-  await expect.element(rowLink.getByText("待认证")).toBeVisible();
-  await expect.element(rowLink.getByText("就绪", { exact: true })).not.toBeInTheDocument();
+  await expect.element(rowLink.getByText("Sign-in required")).toBeVisible();
+  await expect.element(rowLink.getByText("Ready", { exact: true })).not.toBeInTheDocument();
   const row = screen.getByRole("listitem").element();
-  const trigger = screen.getByRole("button", { name: "Bot 操作" });
+  const trigger = screen.getByRole("button", { name: "Bot actions" });
   const menu = page.getByRole("menu");
 
   async function clickAction(name: string) {
@@ -151,15 +151,15 @@ it("keeps the Bot row menu clickable after the pointer leaves the row", async ()
   }
 
   const input = { environmentId, input: { botId: bot.id } };
-  await clickAction("暂停 Bot");
+  await clickAction("Pause Bot");
   expect(pause).toHaveBeenCalledWith(registry, input);
-  await clickAction("归档 Bot");
+  await clickAction("Archive Bot");
   expect(archive).toHaveBeenCalledWith(registry, input);
-  await clickAction("删除 Bot");
+  await clickAction("Delete Bot");
   const dialog = page.getByRole("alertdialog");
   await expect.element(dialog).toBeVisible();
-  await userEvent.click(dialog.getByRole("button", { name: "取消" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
   await expect.element(dialog).not.toBeInTheDocument();
-  await clickAction("Bot 设置");
+  await clickAction("Bot settings");
   expect(screen.router?.state.location.href).toBe("/bots/test-host/fixture-bot?tab=settings");
 });
