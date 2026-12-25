@@ -301,7 +301,7 @@ function BotRow({
           </p>
         </div>
       </Link>
-      <div className="absolute -bottom-0.5 end-0 hidden group-focus-within/bot:block group-hover/bot:block pointer-coarse:block">
+      <div className="absolute -bottom-0.5 end-0 hidden group-focus-within/bot:block group-hover/bot:block has-data-popup-open:block pointer-coarse:block">
         <BotMenu
           environmentId={environmentId}
           bot={bot}
