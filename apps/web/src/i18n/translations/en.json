@@ -24606,6 +24606,15 @@
   "26acd5d50c196a6a": "The Bot MCP gateway is unavailable.",
   "91b95cd3d9f6a13a": "This provider supports only read-only Bot sessions.",
   "3dfa7cfa51f30124": "Strict Bot isolation capabilities could not be verified.",
+  "0d97204fc48bc416": [
+    "This Codey binary does not support strict-Bot ACP v1 (Codey PR #91+). On the macOS host with Node.js 22.19 or newer, check out a reviewed Codey commit that includes PR #91 and run the official installer from that checkout: ",
+    ["codeyInstallCommand"],
+    ". Then run ",
+    ["codeyProbeCommand"],
+    " and confirm ",
+    ["codeyProtocol"],
+    " before refreshing the Codey provider."
+  ],
   "278e321dfc0d2663": "Built-in local generation",
   "fbf58f91cde0d26a": "Image-capable harness and model",
   "65549e7ced7c3dde": "Custom API",

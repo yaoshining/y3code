@@ -28,11 +28,20 @@ const messages = {
   capability_unknown: msg("Strict Bot isolation capabilities could not be verified."),
 } satisfies Record<BotProviderCapabilityReason, string>;
 
-export function botCapabilityMessage(
-  resolve: MessageResolver,
-  reason: BotProviderCapabilityReason,
-) {
-  return resolve(messages[reason]);
+const codeyUpgradeReason = "codey_strict_bot_upgrade_required";
+const codeyInstallCommand = 'bash codey/install.sh "$(git rev-parse HEAD)"';
+const codeyProbeCommand = "codey acp --probe-bot-capabilities";
+const codeyProtocol = "protocolVersion: 1";
+
+export type BotCapabilityFailure = BotProviderCapabilityReason | typeof codeyUpgradeReason;
+export type BotCapabilityResult = "supported" | BotCapabilityFailure;
+
+export function botCapabilityMessage(resolve: MessageResolver, reason: BotCapabilityFailure) {
+  return reason === codeyUpgradeReason
+    ? resolve(
+        msg`This Codey binary does not support strict-Bot ACP v1 (Codey PR #91+). On the macOS host with Node.js 22.19 or newer, check out a reviewed Codey commit that includes PR #91 and run the official installer from that checkout: ${{ codeyInstallCommand }}. Then run ${{ codeyProbeCommand }} and confirm ${{ codeyProtocol }} before refreshing the Codey provider.`,
+      )
+    : resolve(messages[reason]);
 }
 
 const isCapabilityReason = Schema.is(BotProviderCapabilityReason);
@@ -50,9 +59,9 @@ export function botCapabilityResult(
   ceiling: BotPermissionCeiling,
   servers: readonly string[],
   gatewayAvailable: boolean,
-) {
+): BotCapabilityResult {
   const provider = providers.find(({ instanceId }) => instanceId === model?.providerInstanceId);
-  return evaluateBotProviderCapability({
+  const capability = evaluateBotProviderCapability({
     provider,
     model: model?.model ?? "",
     capabilities: provider?.botCapabilities,
@@ -60,4 +69,11 @@ export function botCapabilityResult(
     externalMcpRequested: servers.some(isExternalBotMcp),
     gatewayAvailable,
   });
+  return (capability === "capability_unknown" ||
+    capability === "sandbox_unavailable" ||
+    capability === "bot_mcp_isolation_unsupported") &&
+    provider?.driver === "codey" &&
+    provider.botCapabilities?.reasons?.includes(codeyUpgradeReason)
+    ? codeyUpgradeReason
+    : capability;
 }

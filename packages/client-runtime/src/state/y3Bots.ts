@@ -40,27 +40,43 @@ export function applyBotIndexEvent(
   if (previous === null) return null;
   if (event.revision <= previous.revision) return previous;
   if (event.fromRevision !== previous.revision) return null;
+  if (event.upserted.length === 0 && event.removed.length === 0) {
+    return { type: "snapshot", revision: event.revision, bots: previous.bots };
+  }
   const bots = new Map(previous.bots.map((bot) => [bot.id, bot]));
   for (const id of event.removed) bots.delete(id);
   for (const bot of event.upserted) bots.set(bot.id, bot);
   return { type: "snapshot", revision: event.revision, bots: [...bots.values()] };
 }
 
+interface RecoveredBotIndex {
+  readonly snapshot: BotIndexSnapshot;
+  readonly rolePresetsVersion: object;
+}
+
 export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>) {
   const gap = new Y3BotsError({ code: "internal", detail: "Bot index revision gap." });
   const apply = stream.pipe(
     Stream.mapAccumEffect(
-      (): BotIndexSnapshot | null => null,
+      (): RecoveredBotIndex | null => null,
       (previous, event) => {
-        const next = applyBotIndexEvent(previous, event);
-        return next === null
-          ? Effect.fail(gap)
-          : Effect.succeed([next, next === previous ? [] : [next]] as const);
+        const snapshot = applyBotIndexEvent(previous?.snapshot ?? null, event);
+        if (snapshot === null) return Effect.fail(gap);
+        if (snapshot === previous?.snapshot) return Effect.succeed([previous, []] as const);
+        // An empty index delta announces a role preset write without invalidating on Bot activity.
+        const rolePresetsVersion =
+          previous !== null &&
+          event.type === "delta" &&
+          (event.upserted.length !== 0 || event.removed.length !== 0)
+            ? previous.rolePresetsVersion
+            : {};
+        const recovered = { snapshot, rolePresetsVersion };
+        return Effect.succeed([recovered, [recovered]] as const);
       },
     ),
   );
   // Each resubscription must start from a fresh snapshot, not from the last applied delta.
-  const attempt = (retries: number): Stream.Stream<BotIndexSnapshot, E | Y3BotsError, R> =>
+  const attempt = (retries: number): Stream.Stream<RecoveredBotIndex, E | Y3BotsError, R> =>
     retries === 6
       ? apply
       : apply.pipe(
@@ -119,11 +135,16 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     idleTtlMs: 0,
     transform: recoverBotIndex,
   });
-  const index = Atom.family((environmentId: EnvironmentId) =>
+  const recoveredIndex = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) =>
       get(canReadAtom(environmentId))
         ? get(rawIndex({ environmentId, input: emptyInput }))
         : get(initial),
+    ),
+  );
+  const index = Atom.family((environmentId: EnvironmentId) =>
+    Atom.map(recoveredIndex(environmentId), (result) =>
+      AsyncResult.map(result, ({ snapshot }) => snapshot),
     ),
   );
   const invalidation = Atom.family((_environmentId: EnvironmentId) =>
@@ -143,6 +164,12 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       const data = AsyncResult.getOrElse(get(index(environmentId)), () => null);
       return data === null ? null : JSON.stringify(data.bots.map(({ id }) => id).sort());
     }),
+  );
+  const rolePresetsVersion = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null)?.rolePresetsVersion,
+    ),
   );
   const featureInvalidation = Atom.family((_environmentId: EnvironmentId) =>
     Atom.family((_tag: ReadMethod) => Atom.make<number>(0)),
@@ -167,6 +194,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
+        if (tag === methods.listRolePresets) return undefined;
         if (tag === methods.listAvatarProposals && "botId" in input && input.botId != null) {
           const botId = input.botId;
           return Atom.make((get) => {
@@ -183,13 +211,18 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       },
     });
     const gated = Atom.family((id: EnvironmentId) =>
-      Atom.family((atom: ReturnType<typeof raw>) =>
-        Atom.transform(atom, (get) => (get(canReadAtom(id)) ? get(atom) : get(initial))),
-      ),
+      Atom.family((atom: ReturnType<typeof raw>) => {
+        const active =
+          tag === methods.listRolePresets
+            ? atom.pipe(Atom.makeRefreshOnSignal(rolePresetsVersion(id)))
+            : atom;
+        return Atom.transform(active, (get) => (get(canReadAtom(id)) ? get(active) : get(initial)));
+      }),
     );
     return (target: Parameters<typeof raw>[0] | null) =>
       target === null ? initial : gated(target.environmentId)(raw(target));
   }
+  const listRolePresets = query(methods.listRolePresets);
   function command<Tag extends WriteMethod>(tag: Tag) {
     const rpc = createEnvironmentRpcCommand(runtime, {
       label: tag,
@@ -198,21 +231,25 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       onSuccess: ({ environmentId, input }, registry) =>
         Effect.sync(() => {
           if (tag === methods.markChatRead) return;
-          const featureTag =
+          if (
             tag === methods.upsertRolePreset ||
             tag === methods.duplicateRolePreset ||
             tag === methods.deleteRolePreset
-              ? methods.listRolePresets
-              : tag === methods.saveImageGenConfig
-                ? methods.getAvatarCapabilities
-                : tag === methods.generateAvatarCandidates ||
-                    tag === methods.applyAvatarProposal ||
-                    tag === methods.discardAvatarProposal ||
-                    tag === methods.undoAvatarChange
-                  ? methods.listAvatarProposals
-                  : tag === methods.confirmCreateProposal || tag === methods.cancelCreateProposal
-                    ? methods.listCreateProposals
-                    : null;
+          ) {
+            registry.refresh(listRolePresets({ environmentId, input: emptyInput }));
+            return;
+          }
+          const featureTag =
+            tag === methods.saveImageGenConfig
+              ? methods.getAvatarCapabilities
+              : tag === methods.generateAvatarCandidates ||
+                  tag === methods.applyAvatarProposal ||
+                  tag === methods.discardAvatarProposal ||
+                  tag === methods.undoAvatarChange
+                ? methods.listAvatarProposals
+                : tag === methods.confirmCreateProposal || tag === methods.cancelCreateProposal
+                  ? methods.listCreateProposals
+                  : null;
           if (featureTag !== null) {
             registry.update(featureInvalidation(environmentId)(featureTag), (value) => value + 1);
           }
@@ -295,7 +332,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     stopRun: command(methods.stopRun),
     delegateWorker: command(methods.delegateWorker),
     stopWorker: command(methods.stopWorker),
-    listRolePresets: query(methods.listRolePresets, true),
+    listRolePresets,
     upsertRolePreset: command(methods.upsertRolePreset),
     duplicateRolePreset: command(methods.duplicateRolePreset),
     deleteRolePreset: command(methods.deleteRolePreset),

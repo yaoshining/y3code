@@ -20,6 +20,9 @@ const ProbeResponse = Schema.Struct({
   reasons: Schema.Array(Schema.String),
 });
 const decodeProbe = Schema.decodeUnknownOption(Schema.fromJsonString(ProbeResponse));
+const decodeProbeVersion = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ protocolVersion: Schema.Literal(1) })),
+);
 
 const unavailable = (reason: string): BotProviderCapabilities => ({
   readOnlySandbox: "unavailable",
@@ -27,7 +30,11 @@ const unavailable = (reason: string): BotProviderCapabilities => ({
   skillsIsolation: "unsupported",
   reasons: [reason],
 });
-const unsupportedPlatform = unavailable("Codey requires macOS Seatbelt.");
+const unsupportedPlatform = unavailable("sandbox_unsupported_platform");
+const upgradeRequired = {
+  ...unavailable("codey_strict_bot_upgrade_required"),
+  readOnlySandbox: "unknown",
+} satisfies BotProviderCapabilities;
 const unknown = (reason: string): BotProviderCapabilities => ({
   readOnlySandbox: "unknown",
   mcpIsolation: "unknown",
@@ -52,11 +59,24 @@ export const runBotAcpProbe = Effect.fn("Codey.runBotAcpProbe")(function* (
     { maxStdoutBytes: 32_768 },
   ).pipe(
     Effect.map(({ code, stdout }): BotProviderCapabilities => {
-      const parsed = code === 0 ? decodeProbe(stdout) : undefined;
-      if (parsed?._tag !== "Some")
-        return unknown("Codey did not return the strict Bot ACP v1 capability contract.");
+      const parsed = decodeProbe(stdout);
+      if (Option.isNone(parsed)) {
+        return Option.isNone(decodeProbeVersion(stdout))
+          ? upgradeRequired
+          : unknown("Codey did not return the full strict Bot ACP v1 capability contract.");
+      }
       const { readOnlySandbox, mcpIsolation, skillsIsolation, reasons } = parsed.value;
-      return { readOnlySandbox, mcpIsolation, skillsIsolation, reasons };
+      if (code !== 0 && readOnlySandbox !== "unavailable")
+        return unknown("Codey capability probe failed.");
+      return {
+        readOnlySandbox,
+        mcpIsolation,
+        skillsIsolation,
+        reasons:
+          readOnlySandbox === "unavailable" && reasons.length === 0
+            ? ["sandbox_preflight_failed"]
+            : reasons,
+      };
     }),
     Effect.orElseSucceed(() => unknown("Codey capability probe failed.")),
     Effect.timeoutOrElse({

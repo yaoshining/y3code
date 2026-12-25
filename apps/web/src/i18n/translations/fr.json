@@ -25008,6 +25008,15 @@
   "26acd5d50c196a6a": "La passerelle MCP du Bot est indisponible.",
   "91b95cd3d9f6a13a": "Ce fournisseur ne prend en charge que les sessions de Bot en lecture seule.",
   "3dfa7cfa51f30124": "Impossible de vérifier l’isolation stricte du Bot.",
+  "0d97204fc48bc416": [
+    "Ce binaire Codey ne prend pas en charge le mode strict des Bots via ACP v1 (à partir de la PR nº 91 de Codey). Sur l’hôte macOS équipé de Node.js 22.19 ou d’une version ultérieure, récupérez un commit Codey vérifié qui inclut la PR nº 91 et lancez l’installateur officiel depuis ce dossier : ",
+    ["codeyInstallCommand"],
+    ". Exécutez ensuite ",
+    ["codeyProbeCommand"],
+    " et vérifiez que la sortie contient ",
+    ["codeyProtocol"],
+    " avant d’actualiser le fournisseur Codey."
+  ],
   "278e321dfc0d2663": "Génération locale intégrée",
   "fbf58f91cde0d26a": "Harness et modèle compatibles avec la génération d’images",
   "65549e7ced7c3dde": "API personnalisée",

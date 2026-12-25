@@ -806,6 +806,7 @@ function webSearchPatterns(item: CodexWebSearchItem): ReadonlyArray<string> {
 const decodeTurnApprovalPolicy = Schema.decodeUnknownEffect(
   Schema.Union([CodexSchema.V2TurnStartParams__AskForApproval, Schema.Null]),
 );
+const isCodexTurnSandboxPolicy = Schema.is(CodexSchema.V2TurnStartParams__SandboxPolicy);
 const decodeTurnSandboxPolicy = Schema.decodeUnknownEffect(
   Schema.Union([CodexSchema.V2TurnStartParams__SandboxPolicy, Schema.Null]),
 );
@@ -9724,6 +9725,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       runtimePolicy: threadInput.runtimePolicy,
                       reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
                     }),
+                    ...(isCodexTurnSandboxPolicy(threadInput.runtimePolicy.sandboxPolicy) &&
+                    threadInput.runtimePolicy.sandboxPolicy.type === "readOnly"
+                      ? { sandbox: "read-only" as const, approvalPolicy: "never" as const }
+                      : {}),
                     threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
                       ? "subagent"
                       : "user",

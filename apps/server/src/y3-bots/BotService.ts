@@ -250,17 +250,25 @@ const make = Effect.gen(function* () {
         : { modelUnavailableReason: "The selected model is unavailable on this host." }),
     } satisfies BotSummary;
   });
-  const publish = Effect.fn("BotService.publish")(function* (bot: BotRecord, removed = false) {
-    const upserted = removed || bot.status === "archived" ? [] : [yield* summarize(bot)];
+  const publishIndexDelta = Effect.fn("BotService.publishIndexDelta")(function* (
+    upserted: BotIndexDelta["upserted"],
+    removed: BotIndexDelta["removed"],
+  ) {
     const fromRevision = yield* Ref.getAndUpdate(revision, (current) => current + 1);
     yield* PubSub.publish(updates, {
       type: "delta",
       fromRevision,
       revision: fromRevision + 1,
       upserted,
-      removed: upserted.length === 0 ? [bot.id] : [],
-    });
+      removed,
+    } satisfies BotIndexDelta);
   });
+  const publish = Effect.fn("BotService.publish")(function* (bot: BotRecord, removed = false) {
+    const upserted = removed || bot.status === "archived" ? [] : [yield* summarize(bot)];
+    yield* publishIndexDelta(upserted, upserted.length === 0 ? [bot.id] : []);
+  });
+  // An empty delta invalidates role presets without rewriting any Bot summaries.
+  const publishRolePresetsChanged = serialized(publishIndexDelta([], []));
   const listAtRevision = Effect.fn("BotService.listAtRevision")(function* (
     includeArchived: boolean,
   ) {
@@ -1361,9 +1369,12 @@ const make = Effect.gen(function* () {
     update,
     remove,
     listRolePresets: avatars.listRolePresets,
-    upsertRolePreset: avatars.upsertRolePreset,
-    duplicateRolePreset: avatars.duplicateRolePreset,
-    deleteRolePreset: avatars.deleteRolePreset,
+    upsertRolePreset: (input: Parameters<typeof avatars.upsertRolePreset>[0]) =>
+      avatars.upsertRolePreset(input).pipe(Effect.tap(publishRolePresetsChanged)),
+    duplicateRolePreset: (input: Parameters<typeof avatars.duplicateRolePreset>[0]) =>
+      avatars.duplicateRolePreset(input).pipe(Effect.tap(publishRolePresetsChanged)),
+    deleteRolePreset: (input: Parameters<typeof avatars.deleteRolePreset>[0]) =>
+      avatars.deleteRolePreset(input).pipe(Effect.tap(publishRolePresetsChanged)),
     getAvatarCapabilities: avatars.getAvatarCapabilities,
     saveImageGenConfig: avatars.saveImageGenConfig,
     testImageGenConfig: avatars.testImageGenConfig,

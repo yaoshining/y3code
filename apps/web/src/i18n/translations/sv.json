@@ -13751,6 +13751,15 @@
   "26acd5d50c196a6a": "Botens MCP-gateway är inte tillgänglig.",
   "91b95cd3d9f6a13a": "Den här leverantören stöder endast skrivskyddade botsessioner.",
   "3dfa7cfa51f30124": "Det gick inte att verifiera strikt botisolering.",
+  "0d97204fc48bc416": [
+    "Den här Codey-binären stöder inte strikt Bot-läge via ACP v1 (från och med Codey PR #91). På macOS-värden med Node.js 22.19 eller senare, checka ut en granskad Codey-commit som innehåller PR #91 och kör det officiella installationsskriptet från den katalogen: ",
+    ["codeyInstallCommand"],
+    ". Kör sedan ",
+    ["codeyProbeCommand"],
+    " och kontrollera att svaret innehåller ",
+    ["codeyProtocol"],
+    " innan du uppdaterar statusen för Codey-leverantören."
+  ],
   "278e321dfc0d2663": "Inbyggd lokal generering",
   "fbf58f91cde0d26a": "Harness och modell med stöd för bildgenerering",
   "65549e7ced7c3dde": "Anpassat API",

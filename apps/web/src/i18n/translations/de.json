@@ -24962,6 +24962,15 @@
   "26acd5d50c196a6a": "Das MCP-Gateway für Bots ist nicht verfügbar.",
   "91b95cd3d9f6a13a": "Dieser Anbieter unterstützt nur schreibgeschützte Bot-Sitzungen.",
   "3dfa7cfa51f30124": "Die strikte Bot-Isolierung konnte nicht verifiziert werden.",
+  "0d97204fc48bc416": [
+    "Diese Codey-Binärdatei unterstützt den strikten Bot-Modus über ACP v1 nicht (ab Codey PR #91). Checke auf dem macOS-Host mit Node.js 22.19 oder neuer einen geprüften Codey-Commit aus, der PR #91 enthält. Führe im Checkout den offiziellen Installer aus: ",
+    ["codeyInstallCommand"],
+    ". Führe anschließend ",
+    ["codeyProbeCommand"],
+    " aus und prüfe, ob die Ausgabe ",
+    ["codeyProtocol"],
+    " enthält, bevor du den Codey-Anbieter aktualisierst."
+  ],
   "278e321dfc0d2663": "Integrierte lokale Erzeugung",
   "fbf58f91cde0d26a": "Harness und Modell mit Bilderzeugung",
   "65549e7ced7c3dde": "Benutzerdefinierte API",

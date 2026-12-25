@@ -70,6 +70,16 @@ describe("Bot provider capability admission", () => {
       { externalMcpRequested: true, gatewayAvailable: true, ceiling: "approval-required" },
       "non_readonly_unsupported",
     ],
+    [
+      {
+        capabilities: {
+          readOnlySandbox: "unknown",
+          mcpIsolation: "unsupported",
+          skillsIsolation: "unknown",
+        },
+      },
+      "bot_mcp_isolation_unsupported",
+    ],
     [{ capabilities: undefined }, "capability_unknown"],
     [{ capabilities: { readOnlySandbox: "unknown" } }, "capability_unknown"],
     [

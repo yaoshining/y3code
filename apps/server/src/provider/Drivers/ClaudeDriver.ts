@@ -64,7 +64,6 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import {
-  hasClaudeManagedMcpConfig,
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
@@ -73,6 +72,7 @@ import {
 } from "./ClaudeHome.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { makeClaudeBotProbe } from "../../y3-bots/ClaudeBotIsolation.ts";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -198,19 +198,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Retain reports until the registry subscribes; end its listener on teardown.
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
+    const botCapabilities = makeClaudeBotProbe(
+      effectiveConfig.binaryPath,
+      yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
       hasNeedsOwnTurn: true,
-      botCapabilities: hasClaudeManagedMcpConfig({ assumePresentOnError: true }).pipe(
-        Effect.map((managed) => ({
-          readOnlySandbox: "supported" as const,
-          mcpIsolation: managed ? ("unsupported" as const) : ("gateway_only" as const),
-          skillsIsolation: "unsupported" as const,
-          reasons: ["Claude does not expose a verified positive skill allowlist."],
-        })),
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-      ),
+      botCapabilities,
       getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => import("../../orchestration-v2/Adapters/ClaudeAdapter.ts"),

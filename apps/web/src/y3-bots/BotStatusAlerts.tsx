@@ -14,7 +14,6 @@ import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, msg, useGT, useMessages } from "gt-react";
 import type {
-  BotProviderCapabilityReason,
   BotRunState,
   BotRunStatus,
   BotWaitingReason,
@@ -23,7 +22,7 @@ import type {
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { botCapabilityMessage } from "./botCapability";
+import { botCapabilityMessage, type BotCapabilityFailure } from "./botCapability";
 
 type Status = BotRunState | BotRunStatus | BotWorkerStatus | "archived" | "failed";
 const statusStyles = {
@@ -86,7 +85,7 @@ export function BotWaitingLabel({ reason }: { reason: BotWaitingReason | null })
 type Feedback =
   | {
       kind: "capability";
-      reason: BotProviderCapabilityReason;
+      reason: BotCapabilityFailure;
       onConnection: () => void;
       onProviders: () => void;
       onGateway: () => void;
@@ -115,7 +114,7 @@ export function BotCapabilityAlert({
   reason,
   onChoose,
 }: {
-  reason: BotProviderCapabilityReason;
+  reason: BotCapabilityFailure;
   onChoose?: () => void;
 }) {
   const navigate = useNavigate();

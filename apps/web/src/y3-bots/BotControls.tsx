@@ -8,7 +8,6 @@ import {
   isRuntimeModeAbove,
   type BotModelSelection,
   type BotPermissionCeiling,
-  type BotProviderCapabilityReason,
   type EnvironmentId,
   type ProjectId,
   type ServerProvider,
@@ -42,7 +41,7 @@ import { formatFullTimestamp, resolveHour12 } from "../timestampFormat";
 import { cn } from "../lib/utils";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { useBotBackingProjectKeys } from "./state";
-import { botCapabilityMessage } from "./botCapability";
+import { botCapabilityMessage, type BotCapabilityResult } from "./botCapability";
 
 export function BotField({
   label,
@@ -207,7 +206,7 @@ export function BotRuntimeFields({
 }: {
   providers: ReadonlyArray<ServerProvider>;
   selection: BotModelSelection | null;
-  capability: "supported" | BotProviderCapabilityReason;
+  capability: BotCapabilityResult;
   onChange: (selection: BotModelSelection | null) => void;
 }) {
   const gt = useGT();

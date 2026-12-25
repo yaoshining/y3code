@@ -275,7 +275,7 @@ export function CreateBotDialog({
       <section className="grid gap-2 rounded-xl border bg-muted/25 p-3">
         <BotSelect
           label={gt`Start from a role preset`}
-          value={preset?.id ?? null}
+          value={presets.data?.find(({ id }) => id === preset?.id)?.id ?? null}
           disabled={pending || !presets.data?.length}
           choices={(presets.data ?? []).map((entry) => ({ value: entry.id, label: entry.name }))}
           onChange={(id) => {

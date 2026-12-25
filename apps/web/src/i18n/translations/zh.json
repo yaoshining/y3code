@@ -12836,6 +12836,15 @@
   "26acd5d50c196a6a": "Bot MCP 网关不可用。",
   "91b95cd3d9f6a13a": "此提供方仅支持只读 Bot 会话。",
   "3dfa7cfa51f30124": "无法验证严格隔离能力。",
+  "0d97204fc48bc416": [
+    "当前 Codey 二进制文件不支持 Bot 严格模式所需的 ACP v1（Codey PR #91+）。请在装有 Node.js 22.19 或更高版本的 macOS 主机上，检出包含 PR #91 的已审查 Codey 提交，并在该目录中运行官方安装脚本：",
+    ["codeyInstallCommand"],
+    "。然后运行 ",
+    ["codeyProbeCommand"],
+    "，确认输出包含 ",
+    ["codeyProtocol"],
+    "，再刷新 Codey 提供方状态。"
+  ],
   "278e321dfc0d2663": "内置本地生成",
   "fbf58f91cde0d26a": "支持生图的 Harness 和模型",
   "65549e7ced7c3dde": "自定义 API",

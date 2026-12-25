@@ -23,17 +23,14 @@ export type BotProviderCapabilityReason = typeof BotProviderCapabilityReason.Typ
 export function evaluateBotIsolation(
   capabilities: Partial<BotProviderCapabilities> | undefined,
 ): "supported" | BotProviderCapabilityReason {
+  if (capabilities?.readOnlySandbox === "unavailable") return "sandbox_unavailable";
+  if (capabilities?.mcpIsolation === "unsupported") return "bot_mcp_isolation_unsupported";
+  if (capabilities?.skillsIsolation === "unsupported") return "bot_skills_isolation_unsupported";
   if (
-    capabilities?.readOnlySandbox === undefined ||
-    capabilities.mcpIsolation === undefined ||
-    capabilities.skillsIsolation === undefined
+    capabilities?.readOnlySandbox === "supported" &&
+    capabilities.mcpIsolation === "gateway_only" &&
+    capabilities.skillsIsolation === "allowlist_only"
   )
-    return "capability_unknown";
-  if (capabilities.readOnlySandbox === "unavailable") return "sandbox_unavailable";
-  if (capabilities.readOnlySandbox !== "supported") return "capability_unknown";
-  if (capabilities.mcpIsolation === "unsupported") return "bot_mcp_isolation_unsupported";
-  if (capabilities.mcpIsolation !== "gateway_only") return "capability_unknown";
-  if (capabilities.skillsIsolation === "unsupported") return "bot_skills_isolation_unsupported";
-  if (capabilities.skillsIsolation !== "allowlist_only") return "capability_unknown";
-  return "supported";
+    return "supported";
+  return "capability_unknown";
 }

@@ -61,13 +61,16 @@ const scenario = process.env.SCENARIO;
 const trace = (value) => fs.appendFileSync(process.env.TRACE_FILE, JSON.stringify(value) + '\\n');
 if (flags[1] === '--probe-bot-capabilities') {
   trace('probe');
-  if (scenario === 'old') process.exit(2);
-  else if (scenario === 'timeout') process.stdin.resume();
+  if (scenario === 'old') {
+    process.stderr.write('Unknown option: --probe-bot-capabilities\\n');
+    process.exitCode = 2;
+  } else if (scenario === 'timeout') process.stdin.resume();
   else if (scenario === 'invalid') process.stdout.write('not JSON');
   else process.stdout.write(JSON.stringify({ protocolVersion: scenario === 'wrong-version' ? 2 : 1, platform: 'darwin',
     readOnlySandbox: scenario === 'no-seatbelt' ? 'unavailable' : 'supported',
     mcpIsolation: scenario === 'no-mcp' ? 'unsupported' : 'gateway_only',
-    skillsIsolation: scenario === 'missing-isolation' ? undefined : scenario === 'no-skills' ? 'unsupported' : 'allowlist_only', reasons: [] }));
+    skillsIsolation: scenario === 'missing-isolation' ? undefined : scenario === 'no-skills' ? 'unsupported' : 'allowlist_only',
+    reasons: scenario === 'no-seatbelt' ? ['sandbox_preflight_failed'] : [] }));
 } else {
   const file = flags[3]?.split('=')[1];
   if (flags[0] !== 'acp' || flags[1] !== '--sandbox=read-only' || flags[2] !== '--strict-bot' || !file) process.exit(3);
@@ -85,8 +88,12 @@ if (flags[1] === '--probe-bot-capabilities') {
       else output({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true,
         mcpCapabilities: { http: true }, ...((scenario === 'missing-attestation') ? {} : { _meta: { y3BotStrict: ${JSON.stringify(strict)} } }) } } });
     } else if (method === 'session/new') output({ id, result: { sessionId: 'native-strict', models } });
-    else if (method === 'session/load') output({ id, result: { models } });
-    else if (method === 'session/prompt') {
+    else if (method === 'session/load') {
+      output({ method: 'session/update', params: { sessionId: params.sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'mock response' },
+      } } });
+      output({ id, result: { models } });
+    } else if (method === 'session/prompt') {
       if (process.platform === 'darwin') {
         const tool = require('node:child_process').spawnSync('/usr/bin/sandbox-exec', [
           '-p', '(version 1)(allow default)(deny file-write*)', process.execPath, '-e',
@@ -138,28 +145,66 @@ it.live("probes one executable revision once and requires the full v1 response",
 );
 
 it.live.each([
-  ["old", "darwin", "unknown", "unknown", "unknown"],
-  ["invalid", "darwin", "unknown", "unknown", "unknown"],
-  ["wrong-version", "darwin", "unknown", "unknown", "unknown"],
-  ["missing-isolation", "darwin", "unknown", "unknown", "unknown"],
-  ["no-seatbelt", "darwin", "unavailable", "gateway_only", "allowlist_only"],
-  ["no-mcp", "darwin", "supported", "unsupported", "allowlist_only"],
-  ["no-skills", "darwin", "supported", "gateway_only", "unsupported"],
-  ["supported", "linux", "unavailable", "unsupported", "unsupported"],
-  ["timeout", "darwin", "unknown", "unknown", "unknown"],
-] as const)("fails closed for probe %s on %s", ([scenario, platform, sandbox, mcp, skills]) =>
-  Effect.gen(function* () {
-    const fake = yield* fixture(scenario);
-    const result = yield* runBotAcpProbe(
-      fake.executable,
-      platform,
-      fake.environment,
-      scenario === "timeout" ? "100 millis" : "1500 millis",
-    );
-    assert.equal(result.readOnlySandbox, sandbox);
-    assert.equal(result.mcpIsolation, mcp);
-    assert.equal(result.skillsIsolation, skills);
-  }).pipe(Effect.provide(testLayer())),
+  ["old", "darwin", "unknown", "unsupported", "unsupported", ["codey_strict_bot_upgrade_required"]],
+  [
+    "invalid",
+    "darwin",
+    "unknown",
+    "unsupported",
+    "unsupported",
+    ["codey_strict_bot_upgrade_required"],
+  ],
+  [
+    "wrong-version",
+    "darwin",
+    "unknown",
+    "unsupported",
+    "unsupported",
+    ["codey_strict_bot_upgrade_required"],
+  ],
+  [
+    "missing-isolation",
+    "darwin",
+    "unknown",
+    "unknown",
+    "unknown",
+    ["Codey did not return the full strict Bot ACP v1 capability contract."],
+  ],
+  [
+    "no-seatbelt",
+    "darwin",
+    "unavailable",
+    "gateway_only",
+    "allowlist_only",
+    ["sandbox_preflight_failed"],
+  ],
+  ["no-mcp", "darwin", "supported", "unsupported", "allowlist_only", []],
+  ["no-skills", "darwin", "supported", "gateway_only", "unsupported", []],
+  [
+    "supported",
+    "linux",
+    "unavailable",
+    "unsupported",
+    "unsupported",
+    ["sandbox_unsupported_platform"],
+  ],
+  ["timeout", "darwin", "unknown", "unknown", "unknown", ["Codey capability probe timed out."]],
+] as const)(
+  "fails closed for probe %s on %s",
+  ([scenario, platform, sandbox, mcp, skills, reasons]) =>
+    Effect.gen(function* () {
+      const fake = yield* fixture(scenario);
+      const result = yield* runBotAcpProbe(
+        fake.executable,
+        platform,
+        fake.environment,
+        scenario === "timeout" ? "100 millis" : "1500 millis",
+      );
+      assert.equal(result.readOnlySandbox, sandbox);
+      assert.equal(result.mcpIsolation, mcp);
+      assert.equal(result.skillsIsolation, skills);
+      assert.deepEqual(result.reasons, reasons);
+    }).pipe(Effect.provide(testLayer())),
 );
 
 const prepare = Effect.fnUntraced(function* (scenario: string) {
@@ -234,7 +279,7 @@ it.live.each(["missing-attestation", "cwd-preflight", "direct-mcp"])(
 );
 
 it.live(
-  "runs a mock turn with only verified MCP routes and skills, and never loads a stale grant",
+  "continues a strict Bot after restart with verified MCP routes and never loads a stale grant",
   () =>
     Effect.gen(function* () {
       const fake = yield* prepare("supported");
@@ -296,19 +341,39 @@ it.live(
         ],
       });
       assert.include(trace, "session/prompt");
-      yield* fake
-        .open({ ...fake.input, initialNativeThreadId: "native-strict", resumeFromSession: initial })
-        .pipe(Effect.scoped);
+      yield* Effect.gen(function* () {
+        const nativeId = providerThread.nativeThreadRef?.nativeId;
+        if (nativeId == null) throw new Error("Expected a persisted native session ID.");
+        const runtime = yield* fake.open({
+          ...fake.input,
+          initialNativeThreadId: nativeId,
+          resumeFromSession: initial,
+        });
+        const resumed = yield* runtime.resumeThread({ providerThread });
+        assert.deepEqual(resumed.nativeThreadRef, providerThread.nativeThreadRef);
+        const now = yield* DateTime.now;
+        const runId = RunId.make("after-restart");
+        yield* runtime.startTurn({
+          ...fake.input,
+          appThread: appThread({ threadId, modelSelection, now }),
+          providerThread: resumed,
+          message: turnMessage("Continue in the same chat"),
+          runId,
+          attemptId: RunAttemptId.make("after-restart-attempt"),
+          rootNodeId: NodeId.make("after-restart-root"),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+        const terminal = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+        );
+        assert.equal(terminal._tag === "Some" && terminal.value.status, "completed");
+      }).pipe(Effect.scoped);
       const afterResume = yield* fake.readTrace;
-      assert.isTrue(
-        afterResume.some(
-          (value) =>
-            typeof value === "object" &&
-            value !== null &&
-            "method" in value &&
-            value.method === "session/load",
-        ),
-      );
+      const load = afterResume[trace.length + 2];
+      assert.deepEqual(load, { ...(wire as object), method: "session/load" });
+      assert.include(afterResume.slice(trace.length + 3), "session/prompt");
       yield* Effect.gen(function* () {
         const runtime = yield* fake.open({
           ...fake.input,

@@ -208,7 +208,7 @@ function RolePresetsEditor({
         </aside>
         <div className="grid min-w-0 gap-3" onChange={() => setSaved(false)}>
           <BotAvatarDraftField
-            key={draft.id ?? "new"}
+            key={`avatar:${draft.id ?? "new"}`}
             name={draft.name}
             avatar={draft.avatar}
             environmentId={environmentId}
@@ -276,7 +276,7 @@ function RolePresetsEditor({
             <T>Preferred model (optional)</T>
           </p>
           <BotRuntimeFields
-            key={draft.id ?? "new"}
+            key={`runtime:${draft.id ?? "new"}`}
             providers={providers}
             selection={model}
             capability={capability}

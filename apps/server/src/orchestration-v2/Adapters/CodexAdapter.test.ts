@@ -744,6 +744,22 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
 });
 
 describe("CodexAdapter session lifecycle & initialize", () => {
+  it.effect("applies an explicit read-only sandbox before the first turn starts", () =>
+    Effect.gen(function* () {
+      const { controller } = yield* openCodexHarness({
+        runtimePolicy: { sandboxPolicy: { type: "readOnly" } },
+      });
+      assert.include(
+        controller.requests().find(({ method }) => method === "thread/start")?.params,
+        {
+          sandbox: "read-only",
+          approvalPolicy: "never",
+        },
+      );
+      assert.isFalse(controller.requests().some(({ method }) => method === "turn/start"));
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
     Effect.gen(function* () {
       const workers = yield* Ref.make<ReadonlyArray<string>>([]);

@@ -14959,6 +14959,15 @@
   "26acd5d50c196a6a": "Brama MCP bota jest niedostępna.",
   "91b95cd3d9f6a13a": "Ten dostawca obsługuje tylko sesje bota w trybie tylko do odczytu.",
   "3dfa7cfa51f30124": "Nie udało się zweryfikować ścisłej izolacji bota.",
+  "0d97204fc48bc416": [
+    "Ten plik wykonywalny Codey nie obsługuje trybu ścisłego Bota przez ACP v1 (od PR nr 91 w Codey). Na hoście z macOS i Node.js 22.19 lub nowszym przełącz się na sprawdzony commit Codey zawierający PR nr 91, a następnie uruchom oficjalny instalator z katalogu repozytorium: ",
+    ["codeyInstallCommand"],
+    ". Następnie uruchom ",
+    ["codeyProbeCommand"],
+    " i sprawdź, czy wynik zawiera ",
+    ["codeyProtocol"],
+    ". Na koniec odśwież stan dostawcy Codey."
+  ],
   "278e321dfc0d2663": "Wbudowane generowanie lokalne",
   "fbf58f91cde0d26a": "Harness i model obsługujące generowanie obrazów",
   "65549e7ced7c3dde": "Niestandardowe API",

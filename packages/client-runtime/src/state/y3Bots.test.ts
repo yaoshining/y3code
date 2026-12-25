@@ -116,6 +116,7 @@ effectIt.effect("resubscribes to the Bot index after two consecutive revision ga
       );
     });
     const fiber = yield* recoverBotIndex(source).pipe(
+      Stream.map(({ snapshot }) => snapshot),
       Stream.tap((snapshot) => Effect.sync(() => revisions.push(snapshot.revision))),
       Stream.runLast,
       Effect.forkScoped,
@@ -131,6 +132,28 @@ effectIt.effect("resubscribes to the Bot index after two consecutive revision ga
     expect(result).toMatchObject({ _tag: "Some", value: { bots: [echo] } });
     expect(revisions).toEqual([10, 20, 30, 31]);
   }),
+);
+
+effectIt.effect(
+  "invalidates presets on empty index deltas and fresh snapshots, not Bot updates",
+  () =>
+    Effect.gen(function* () {
+      const atlas = bot("Atlas");
+      const results = yield* recoverBotIndex(
+        Stream.make(
+          { type: "snapshot", revision: 10, bots: [] },
+          { type: "delta", fromRevision: 10, revision: 11, removed: [], upserted: [atlas] },
+          { type: "delta", fromRevision: 11, revision: 12, removed: [], upserted: [] },
+          { type: "snapshot", revision: 12, bots: [atlas] },
+        ),
+      ).pipe(Stream.runCollect);
+      const [initial, botUpdated, presetsChanged, reconnected] = results;
+      expect(results.map(({ snapshot }) => snapshot.revision)).toEqual([10, 11, 12, 12]);
+      expect(botUpdated?.rolePresetsVersion).toBe(initial?.rolePresetsVersion);
+      expect(presetsChanged?.snapshot.bots).toBe(botUpdated?.snapshot.bots);
+      expect(presetsChanged?.rolePresetsVersion).not.toBe(botUpdated?.rolePresetsVersion);
+      expect(reconnected?.rolePresetsVersion).not.toBe(presetsChanged?.rolePresetsVersion);
+    }),
 );
 
 effectIt.effect("does not retry a Bot index authorization error", () =>

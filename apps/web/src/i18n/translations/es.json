@@ -24900,6 +24900,15 @@
   "26acd5d50c196a6a": "La puerta de enlace MCP del Bot no está disponible.",
   "91b95cd3d9f6a13a": "Este proveedor solo admite sesiones de Bot de solo lectura.",
   "3dfa7cfa51f30124": "No se pudo verificar el aislamiento estricto del Bot.",
+  "0d97204fc48bc416": [
+    "Este binario de Codey no admite el modo estricto de Bot mediante ACP v1 (a partir del PR #91 de Codey). En el servidor macOS con Node.js 22.19 o posterior, selecciona un commit revisado de Codey que incluya el PR #91 y ejecuta el instalador oficial desde ese directorio: ",
+    ["codeyInstallCommand"],
+    ". Luego ejecuta ",
+    ["codeyProbeCommand"],
+    " y comprueba que la salida contenga ",
+    ["codeyProtocol"],
+    " antes de actualizar el estado del proveedor Codey."
+  ],
   "278e321dfc0d2663": "Generación local integrada",
   "fbf58f91cde0d26a": "Harness y modelo compatibles con la generación de imágenes",
   "65549e7ced7c3dde": "API personalizada",

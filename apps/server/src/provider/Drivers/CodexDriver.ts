@@ -85,6 +85,7 @@ import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { makeCodexBotProbe } from "../../y3-bots/CodexBotProbe.ts";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -210,8 +211,21 @@ export const CodexDriver: ProviderDriver<
     enabled,
     config,
   }) {
-    if (config.setupMode === "managed")
-      return yield* makeManagedCodexProvider({
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
+    const installation = yield* CodexInstallation.CodexInstallation;
+    const processEnv = yield* withVendorCliInstallPath(
+      yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
+    );
+    const botCapabilities = (binary: Parameters<typeof makeCodexBotProbe>[0]) =>
+      makeCodexBotProbe(binary, processEnv).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, pathService),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+    if (config.setupMode === "managed") {
+      const provider = yield* makeManagedCodexProvider({
         instanceId,
         displayName,
         accentColor,
@@ -219,20 +233,24 @@ export const CodexDriver: ProviderDriver<
         enabled,
         config,
       });
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const capabilities = botCapabilities(
+        Effect.suspend(installation.resolve).pipe(
+          Effect.map(({ executablePath }) => executablePath),
+          Effect.orElseSucceed(() => null),
+        ),
+      );
+      return {
+        ...provider,
+        orchestrationAdapter: { ...provider.orchestrationAdapter, botCapabilities: capabilities },
+      };
+    }
     const resetCreditCoordinator = yield* ResetCreditCoordinator.ResetCreditCoordinator;
-    const fileSystem = yield* FileSystem.FileSystem;
-    const pathService = yield* Path.Path;
     const host = yield* ProviderHost.ProviderHost;
     const providerScope = yield* Scope.Scope;
     const httpClient = yield* HttpClient.HttpClient;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-    const installation = yield* CodexInstallation.CodexInstallation;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
-    const processEnv = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
-    );
     const environmentHome = processEnv.CODEX_HOME;
     const homeConfig =
       !config.homePath.trim() && environmentHome?.trim()
@@ -298,6 +316,7 @@ export const CodexDriver: ProviderDriver<
       driver: DRIVER_KIND,
       checksVersionAtHandshake: true,
       requiresInstallationWhileRunning: true,
+      botCapabilities: botCapabilities(effectiveConfig.binaryPath),
       viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(login.changed)),
       getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
