@@ -39,7 +39,7 @@ import {
   MessageId,
   ProjectId,
   ProviderTurnId,
-  type ProviderSessionId,
+  ProviderSessionId,
   RuntimeRequestId,
   ScheduledTaskId,
   TurnItemId,
@@ -103,6 +103,8 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRuntimeRecoveryService from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -658,6 +660,9 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
         const bots = yield* BotService.BotService;
         if (bots !== null) expect((yield* bots.list()).bots).toEqual([]);
         if (!botsEnabled) {
+          expect(
+            yield* sql`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'y3_bot_*'`,
+          ).toEqual([]);
           const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
           const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
           const botId = BotId.make("missing-bot");
@@ -819,6 +824,8 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       yield* sql`DROP TABLE y3_bot_avatar_history`;
       yield* sql`DROP TABLE y3_bot_create_proposals`;
       yield* sql`DROP TABLE y3_bot_deleted_backing_projects`;
+      yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_event`;
+      yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_receipt`;
       yield* sql`DROP TABLE y3_bot_deleted_threads`;
       yield* sql`DELETE FROM y3_bot_migrations WHERE version >= 5`;
       return { bot, removedThreadId, activeThreadId: home!.threadId };
@@ -831,7 +838,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        [1, 2, 3, 4, 5, 6].map((version) => ({ version })),
+        [1, 2, 3, 4, 5, 6, 7].map((version) => ({ version })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual(before.bot);
       expect(yield* sql`SELECT threadId, botId FROM y3_bot_deleted_threads`).toEqual([
@@ -2052,6 +2059,253 @@ it.effect("deletes only after active Home and Job Chat runs stop and queued mess
   }).pipe(Effect.provide(node)),
 );
 
+const launchOrdinaryThread = Effect.fnUntraced(function* (name: string) {
+  const project = yield* initGitProject(name);
+  const launch = yield* ThreadLaunchService.ThreadLaunchService;
+  return yield* launch.launch({
+    commandId: CommandId.make(name),
+    threadId: ThreadId.make(name),
+    projectId: project.id,
+    title: "Ordinary thread",
+    modelSelection: BotBridge.toModelSelection(models[0]),
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    workspaceStrategy: { type: "root" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+});
+
+it.effect("keeps write guards for Bot tombstones after disabling Bots", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const { deleted, ordinary } = yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const { threadId: ordinary } = yield* launchOrdinaryThread("ordinary-after-bots-disabled");
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      yield* bots.remove({ botId: bot.id, confirmName: bot.name });
+      return { deleted: home!.threadId, ordinary };
+    }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+
+    yield* Effect.gen(function* () {
+      expect(yield* BotService.BotService).toBeNull();
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const allocator = yield* IdAllocator.IdAllocatorV2;
+      const now = yield* DateTime.now;
+      const cursor = yield* eventSink.latestSequence({ threadId: deleted });
+      const visit = (threadId: ThreadId) =>
+        ({
+          type: "thread.visit",
+          threadId,
+          commandId: CommandId.make(`visit-after-disable:${threadId}`),
+          visitedAt: DateTime.formatIso(now),
+        }) as const;
+      const ordinaryCursor = yield* eventSink.latestSequence({ threadId: ordinary });
+      yield* orchestrator.dispatch(visit(ordinary));
+      expect(yield* eventSink.latestSequence({ threadId: ordinary })).toBeGreaterThan(
+        ordinaryCursor,
+      );
+      expect(Option.isSome(yield* receipts.getByCommandId(visit(ordinary).commandId))).toBe(true);
+      expect(yield* Effect.flip(orchestrator.dispatch(visit(deleted)))).toMatchObject({
+        cause: { code: "deleted" },
+      });
+
+      const event = {
+        id: yield* allocator.allocate.event({ threadId: deleted }),
+        threadId: deleted,
+        type: "thread.visit-recorded",
+        occurredAt: now,
+        payload: { lastVisitedAt: now },
+      } satisfies OrchestrationV2DomainEvent;
+      expect(yield* Effect.flip(eventSink.write({ events: [event] }))).toMatchObject({
+        _tag: "EventSinkWriteError",
+      });
+      const rejected = CommandId.make("receipt-after-disable");
+      expect(
+        yield* Effect.flip(
+          eventSink.commitRejectedCommand({
+            commandId: rejected,
+            threadId: deleted,
+            commandType: "thread.visit",
+            rejectedAt: now,
+            error: "late rejection",
+          }),
+        ),
+      ).toMatchObject({ _tag: "EventSinkWriteError" });
+      for (const commandId of [visit(deleted).commandId, rejected]) {
+        expect(Option.isNone(yield* receipts.getByCommandId(commandId))).toBe(true);
+      }
+      expect(yield* eventSink.latestSequence({ threadId: deleted })).toBe(cursor);
+    }).pipe(Effect.provide(harness({ ...config, botsEnabled: false }).layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect("releases a shared provider session when one attachment is a Bot tombstone", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const runtime = harness(config, { adapters: [scripted(0, config.baseDir, [])] });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const bridge = yield* BotBridge.BotExecutionBridge;
+      const { threadId: ordinary } = yield* launchOrdinaryThread("ordinary-release-sibling");
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const deleted = home!.threadId;
+      const providerSessionId = ProviderSessionId.make("shared-session-with-deleted-bot");
+      const open = (threadId: ThreadId) =>
+        manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection: BotBridge.toModelSelection(models[0]),
+          runtimePolicy: {
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: config.baseDir,
+          },
+        });
+
+      const ordinarySession = yield* open(ordinary);
+      // Recreate a lingering mixed attachment without changing current Bot isolation policy.
+      const ownsThread = bridge.ownsThread;
+      const ownership = vi
+        .spyOn(bridge, "ownsThread")
+        .mockImplementation((threadId) =>
+          threadId === deleted ? Effect.succeed(false) : ownsThread(threadId),
+        );
+      const botSession = yield* open(deleted).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            ownership.mockRestore();
+          }),
+        ),
+      );
+      expect(botSession).toBe(ordinarySession);
+      yield* bots.remove({ botId: bot.id, confirmName: bot.name });
+      const deletedCursor = yield* eventSink.latestSequence({ threadId: deleted });
+      const ordinaryCursor = yield* eventSink.latestSequence({ threadId: ordinary });
+
+      yield* manager.release({ providerSessionId, reason: "idle_timeout" });
+      expect(yield* eventSink.latestSequence({ threadId: deleted })).toBe(deletedCursor);
+      const releases = yield* eventSink
+        .stream({
+          threadId: ordinary,
+          afterSequence: ordinaryCursor,
+          throughSequence: yield* eventSink.latestSequence({ threadId: ordinary }),
+          eventType: "provider-session.updated",
+        })
+        .pipe(Stream.runCollect);
+      expect(releases).toMatchObject([
+        {
+          event: {
+            type: "provider-session.updated",
+            payload: { id: providerSessionId, status: "stopped" },
+          },
+        },
+      ]);
+    }).pipe(Effect.provide(runtime.layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect.each([true, false])(
+  "recovers ready sessions without writing to a Bot tombstone (Bots enabled: %s)",
+  (botsEnabled) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const { deleted, ordinary } = yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const { threadId: ordinary } = yield* launchOrdinaryThread("ordinary-recovery-sibling");
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+        const deleted = home!.threadId;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const allocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const driver = ProviderDriverKind.make("codex");
+        const { providerInstanceId, model } = models[0];
+        for (const threadId of [deleted, ordinary]) {
+          yield* eventSink.write({
+            events: [
+              {
+                id: yield* allocator.allocate.event({ threadId }),
+                type: "provider-session.attached",
+                threadId,
+                driver,
+                providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  id: ProviderSessionId.make(`recovery:${threadId}`),
+                  driver,
+                  providerInstanceId,
+                  status: "ready",
+                  cwd: config.baseDir,
+                  model,
+                  capabilities: CodexProviderCapabilities,
+                  createdAt: now,
+                  updatedAt: now,
+                  lastError: null,
+                },
+              },
+            ],
+          });
+        }
+        yield* bots.remove({ botId: bot.id, confirmName: bot.name });
+        return { deleted, ordinary };
+      }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+
+      yield* Effect.gen(function* () {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const deletedReceipts = sql<{ count: number }>`
+          SELECT count(*) AS count FROM orchestration_command_receipts
+          WHERE aggregate_kind = 'thread' AND aggregate_id = ${deleted}
+        `;
+        const cursor = yield* eventSink.latestSequence({ threadId: deleted });
+        const receipts = yield* deletedReceipts;
+        const ordinaryCursor = yield* eventSink.latestSequence({ threadId: ordinary });
+        expect(yield* projections.getRecoveryThreadIds("runtime")).toEqual(
+          expect.arrayContaining([deleted, ordinary]),
+        );
+        for (const threadId of [deleted, ordinary]) {
+          expect(
+            (yield* projections.getRuntimeRecoveryProjection(threadId)).providerSessions,
+          ).toMatchObject([{ status: "ready" }]);
+        }
+
+        expect(yield* recovery.recover).toMatchObject({ stoppedSessions: 1 });
+
+        const updates = yield* eventSink
+          .stream({
+            threadId: ordinary,
+            afterSequence: ordinaryCursor,
+            throughSequence: yield* eventSink.latestSequence({ threadId: ordinary }),
+            eventType: "provider-session.updated",
+          })
+          .pipe(Stream.runCollect);
+        expect(updates).toMatchObject([
+          { event: { payload: { id: `recovery:${ordinary}`, status: "stopped" } } },
+        ]);
+        expect(yield* eventSink.latestSequence({ threadId: deleted })).toBe(cursor);
+        expect(yield* deletedReceipts).toEqual(receipts);
+      }).pipe(Effect.provide(harness({ ...config, botsEnabled }).layer), Effect.scoped);
+    }).pipe(Effect.provide(node)),
+);
+
 it.effect("rechecks a Bot tombstone inside the event transaction after command planning", () =>
   Effect.gen(function* () {
     const config = yield* makeConfig;
@@ -2069,15 +2323,18 @@ it.effect("rechecks a Bot tombstone inside the event transaction after command p
       const threadId = home!.threadId;
       yield* worker.drain();
       const cursor = yield* orchestrator.getThreadEventSequence(threadId);
+      expect(cursor).toBe(2);
       const commandId = CommandId.make("racing-bot-mutation");
-      const planned = yield* Deferred.make<void>();
+      const receiptOnlyId = CommandId.make("racing-bot-receipt");
+      const visitId = CommandId.make("deleted-bot-visit");
+      const planned = yield* Deferred.make<ReadonlyArray<OrchestrationV2DomainEvent>>();
       const deleted = yield* Deferred.make<void>();
       const commit = eventSink.commitCommand;
       const spy = vi
         .spyOn(eventSink, "commitCommand")
         .mockImplementation((input) =>
           input.commandId === commandId
-            ? Deferred.succeed(planned, undefined).pipe(
+            ? Deferred.succeed(planned, input.events).pipe(
                 Effect.andThen(Deferred.await(deleted)),
                 Effect.andThen(commit(input)),
               )
@@ -2092,7 +2349,22 @@ it.effect("rechecks a Bot tombstone inside the event transaction after command p
             title: "Too late to rename",
           })
           .pipe(Effect.flip, Effect.forkScoped);
-        yield* Deferred.await(planned);
+        const [event] = yield* Deferred.await(planned);
+        if (event?.type !== "thread.metadata-updated") throw new Error("Expected a rename plan");
+        const workerReady = yield* Deferred.make<void>();
+        const background = yield* Deferred.succeed(workerReady, undefined).pipe(
+          Effect.andThen(Deferred.await(deleted)),
+          Effect.andThen(
+            eventSink.write({
+              events: [{ ...event, payload: { ...event.payload, title: home!.title } }],
+            }),
+          ),
+          Effect.result,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(workerReady);
+        // The public removal's Stop takes the lock held by the paused dispatch. Commit just
+        // the same tombstone transaction here to exercise the race at the storage boundary.
         yield* Effect.gen(function* () {
           const store = yield* BotStore.BotStore;
           yield* store.permanentlyDelete(bot, bot.updatedAt);
@@ -2101,8 +2373,37 @@ it.effect("rechecks a Bot tombstone inside the event transaction after command p
         expect(yield* Fiber.join(dispatch)).toMatchObject({
           cause: { cause: { code: "deleted", botId: bot.id } },
         });
+        expect(yield* Fiber.join(background)).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "EventSinkWriteError" },
+        });
+        expect(
+          yield* Effect.result(
+            eventSink.commitRejectedCommand({
+              commandId: receiptOnlyId,
+              threadId,
+              commandType: "thread.metadata.update",
+              rejectedAt: yield* DateTime.now,
+              error: "A late rejection",
+            }),
+          ),
+        ).toMatchObject({ _tag: "Failure" });
+        const visit = yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "thread.visit",
+            threadId,
+            commandId: visitId,
+            visitedAt: bot.updatedAt,
+          }),
+        );
+        expect(visit).toMatchObject({ cause: { code: "deleted", botId: bot.id } });
+        const bridge = yield* BotBridge.BotExecutionBridge;
+        const oldAuthority = yield* Effect.flip(bridge.tools(threadId, "approval-required"));
+        expect(oldAuthority).toMatchObject({ code: "deleted", botId: bot.id });
         expect(yield* orchestrator.getThreadEventSequence(threadId)).toBe(cursor);
-        expect(Option.isNone(yield* receipts.getByCommandId(commandId))).toBe(true);
+        for (const deniedId of [commandId, receiptOnlyId, visitId]) {
+          expect(Option.isNone(yield* receipts.getByCommandId(deniedId))).toBe(true);
+        }
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {

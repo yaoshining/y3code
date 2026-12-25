@@ -4962,6 +4962,7 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     commandType: Schema.String,
     message: Schema.String,
     detail: Schema.optional(Schema.String),
+    refusal: Schema.optional(Schema.Literal("deleted")),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

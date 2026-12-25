@@ -777,7 +777,12 @@ export const visitThread = Effect.fn("EnvironmentCommands.visitThread")(function
     visitedAt: input.visitedAt,
     ...(input.opened ? { opened: true } : {}),
     ...(input.searchQuery ? { searchQuery: input.searchQuery } : {}),
-  });
+  }).pipe(
+    Effect.catchTags({
+      OrchestrationV2DispatchCommandError: (error) =>
+        error.refusal === "deleted" ? Effect.succeed("deleted" as const) : Effect.fail(error),
+    }),
+  );
 });
 
 export const markThreadUnread = Effect.fn("EnvironmentCommands.markThreadUnread")(function* (

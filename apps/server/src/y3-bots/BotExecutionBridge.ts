@@ -132,6 +132,8 @@ type Policy = Effect.Success<ReturnType<PermissionResolver>>;
 type Check<A> = Effect.Effect<A, Y3BotsError>;
 interface ExecutionBridge {
   readonly ownsThread: (threadId: ThreadId) => Check<boolean>;
+  readonly isThreadDeleted: (threadId: ThreadId) => Check<boolean>;
+  readonly assertThreadWritable: (threadId: ThreadId) => Check<void>;
   readonly permissions: PermissionResolver;
   readonly beforeThreadMutation: (
     command: OrchestrationV2ServerCommand,
@@ -229,7 +231,6 @@ const protectedThreads = (command: BotCommand): readonly ThreadId[] => {
 };
 
 const mutationThreads = (command: BotCommand): readonly ThreadId[] => {
-  if (command.type === "thread.visit") return [];
   if ("sourceThreadId" in command && "targetThreadId" in command)
     return [command.sourceThreadId, command.targetThreadId];
   return [
@@ -240,6 +241,8 @@ const mutationThreads = (command: BotCommand): readonly ThreadId[] => {
 
 const disabled: ExecutionBridge = {
   ownsThread: () => Effect.succeed(false),
+  isThreadDeleted: () => Effect.succeed(false),
+  assertThreadWritable: () => Effect.void,
   permissions: () => Effect.fail(disabledError),
   beforeThreadMutation: () => Effect.void,
   authStateChanges: Stream.empty,
@@ -783,7 +786,10 @@ const make = Effect.gen(function* () {
   });
   return {
     ownsThread,
+    isThreadDeleted: (threadId) =>
+      store.deletedThreadOwner(threadId).pipe(Effect.map((owner) => owner !== undefined)),
     permissions,
+    assertThreadWritable: beforeThreadMutation,
     beforeThreadMutation: (command, cascadeIds = []) =>
       Effect.forEach(new Set([...mutationThreads(command), ...cascadeIds]), beforeThreadMutation, {
         discard: true,
@@ -995,19 +1001,32 @@ const makeDisabled = Effect.gen(function* () {
   const hasChats = tables.some(({ name }) => name === "y3_bot_chats");
   const hasWorkers = tables.some(({ name }) => name === "y3_bot_workers");
   const hasTombstones = tables.some(({ name }) => name === "y3_bot_deleted_threads");
-  const beforeThreadMutation = hasTombstones
-    ? Effect.fn("BotExecutionBridge.disabledBeforeThreadMutation")(function* (threadId: ThreadId) {
-        const rows =
-          yield* sql`SELECT 1 FROM y3_bot_deleted_threads WHERE threadId = ${threadId}`.pipe(
-            Effect.mapError(() => disabledError),
-          );
-        if (rows.length > 0)
-          return yield* new Y3BotsError({
-            code: "deleted",
-            detail: "This thread is read-only because its Bot was permanently deleted.",
-          });
-      })
-    : () => Effect.void;
+  if (hasTombstones) yield* BotStore.migrate().pipe(Effect.orDie);
+  const isThreadDeleted = hasTombstones
+    ? Effect.fn("BotExecutionBridge.disabledIsThreadDeleted")(
+        function* (threadId: ThreadId) {
+          const rows =
+            yield* sql`SELECT 1 FROM y3_bot_deleted_threads WHERE threadId = ${threadId}`;
+          return rows.length > 0;
+        },
+        (effect) =>
+          effect.pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("Could not read Bot tombstone", { cause }),
+            ),
+            Effect.mapError(() => new Y3BotsError({ code: "internal" })),
+          ),
+      )
+    : disabled.isThreadDeleted;
+  const beforeThreadMutation = Effect.fn("BotExecutionBridge.disabledBeforeThreadMutation")(
+    function* (threadId: ThreadId) {
+      if (yield* isThreadDeleted(threadId))
+        return yield* new Y3BotsError({
+          code: "deleted",
+          detail: "This thread is read-only because its Bot was permanently deleted.",
+        });
+    },
+  );
   const owns = Effect.fn("BotExecutionBridge.disabledOwnership")(
     function* (threadId: ThreadId) {
       if (hasOwnership)
@@ -1032,6 +1051,8 @@ const makeDisabled = Effect.gen(function* () {
   return {
     ...disabled,
     ownsThread: owns,
+    isThreadDeleted,
+    assertThreadWritable: beforeThreadMutation,
     beforeThreadMutation: (command, cascadeIds = []) =>
       Effect.forEach(new Set([...mutationThreads(command), ...cascadeIds]), beforeThreadMutation, {
         discard: true,

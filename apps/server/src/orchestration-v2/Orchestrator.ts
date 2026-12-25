@@ -295,6 +295,7 @@ export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDi
   {
     commandId: CommandId,
     commandType: Schema.String,
+    refusal: Schema.optional(Schema.Literal("deleted")),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -4831,6 +4832,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
+        refusal: "deleted",
         cause: `Thread ${command.threadId} is deleted.`,
       });
     }
@@ -19114,6 +19116,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "orchestration_v2.thread_id": commandThreadId(command),
     });
 
+    yield* bots.beforeThreadMutation(command).pipe(mapDispatchError(command));
+
     const existingReceipt = yield* commandReceipts.getByCommandId(command.commandId).pipe(
       Effect.mapError(
         (cause) =>
@@ -19128,8 +19132,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
-
-    yield* bots.beforeThreadMutation(command).pipe(mapDispatchError(command));
 
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
@@ -19290,12 +19292,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }).pipe(mapDispatchError(command)),
               ],
         effects: plan.effects,
-        beforeCommit: bots.beforeThreadMutation(
-          command,
-          command.type === "thread.visit"
-            ? []
-            : [...cascadeIds, ...plan.events.map(({ threadId }) => threadId)],
-        ),
+        beforeCommit: bots.beforeThreadMutation(command, [
+          ...cascadeIds,
+          ...plan.events.map(({ threadId }) => threadId),
+        ]),
         ...(plan.cancelUnsettledEffects === undefined
           ? {}
           : { cancelUnsettledEffects: plan.cancelUnsettledEffects }),

@@ -25,6 +25,7 @@ import nativeMessageMigration from "./migrations/003_NativeMessageAuthorization.
 import workerToolAuthorityMigration from "./migrations/004_WorkerToolAuthority.ts";
 import rolesAndAvatarsMigration from "./migrations/005_RolesAndAvatars.ts";
 import deletedBotTombstonesMigration from "./migrations/006_DeletedBotTombstones.ts";
+import deletedThreadWriteGuardsMigration from "./migrations/007_DeletedThreadWriteGuards.ts";
 
 const BotRow = Schema.Struct({
   ...BotRecord.fields,
@@ -96,7 +97,7 @@ export class BotStore extends Context.Service<
   }
 >()("t3/y3-bots/BotStore") {}
 
-const migrate = Effect.fn("BotStore.migrate")(function* () {
+export const migrate = Effect.fn("BotStore.migrate")(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql.withTransaction(
     Effect.gen(function* () {
@@ -113,6 +114,7 @@ const migrate = Effect.fn("BotStore.migrate")(function* () {
         [4, workerToolAuthorityMigration],
         [5, rolesAndAvatarsMigration],
         [6, deletedBotTombstonesMigration],
+        [7, deletedThreadWriteGuardsMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;

@@ -1276,6 +1276,9 @@ export const layerWithOptions = (
       const cancelIdleFiber = (fiber: LiveSessionEntry["idleFiber"]) =>
         fiber === null ? Effect.void : Fiber.interrupt(fiber).pipe(Effect.ignore);
 
+      const includeLiveThread = (threadId: ThreadId) =>
+        bots.isThreadDeleted(threadId).pipe(Effect.map((deleted) => !deleted));
+
       const writeProviderSessionEvents = Effect.fn(
         "ProviderSessionManager.writeProviderSessionEvents",
       )(function* (input: {
@@ -1284,6 +1287,7 @@ export const layerWithOptions = (
         readonly type: "provider-session.attached" | "provider-session.updated";
         readonly payload: OrchestrationV2ProviderSession;
         readonly onlyIf?: Effect.Effect<boolean>;
+        readonly releasing?: boolean;
       }) {
         const now = yield* DateTime.now;
         const events = yield* Effect.forEach(input.threadIds, (threadId) =>
@@ -1306,6 +1310,7 @@ export const layerWithOptions = (
           yield* eventSink.write({
             events,
             ...(input.onlyIf === undefined ? {} : { onlyIf: input.onlyIf }),
+            ...(input.releasing === true ? { includeThread: includeLiveThread } : {}),
           });
         }
       });
@@ -1317,6 +1322,7 @@ export const layerWithOptions = (
         }) {
           const now = yield* DateTime.now;
           yield* eventSink.write({
+            includeThread: includeLiveThread,
             events: [
               {
                 id: yield* idAllocator.allocate.event({
@@ -1373,6 +1379,7 @@ export const layerWithOptions = (
           type: "provider-session.updated",
           payload,
           onlyIf: isLatestOpen,
+          releasing: true,
         });
         // Compare and clear in one step: a replacement may publish its generation if this fiber yields.
         yield* Effect.sync(() => {
@@ -1507,7 +1514,7 @@ export const layerWithOptions = (
         }
 
         if (events.length > 0) {
-          yield* eventSink.write({ events });
+          yield* eventSink.write({ events, includeThread: includeLiveThread });
         }
       });
 
@@ -1594,6 +1601,7 @@ export const layerWithOptions = (
       }: ReleasedProviderThread) {
         if (taskIds.size === 0) return;
         for (let attempt = 0; attempt < 3; attempt++) {
+          if (!(yield* includeLiveThread(threadId))) return;
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
           const providerThread = projection.providerThreads.find(
             (candidate) => candidate.id === providerThreadId,
@@ -1604,6 +1612,7 @@ export const layerWithOptions = (
           const now = yield* DateTime.now;
           const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
             expected: providerThread,
+            includeThread: includeLiveThread,
             events: [
               {
                 id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
@@ -1654,6 +1663,7 @@ export const layerWithOptions = (
         // after each pass: queued events can also store more cut-off items.
         let pending = yield* readCutOff;
         for (let pass = 0; pass < 3 && pending.length > 0; pass++) {
+          if (!(yield* includeLiveThread(threadId))) return;
           const { nodes } = yield* projectionStore.getThreadRecords(threadId, ["nodes"], {
             nodeIds: pending.flatMap((item) => (item.nodeId === null ? [] : [item.nodeId])),
           });
@@ -1683,7 +1693,11 @@ export const layerWithOptions = (
               occurredAt: now,
               payload: { ...item, status: "interrupted", completedAt: now, updatedAt: now },
             });
-            yield* eventSink.writeIfTurnItemUnchanged({ expected: item, events });
+            yield* eventSink.writeIfTurnItemUnchanged({
+              expected: item,
+              events,
+              includeThread: includeLiveThread,
+            });
           }
           pending = yield* readCutOff;
         }
@@ -1746,6 +1760,7 @@ export const layerWithOptions = (
         });
         let pending = yield* readCutOff;
         for (let pass = 0; pass < 3 && pending.subagents.length > 0; pass++) {
+          if (!(yield* includeLiveThread(threadId))) return;
           for (const subagent of pending.subagents) {
             const now = yield* DateTime.now;
             const allocateEventId = () =>
@@ -1784,7 +1799,11 @@ export const layerWithOptions = (
               }
             }
             // A late update from the dead session's queued events or a resume rejects only this write.
-            yield* eventSink.writeIfSubagentUnchanged({ expected: subagent, events });
+            yield* eventSink.writeIfSubagentUnchanged({
+              expected: subagent,
+              events,
+              includeThread: includeLiveThread,
+            });
           }
           pending = yield* readCutOff;
         }
@@ -1866,7 +1885,11 @@ export const layerWithOptions = (
               },
             });
           }
-          yield* eventSink.writeWithEffects({ events, effects });
+          yield* eventSink.writeWithEffects({
+            events,
+            effects,
+            onlyIf: includeLiveThread(threadId),
+          });
         },
       );
 

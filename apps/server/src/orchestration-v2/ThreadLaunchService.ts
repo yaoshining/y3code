@@ -1609,6 +1609,10 @@ const make = Effect.gen(function* () {
           .thread({ projectId: input.projectId })
           .pipe(Effect.mapError(mapError(input, "create-thread"))));
 
+      yield* bots
+        .assertThreadWritable(candidateThreadId)
+        .pipe(Effect.mapError(mapError(input, "update-thread", candidateThreadId)));
+
       if (reusableLaunchReceipt !== undefined) {
         const shell = yield* threads
           .getThreadShell(candidateThreadId)
@@ -1791,7 +1795,12 @@ const make = Effect.gen(function* () {
         Option.isSome(launchReceipt) &&
         workspaceStrategy.type === "worktree" &&
         committedThread.worktreePath === null;
-      const shouldSchedule = runId !== null || Option.isNone(launchReceipt) || resumesEmptyWorktree;
+      // An empty thread created in the project folder already recorded its workspace in the claim.
+      const claimedEmptyRoot =
+        runId === null && input.reuseExistingThread !== true && workspaceStrategy.type === "root";
+      const shouldSchedule =
+        !claimedEmptyRoot &&
+        (runId !== null || Option.isNone(launchReceipt) || resumesEmptyWorktree);
       if (shouldSchedule && (yield* reservePreparation(input.commandId))) {
         yield* Effect.gen(function* () {
           // An overlapping retry may have bound a worktree and released the reservation

@@ -18,6 +18,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import { EventSinkWriteError } from "./orchestration-v2/EventSink.ts";
 import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -92,6 +93,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   OrchestrationV2DispatchCommandError,
+  Y3BotsError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
@@ -365,6 +367,8 @@ import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
+const isEventSinkWriteError = Schema.is(EventSinkWriteError);
+const isY3BotsError = Schema.is(Y3BotsError);
 const isOrchestratorThreadAlreadyExistsError = Schema.is(
   Orchestrator.OrchestratorThreadAlreadyExistsError,
 );
@@ -3275,11 +3279,21 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   Effect.mapError((cause) => {
                     if (cause._tag === "EnvironmentAuthorizationError") return cause;
                     const detail = userFacingDispatchErrorMessage(cause);
+                    const rejected =
+                      cause._tag === "OrchestratorCommandRejectedError" ||
+                      cause._tag === "OrchestratorDispatchError"
+                        ? cause.cause
+                        : undefined;
+                    const reason = isEventSinkWriteError(rejected) ? rejected.cause : rejected;
+                    const deleted =
+                      (cause._tag === "OrchestratorDispatchError" && cause.refusal === "deleted") ||
+                      (isY3BotsError(reason) && reason.code === "deleted");
                     return new OrchestrationV2DispatchCommandError({
                       commandId: command.commandId,
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
                       ...(detail === undefined ? {} : { detail }),
+                      ...(command.type === "thread.visit" && deleted ? { refusal: "deleted" } : {}),
                       cause,
                     });
                   }),
