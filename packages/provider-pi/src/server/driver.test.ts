@@ -1,7 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -206,7 +211,9 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
     "uses Codey's release version and isolates discovery from the host's Pi directories",
     () =>
       Effect.gen(function* () {
-        const { spawner, launches } = yield* makePiSpawner();
+        const { spawner, launches } = yield* makePiSpawner({
+          state: { sessionFile: "/home/test/codey-sessions/ordinary.jsonl" },
+        });
         const instance = yield* CodeyDriver.create({
           instanceId: ProviderInstanceId.make("codey"),
           displayName: undefined,
@@ -265,6 +272,28 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
           assert.isUndefined(launch.options.env?.PI_CODING_AGENT_DIR);
           assert.isUndefined(launch.options.env?.PI_CODING_AGENT_SESSION_DIR);
         }
+        const beforeOpen = launches.length;
+        const input = {
+          threadId: ThreadId.make("ordinary-codey"),
+          providerSessionId: ProviderSessionId.make("ordinary-codey-session"),
+          modelSelection: { instanceId: instance.instanceId, model: snapshot.models[0]!.slug },
+          runtimePolicy: {
+            cwd: "/project",
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+          },
+        } as const;
+        yield* Effect.gen(function* () {
+          const runtime = yield* adapter.openSession(input);
+          const thread = yield* runtime.ensureThread(input);
+          assert.equal(
+            thread.nativeThreadRef?.nativeId,
+            "/home/test/codey-sessions/ordinary.jsonl",
+          );
+        }).pipe(Effect.scoped);
+        const ordinary = launches.slice(beforeOpen);
+        assert.isTrue(ordinary.some(({ args }) => args.includes("rpc")));
+        assert.isFalse(ordinary.some(({ args }) => args.includes("acp")));
       }),
   );
 

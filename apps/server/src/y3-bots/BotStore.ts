@@ -21,6 +21,8 @@ import * as SqlError from "effect/sql/SqlError";
 import initialMigration from "./migrations/001_Initial.ts";
 import executionMigration from "./migrations/002_Execution.ts";
 import nativeMessageMigration from "./migrations/003_NativeMessageAuthorization.ts";
+import workerToolAuthorityMigration from "./migrations/004_WorkerToolAuthority.ts";
+import rolesAndAvatarsMigration from "./migrations/005_RolesAndAvatars.ts";
 
 const BotRow = Schema.Struct({
   ...BotRecord.fields,
@@ -103,6 +105,8 @@ const migrate = Effect.fn("BotStore.migrate")(function* () {
         [1, initialMigration],
         [2, executionMigration],
         [3, nativeMessageMigration],
+        [4, workerToolAuthorityMigration],
+        [5, rolesAndAvatarsMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;

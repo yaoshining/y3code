@@ -1,5 +1,7 @@
 import {
+  BotAvatarProposalId,
   BotChatId,
+  Y3_BOTS_WS_METHODS as methods,
   BotId,
   EnvironmentId,
   ProviderInstanceId,
@@ -11,11 +13,22 @@ import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type SupervisorConnectionState,
+  type PreparedConnection,
+} from "../connection/model.ts";
 import { EnvironmentRegistry } from "../connection/registry.ts";
+import { EnvironmentSupervisor } from "../connection/supervisor.ts";
+import { layerRemoteHttpClient } from "../rpc/http.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import { applyBotIndexEvent, createY3BotsEnvironmentAtoms, recoverBotIndex } from "./y3Bots.ts";
 
 function bot(name: string): BotSummary {
@@ -130,6 +143,93 @@ effectIt.effect("does not retry a Bot index authorization error", () =>
   }),
 );
 
+effectIt.effect("exposes the host's authoritative avatar undo target unchanged", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const environmentId = atlas.hostEnvironmentId;
+    const target = new PrimaryConnectionTarget({
+      environmentId,
+      label: "Test",
+      httpBaseUrl: "https://test.example",
+      wsBaseUrl: "wss://test.example",
+    });
+    const undoableProposalId = BotAvatarProposalId.make("undoable");
+    const avatarProposals = vi.fn(() => Effect.succeed({ proposals: [], undoableProposalId }));
+    const session = {
+      client: {
+        [methods.listAvatarProposals]: avatarProposals,
+        [methods.subscribeIndex]: () => Stream.never,
+      },
+    } as unknown as RpcSession;
+    const supervisor = EnvironmentSupervisor.of({
+      target,
+      state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        phase: "connected",
+      }),
+      session: yield* SubscriptionRef.make(Option.some(session)),
+      prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+        Option.some({
+          target,
+          environmentId,
+          label: target.label,
+          httpBaseUrl: target.httpBaseUrl,
+          socketUrl: "wss://test.example/ws",
+          httpAuthorization: { _tag: "Bearer", token: "test" } as const,
+        }),
+      ),
+      connect: Effect.void,
+      disconnect: Effect.void,
+      retryNow: Effect.void,
+      checkHttpOrigin: Effect.void,
+    });
+    const run: EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+      Effect.provideService(effect, EnvironmentSupervisor, supervisor);
+    const followStream: EnvironmentRegistry["Service"]["followStream"] = (_id, stream) =>
+      Stream.provideService(stream, EnvironmentSupervisor, supervisor);
+    const transport = EnvironmentRegistry.of({
+      run,
+      followStream,
+    } as unknown as EnvironmentRegistry["Service"]);
+    const runtime = Atom.runtime(
+      Layer.merge(
+        Layer.succeed(EnvironmentRegistry, transport),
+        layerRemoteHttpClient(() =>
+          Promise.resolve(
+            Response.json({
+              authenticated: true,
+              auth: {
+                policy: "remote-reachable",
+                bootstrapMethods: [],
+                sessionMethods: [],
+                sessionCookieName: "t3_session",
+              },
+              scopes: ["orchestration:read"],
+            }),
+          ),
+        ),
+      ),
+    );
+    const config = Atom.make({ botsEnabled: true } as ServerConfig);
+    const bots = createY3BotsEnvironmentAtoms(runtime, () => config);
+    const registry = AtomRegistry.make();
+    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+    const atom = bots.listAvatarProposals({ environmentId, input: { botId: atlas.id } });
+    yield* AtomRegistry.getResult(
+      registry,
+      bots
+        .canReadAtom(environmentId)
+        .pipe(
+          Atom.map((enabled) => (enabled ? AsyncResult.success(true) : AsyncResult.initial(true))),
+        ),
+      { suspendOnWaiting: true },
+    );
+    const result = yield* AtomRegistry.getResult(registry, atom, { suspendOnWaiting: true });
+    expect(result).toEqual({ proposals: [], undoableProposalId });
+    expect(avatarProposals).toHaveBeenCalledExactlyOnceWith({ botId: atlas.id });
+  }),
+);
+
 effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
   Effect.gen(function* () {
     const environmentId = EnvironmentId.make("disabled");
@@ -151,6 +251,14 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
     registry.mount(index);
     registry.mount(list);
     registry.mount(detail);
+    const target = { environmentId, input: {} };
+    const extensionQueries: ReadonlyArray<Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>> = [
+      bots.listRolePresets(target),
+      bots.getAvatarCapabilities(target),
+      bots.listAvatarProposals(target),
+      bots.listCreateProposals(target),
+    ];
+    for (const atom of extensionQueries) registry.mount(atom);
     bots.retryIndex(environmentId, registry);
     yield* TestClock.adjust(0);
     expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
@@ -158,6 +266,11 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
     expect(AsyncResult.isInitial(registry.get(index))).toBe(true);
     expect(AsyncResult.isInitial(registry.get(list))).toBe(true);
     expect(AsyncResult.isInitial(registry.get(detail))).toBe(true);
+    expect(
+      extensionQueries.map((atom) =>
+        AsyncResult.isInitial(registry.get<AsyncResult.AsyncResult<unknown, unknown>>(atom)),
+      ),
+    ).toEqual([true, true, true, true]);
     expect(calls).not.toHaveBeenCalled();
   }),
 );

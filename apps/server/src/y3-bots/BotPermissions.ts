@@ -7,7 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import { Y3BotsError } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { effectiveBotPermissions } from "@t3tools/y3-bots/permissions";
+import { BOT_PROPOSAL_TOOL_NAMES, effectiveBotPermissions } from "@t3tools/y3-bots/permissions";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
@@ -23,7 +23,7 @@ export const botReadOnlyMcpTools: ReadonlySet<string> = new Set([
 const builtinMcp = [
   "t3-code",
   "t3-code/delegate_task",
-  ...[...botReadOnlyMcpTools].map((name) => `t3-code/${name}`),
+  ...[...botReadOnlyMcpTools, ...BOT_PROPOSAL_TOOL_NAMES].map((name) => `t3-code/${name}`),
 ];
 
 export const makePermissionResolver = Effect.gen(function* () {

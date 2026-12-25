@@ -11,8 +11,10 @@ import {
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { T, Var, msg, useGT, useMessages } from "gt-react";
 import type {
+  BotProviderCapabilityReason,
   BotRunState,
   BotRunStatus,
   BotWaitingReason,
@@ -21,6 +23,7 @@ import type {
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { botCapabilityMessage } from "./botCapability";
 
 type Status = BotRunState | BotRunStatus | BotWorkerStatus | "archived" | "failed";
 const statusStyles = {
@@ -81,7 +84,14 @@ export function BotWaitingLabel({ reason }: { reason: BotWaitingReason | null })
 }
 
 type Feedback =
-  | { kind: "model"; model: string; onConnection: () => void; onChoose?: () => void }
+  | {
+      kind: "capability";
+      reason: BotProviderCapabilityReason;
+      onConnection: () => void;
+      onProviders: () => void;
+      onGateway: () => void;
+      onChoose?: () => void;
+    }
   | {
       kind: "queue";
       onView: () => void;
@@ -101,10 +111,31 @@ type Feedback =
   | { kind: "paused"; onHistory: () => void; onResume: () => void; resumeDisabled: boolean }
   | { kind: "failed"; message: string | null; onOpen: () => void; onRetry?: () => void };
 
+export function BotCapabilityAlert({
+  reason,
+  onChoose,
+}: {
+  reason: BotProviderCapabilityReason;
+  onChoose?: () => void;
+}) {
+  const navigate = useNavigate();
+  return (
+    <BotStatusAlert
+      kind="capability"
+      reason={reason}
+      {...(onChoose ? { onChoose } : {})}
+      onConnection={() => void navigate({ to: "/settings/connections" })}
+      onProviders={() => void navigate({ to: "/settings/providers" })}
+      onGateway={() => void navigate({ to: "/settings/labs" })}
+    />
+  );
+}
+
 export function BotStatusAlert(props: Feedback) {
   const gt = useGT();
   const [dismissed, setDismissed] = useState(false);
-  const dismissible = props.kind !== "model" && props.kind !== "paused";
+  const resolve = useMessages();
+  const dismissible = props.kind !== "capability" && props.kind !== "paused";
   if (dismissible && dismissed) return null;
   const dismiss = dismissible && (
     <Button
@@ -117,28 +148,43 @@ export function BotStatusAlert(props: Feedback) {
     </Button>
   );
   switch (props.kind) {
-    case "model":
+    case "capability": {
+      const gateway = props.reason === "bot_mcp_gateway_unavailable";
+      const connection = props.reason === "provider_unavailable";
       return (
         <Alert variant="warning" size="compact" controlAlignment="first-line">
           <CircleAlertIcon />
           <AlertTitle>
-            <T>
-              <Var>{props.model}</Var> is unavailable
-            </T>
+            <T>Bot runtime unavailable</T>
           </AlertTitle>
-          <AlertDescription>
-            <T>Your model choice is kept. Check the host connection or choose another model.</T>
-          </AlertDescription>
-          <AlertAction>
-            <Button size="sm" variant="ghost" onClick={props.onConnection}>
-              <T>Check connection</T>
-            </Button>
-            <Button size="sm" variant="outline" disabled={!props.onChoose} onClick={props.onChoose}>
-              <T>Choose model</T>
-            </Button>
+          <AlertDescription>{botCapabilityMessage(resolve, props.reason)}</AlertDescription>
+          <AlertAction className="max-w-full flex-wrap">
+            {gateway ? (
+              <Button size="sm" variant="outline" onClick={props.onGateway}>
+                <T>Open gateway settings</T>
+              </Button>
+            ) : connection ? (
+              <Button size="sm" variant="ghost" onClick={props.onConnection}>
+                <T>Check connection</T>
+              </Button>
+            ) : (
+              <Button size="sm" variant="ghost" onClick={props.onProviders}>
+                <T>Provider settings</T>
+              </Button>
+            )}
+            {props.onChoose && !gateway && (
+              <Button size="sm" variant="outline" onClick={props.onChoose}>
+                {props.reason === "model_unavailable" ? (
+                  <T>Choose model</T>
+                ) : (
+                  <T>Migrate runtime</T>
+                )}
+              </Button>
+            )}
           </AlertAction>
         </Alert>
       );
+    }
     case "queue":
       return (
         <Alert variant="warning" size="compact" controlAlignment="first-line">

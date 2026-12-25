@@ -515,6 +515,11 @@ export interface AcpAdapterFlavor {
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
   readonly mcpOverHttp?: boolean;
+  /** For a dedicated isolated lane: no ambient servers, bridge, or credentials in the agent env. */
+  readonly fixedHttpMcpServers?: ReadonlyArray<
+    Extract<EffectAcpSchema.McpServer, { type: "http" }>
+  >;
+  readonly fixedPermissionMode?: boolean;
   /**
    * The agent has no tool search of its own, so T3 lists optional tools on demand.
    * `"proxy"` keeps a fixed core set plus `tool_search` and `tool_call` for agents that freeze tools per turn.
@@ -2775,7 +2780,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   yield* mcpSessions.recoversToolResultImages(options.instanceId);
   const { flavor, selfInvocation: self } = options;
-  const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
+  const callLauncher =
+    flavor.fixedHttpMcpServers === undefined
+      ? yield* writeAcpMcpCallLauncher(host.paths.stateDir)
+      : undefined;
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
@@ -2812,23 +2820,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 : acpMcpProcessEnvironment(session, self, callLauncher),
             ),
           );
-  const readMcpContext = (threadId: ThreadId | null) =>
-    threadId === null
-      ? Effect.succeed(
-          acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
-        )
-      : Effect.gen(function* () {
-          const session = yield* mcpSessions.read(threadId);
-          const commands = yield* resolveCommands(session);
-          return acpMcpContext(
-            session,
-            self,
-            flavor.mcpOverHttp,
-            flavor.deferMcpTools,
-            callLauncher,
-            (server, command) => commands.get(server) ?? command,
-          );
-        });
+  const readMcpContext = (threadId: ThreadId | null): Effect.Effect<AcpMcpContext> =>
+    flavor.fixedHttpMcpServers !== undefined
+      ? Effect.succeed({
+          servers: flavor.fixedHttpMcpServers,
+          acpServers: [],
+          httpServers: flavor.fixedHttpMcpServers,
+        })
+      : threadId === null
+        ? Effect.succeed(
+            acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
+          )
+        : Effect.gen(function* () {
+            const session = yield* mcpSessions.read(threadId);
+            const commands = yield* resolveCommands(session);
+            return acpMcpContext(
+              session,
+              self,
+              flavor.mcpOverHttp,
+              flavor.deferMcpTools,
+              callLauncher,
+              (server, command) => commands.get(server) ?? command,
+            );
+          });
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
 
@@ -11012,6 +11026,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           for (const selection of configSelections) {
             if (!availableConfigIds.has(selection.id)) continue;
+            if (
+              flavor.fixedPermissionMode &&
+              (selection.id === ACP_SESSION_MODE_OPTION_ID ||
+                configOptions.some(
+                  ({ id, category }) =>
+                    id === selection.id &&
+                    (category === "mode" || category === "collaboration_mode"),
+                ))
+            )
+              continue;
             // Advertised values union models; skip per-model rejections instead of failing session open.
             const option = configOptions.find((candidate) => candidate.id === selection.id);
             if (
@@ -11041,6 +11065,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (modelPending && !(yield* applyCatalogModel())) {
             yield* validateModelSelection(modelSelection);
           }
+          if (flavor.fixedPermissionMode) return;
           for (const selection of flavor.sessionConfigForPolicy?.(runtimePolicy) ?? []) {
             const option = (yield* runtime.getConfigOptions).find(
               (candidate) => candidate.id === selection.id,
@@ -11155,6 +11180,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         yield* Ref.set(activeInteractionMode, input.runtimePolicy.interactionMode);
         const createdAt = yield* DateTime.now;
         let providerSession: OrchestrationV2ProviderSession = {
+          ...(input.botPolicyFingerprint === undefined
+            ? {}
+            : { botPolicyFingerprint: input.botPolicyFingerprint }),
           id: input.providerSessionId,
           driver,
           providerInstanceId: options.instanceId,

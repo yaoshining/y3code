@@ -85,7 +85,11 @@ type ReadMethod = (typeof methods)[
   | "readMemoryFile"
   | "listMemoryRevisions"
   | "getMemoryRevision"
-  | "listRuns"];
+  | "listRuns"
+  | "listRolePresets"
+  | "getAvatarCapabilities"
+  | "listAvatarProposals"
+  | "listCreateProposals"];
 type WriteMethod = Exclude<
   (typeof methods)[keyof typeof methods],
   ReadMethod | typeof methods.subscribeIndex
@@ -140,7 +144,10 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       return data === null ? null : JSON.stringify(data.bots.map(({ id }) => id).sort());
     }),
   );
-  function query<Tag extends ReadMethod>(tag: Tag) {
+  const featureInvalidation = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.family((_tag: ReadMethod) => Atom.make<number>(0)),
+  );
+  function query<Tag extends ReadMethod>(tag: Tag, featureQuery = false) {
     const execute = Effect.fn("Y3Bots.query")(function* (input: EnvironmentRpcInput<Tag>) {
       const registry = yield* AtomRegistry.AtomRegistry;
       const supervisor = yield* EnvironmentSupervisor;
@@ -160,7 +167,15 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
-        const botId = "botId" in input ? input.botId : null;
+        if (tag === methods.listAvatarProposals && "botId" in input && input.botId != null) {
+          const botId = input.botId;
+          return Atom.make((get) => {
+            const bot = get(visibleBot(environmentId)(botId));
+            return [get(featureInvalidation(environmentId)(tag)), bot?.status, bot?.avatar];
+          });
+        }
+        if (featureQuery) return featureInvalidation(environmentId)(tag);
+        const botId = "botId" in input ? (input.botId ?? null) : null;
         return Atom.make((get) => [
           get(invalidation(environmentId)(botId)),
           botId === null ? get(liveIds(environmentId)) : get(visibleBot(environmentId)(botId)),
@@ -183,8 +198,39 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       onSuccess: ({ environmentId, input }, registry) =>
         Effect.sync(() => {
           if (tag === methods.markChatRead) return;
+          const featureTag =
+            tag === methods.upsertRolePreset ||
+            tag === methods.duplicateRolePreset ||
+            tag === methods.deleteRolePreset
+              ? methods.listRolePresets
+              : tag === methods.saveImageGenConfig
+                ? methods.getAvatarCapabilities
+                : tag === methods.generateAvatarCandidates ||
+                    tag === methods.applyAvatarProposal ||
+                    tag === methods.discardAvatarProposal ||
+                    tag === methods.undoAvatarChange
+                  ? methods.listAvatarProposals
+                  : tag === methods.confirmCreateProposal || tag === methods.cancelCreateProposal
+                    ? methods.listCreateProposals
+                    : null;
+          if (featureTag !== null) {
+            registry.update(featureInvalidation(environmentId)(featureTag), (value) => value + 1);
+          }
+          if (
+            tag === methods.confirmCreateProposal ||
+            tag === methods.cancelCreateProposal ||
+            tag === methods.update ||
+            tag === methods.archive ||
+            tag === methods.restore
+          ) {
+            registry.update(
+              featureInvalidation(environmentId)(methods.listAvatarProposals),
+              (value) => value + 1,
+            );
+          }
           if (
             tag === methods.create ||
+            tag === methods.confirmCreateProposal ||
             tag === methods.update ||
             tag === methods.archive ||
             tag === methods.restore ||
@@ -193,7 +239,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             registry.update(invalidation(environmentId)(null), (value) => value + 1);
           }
           if ("botId" in input) {
-            registry.update(invalidation(environmentId)(input.botId), (value) => value + 1);
+            registry.update(invalidation(environmentId)(input.botId ?? null), (value) => value + 1);
           }
         }),
     });
@@ -249,5 +295,21 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     stopRun: command(methods.stopRun),
     delegateWorker: command(methods.delegateWorker),
     stopWorker: command(methods.stopWorker),
+    listRolePresets: query(methods.listRolePresets, true),
+    upsertRolePreset: command(methods.upsertRolePreset),
+    duplicateRolePreset: command(methods.duplicateRolePreset),
+    deleteRolePreset: command(methods.deleteRolePreset),
+    getAvatarCapabilities: query(methods.getAvatarCapabilities, true),
+    saveImageGenConfig: command(methods.saveImageGenConfig),
+    testImageGenConfig: command(methods.testImageGenConfig),
+    uploadAvatarImage: command(methods.uploadAvatarImage),
+    generateAvatarCandidates: command(methods.generateAvatarCandidates),
+    listAvatarProposals: query(methods.listAvatarProposals, true),
+    applyAvatarProposal: command(methods.applyAvatarProposal),
+    discardAvatarProposal: command(methods.discardAvatarProposal),
+    undoAvatarChange: command(methods.undoAvatarChange),
+    listCreateProposals: query(methods.listCreateProposals, true),
+    confirmCreateProposal: command(methods.confirmCreateProposal),
+    cancelCreateProposal: command(methods.cancelCreateProposal),
   };
 }

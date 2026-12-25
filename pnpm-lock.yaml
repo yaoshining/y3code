@@ -1252,6 +1252,9 @@ importers:
       saxes:
         specifier: 6.0.0
         version: 6.0.0
+      sharp:
+        specifier: 0.35.5
+        version: 0.35.5(@types/node@24.12.4)
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
@@ -1445,6 +1448,9 @@ importers:
       '@t3tools/terminal-ghostty':
         specifier: workspace:*
         version: link:../../packages/terminal-ghostty
+      '@t3tools/y3-bots':
+        specifier: workspace:*
+        version: link:../../packages/y3-bots
       '@tanstack/react-pacer':
         specifier: ^0.19.4
         version: 0.19.4(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -2387,6 +2393,9 @@ importers:
       '@t3tools/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@t3tools/provider-acp':
+        specifier: workspace:*
+        version: link:../provider-acp
       '@t3tools/provider-core':
         specifier: workspace:*
         version: link:../provider-core

@@ -627,7 +627,16 @@ export const ProviderAdapterError = Schema.Union([
 ]);
 export type ProviderAdapterError = typeof ProviderAdapterError.Type;
 
+export interface BotAdapterSessionPolicy {
+  readonly ceiling: import("@t3tools/contracts").BotPermissionCeiling;
+  readonly skills: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+  readonly builtinMcp: boolean;
+}
+
 export interface ProviderAdapterOpenSessionInput {
+  /** Host-resolved Bot authority; never accepted from a client command. */
+  readonly botPolicy?: BotAdapterSessionPolicy;
+  readonly botPolicyFingerprint?: string;
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
@@ -1106,7 +1115,7 @@ export class ProviderAdapter extends Context.Service<
     readonly preload?: Effect.Effect<void>;
     /** Captured before opening each shared runtime. */
     readonly viewedIdlePolicy?: () => ViewedIdlePolicy;
-    readonly supportsStrictBotReadOnly?: Effect.Effect<boolean>;
+    readonly botCapabilities?: Effect.Effect<import("@t3tools/contracts").BotProviderCapabilities>;
     readonly getCapabilities: (
       runtimeMode?: RuntimeMode,
     ) => Effect.Effect<OrchestrationV2ProviderCapabilities, ProviderAdapterError>;

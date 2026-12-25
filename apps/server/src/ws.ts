@@ -122,6 +122,7 @@ import {
   type ServerConfigStreamEvent,
   type ServerDirectEndpoint,
   type ServerLifecycleStreamEvent,
+  evaluateBotIsolation,
   type ServerProvider,
   type ServerSettings as ContractServerSettings,
   compactProviderModelCapabilities,
@@ -237,7 +238,7 @@ import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
-import { supportsStrictBotReadOnly } from "./y3-bots/BotExecutionBridge.ts";
+import { readBotCapabilities } from "./y3-bots/BotExecutionBridge.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -2299,13 +2300,27 @@ export const layerServerConfigWsRpc = (options: {
 
       const withBotCapabilities = (providers: ReadonlyArray<ServerProvider>) =>
         config.botsEnabled
-          ? Effect.forEach(providers, (provider) =>
-              providerInstances.getInstance(provider.instanceId).pipe(
-                Effect.flatMap((instance) =>
-                  supportsStrictBotReadOnly(instance?.orchestrationAdapter),
+          ? Effect.forEach(
+              providers,
+              (provider) =>
+                (provider.enabled && provider.installed
+                  ? providerInstances
+                      .getInstance(provider.instanceId)
+                      .pipe(
+                        Effect.flatMap((instance) =>
+                          readBotCapabilities(instance?.orchestrationAdapter),
+                        ),
+                      )
+                  : readBotCapabilities(undefined)
+                ).pipe(
+                  Effect.map((botCapabilities) => ({
+                    ...provider,
+                    botCapabilities,
+                    supportsStrictBotReadOnly:
+                      evaluateBotIsolation(botCapabilities) === "supported",
+                  })),
                 ),
-                Effect.map((supported) => ({ ...provider, supportsStrictBotReadOnly: supported })),
-              ),
+              { concurrency: "unbounded" },
             )
           : Effect.succeed(providers);
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (loadOptions: {
@@ -4762,6 +4777,8 @@ const layerWsRpc = (
                 input.resource._tag === "native-app-icon" ||
                 input.resource._tag === "environment-theme-background" ||
                 input.resource._tag === "tool-output-image" ||
+                input.resource._tag === "bot_avatar" ||
+                input.resource._tag === "bot_avatar_candidate" ||
                 input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
                 // A network path is served only from the thread's project, looked up below.
                 (input.resource._tag === "media-file" &&

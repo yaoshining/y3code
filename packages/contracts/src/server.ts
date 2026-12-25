@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { BotProviderCapabilities } from "./botProviderCapabilities.ts";
 import { AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
 import {
   type EnvironmentMachineKind,
@@ -317,6 +318,7 @@ export const ServerProvider = Schema.Struct({
   // Only instanceId is stable enough for provider routing.
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
+  botCapabilities: Schema.optionalKey(BotProviderCapabilities),
   supportsStrictBotReadOnly: Schema.optionalKey(Schema.Boolean),
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),

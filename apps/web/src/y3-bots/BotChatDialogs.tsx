@@ -1,3 +1,4 @@
+import { botCapabilityFailureReason, botCapabilityResult } from "./botCapability";
 import { useAtomValue } from "@effect/atom-react";
 import {
   BotClientRequestId,
@@ -5,6 +6,7 @@ import {
   type BotDetail,
   type BotModelSelection,
   type BotPermissionCeiling,
+  type BotProviderCapabilityReason,
   type EnvironmentId,
   type ProjectId,
 } from "@t3tools/contracts";
@@ -13,6 +15,7 @@ import { T, Var, useGT } from "gt-react";
 import { ArchiveIcon, HomeIcon, MessageSquareIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "../components/ui/badge";
+import { BotCapabilityAlert } from "./BotStatusAlerts";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
@@ -25,8 +28,7 @@ import {
   BotProjectSelect,
   BotRuntimeFields,
   BotTime,
-  isBotModelAvailable,
-  isBotReadOnlyUnsupported,
+  useBotGatewayAvailable,
   useBotProviders,
 } from "./BotControls";
 import { y3Bots } from "./state";
@@ -200,12 +202,19 @@ export function NewJobChatDialog({
   const canCreate = useAtomValue(y3Bots.createChat.permissionAtom(environmentId));
   const create = useAtomCommand(y3Bots.createChat);
   const effectiveCeiling = bot.permissionCeiling === "read-only" ? "read-only" : ceiling;
+  const gatewayAvailable = useBotGatewayAvailable(environmentId);
+  const capability = botCapabilityResult(
+    providers,
+    model,
+    effectiveCeiling,
+    bot.enabledMcpServers,
+    gatewayAvailable,
+  );
   const canSubmit =
     !pending &&
     bot.status === "active" &&
     canCreate &&
-    isBotModelAvailable(providers, model) &&
-    !isBotReadOnlyUnsupported(providers, model?.providerInstanceId, effectiveCeiling) &&
+    capability === "supported" &&
     title.trim() !== "";
   return (
     <BotDialog
@@ -267,7 +276,7 @@ export function NewJobChatDialog({
       <BotRuntimeFields
         providers={providers}
         selection={model}
-        ceiling={effectiveCeiling}
+        capability={capability}
         onChange={setModel}
       />
       <BotPermissionSelect
@@ -296,14 +305,22 @@ export function MigrateChatDialog({
   const providers = useBotProviders(environmentId);
   const permitted = useAtomValue(y3Bots.migrateChatRuntime.permissionAtom(environmentId));
   const migrate = useAtomCommand(y3Bots.migrateChatRuntime);
+  const [failure, setFailure] = useState<BotProviderCapabilityReason | null>(null);
   const effectiveCeiling = detail.bot.permissionCeiling === "read-only" ? "read-only" : ceiling;
+  const gatewayAvailable = useBotGatewayAvailable(environmentId);
+  const capability = botCapabilityResult(
+    providers,
+    model,
+    effectiveCeiling,
+    detail.bot.enabledMcpServers,
+    gatewayAvailable,
+  );
   const enabled =
     permitted &&
     !pending &&
     detail.bot.status === "active" &&
     chat.status === "active" &&
-    isBotModelAvailable(providers, model) &&
-    !isBotReadOnlyUnsupported(providers, model?.providerInstanceId, effectiveCeiling);
+    capability === "supported";
   return (
     <BotDialog
       title={<T>Migrate chat runtime</T>}
@@ -325,6 +342,7 @@ export function MigrateChatDialog({
         event.preventDefault();
         if (!enabled || model === null) return;
         setPending(true);
+        setFailure(null);
         const result = await migrate({
           environmentId,
           input: {
@@ -336,17 +354,25 @@ export function MigrateChatDialog({
         });
         setPending(false);
         if (result._tag === "Success") onClose();
+        else setFailure(botCapabilityFailureReason(result.cause));
       }}
     >
       <BotRuntimeFields
         providers={providers}
         selection={model}
-        ceiling={effectiveCeiling}
-        onChange={setModel}
+        capability={capability}
+        onChange={(value) => {
+          setModel(value);
+          setFailure(null);
+        }}
       />
+      {failure && <BotCapabilityAlert reason={failure} />}
       <BotPermissionSelect
         value={effectiveCeiling}
-        onChange={setCeiling}
+        onChange={(value) => {
+          setCeiling(value);
+          setFailure(null);
+        }}
         ceiling={detail.bot.permissionCeiling}
       />
     </BotDialog>
@@ -377,6 +403,14 @@ export function DelegateWorkerDialog({
   const providers = useBotProviders(environmentId);
   const permitted = useAtomValue(y3Bots.delegateWorker.permissionAtom(environmentId));
   const delegate = useAtomCommand(y3Bots.delegateWorker);
+  const gatewayAvailable = useBotGatewayAvailable(environmentId);
+  const capability = botCapabilityResult(
+    providers,
+    model,
+    ceiling,
+    detail.bot.enabledMcpServers,
+    gatewayAvailable,
+  );
   const enabled =
     permitted &&
     !pending &&
@@ -387,7 +421,7 @@ export function DelegateWorkerDialog({
     title.trim() !== "" &&
     prompt.trim() !== "" &&
     project !== null &&
-    isBotModelAvailable(providers, model);
+    capability === "supported";
   function changed() {
     setRequestId(null);
   }
@@ -464,6 +498,7 @@ export function DelegateWorkerDialog({
       <BotRuntimeFields
         providers={providers}
         selection={model}
+        capability={capability}
         onChange={(value) => {
           changed();
           setModel(value);

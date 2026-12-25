@@ -1,4 +1,5 @@
-import { BotExecutionBridge, supportsStrictBotReadOnly } from "../y3-bots/BotExecutionBridge.ts";
+import { Y3BotsError } from "@t3tools/contracts";
+import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { StrictBotMcp } from "../mcp/AgentMcpServers.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -375,6 +376,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
+  readonly botPolicyFingerprint?: string;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
@@ -646,12 +648,15 @@ export const layerWithOptions = (
               const configured = base.servers.filter(({ name }) =>
                 allowed.mcpServers.includes(name),
               );
-              const skills = (yield* botCatalog.value.getProviders).flatMap((provider) => [
-                ...provider.skills,
-                ...(provider.workspaceSnapshots ?? []).flatMap(
+              const provider = (yield* botCatalog.value.getProviders).find(
+                ({ instanceId }) => instanceId === thread.modelSelection.instanceId,
+              );
+              const skills = [
+                ...(provider?.skills ?? []),
+                ...(provider?.workspaceSnapshots ?? []).flatMap(
                   (workspace) => workspace.skills ?? [],
                 ),
-              ]);
+              ];
               const tools = yield* withEnvironmentReferences(
                 threadId,
                 agentTools(configured, [
@@ -669,6 +674,7 @@ export const layerWithOptions = (
                 browser: false,
                 device: false,
                 tools,
+                botPolicy: policy,
                 botBuiltinMcp: allowed.mcpServers.some(
                   (name) => name === "t3-code" || name.startsWith("t3-code/"),
                 ),
@@ -897,7 +903,7 @@ export const layerWithOptions = (
           const routed = Option.isNone(mcpGateway)
             ? tools
             : yield* mcpGateway.value.route({
-                enabled: strict || (yield* mcpGatewayEnabled),
+                enabled: yield* mcpGatewayEnabled,
                 gatewayOnly: strict,
                 allowLocalStdio,
                 providerInstanceId,
@@ -923,6 +929,75 @@ export const layerWithOptions = (
               gatewaySignInRequired: (server: string) =>
                 mcpGateway.value.signInRequired(threadId, server),
             };
+      const strictBotAccess = Effect.fn("ProviderSessionManagerV2.strictBotAccess")(
+        function* (input: {
+          readonly threadId: ThreadId;
+          readonly providerSessionId: ProviderSessionId;
+          readonly modelSelection: ModelSelection;
+          readonly cwd: string | null;
+        }) {
+          const denied = (cause: unknown) =>
+            new ProviderSessionOpenError({
+              instanceId: input.modelSelection.instanceId,
+              providerSessionId: input.providerSessionId,
+              cause: new BotMcpSessionPolicyError({ cause }),
+            });
+          if (!(yield* bots.ownsThread(input.threadId).pipe(Effect.mapError(denied))))
+            return undefined;
+          const access = yield* agentAccessSettings(input.threadId, true).pipe(
+            Effect.mapError(denied),
+          );
+          if (
+            !("botPolicy" in access) ||
+            access.botPolicy === undefined ||
+            Option.isNone(botCatalog)
+          )
+            return yield* denied("Bot policy unavailable.");
+          const { botPolicy: policy, botBuiltinMcp } = access;
+          yield* bots
+            .requireCapability({
+              model: input.modelSelection,
+              ceiling: policy.ceiling,
+              mcpServers: policy.tools.mcpServers,
+            })
+            .pipe(Effect.mapError(denied));
+          if (options.configureMcp === false)
+            return yield* denied(
+              new Y3BotsError({
+                code: "unavailable",
+                reason: "bot_mcp_gateway_unavailable",
+              }),
+            );
+          const provider = (yield* botCatalog.value.getProviders).find(
+            ({ instanceId }) => instanceId === input.modelSelection.instanceId,
+          );
+          const workspace = provider?.workspaceSnapshots?.find(({ cwd }) => cwd === input.cwd);
+          const skills = [
+            ...new Map(
+              [...(provider?.skills ?? []), ...(workspace?.skills ?? [])]
+                .filter(
+                  ({ name, enabled, path, userInvocationOnly }) =>
+                    enabled &&
+                    !userInvocationOnly &&
+                    policy.tools.skills.includes(name) &&
+                    /^\//.test(path),
+                )
+                .map(({ name, path }) => [name, { name, path }]),
+            ).values(),
+          ].sort((left, right) => left.name.localeCompare(right.name));
+          const botPolicy = { ceiling: policy.ceiling, skills, builtinMcp: botBuiltinMcp };
+          const fingerprint = McpProviderSessions.hashToolInput({
+            lane: "strict-bot-v1",
+            threadId: input.threadId,
+            instanceId: input.modelSelection.instanceId,
+            cwd: input.cwd,
+            botPolicy,
+            tools: access.tools.fingerprint,
+            mcpServers: [...policy.tools.mcpServers].sort(),
+          });
+          return { access, botPolicy, fingerprint };
+        },
+      );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = Effect.fn("ProviderSessionManagerV2.prepareMcpSession")(function* (
@@ -930,6 +1005,7 @@ export const layerWithOptions = (
         providerInstanceId: ProviderInstanceId,
         driverKind: ProviderAdapter.ProviderAdapter["Service"]["driver"],
         providerSessionId: ProviderSessionId,
+        botAccess?: NonNullable<Effect.Success<ReturnType<typeof strictBotAccess>>>,
       ) {
         const denied = (cause: unknown) =>
           new ProviderSessionOpenError({
@@ -938,16 +1014,8 @@ export const layerWithOptions = (
             cause: new BotMcpSessionPolicyError({ cause }),
           });
         const strict = yield* bots.ownsThread(threadId).pipe(Effect.mapError(denied));
-        if (
-          strict &&
-          (options.configureMcp === false ||
-            !(yield* registry
-              .get(providerInstanceId)
-              .pipe(Effect.mapError(denied), Effect.flatMap(supportsStrictBotReadOnly))))
-        )
-          return yield* denied(
-            "This provider cannot guarantee a gateway-only Bot MCP configuration.",
-          );
+        if (strict && botAccess === undefined)
+          return yield* denied("Bot provider sessions cannot be shared with another thread.");
         return yield* options.configureMcp === false
           ? mcpSessions
               .clear(threadId)
@@ -956,9 +1024,9 @@ export const layerWithOptions = (
               threadId,
               Effect.gen(function* () {
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
-                const access = yield* agentAccessSettings(threadId, strict).pipe(
-                  Effect.mapError(denied),
-                );
+                const access =
+                  botAccess?.access ??
+                  (yield* agentAccessSettings(threadId, strict).pipe(Effect.mapError(denied)));
                 const {
                   mcpProject,
                   browser: browserToolsAvailable,
@@ -971,7 +1039,9 @@ export const layerWithOptions = (
                   tools.servers.length > 0 &&
                   (Option.isNone(mcpGateway) || !(yield* mcpGatewayEnabled))
                 )
-                  return yield* denied("Bot MCP servers require the MCP gateway.");
+                  return yield* denied(
+                    new Y3BotsError({ code: "unavailable", reason: "bot_mcp_gateway_unavailable" }),
+                  );
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
@@ -989,6 +1059,7 @@ export const layerWithOptions = (
                 const subagent =
                   Option.isSome(thread) && thread.value.lineage.relationshipToParent === "subagent";
                 const localStdioEligible =
+                  !strict &&
                   driverKind === "codey" &&
                   Option.isSome(thread) &&
                   isInteractiveLocalMcpThread(thread.value);
@@ -3894,6 +3965,23 @@ export const layerWithOptions = (
                 instanceId: input.modelSelection.instanceId,
                 expectedDriver: input.expectedDriver,
               };
+              const botAccess = yield* strictBotAccess({ ...input, cwd });
+              if (
+                existing !== undefined &&
+                existing.botPolicyFingerprint !== botAccess?.fingerprint
+              ) {
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                  detail: "Bot session isolation policy changed.",
+                });
+                existing = (yield* Ref.get(sessions)).get(key);
+                if (existing !== undefined)
+                  return yield* new ProviderSessionOpenError({
+                    ...target,
+                    cause: "Could not release the outdated Bot provider session.",
+                  });
+              }
               if (
                 existing?.readWorkspaceTrustRevision !== undefined &&
                 existing.workspaceTrustRevision !==
@@ -3947,14 +4035,16 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
-              const workspaceTrustRevision = yield* (
-                adapter.workspaceTrustRevision?.(input.runtimePolicy) ?? Effect.undefined
-              );
+              const workspaceTrustRevision =
+                botAccess === undefined
+                  ? yield* adapter.workspaceTrustRevision?.(input.runtimePolicy) ?? Effect.undefined
+                  : undefined;
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
                 adapter.driver,
                 input.providerSessionId,
+                botAccess,
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
@@ -3997,6 +4087,12 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
+                    ...(botAccess === undefined
+                      ? {}
+                      : {
+                          botPolicy: botAccess.botPolicy,
+                          botPolicyFingerprint: botAccess.fingerprint,
+                        }),
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined
@@ -4070,8 +4166,10 @@ export const layerWithOptions = (
                     : new Map([[input.threadId, mcpCredentialId]]),
                 supportsMultipleProviderThreads: shared,
                 viewedIdlePolicy: shared ? viewedIdlePolicy : undefined,
+                ...(botAccess === undefined ? {} : { botPolicyFingerprint: botAccess.fingerprint }),
                 workspaceTrustRevision,
-                readWorkspaceTrustRevision: adapter.workspaceTrustRevision,
+                readWorkspaceTrustRevision:
+                  botAccess === undefined ? adapter.workspaceTrustRevision : undefined,
                 runtime,
                 exposedRuntime,
                 eventSubscribers,

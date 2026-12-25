@@ -95,7 +95,7 @@ const make = Effect.gen(function* () {
       permissionCeiling: ceiling = bot.permissionCeiling,
     }) {
       const projectId = targetProjectId ?? bot.projectId ?? bot.backingProjectId;
-      if (projectId === undefined || !(yield* isModelAvailable(modelSelection)))
+      if (projectId === undefined)
         return yield* new Y3BotsError({ code: "unavailable", botId: bot.id });
       const project = yield* projects.getById(projectId).pipe(Effect.catch(unavailable));
       if (Option.isNone(project))
@@ -105,6 +105,12 @@ const make = Effect.gen(function* () {
         projectId,
         ceiling,
         runtimeMode: ceiling === "read-only" ? "approval-required" : ceiling,
+      });
+      yield* execution.requireCapability({
+        model: toModelSelection(modelSelection),
+        ceiling: policy.ceiling,
+        mcpServers: policy.tools.mcpServers,
+        botId: bot.id,
       });
       const threadId = ThreadId.make(`${BOT_THREAD_PREFIX}${yield* random.uuidV4()}`);
       yield* store.reserveThread(threadId);

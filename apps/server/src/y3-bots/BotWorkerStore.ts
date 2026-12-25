@@ -1,5 +1,6 @@
 import {
   BotRunId,
+  BotToolAllowlist,
   BotWorker,
   CommandId,
   type BotClientRequestId,
@@ -13,10 +14,13 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+const WorkerToolAllowlist = Schema.fromJsonString(BotToolAllowlist);
+const encodeToolAllowlist = Schema.encodeEffect(WorkerToolAllowlist);
 const WorkerRow = Schema.Struct({
   ...BotWorker.fields,
   autonomousRunId: Schema.NullOr(BotRunId),
   authVersion: Schema.Int,
+  toolAllowlist: WorkerToolAllowlist,
   commandId: Schema.NullOr(CommandId),
 });
 export type StoredBotWorker = typeof WorkerRow.Type;
@@ -32,7 +36,8 @@ export const makeWorkerStore = Effect.gen(function* () {
       branch, pr_url AS prUrl, permission_ceiling AS permissionCeiling, status,
       waiting_reason AS waitingReason, summary, reported_back_at AS reportedBackAt,
       created_at AS createdAt, updated_at AS updatedAt,
-      autonomous_run_id AS autonomousRunId, auth_version AS authVersion, command_id AS commandId
+      autonomous_run_id AS autonomousRunId, auth_version AS authVersion, command_id AS commandId,
+      tool_allowlist AS toolAllowlist
     FROM y3_bot_workers
   `;
   return {
@@ -67,6 +72,7 @@ export const makeWorkerStore = Effect.gen(function* () {
       worker: StoredBotWorker,
       request: BotClientRequestId,
     ) {
+      const toolAllowlist = yield* encodeToolAllowlist(worker.toolAllowlist);
       yield* sql`INSERT INTO y3_bot_workers ${sql.insert({
         id: worker.id,
         bot_id: worker.botId,
@@ -83,9 +89,18 @@ export const makeWorkerStore = Effect.gen(function* () {
         command_id: worker.commandId,
         autonomous_run_id: worker.autonomousRunId,
         auth_version: worker.authVersion,
+        tool_allowlist: toolAllowlist,
         created_at: worker.createdAt,
         updated_at: worker.updatedAt,
       })}`;
+    }, Effect.mapError(failed)),
+    updateAuthority: Effect.fn("BotWorkerStore.updateAuthority")(function* (
+      worker: StoredBotWorker,
+    ) {
+      const toolAllowlist = yield* encodeToolAllowlist(worker.toolAllowlist);
+      yield* sql`UPDATE y3_bot_workers SET tool_allowlist = ${toolAllowlist},
+        permission_ceiling = ${worker.permissionCeiling}, updated_at = ${worker.updatedAt}
+        WHERE id = ${worker.id}`;
     }, Effect.mapError(failed)),
     update: Effect.fn("BotWorkerStore.update")(function* (worker: StoredBotWorker) {
       yield* sql`UPDATE y3_bot_workers SET ${sql.update({

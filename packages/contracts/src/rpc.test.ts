@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
-import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
+import { AssetCreateUrlResult, AssetResource, AttachmentCreateUploadUrlResult } from "./assets.ts";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -11,7 +11,12 @@ import {
 import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
-import { BotDeleteInput, BotUpsertAutomationInput, Y3_BOTS_WS_METHODS } from "./y3Bots.ts";
+import {
+  BotAvatar,
+  BotDeleteInput,
+  BotUpsertAutomationInput,
+  Y3_BOTS_WS_METHODS,
+} from "./y3Bots.ts";
 
 describe("WebSocket RPC contracts", () => {
   it("only accepts asset and upload URLs on their own server routes", () => {
@@ -46,6 +51,35 @@ describe("WebSocket RPC contracts", () => {
         Exit.isFailure(decodeUpload({ relativeUrl, expiresAt, attachmentId: "attachment" })),
       ).toBe(true);
     }
+  });
+
+  it("preserves legacy Bot avatars and uses opaque asset IDs for image avatars", () => {
+    const isAvatar = Schema.is(BotAvatar);
+    const isAsset = Schema.is(AssetResource);
+    const assetId = "03022132-0212-4150-8104-04c109db4a99";
+    for (const avatar of [
+      { kind: "icon", value: "bot" },
+      { kind: "emoji", value: "🧭", color: "#fff" },
+      { kind: "color", value: "#fff" },
+      { kind: "lucide", name: "bot-message-square", color: "sky" },
+      { kind: "monogram", text: "探7", color: "rose" },
+      { kind: "emoji", emoji: "👩🏽‍🚀" },
+      { kind: "emoji", emoji: "🇸🇬" },
+      { kind: "image", assetId },
+    ])
+      expect(isAvatar(avatar)).toBe(true);
+    for (const invalid of [
+      { kind: "monogram", text: "ABC", color: "sky" },
+      { kind: "emoji", emoji: "🤖🤖" },
+      { kind: "image", assetId: "https://example.test/avatar.png" },
+      { kind: "image", assetId: "/tmp/avatar.png" },
+      { kind: "image", assetId: "data:image/png;base64,AAAA" },
+    ])
+      expect(isAvatar(invalid)).toBe(false);
+    expect(
+      isAsset({ _tag: "bot_avatar_candidate", assetId, botId: null, proposalId: "draft" }),
+    ).toBe(true);
+    expect(isAsset({ _tag: "bot_avatar_candidate", assetId, botId: null })).toBe(false);
   });
 
   it("rejects server-internal commands sent to dispatchCommand", () => {
@@ -91,6 +125,10 @@ describe("WebSocket RPC contracts", () => {
         methods.listMemoryRevisions,
         methods.getMemoryRevision,
         methods.listRuns,
+        methods.listRolePresets,
+        methods.getAvatarCapabilities,
+        methods.listAvatarProposals,
+        methods.listCreateProposals,
       ],
       operate: [
         methods.createChat,
@@ -102,9 +140,25 @@ describe("WebSocket RPC contracts", () => {
         methods.delegateWorker,
         methods.stopWorker,
       ],
-      settings: [methods.writeMemoryFile, methods.createMemoryTopic, methods.rollbackMemoryFile],
+      settings: [
+        methods.writeMemoryFile,
+        methods.createMemoryTopic,
+        methods.rollbackMemoryFile,
+        methods.upsertRolePreset,
+        methods.duplicateRolePreset,
+        methods.deleteRolePreset,
+        methods.saveImageGenConfig,
+        methods.testImageGenConfig,
+        methods.uploadAvatarImage,
+        methods.generateAvatarCandidates,
+        methods.applyAvatarProposal,
+        methods.discardAvatarProposal,
+        methods.undoAvatarChange,
+        methods.cancelCreateProposal,
+      ],
       both: [
         methods.create,
+        methods.confirmCreateProposal,
         methods.update,
         methods.pause,
         methods.resume,

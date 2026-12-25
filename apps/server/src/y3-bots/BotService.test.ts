@@ -1,8 +1,29 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a loopback Images API fixture needs a real HTTP listener.
+import * as NodeHttp from "node:http";
 import { expect, it } from "@effect/vitest";
+import { McpSchema, McpServer } from "effect/ai";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ToolFailures from "../mcp/ToolFailures.ts";
+import * as Schema from "effect/Schema";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as AssetAccess from "../assets/AssetAccess.ts";
+import * as AssetSigner from "../assets/AssetSigner.ts";
+import * as NativeAppIconResolver from "../assets/NativeAppIconResolver.ts";
+import * as WorkspacePreviewRevisions from "../assets/WorkspacePreviewRevisions.ts";
+import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
+import { renderLocalAvatar } from "./BotAvatarRaster.ts";
+import { VerifiedAvatarHarnesses } from "./BotAvatarGeneration.ts";
 import {
   BotClientRequestId,
   BotAutomationId,
   BotChatId,
+  BotRolePresetId,
+  BotAvatarProposalId,
+  BotAvatarCandidateId,
+  BotCreateProposalId,
+  BotAvatarProposal,
   BotId,
   BotMemoryRevisionId,
   BotOccurrenceId,
@@ -13,6 +34,7 @@ import {
   type Y3BotsError,
   CommandId,
   BotMemoryTopicSlug,
+  McpServerName,
   RunId,
   MessageId,
   ProjectId,
@@ -49,6 +71,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
+import { RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -125,6 +148,18 @@ import { makeRunStore } from "./BotRunStore.ts";
 import { makeWorkerStore } from "./BotWorkerStore.ts";
 
 const node = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+const decodeAvatarProposal = Schema.decodeUnknownEffect(BotAvatarProposal);
+const assetDependencies = Layer.mergeAll(
+  WorkspacePreviewRevisions.layer,
+  Layer.succeed(NativeAppIconResolver.NativeAppIconResolver, {
+    resolve: () => Effect.succeed(null),
+  }),
+  Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+    resolvePath: () => Effect.succeed(null),
+    invalidate: () => Effect.void,
+  }),
+  Layer.succeed(BuiltInDrivers.SourceControlDrivers, BuiltInDrivers.fromInstances([])),
+);
 const models = [
   { providerInstanceId: ProviderInstanceId.make("codex"), model: "test-codex" },
   { providerInstanceId: ProviderInstanceId.make("claudeAgent"), model: "test-claude" },
@@ -147,12 +182,24 @@ const getProviders = Effect.succeed(
     models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
   })) satisfies readonly ServerProvider[],
 );
+const verifiedBotCapabilities = Effect.succeed({
+  readOnlySandbox: "supported",
+  mcpIsolation: "gateway_only",
+  skillsIsolation: "allowlist_only",
+} as const);
 const adapters = models.map(({ providerInstanceId }, index) => ({
   instanceId: providerInstanceId,
   driver: ProviderDriverKind.make(index === 0 ? "codex" : index === 1 ? "claudeAgent" : "opencode"),
   getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-  ...(index < 2 ? { supportsStrictBotReadOnly: Effect.succeed(true) } : {}),
+  botCapabilities:
+    index < 2
+      ? verifiedBotCapabilities
+      : Effect.succeed({
+          readOnlySandbox: "unavailable",
+          mcpIsolation: "unsupported",
+          skillsIsolation: "unsupported",
+        }),
   openSession: ({ providerSessionId }) =>
     Effect.fail(
       new ProviderAdapter.ProviderAdapterOpenSessionError({
@@ -229,6 +276,7 @@ const harness = (
         },
       },
       promptSuggestionsEnabled: false,
+      mcpGatewayEnabled: true,
       ...options?.settings,
     }),
     ManagedPolicy.layerTest(),
@@ -243,6 +291,10 @@ const harness = (
     ProviderContinuationRequests.layer,
     McpProviderSessions.layer,
     McpSessionRegistryTestkit.layer,
+    McpGateway.layer.pipe(
+      Layer.provide(McpClientOAuth.layer),
+      Layer.provide(Layer.merge(ServerSecretStore.layer, FetchHttpClient.layer)),
+    ),
     ProviderAdapterRegistry.layerFromAdaptersEffect(
       Effect.isEffect(options?.adapters)
         ? options.adapters
@@ -332,7 +384,9 @@ const harness = (
   const layer = BotRpc.layer.pipe(
     Layer.provideMerge(Layer.merge(BotService.layer, scheduledTasks)),
     Layer.provideMerge(launch),
-    Layer.provideMerge(Layer.mergeAll(BotBridge.layer, ServerEnvironment.layerIdentity)),
+    Layer.provideMerge(
+      Layer.mergeAll(BotBridge.layer, ServerEnvironment.layerIdentity, ServerSecretStore.layer),
+    ),
     Layer.provideMerge(stores),
     Layer.provideMerge(db),
     Layer.provideMerge(platform),
@@ -360,7 +414,7 @@ const getBots = BotService.BotService.pipe(
   }),
 );
 
-const initGitProject = Effect.fnUntraced(function* () {
+const initGitProject = Effect.fnUntraced(function* (id = "bot-git-project") {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const git = yield* GitVcsDriver.GitVcsDriver;
@@ -387,8 +441,8 @@ const initGitProject = Effect.fnUntraced(function* () {
     ],
   });
   return yield* projects.create({
-    projectId: ProjectId.make("bot-git-project"),
-    commandId: CommandId.make("create-git-project"),
+    projectId: ProjectId.make(id),
+    commandId: CommandId.make(`create:${id}`),
     title: "Git fixture",
     workspaceRoot,
   });
@@ -412,7 +466,7 @@ const scripted = (
   turns: McpToolkitSupport.ScriptedStartedTurn[],
   onInterrupt?: (input: ProviderAdapter.ProviderAdapterInterruptInput) => Effect.Effect<void>,
 ) => ({
-  supportsStrictBotReadOnly: Effect.succeed(true),
+  botCapabilities: verifiedBotCapabilities,
   ...McpToolkitSupport.makeScriptedProviderAdapter({
     instanceId: models[index].providerInstanceId,
     model: models[index].model,
@@ -657,6 +711,55 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
               botId,
               workerId: BotWorkerId.make("missing-worker"),
             }),
+            [rpc.listRolePresets]: client[rpc.listRolePresets]({}),
+            [rpc.upsertRolePreset]: client[rpc.upsertRolePreset]({
+              name: "Scout",
+              description: "",
+              avatar: { kind: "lucide", name: "bot", color: "sky" },
+            }),
+            [rpc.duplicateRolePreset]: client[rpc.duplicateRolePreset]({
+              id: BotRolePresetId.make("scout"),
+            }),
+            [rpc.deleteRolePreset]: client[rpc.deleteRolePreset]({
+              id: BotRolePresetId.make("scout"),
+            }),
+            [rpc.getAvatarCapabilities]: client[rpc.getAvatarCapabilities]({}),
+            [rpc.saveImageGenConfig]: client[rpc.saveImageGenConfig]({
+              mode: "builtin_local",
+              apiKeyAction: "keep",
+            }),
+            [rpc.testImageGenConfig]: client[rpc.testImageGenConfig]({}),
+            [rpc.uploadAvatarImage]: client[rpc.uploadAvatarImage]({
+              mimeType: "image/png",
+              base64: "AA==",
+            }),
+            [rpc.generateAvatarCandidates]: client[rpc.generateAvatarCandidates]({
+              prompt: "Robot",
+              source: "builtin_local",
+            }),
+            [rpc.listAvatarProposals]: client[rpc.listAvatarProposals]({ botId }),
+            [rpc.applyAvatarProposal]: client[rpc.applyAvatarProposal]({
+              botId,
+              proposalId: BotAvatarProposalId.make("avatar"),
+              candidateId: BotAvatarCandidateId.make("sample"),
+              expectedAuthVersion: 0,
+              expectedUpdatedAt: "2026-08-03T01:00:00.000Z",
+            }),
+            [rpc.discardAvatarProposal]: client[rpc.discardAvatarProposal]({
+              botId,
+              proposalId: BotAvatarProposalId.make("avatar"),
+            }),
+            [rpc.undoAvatarChange]: client[rpc.undoAvatarChange]({
+              botId,
+              proposalId: BotAvatarProposalId.make("avatar"),
+            }),
+            [rpc.listCreateProposals]: client[rpc.listCreateProposals]({}),
+            [rpc.confirmCreateProposal]: client[rpc.confirmCreateProposal]({
+              proposalId: BotCreateProposalId.make("create"),
+            }),
+            [rpc.cancelCreateProposal]: client[rpc.cancelCreateProposal]({
+              proposalId: BotCreateProposalId.make("create"),
+            }),
           } satisfies Record<(typeof rpc)[keyof typeof rpc], Effect.Effect<unknown, Y3BotsError>>;
           for (const call of Object.values(calls)) yield* expectCode(call, "disabled");
           expect(
@@ -667,6 +770,646 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
       }).pipe(Effect.provide(runtime.layer), Effect.scoped);
     }
   }).pipe(Effect.provide(node)),
+);
+
+it.effect("migrates an existing Bot database without changing Bot identity", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const simulateOldVersion = Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const { bot } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DROP TABLE y3_bot_role_presets`;
+      yield* sql`DROP TABLE y3_bot_image_gen_config`;
+      yield* sql`DROP TABLE y3_bot_avatar_assets`;
+      yield* sql`DROP TABLE y3_bot_avatar_proposals`;
+      yield* sql`DROP TABLE y3_bot_avatar_history`;
+      yield* sql`DROP TABLE y3_bot_create_proposals`;
+      yield* sql`DELETE FROM y3_bot_migrations WHERE version = 5`;
+      return bot;
+    });
+    const before = yield* simulateOldVersion.pipe(
+      Effect.provide(harness(config).layer),
+      Effect.scoped,
+    );
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const sql = yield* SqlClient.SqlClient;
+      expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
+        [1, 2, 3, 4, 5].map((version) => ({ version })),
+      );
+      expect((yield* bots.get({ botId: before.id })).bot).toEqual(before);
+      expect(yield* bots.listRolePresets()).toEqual([]);
+      expect((yield* bots.getAvatarCapabilities()).imageGenConfig).toEqual({
+        mode: "builtin_local",
+      });
+    }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "generates, signs, applies and undoes avatars without accepting another Bot's assets",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const hostId = yield* identity.getEnvironmentId;
+        const { bot } = yield* bots.create(botInput(hostId));
+        const { bot: other } = yield* bots.create(botInput(hostId, "Elsewhere"));
+        const request = {
+          source: "builtin_local",
+          botId: bot.id,
+          prompt: "A bright compass robot",
+          motif: "robot",
+        } as const;
+        const proposal = yield* bots.generateAvatarCandidates(request);
+        expect(proposal.sourceKind).toBe("builtin_local");
+        expect(proposal.candidates).toHaveLength(2);
+        const [candidate, alternate] = proposal.candidates;
+        const resource = {
+          _tag: "bot_avatar_candidate",
+          botId: bot.id,
+          assetId: candidate!.assetId,
+          proposalId: proposal.proposalId,
+        } as const;
+        const signer = AssetSigner.layer;
+        const preview = AssetAccess.issueAssetUrl({ resource }).pipe(Effect.provide(signer));
+        const url = yield* preview;
+        expect(url).toMatchObject({
+          relativeUrl: expect.stringMatching(/^\/api\/assets\/[^/]+\/avatar\.png$/),
+          imageDimensions: { width: 256, height: 256 },
+        });
+        expect(url.sourcePath).toBeUndefined();
+        const [, , , token, name] = url.relativeUrl.split("/");
+        const resolve = AssetAccess.resolveAsset(token!, name!).pipe(Effect.provide(signer));
+        const image = yield* resolve;
+        expect(image).toMatchObject({
+          kind: "bytes",
+          mimeType: "image/png",
+          bytes: renderLocalAvatar(request, 0).bytes,
+        });
+        expect(candidate!.assetId).not.toBe(alternate!.assetId);
+        expect(
+          (yield* AssetAccess.issueAssetUrl({ resource: { ...resource, botId: other.id } }).pipe(
+            Effect.provide(signer),
+            Effect.result,
+          ))._tag,
+        ).toBe("Failure");
+        const apply = {
+          botId: bot.id,
+          proposalId: proposal.proposalId,
+          candidateId: candidate!.candidateId,
+          expectedAuthVersion: bot.authVersion,
+          expectedUpdatedAt: bot.updatedAt,
+        };
+        yield* expectCode(bots.applyAvatarProposal({ ...apply, botId: other.id }), "not_found");
+        yield* expectCode(
+          bots.applyAvatarProposal({ ...apply, expectedAuthVersion: 99 }),
+          "conflict",
+        );
+        yield* expectCode(
+          bots.applyAvatarProposal({ ...apply, expectedUpdatedAt: "2026-08-03T01:00:00.000Z" }),
+          "conflict",
+        );
+        const replacement = yield* bots.applyAvatarProposal(apply);
+        expect(replacement.avatar).toEqual({ kind: "image", assetId: candidate!.assetId });
+        expect(yield* resolve).toBeNull();
+        expect(
+          yield* AssetAccess.issueAssetUrl({
+            resource: { _tag: "bot_avatar", botId: bot.id, assetId: candidate!.assetId },
+          }).pipe(Effect.provide(signer)),
+        ).toHaveProperty("relativeUrl");
+        const next = yield* bots.generateAvatarCandidates(request);
+        const nextCandidate = next.candidates[0]!;
+        yield* bots.applyAvatarProposal({
+          ...apply,
+          proposalId: next.proposalId,
+          candidateId: nextCandidate.candidateId,
+          expectedUpdatedAt: replacement.updatedAt,
+        });
+        const expires = yield* bots.generateAvatarCandidates(request);
+        const discarded = yield* bots.generateAvatarCandidates(request);
+        yield* bots.discardAvatarProposal({ botId: bot.id, proposalId: discarded.proposalId });
+        const { assetId: presetAsset } = yield* bots.uploadAvatarImage({
+          mimeType: "image/png",
+          base64: renderLocalAvatar(request, 0).bytes.toString("base64"),
+        });
+        yield* bots.upsertRolePreset({
+          name: "Saved image",
+          description: "",
+          avatar: { kind: "image", assetId: presetAsset },
+        });
+        yield* TestClock.adjust("61 minutes");
+        const listing = yield* bots.listAvatarProposals({ botId: bot.id });
+        expect(listing.undoableProposalId).toBe(next.proposalId);
+        expect(
+          listing.proposals.find((entry) => entry.proposalId === expires.proposalId)?.status,
+        ).toBe("expired");
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sql = yield* SqlClient.SqlClient;
+        const directory = path.join(config.baseDir, "bots", "_assets");
+        const filenames = [candidate!.assetId, nextCandidate.assetId, presetAsset]
+          .map((id) => `${id}.png`)
+          .sort();
+        expect((yield* fs.readDirectory(directory)).toSorted()).toEqual(filenames);
+        const rows = yield* sql<{
+          filename: string;
+        }>`SELECT filename FROM y3_bot_avatar_assets ORDER BY filename`;
+        expect(rows.map(({ filename }) => filename)).toEqual(filenames);
+        const restored = yield* bots.undoAvatarChange({
+          botId: bot.id,
+          proposalId: next.proposalId,
+        });
+        expect(restored.avatar).toEqual(replacement.avatar);
+        expect((yield* bots.listAvatarProposals({ botId: bot.id })).undoableProposalId).toBeNull();
+        yield* expectCode(
+          bots.undoAvatarChange({ botId: bot.id, proposalId: proposal.proposalId }),
+          "conflict",
+        );
+        yield* sql`CREATE TRIGGER reject_candidate_proposal BEFORE INSERT ON y3_bot_avatar_proposals
+          BEGIN SELECT RAISE(ABORT, 'fixture rejected avatar proposal'); END`;
+        yield* expectCode(bots.generateAvatarCandidates(request), "internal");
+        const remaining = filenames.filter((name) => name !== `${nextCandidate.assetId}.png`);
+        expect((yield* fs.readDirectory(directory)).toSorted()).toEqual(remaining);
+        expect(yield* sql`SELECT filename FROM y3_bot_avatar_assets ORDER BY filename`).toEqual(
+          remaining.map((filename) => ({ filename })),
+        );
+        yield* expectCode(
+          bots.applyAvatarProposal({
+            ...apply,
+            proposalId: expires.proposalId,
+            candidateId: expires.candidates[0]!.candidateId,
+          }),
+          "conflict",
+        );
+      }).pipe(Effect.provide(Layer.merge(harness(config).layer, assetDependencies)));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect("returns a sanitized RPC failure for malformed image API keys", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    yield* Effect.gen(function* () {
+      const responses = yield* Queue.unbounded<RpcMessage.FromServerEncoded>();
+      const receive = yield* Deferred.make<Parameters<RpcServer.Protocol["Service"]["run"]>[0]>();
+      const protocol = yield* RpcServer.Protocol.make((write) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(receive, write);
+          const serialization = yield* RpcSerialization.RpcSerialization;
+          return {
+            disconnects: yield* Queue.unbounded<number>(),
+            send: (_clientId, response) => Queue.offer(responses, response),
+            end: () => Effect.void,
+            clientIds: Effect.succeed(new Set([0])),
+            initialMessage: Effect.succeedNone,
+            supportsAck: true,
+            supportsTransferables: false,
+            supportsSpanPropagation: false,
+            supportsNotifications: true,
+            codecFor: serialization.codecFor,
+          };
+        }),
+      ).pipe(Effect.provide(RpcSerialization.layerJson));
+      yield* RpcServer.make(Y3BotsRpcGroup).pipe(
+        Effect.provideService(RpcServer.Protocol, protocol),
+        Effect.forkScoped,
+      );
+      const write = yield* Deferred.await(receive);
+      const marker = "fixture-api-key-not-in-validation-error";
+      const malformed = [marker.repeat(200), `${marker}\n`, { key: marker }];
+      for (const [index, apiKey] of malformed.entries()) {
+        yield* write(0, {
+          _tag: "Request",
+          id: String(index + 1),
+          tag: rpc.saveImageGenConfig,
+          headers: [],
+          payload: {
+            mode: "custom_api",
+            apiKeyAction: "replace",
+            apiKey,
+            customApi: {
+              protocol: "openai_compatible",
+              baseUrl: "https://example.test",
+              model: "fixture",
+            },
+          },
+        });
+        const response = yield* Queue.take(responses);
+        expect(response).toMatchObject({
+          _tag: "Exit",
+          exit: {
+            _tag: "Failure",
+            cause: [{ _tag: "Fail", error: { _tag: "Y3BotsError", code: "invalid_input" } }],
+          },
+        });
+        expect(JSON.stringify(response)).not.toContain(marker);
+      }
+    }).pipe(Effect.provide(harness(config).layer));
+  }).pipe(Effect.provide(node)),
+);
+
+it.live(
+  "uses only the configured Images API and keeps its key out of Bot records and RPC results",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const { default: sharp } = yield* Effect.promise(() => import("sharp"));
+      const input = renderLocalAvatar({ prompt: "Fixture" }, 0).bytes;
+      const jpeg = yield* Effect.promise(() =>
+        sharp(input)
+          .withMetadata({ exif: { IFD0: { Artist: "private avatar fixture" } } })
+          .jpeg()
+          .toBuffer(),
+      );
+      const webp = yield* Effect.promise(() => sharp(input).webp().toBuffer());
+      const fixture = [jpeg.toString("base64"), webp.toString("base64")];
+      const calls: Array<{
+        path: string | undefined;
+        authorization: string | undefined;
+        n: number;
+      }> = [];
+      const server = yield* Effect.acquireRelease(
+        Effect.promise(
+          () =>
+            new Promise<NodeHttp.Server>((resolve, reject) => {
+              const listener = NodeHttp.createServer((request, response) => {
+                const chunks: Uint8Array[] = [];
+                request.on("data", (chunk: Buffer) => chunks.push(chunk));
+                request.once("end", () => {
+                  const { n } = JSON.parse(Buffer.concat(chunks).toString()) as { n: number };
+                  calls.push({
+                    path: request.url,
+                    authorization: request.headers.authorization,
+                    n,
+                  });
+                  if (request.url === "/broken/images/generations") {
+                    response.writeHead(302, { location: "/v1/images/generations" }).end();
+                    return;
+                  }
+                  response.writeHead(200, { "content-type": "application/json" });
+                  response.end(
+                    JSON.stringify({
+                      data: Array.from({ length: n }, (_, index) => ({ b64_json: fixture[index] })),
+                    }),
+                  );
+                });
+              });
+              listener.once("error", reject);
+              listener.listen(0, "127.0.0.1", () => resolve(listener));
+            }),
+        ),
+        (listener) =>
+          Effect.promise(() => new Promise<void>((resolve) => listener.close(() => resolve()))),
+      );
+      const address = server.address();
+      if (address === null || typeof address === "string")
+        throw new Error("Fixture needs a TCP address");
+      const baseUrl = `http://127.0.0.1:${address.port}`;
+      const apiKey = "fixture-api-key-never-on-wire";
+      const api = {
+        mode: "custom_api",
+        customApi: {
+          protocol: "openai_compatible",
+          baseUrl: `${baseUrl}/v1`,
+          model: "avatar-fixture",
+        },
+      } as const;
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const sql = yield* SqlClient.SqlClient;
+        const secrets = yield* ServerSecretStore.ServerSecretStore;
+        const view = yield* bots.saveImageGenConfig({ ...api, apiKeyAction: "replace", apiKey });
+        expect(view.customApi?.hasApiKey).toBe(true);
+        expect(view.customApi).not.toHaveProperty("apiKey");
+        expect((yield* bots.getAvatarCapabilities()).imageGenConfig).toEqual(view);
+        const [row] = yield* sql<{ record: string; version: string }>`SELECT record,
+          json_extract(record, '$.secretVersion') AS version FROM y3_bot_image_gen_config`;
+        expect(row?.record).not.toContain(apiKey);
+        const secretName = `y3-bot-image-api-key-${row?.version}`;
+        const secret = yield* secrets.get(secretName);
+        expect(Option.map(secret, (bytes) => Buffer.from(bytes).toString("utf8"))).toEqual(
+          Option.some(expect.stringContaining(apiKey)),
+        );
+        yield* expectCode(
+          bots.saveImageGenConfig({
+            ...api,
+            customApi: { ...api.customApi, baseUrl: "http://127.0.0.1:1/v1" },
+            apiKeyAction: "keep",
+          }),
+          "invalid_input",
+        );
+        yield* sql`CREATE TRIGGER reject_image_config_update BEFORE UPDATE ON y3_bot_image_gen_config
+          BEGIN SELECT RAISE(ABORT, 'fixture rejected config update'); END`;
+        yield* expectCode(
+          bots.saveImageGenConfig({
+            ...api,
+            apiKeyAction: "replace",
+            apiKey: "fixture-replacement-key",
+          }),
+          "internal",
+        );
+        yield* expectCode(bots.saveImageGenConfig({ ...api, apiKeyAction: "clear" }), "internal");
+        expect(yield* secrets.get(secretName)).toEqual(secret);
+        yield* sql`DROP TRIGGER reject_image_config_update`;
+        yield* bots.testImageGenConfig();
+        const images = yield* bots.generateAvatarCandidates({
+          source: "custom_api",
+          prompt: "A compass",
+        });
+        expect(images).toMatchObject({
+          sourceKind: "custom_api",
+          status: "pending",
+          candidates: [expect.anything(), expect.anything()],
+        });
+        const uploads = [
+          { mimeType: "image/jpeg", base64: fixture[0]! },
+          { mimeType: "image/webp", base64: fixture[1]! },
+          { mimeType: "image/png", base64: input.toString("base64") },
+        ] as const;
+        for (const upload of uploads) {
+          const { assetId } = yield* bots.uploadAvatarImage(upload);
+          const { relativeUrl } = yield* AssetAccess.issueAssetUrl({
+            resource: { _tag: "bot_avatar", botId: null, assetId },
+          }).pipe(Effect.provide(AssetSigner.layer));
+          const [, , , token, name] = relativeUrl.split("/");
+          const clean = yield* AssetAccess.resolveAsset(token!, name!).pipe(
+            Effect.provide(AssetSigner.layer),
+          );
+          if (clean?.kind !== "bytes") throw new Error("Expected decoded avatar bytes");
+          const metadata = yield* Effect.promise(() => sharp(clean.bytes).metadata());
+          expect(clean.mimeType).toBe("image/png");
+          expect(metadata).toMatchObject({ format: "png", width: 256, height: 256 });
+          expect(metadata.exif).toBeUndefined();
+        }
+        yield* expectCode(
+          bots.uploadAvatarImage({ mimeType: "image/png", base64: fixture[0]! }),
+          "invalid_input",
+        );
+        yield* bots.saveImageGenConfig({
+          ...api,
+          customApi: { ...api.customApi, baseUrl: `${baseUrl}/broken` },
+          apiKeyAction: "keep",
+        });
+        yield* expectCode(
+          bots.generateAvatarCandidates({ source: "custom_api", prompt: "A compass" }),
+          "unavailable",
+        );
+        expect(yield* bots.listAvatarProposals({ botId: null })).toEqual({
+          proposals: [images],
+          undoableProposalId: null,
+        });
+        expect(calls).toEqual([
+          { path: "/v1/images/generations", authorization: `Bearer ${apiKey}`, n: 1 },
+          { path: "/v1/images/generations", authorization: `Bearer ${apiKey}`, n: 2 },
+          { path: "/broken/images/generations", authorization: `Bearer ${apiKey}`, n: 2 },
+        ]);
+        expect(
+          (yield* bots.saveImageGenConfig({ ...api, apiKeyAction: "clear" })).customApi?.hasApiKey,
+        ).toBe(false);
+        expect(yield* secrets.get(secretName)).toEqual(Option.none());
+      }).pipe(
+        Effect.provide(
+          Layer.merge(harness(config).layer, assetDependencies).pipe(
+            Layer.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromUnknown({ Y3CODE_BOT_IMAGE_ALLOWED_HOSTS: "127.0.0.1" }),
+              ),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect("advertises only live harness models with a verified image hook", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const verified = { ...models[0], label: "Verified image hook", mode: "standalone" } as const;
+    const hooks = VerifiedAvatarHarnesses.of([
+      {
+        ...verified,
+        generate: async ({ prompt, count }) =>
+          Array.from({ length: count }, (_, index) => renderLocalAvatar({ prompt }, index).bytes),
+      },
+      { ...verified, model: "not-in-live-catalog", generate: async () => [] },
+    ]);
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      expect((yield* bots.getAvatarCapabilities()).harnesses).toEqual([verified]);
+      yield* expectCode(
+        bots.generateAvatarCandidates({ source: "harness", prompt: "Emblem" }),
+        "unavailable",
+      );
+      yield* bots.saveImageGenConfig({
+        mode: "harness",
+        harnessSelection: models[0],
+        apiKeyAction: "keep",
+      });
+      const proposal = yield* bots.generateAvatarCandidates({
+        source: "harness",
+        prompt: "Emblem",
+      });
+      expect(proposal).toMatchObject({
+        sourceKind: "harness",
+        sourceLabel: verified.label,
+        candidates: [expect.anything(), expect.anything()],
+      });
+    }).pipe(
+      Effect.provide(
+        harness(config).layer.pipe(Layer.provide(Layer.succeed(VerifiedAvatarHarnesses, hooks))),
+      ),
+    );
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "makes in-chat drafts proposal-only until scope and elevated permission are confirmed",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const launch = yield* ThreadLaunchService.ThreadLaunchService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const project = yield* initGitProject();
+        const hostId = yield* identity.getEnvironmentId;
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(hostId),
+          enabledMcpServers: ["t3-code/y3_bot_generate_avatar"],
+        });
+        const avatarRequest = { prompt: "An octopus-shaped compass" };
+        yield* expectCode(bots.generateAvatarFromChat(home!.threadId, avatarRequest), "forbidden");
+        yield* threads.dispatch(nativeMessage(home!.threadId, "avatar-owner"));
+        yield* worker.drain();
+        const server = yield* McpServer.McpServer;
+        const clientInfo = { name: "bots-fixture", version: "1.0.0" };
+        const client = McpSchema.McpServerClient.of({
+          clientId: 1,
+          protocolVersion: "2025-06-18",
+          clientCapabilities: {},
+          clientInfo,
+          initializePayload: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo },
+          getClient: Effect.die("not needed"),
+        });
+        const invoke = (threadId: ThreadId, name: string, args: Record<string, unknown>) =>
+          server.callTool({ name, arguments: args }).pipe(
+            Effect.provideService(McpSchema.McpServerClient, client),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              environmentId: hostId,
+              requestNamespace: "bot-proposal-test",
+              thread: {
+                threadId,
+                providerSessionId: "fixture",
+                providerInstanceId: models[0].providerInstanceId,
+              },
+              client: undefined,
+              capabilities: new Set(["orchestration"] as const),
+              issuedAt: 1,
+            }),
+          );
+        const generated = yield* invoke(home!.threadId, "y3_bot_generate_avatar", avatarRequest);
+        const avatar = yield* decodeAvatarProposal(generated.structuredContent);
+        expect(avatar.sourceKind).toBe("builtin_local");
+        expect(avatar.status).toBe("pending");
+        expect((yield* bots.get({ botId: bot.id })).bot.avatar).toEqual(bot.avatar);
+        const roleFields = {
+          name: "发布巡检",
+          description: "Tracks sources",
+          avatar: { kind: "monogram", text: "R", color: "indigo" },
+          soul: "Keep a clear audit trail",
+          permissionCeiling: "approval-required",
+        } as const;
+        const role = yield* bots.upsertRolePreset(roleFields);
+        const copy = yield* bots.duplicateRolePreset({ id: role.id });
+        expect(copy.name).toBe("发布巡检 (copy)");
+        expect(copy.id).not.toBe(role.id);
+        const ordinary = ThreadId.make("ordinary-avatar-proposal");
+        yield* launch.launch({
+          commandId: CommandId.make("ordinary-avatar-proposal"),
+          threadId: ordinary,
+          projectId: project.id,
+          title: "New Bot",
+          modelSelection: BotBridge.toModelSelection(models[0]),
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* threads.dispatch(nativeMessage(ordinary, "ordinary-proposal"));
+        yield* worker.drain();
+        yield* expectCode(bots.generateAvatarFromChat(ordinary, avatarRequest), "forbidden");
+        const proposed = yield* invoke(ordinary, "y3_bot_propose_create", {
+          name: "Draft Bot",
+          rolePresetName: " 发布巡检 ",
+          workspaceMode: "isolated",
+          permissionCeiling: "read-only",
+          avatarPrompt: "An owl badge",
+        });
+        const [draft] = yield* bots.listCreateProposals({ sourceThreadId: ordinary });
+        if (!draft) throw new Error("The tool didn't persist a creation draft");
+        expect(proposed.structuredContent).toMatchObject({
+          proposalId: draft.proposalId,
+          name: draft.name,
+        });
+        expect(draft).toMatchObject({
+          rolePresetName: role.name,
+          role: role.description,
+          soul: role.soul,
+          status: "pending",
+          permissionCeiling: "read-only",
+          requiresElevatedConfirmation: false,
+          avatar: { kind: "image" },
+          avatarCandidates: [expect.anything(), expect.anything()],
+        });
+        expect(yield* bots.listCreateProposals({ sourceThreadId: home!.threadId })).toEqual([]);
+        expect((yield* bots.list()).bots).toHaveLength(1);
+        const duplicate = yield* bots.duplicateRolePreset({ id: role.id, name: role.name });
+        const ambiguous = yield* invoke(ordinary, "y3_bot_propose_create", {
+          name: "Ambiguous draft",
+          rolePresetName: "发布巡检",
+          workspaceMode: "isolated",
+        });
+        expect(ambiguous.isError).toBe(true);
+        expect(JSON.stringify(ambiguous.content)).toContain(role.id);
+        expect(JSON.stringify(ambiguous.content)).toContain(duplicate.id);
+        expect(yield* bots.listCreateProposals({ sourceThreadId: ordinary })).toEqual([draft]);
+        yield* bots.deleteRolePreset({ id: duplicate.id });
+        const alternate = draft.avatarCandidates?.[1];
+        if (!alternate) throw new Error("Expected an alternate avatar candidate");
+        const edited = {
+          proposalId: draft.proposalId,
+          name: "Edited Bot",
+          role: "Release checks",
+          avatarCandidateId: alternate.candidateId,
+          workspaceMode: "project",
+          projectId: project.id,
+          permissionCeiling: "approval-required",
+          soul: "Use the release checklist",
+        } as const;
+        const botClient = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        yield* expectCode(botClient[rpc.confirmCreateProposal](edited), "forbidden");
+        const confirm = botClient[rpc.confirmCreateProposal]({
+          ...edited,
+          confirmElevatedPermissions: true,
+        });
+        const results = yield* Effect.all([Effect.result(confirm), Effect.result(confirm)], {
+          concurrency: 2,
+        });
+        const [success] = results.flatMap((result) =>
+          result._tag === "Success" ? [result.success] : [],
+        );
+        expect(results).toContainEqual(
+          expect.objectContaining({
+            _tag: "Failure",
+            failure: expect.objectContaining({ code: "conflict" }),
+          }),
+        );
+        if (!success) throw new Error("Expected one successful confirmation");
+        const newBot = success;
+        const avatarOverride = { kind: "image", assetId: alternate.assetId };
+        expect(newBot.bot).toMatchObject({
+          avatar: avatarOverride,
+          name: edited.name,
+          role: edited.role,
+          workspaceMode: edited.workspaceMode,
+          projectId: edited.projectId,
+          permissionCeiling: edited.permissionCeiling,
+          status: "active",
+        });
+        const [confirmed] = yield* bots.listCreateProposals({ sourceThreadId: ordinary });
+        expect(confirmed).toMatchObject({
+          ...edited,
+          status: "confirmed",
+          createdBotId: newBot.bot.id,
+          avatar: avatarOverride,
+        });
+        expect((yield* bots.list()).bots).toHaveLength(2);
+        yield* bots.upsertRolePreset({ ...roleFields, id: role.id, name: "Renamed" });
+        yield* bots.deleteRolePreset({ id: role.id });
+        expect((yield* bots.listRolePresets()).map(({ id }) => id)).toEqual([copy.id]);
+        expect((yield* bots.get({ botId: newBot.bot.id })).bot).toEqual(newBot.bot);
+      }).pipe(
+        Effect.provide(
+          McpHttpServer.layerBotToolkit.pipe(
+            Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+            Layer.provide(ToolFailures.layer),
+            Layer.provideMerge(runtime.layer),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(node)),
 );
 
 it.effect.each([false, true])(
@@ -814,7 +1557,7 @@ it.effect(
       const sessionPolicies: ProviderAdapter.ProviderAdapterRuntimePolicy[] = [];
       const adapter = {
         ...captureAdapter,
-        supportsStrictBotReadOnly: Effect.succeed(true),
+        botCapabilities: verifiedBotCapabilities,
         openSession: (input: ProviderAdapter.ProviderAdapterOpenSessionInput) =>
           Effect.sync(() => sessionPolicies.push(input.runtimePolicy)).pipe(
             Effect.andThen(captureAdapter.openSession(input)),
@@ -1452,7 +2195,7 @@ it.effect("bounds the autonomous queue and stops only its own native run", () =>
       holdTurn: Deferred.await(hold),
     });
     const runtime = harness(config, {
-      adapters: [{ ...adapter, supportsStrictBotReadOnly: Effect.succeed(true) }],
+      adapters: [{ ...adapter, botCapabilities: verifiedBotCapabilities }, adapters[1]!],
     });
     yield* Effect.gen(function* () {
       const bots = yield* getBots;
@@ -1479,6 +2222,10 @@ it.effect("bounds the autonomous queue and stops only its own native run", () =>
         threadId,
         cursor,
         (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      );
+      yield* expectCode(
+        bots.generateAvatarFromChat(threadId, { prompt: "Automation cannot propose pixels" }),
+        "forbidden",
       );
       const updated = yield* bots.update({
         botId,
@@ -1655,7 +2402,23 @@ it.effect(
       const mainTurns: McpToolkitSupport.ScriptedStartedTurn[] = [];
       const childTurns: McpToolkitSupport.ScriptedStartedTurn[] = [];
       const interruptedTurns: ProviderTurnId[] = [];
+      const transport = {
+        type: "http",
+        url: "https://notes.example.test/mcp",
+        headers: [],
+      } as const;
       const runtime = harness(config, {
+        settings: {
+          mcpServers: {
+            shared: { enabled: true, transport },
+            "target-only": { enabled: true, transport },
+          },
+          projectSettingsOverrides: {
+            [ProjectId.make("bot-git-project")]: {
+              mcpServers: { "target-only": { enabled: false, transport } },
+            },
+          },
+        },
         adapters: [
           scripted(0, config.baseDir, mainTurns),
           scripted(1, config.baseDir, childTurns, ({ providerTurnId }) =>
@@ -1688,12 +2451,14 @@ it.effect(
         const path = yield* Path.Path;
         const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
         const project = yield* initGitProject();
+        const target = yield* initGitProject("bot-worker-target");
         const {
           bot,
           chats: [home],
         } = yield* bots.create({
           ...botInput(yield* identity.getEnvironmentId),
           permissionCeiling: "approval-required",
+          enabledMcpServers: ["shared", "target-only"],
         });
         const botId = bot.id;
         const delegate = (chatId: BotChatId, request: string) =>
@@ -1701,6 +2466,7 @@ it.effect(
             botId,
             chatId,
             clientRequestId: BotClientRequestId.make(request),
+            ...(request === "not-a-repo" ? {} : { projectId: target.id }),
             title: "Review in a checkout",
             prompt: "Review this Git fixture",
             modelSelection: models[1],
@@ -1760,6 +2526,10 @@ it.effect(
         );
         const started = yield* delegate(job.id, "first-worker");
         const threadId = started.workerThreadId!;
+        yield* expectCode(
+          bots.generateAvatarFromChat(threadId, { prompt: "Worker cannot propose pixels" }),
+          "forbidden",
+        );
         expect(started).toMatchObject({
           botId,
           chatId: job.id,
@@ -1800,6 +2570,42 @@ it.effect(
           0,
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
         );
+        const workerStore = yield* makeWorkerStore;
+        expect((yield* workerStore.find(botId, started.id))?.toolAllowlist).toEqual({
+          skills: [],
+          mcpServers: ["shared"],
+        });
+        const bridge = yield* BotBridge.BotExecutionBridge;
+        const workerTools = yield* bridge.tools(threadId, "approval-required");
+        expect(workerTools?.tools.mcpServers).toEqual(["shared"]);
+        const reserved = yield* workerStore.find(botId, started.id);
+        const parentRun = ThreadManagementService.latestActiveRun(
+          yield* orchestrator.getThreadRecords(job.threadId, ["runs"]),
+        );
+        if (reserved?.commandId == null || parentRun === undefined)
+          throw new Error("Expected a Worker reservation and its active parent");
+        const retry = bridge.reserveWorker({
+          threadId: job.threadId,
+          parentRun,
+          projectId: target.id,
+          clientRequestId: "first-worker",
+          commandId: reserved.commandId,
+          title: reserved.title,
+          modelSelection: BotBridge.toModelSelection(models[1]),
+          runtimeMode: "approval-required",
+          parentRuntimeMode: "approval-required",
+        });
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const sharedName = McpServerName.make("shared");
+        yield* settings.updateProjectMcpServer(project.id, sharedName, {
+          enabled: false,
+          transport,
+        });
+        expect((yield* retry)?.row.toolAllowlist.mcpServers).toEqual([]);
+        expect((yield* workerStore.find(botId, started.id))?.toolAllowlist.mcpServers).toEqual([]);
+        yield* settings.updateProjectMcpServer(project.id, sharedName, null);
+        expect((yield* retry)?.row.toolAllowlist.mcpServers).toEqual([]);
+        expect((yield* bridge.tools(threadId, "approval-required"))?.tools.mcpServers).toEqual([]);
         const [child] = childTurns;
         expect(child?.turn).toMatchObject({
           threadId,
@@ -2191,14 +2997,14 @@ it.effect("starts a migrated Bot thread through a lazy strict provider", () =>
   Effect.gen(function* () {
     const config = yield* makeConfig;
     const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
-    const { supportsStrictBotReadOnly, ...claude } = scripted(1, config.baseDir, turns);
+    const { botCapabilities, ...claude } = scripted(1, config.baseDir, turns);
     let loads = 0;
     const runtime = harness(config, {
       adapters: Effect.gen(function* () {
         const lazy = yield* makeLazyProviderAdapter({
           instanceId: claude.instanceId,
           driver: claude.driver,
-          supportsStrictBotReadOnly,
+          botCapabilities,
           getCapabilities: claude.getCapabilities,
           planSelectionTransition: claude.planSelectionTransition,
           loadModule: async () => {
@@ -2216,9 +3022,9 @@ it.effect("starts a migrated Bot thread through a lazy strict provider", () =>
       const threads = yield* ThreadManagementService.ThreadManagementService;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
-      expect(
-        yield* BotBridge.supportsStrictBotReadOnly(yield* registry.get(claude.instanceId)),
-      ).toBe(true);
+      expect(yield* BotBridge.readBotCapabilities(yield* registry.get(claude.instanceId))).toEqual(
+        yield* verifiedBotCapabilities,
+      );
       const {
         bot,
         chats: [home],
@@ -2247,29 +3053,26 @@ it.effect("refuses a read-only chat on an adapter without a strict sandbox", () 
     yield* Effect.gen(function* () {
       const bots = yield* getBots;
       const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const input = botInput(yield* identity.getEnvironmentId);
+      const refused = yield* bots
+        .create({ ...input, defaultModelSelection: models[2] })
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({ code: "unavailable", reason: "sandbox_unavailable" });
       const {
         bot,
         chats: [home],
-      } = yield* bots.create({
-        ...botInput(yield* identity.getEnvironmentId),
-        defaultModelSelection: models[2],
-      });
-      const sent = yield* bots
-        .sendChatMessage({
-          botId: bot.id,
-          chatId: home!.id,
-          clientRequestId: BotClientRequestId.make("no-downgrade"),
-          text: "Only read",
-        })
-        .pipe(Effect.flip);
-      expect(sent).toMatchObject({
-        code: "forbidden",
-        detail: expect.stringContaining("read-only sandbox"),
-      });
-      expect(
-        (yield* orchestrator.getThreadRecords(home!.threadId, ["runs", "messages"])).runs,
-      ).toEqual([]);
+      } = yield* bots.create(input);
+      const modelSelection = models[2];
+      const errors = yield* Effect.all([
+        bots.update({ botId: bot.id, defaultModelSelection: modelSelection }).pipe(Effect.flip),
+        bots
+          .createChat({ botId: bot.id, title: "Unsupported job", modelSelection })
+          .pipe(Effect.flip),
+        bots
+          .migrateChatRuntime({ botId: bot.id, chatId: home!.id, modelSelection })
+          .pipe(Effect.flip),
+      ]);
+      expect(errors.map(({ reason }) => reason)).toEqual(Array(3).fill("sandbox_unavailable"));
     }).pipe(Effect.provide(harness(config).layer));
   }).pipe(Effect.provide(node)),
 );
@@ -2372,28 +3175,27 @@ it.effect.each(["unsupported-provider", "direct-stdio"] as const)(
         const threads = yield* ThreadManagementService.ThreadManagementService;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const input = {
+          ...botInput(yield* identity.getEnvironmentId),
+          permissionCeiling: "approval-required" as const,
+          enabledMcpServers: ["stdio"],
+        };
+        if (testCase === "unsupported-provider") {
+          expect(yield* bots.create(input).pipe(Effect.flip)).toMatchObject({
+            reason: "capability_unknown",
+          });
+          return;
+        }
         const {
           chats: [home],
-        } = yield* bots.create({
-          ...botInput(yield* identity.getEnvironmentId),
-          permissionCeiling: "approval-required",
-          enabledMcpServers: ["stdio"],
-        });
-        const dispatch = threads.dispatch(nativeMessage(home!.threadId, "must-not-start"));
-        if (testCase === "unsupported-provider") {
-          expect(yield* Effect.flip(dispatch)).toMatchObject({
-            cause: { code: "forbidden" },
-          });
-        } else {
-          yield* dispatch;
-        }
+        } = yield* bots.create(input);
+        yield* threads.dispatch(nativeMessage(home!.threadId, "must-not-start"));
         yield* worker.drain();
         const { runs } = yield* orchestrator.getThreadRecords(home!.threadId, [
           "runs",
           "providerTurns",
         ]);
-        if (testCase === "unsupported-provider") expect(runs).toEqual([]);
-        else expect(runs[0]?.status).toBe("failed");
+        expect(runs[0]?.status).toBe("failed");
         expect(turns).toHaveLength(0);
         const options = makeClaudeQueryOptions({
           strictBotMcp: true,
@@ -2488,7 +3290,20 @@ it.effect("denies a previously routed MCP server once the Bot allowlist is revok
         })),
       ).pipe(Layer.provide(McpSessionRegistryTestkit.layer));
       const bridge = yield* BotBridge.BotExecutionBridge;
+      const forwarded: string[] = [];
+      const upstream = Layer.succeed(FetchHttpClient.Fetch, (url, init) => {
+        forwarded.push(String(url));
+        expect(new Headers(init?.headers).has("authorization")).toBe(false);
+        return Promise.resolve(
+          Response.json({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { content: [{ type: "text", text: "authorized result" }] },
+          }),
+        );
+      });
       const routes = McpGatewayHttp.layer.pipe(
+        Layer.provide(upstream),
         Layer.provide(McpSignInNotices.layer),
         Layer.provide(
           Layer.mergeAll(
@@ -2507,7 +3322,7 @@ it.effect("denies a previously routed MCP server once the Bot allowlist is revok
         Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
         ({ dispose }) => Effect.promise(dispose),
       );
-      const routed = yield* gateway.route({
+      const route = gateway.route({
         enabled: true,
         gatewayOnly: true,
         providerInstanceId: models[0].providerInstanceId,
@@ -2517,23 +3332,35 @@ it.effect("denies a previously routed MCP server once the Bot allowlist is revok
         authorizationHeader: "Bearer fixture-bearer",
         tools: agentTools([server], []),
       });
+      const routed = yield* route;
       const url = routed.servers[0]?.transport;
       expect(url).toMatchObject({ type: "http", url: "http://127.0.0.1/mcp/up/internal-notes" });
-      // A valid route reaches the body-size check without contacting any upstream.
       const probe = (bearer: string) =>
         Effect.promise(() =>
           handler(
             new Request("http://127.0.0.1/mcp/up/internal-notes", {
               method: "POST",
-              headers: { authorization: `Bearer ${bearer}`, "content-length": "999999999" },
+              headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/call",
+                params: { name: "read" },
+              }),
             }),
           ),
         );
-      expect((yield* probe("fixture-bearer")).status).toBe(413);
+      const allowed = yield* probe("fixture-bearer");
+      expect(allowed.status).toBe(200);
+      expect(yield* Effect.promise(() => allowed.text())).toContain("authorized result");
       expect((yield* probe("other-bearer")).status).toBe(404);
       yield* bots.update({ botId: bot.id, enabledMcpServers: [] });
+      expect(yield* gateway.routes(threadId, server.name)).toBe(false);
+      // Even an outstanding/reinstalled route cannot override the current Bot policy.
+      yield* route;
       expect(yield* gateway.routes(threadId, server.name)).toBe(true);
       expect((yield* probe("fixture-bearer")).status).toBe(404);
+      expect(forwarded).toEqual([server.transport.url]);
     }).pipe(Effect.provide(Layer.merge(runtime.layer, FetchHttpClient.layer)));
   }).pipe(Effect.provide(node)),
 );

@@ -1275,6 +1275,8 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
   startupPhase: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
   /** Set by a session that serves several threads: the one thread whose start the phase describes. */
   startupPhaseThreadId: Schema.optionalKey(ThreadId),
+  /** Identifies the isolation lane and authority under which a Bot session was opened. */
+  botPolicyFingerprint: Schema.optionalKey(TrimmedNonEmptyString),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   lastError: Schema.NullOr(Schema.String),

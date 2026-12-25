@@ -1,20 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
-import { BotIcon, ServerIcon, ShieldCheckIcon } from "lucide-react";
+import { ServerIcon, ShieldCheckIcon } from "lucide-react";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { useId, useState, type FormEventHandler, type ReactNode } from "react";
 import { AsyncResult } from "effect/reactivity";
 import {
   RuntimeMode,
   isRuntimeModeAbove,
-  type BotAvatar as Avatar,
   type BotModelSelection,
   type BotPermissionCeiling,
+  type BotProviderCapabilityReason,
   type EnvironmentId,
   type ProjectId,
-  type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { Button } from "../components/ui/button";
+import { BOT_PROPOSAL_TOOL_NAMES } from "@t3tools/y3-bots/permissions";
 import { Checkbox } from "../components/ui/checkbox";
 import {
   Dialog,
@@ -42,26 +42,7 @@ import { formatFullTimestamp, resolveHour12 } from "../timestampFormat";
 import { cn } from "../lib/utils";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { useBotBackingProjectKeys } from "./state";
-
-export function BotAvatar({ avatar, unread = false }: { avatar: Avatar; unread?: boolean }) {
-  const gt = useGT();
-  return (
-    <span className="relative grid size-9 shrink-0 place-items-center rounded-xl border border-primary/25 bg-primary/15 text-primary">
-      {avatar.kind === "emoji" ? (
-        <span aria-hidden>{avatar.value}</span>
-      ) : (
-        <BotIcon aria-hidden className="size-5" />
-      )}
-      {unread && (
-        <span
-          role="img"
-          aria-label={gt`Unread`}
-          className="absolute -end-0.5 -top-0.5 size-2.5 rounded-full border-2 border-sidebar bg-primary stock-dark:bg-(--silk-violet)"
-        />
-      )}
-    </span>
-  );
-}
+import { botCapabilityMessage } from "./botCapability";
 
 export function BotField({
   label,
@@ -88,12 +69,16 @@ export function BotSelect<Value extends string>({
   choices,
   onChange,
   disabled = false,
+  open,
+  onOpenChange,
 }: {
   label: string;
   value: Value | null;
   choices: ReadonlyArray<Choice<Value>>;
   onChange: (value: Value) => void;
   disabled?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const gt = useGT();
   const id = useId();
@@ -103,6 +88,8 @@ export function BotSelect<Value extends string>({
       <Select
         value={value}
         items={choices}
+        {...(open === undefined ? {} : { open })}
+        {...(onOpenChange === undefined ? {} : { onOpenChange })}
         disabled={disabled}
         onValueChange={(next) => {
           if (next !== null) onChange(next);
@@ -202,33 +189,13 @@ export function BotProjectSelect({
 
 const providerUsable = (provider: ServerProvider) =>
   provider.enabled && provider.installed && provider.status !== "error";
-export function isBotModelAvailable(
-  providers: ReadonlyArray<ServerProvider>,
-  model: BotModelSelection | null,
-) {
-  return (
-    model !== null &&
-    providers.some(
-      (provider) =>
-        providerUsable(provider) &&
-        provider.instanceId === model.providerInstanceId &&
-        provider.models.some(({ slug }) => slug === model.model),
-    )
-  );
-}
 export function useBotProviders(environmentId: EnvironmentId) {
   return useEnvironmentProviders().get(environmentId) ?? [];
 }
 
-export function isBotReadOnlyUnsupported(
-  providers: ReadonlyArray<ServerProvider>,
-  providerId: ProviderInstanceId | null | undefined,
-  ceiling: BotPermissionCeiling,
-) {
+export function useBotGatewayAvailable(environmentId: EnvironmentId) {
   return (
-    ceiling === "read-only" &&
-    providers.find(({ instanceId }) => instanceId === providerId)?.supportsStrictBotReadOnly ===
-      false
+    useAtomValue(serverEnvironment.settingsValueAtom(environmentId))?.mcpGatewayEnabled === true
   );
 }
 
@@ -236,14 +203,15 @@ export function BotRuntimeFields({
   providers,
   selection,
   onChange,
-  ceiling,
+  capability,
 }: {
   providers: ReadonlyArray<ServerProvider>;
   selection: BotModelSelection | null;
-  ceiling?: BotPermissionCeiling;
+  capability: "supported" | BotProviderCapabilityReason;
   onChange: (selection: BotModelSelection | null) => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const [pickedProvider, setPickedProvider] = useState(selection?.providerInstanceId ?? null);
   const providerId = selection?.providerInstanceId ?? pickedProvider;
   const provider = providers.find(({ instanceId }) => instanceId === providerId);
@@ -259,7 +227,6 @@ export function BotRuntimeFields({
       label: name,
       disabled: !providerUsable(provider),
     })) ?? [];
-  const modelMissing = selection !== null && !isBotModelAvailable(providers, selection);
   const descriptors = model?.capabilities
     ? getProviderOptionDescriptors({ caps: model.capabilities })
     : [];
@@ -302,17 +269,9 @@ export function BotRuntimeFields({
           }}
         />
       </div>
-      {ceiling !== undefined && isBotReadOnlyUnsupported(providers, providerId, ceiling) && (
+      {selection !== null && capability !== "supported" && (
         <p role="status" className="text-xs text-warning-foreground">
-          <T>
-            This provider cannot enforce a read-only sandbox. Choose a provider that supports
-            read-only execution.
-          </T>
-        </p>
-      )}
-      {modelMissing && (
-        <p role="status" className="text-xs text-warning-foreground">
-          <T>The saved model is unavailable. It will not be replaced automatically.</T>
+          {botCapabilityMessage(resolve, capability)}
         </p>
       )}
       {selection &&
@@ -373,6 +332,8 @@ export function BotAllowlistFields({
       provider.skills.filter((skill) => skill.enabled).map((skill) => skill.name),
     ),
   ]);
+  const avatarTool = `t3-code/${BOT_PROPOSAL_TOOL_NAMES[0]}`;
+  const createTool = `t3-code/${BOT_PROPOSAL_TOOL_NAMES[1]}`;
   const servers = new Set([
     ...mcpServers,
     ...Object.keys(config?.settings.mcpServers ?? {}),
@@ -410,20 +371,53 @@ export function BotAllowlistFields({
           <T>Enabled MCP servers</T>
         </legend>
         <div className="grid max-h-28 gap-2 overflow-auto px-1 py-0.5">
-          {[...servers].map((value) => (
-            <label key={value} className="flex min-w-0 items-center gap-2 text-xs">
-              <Checkbox
-                checked={mcpServers.includes(value)}
-                onCheckedChange={(enabled) => onMcpServers(change(mcpServers, value, enabled))}
-              />
-              <span className="truncate">{value}</span>
-            </label>
-          ))}
+          {[...servers]
+            .filter((value) => value !== avatarTool && value !== createTool)
+            .map((value) => (
+              <label key={value} className="flex min-w-0 items-center gap-2 text-xs">
+                <Checkbox
+                  checked={mcpServers.includes(value)}
+                  onCheckedChange={(enabled) => onMcpServers(change(mcpServers, value, enabled))}
+                />
+                <span className="truncate">{value}</span>
+              </label>
+            ))}
           {servers.size === 0 && (
             <p className="text-xs text-muted-foreground">
               <T>No MCP servers discovered</T>
             </p>
           )}
+        </div>
+      </fieldset>
+      <fieldset className="min-w-0 rounded-lg border p-2 sm:col-span-2">
+        <legend className="px-1 text-xs font-medium">
+          <T>Built-in Bot proposal tools</T>
+        </legend>
+        <div className="grid gap-2 px-1 py-0.5">
+          <label className="flex items-start gap-2 text-xs">
+            <Checkbox
+              checked={mcpServers.includes(avatarTool)}
+              onCheckedChange={(enabled) => onMcpServers(change(mcpServers, avatarTool, enabled))}
+            />
+            <span>
+              <T>Generate avatar candidates in chat</T>
+              <span className="block text-muted-foreground">
+                <T>The Bot can suggest new avatars. You decide whether to apply one.</T>
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-xs">
+            <Checkbox
+              checked={mcpServers.includes(createTool)}
+              onCheckedChange={(enabled) => onMcpServers(change(mcpServers, createTool, enabled))}
+            />
+            <span>
+              <T>Propose new Bots in chat</T>
+              <span className="block text-muted-foreground">
+                <T>The Bot can draft a new Bot for you to review. Only you can confirm creation.</T>
+              </span>
+            </span>
+          </label>
         </div>
       </fieldset>
     </div>
@@ -445,7 +439,7 @@ export function BotDialog({
   footer?: ReactNode;
   onClose: () => void;
   onSubmit?: FormEventHandler<HTMLFormElement>;
-  width?: "standard" | "history" | "job" | "schedule";
+  width?: "standard" | "history" | "job" | "schedule" | "avatar" | "roles";
 }) {
   return (
     <Dialog
@@ -457,10 +451,13 @@ export function BotDialog({
       <DialogPopup
         variant="silk"
         className={cn(
+          "max-h-[calc(100dvh-2rem)] max-sm:max-h-[calc(100dvh-3rem)]",
           width === "standard" && "max-w-[37.75rem]",
           width === "history" && "max-w-[36.875rem]",
           width === "job" && "max-w-[35.125rem]",
           width === "schedule" && "max-w-[37.375rem]",
+          width === "avatar" && "max-w-lg",
+          width === "roles" && "max-w-3xl",
         )}
       >
         <DialogHeader>
@@ -468,9 +465,15 @@ export function BotDialog({
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         {onSubmit ? (
-          <form onSubmit={onSubmit} className="flex min-h-0 flex-col overflow-hidden">
+          <form
+            onSubmit={(event) => {
+              event.stopPropagation();
+              onSubmit(event);
+            }}
+            className="flex min-h-0 flex-col overflow-hidden"
+          >
             <div className="grid min-h-0 gap-4 overflow-auto px-6 py-1 pb-5">{children}</div>
-            <DialogFooter>
+            <DialogFooter className="shrink-0">
               <DialogClose render={<Button variant="outline" type="button" />}>
                 <T>Cancel</T>
               </DialogClose>
@@ -480,7 +483,7 @@ export function BotDialog({
         ) : (
           <>
             <div className="grid min-h-0 gap-3 overflow-auto px-6 pb-5">{children}</div>
-            {footer && <DialogFooter>{footer}</DialogFooter>}
+            {footer && <DialogFooter className="shrink-0">{footer}</DialogFooter>}
           </>
         )}
       </DialogPopup>
@@ -494,19 +497,17 @@ export function BotIdentityFields({
   avatar,
   onName,
   onRole,
-  onAvatar,
 }: {
   name: string;
   role: string;
-  avatar: Avatar;
+  avatar: ReactNode;
   onName: (value: string) => void;
   onRole: (value: string) => void;
-  onAvatar: (avatar: Avatar) => void;
 }) {
   const gt = useGT();
   return (
     <div className="grid gap-3">
-      <div className="grid grid-cols-[1fr_6rem] gap-3">
+      <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
         <BotField label={gt`Name`}>
           <Input
             value={name}
@@ -515,17 +516,7 @@ export function BotIdentityFields({
             required
           />
         </BotField>
-        <BotField label={gt`Avatar emoji`}>
-          <Input
-            value={avatar.kind === "emoji" ? avatar.value : ""}
-            placeholder="🤖"
-            maxLength={32}
-            onChange={(event) => {
-              const value = event.target.value.trim();
-              onAvatar(value ? { kind: "emoji", value } : { kind: "icon", value: "bot" });
-            }}
-          />
-        </BotField>
+        {avatar}
       </div>
       <BotField label={gt`Role`}>
         <Input value={role} maxLength={200} onChange={(event) => onRole(event.target.value)} />

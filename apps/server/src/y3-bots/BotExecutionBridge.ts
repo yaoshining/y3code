@@ -6,6 +6,7 @@ import {
   Y3BotsError,
   isRuntimeModeAbove,
   type BotModelSelection,
+  type BotProviderCapabilities,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -19,6 +20,14 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import {
+  evaluateBotProviderCapability,
+  intersectBotToolAllowlist,
+  isExternalBotMcp,
+} from "@t3tools/y3-bots/permissions";
+import * as Option from "effect/Option";
+import * as McpGateway from "../mcp/McpGateway.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -49,8 +58,13 @@ export const toModelSelection = (model: BotModelSelection): ModelSelection => ({
   ...(model.options === undefined ? {} : { options: model.options }),
 });
 
-export const supportsStrictBotReadOnly = (adapter: ProviderAdapter["Service"] | undefined) =>
-  adapter?.supportsStrictBotReadOnly ?? Effect.succeed(false);
+const unknownBotCapabilities: BotProviderCapabilities = {
+  readOnlySandbox: "unknown",
+  mcpIsolation: "unknown",
+  skillsIsolation: "unknown",
+};
+export const readBotCapabilities = (adapter: ProviderAdapter["Service"] | undefined) =>
+  adapter?.botCapabilities ?? Effect.succeed(unknownBotCapabilities);
 
 type PermissionResolver = Effect.Success<typeof makePermissionResolver>;
 const disabledError = new Y3BotsError({ code: "disabled" });
@@ -91,11 +105,25 @@ const narrowerCeiling = (
 const workerIsActive = (worker: StoredBotWorker) =>
   worker.status === "running" || worker.status === "needs_you" || worker.status === "queued";
 
+function narrowWorkerTools(bot: BotRecord, worker: StoredBotWorker): BotRecord {
+  const tools = intersectBotToolAllowlist(
+    { skills: bot.enabledSkills, mcpServers: bot.enabledMcpServers },
+    worker.toolAllowlist,
+  );
+  return { ...bot, enabledSkills: tools.skills, enabledMcpServers: tools.mcpServers };
+}
+
 type Policy = Effect.Success<ReturnType<PermissionResolver>>;
 type Check<A> = Effect.Effect<A, Y3BotsError>;
 interface ExecutionBridge {
   readonly ownsThread: (threadId: ThreadId) => Check<boolean>;
   readonly permissions: PermissionResolver;
+  readonly requireCapability: (input: {
+    readonly model: ModelSelection;
+    readonly ceiling: BotPermissionCeiling;
+    readonly mcpServers: readonly string[];
+    readonly botId?: BotRecord["id"];
+  }) => Check<void>;
   readonly beforeTurn: (input: {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
@@ -181,6 +209,7 @@ const protectedThreads = (command: BotCommand): readonly ThreadId[] => {
 const disabled: ExecutionBridge = {
   ownsThread: () => Effect.succeed(false),
   permissions: () => Effect.fail(disabledError),
+  requireCapability: () => Effect.fail(disabledError),
   beforeTurn: () => Effect.undefined,
   context: () => Effect.succeed(""),
   tools: () => Effect.undefined,
@@ -206,6 +235,8 @@ const make = Effect.gen(function* () {
   const projection = yield* ProjectionStore.ProjectionStoreV2;
   const permissions = yield* makePermissionResolver;
   const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const gateway = yield* Effect.serviceOption(McpGateway.McpGateway);
   const ownsThread = store.ownsThread;
   const projectionError = (cause: ProjectionStore.ProjectionStoreV2Error) =>
     Effect.logWarning("Could not read Bot thread state", { cause }).pipe(
@@ -236,26 +267,46 @@ const make = Effect.gen(function* () {
       return yield* new Y3BotsError({ code: "forbidden", botId: owned.bot.id });
     return { ...owned, worker };
   });
-  const checkModel = Effect.fn("BotExecutionBridge.checkModel")(function* (
-    bot: BotRecord,
-    model: ModelSelection,
-  ) {
+  const requireCapability = Effect.fn("BotExecutionBridge.requireCapability")(function* ({
+    model,
+    ceiling,
+    mcpServers,
+    botId,
+  }: Parameters<ExecutionBridge["requireCapability"]>[0]) {
     const provider = (yield* providers.getProviders).find(
-      (entry) => entry.instanceId === model.instanceId,
+      ({ instanceId }) => instanceId === model.instanceId,
     );
-    if (
-      !provider?.enabled ||
-      !provider.installed ||
-      provider.status === "error" ||
-      !provider.models.some(({ slug }) => slug === model.model)
-    ) {
+    const externalMcpRequested = mcpServers.some(isExternalBotMcp);
+    const capabilities =
+      provider?.enabled &&
+      provider.installed &&
+      provider.status !== "error" &&
+      provider.models.some(({ slug }) => slug === model.model)
+        ? yield* adapters.get(model.instanceId).pipe(
+            Effect.orElseSucceed(() => undefined),
+            Effect.flatMap(readBotCapabilities),
+          )
+        : undefined;
+    const reason = evaluateBotProviderCapability({
+      provider,
+      model: model.model,
+      capabilities,
+      ceiling,
+      externalMcpRequested,
+      gatewayAvailable:
+        externalMcpRequested &&
+        Option.isSome(gateway) &&
+        (yield* settings.getSettings.pipe(
+          Effect.map(({ mcpGatewayEnabled }) => mcpGatewayEnabled),
+          Effect.orElseSucceed(() => false),
+        )),
+    });
+    if (reason !== "supported")
       return yield* new Y3BotsError({
         code: "unavailable",
-        botId: bot.id,
-        detail: "The Bot model is unavailable.",
+        reason,
+        ...(botId === undefined ? {} : { botId }),
       });
-    }
-    return provider;
   });
   const lookupNativeRun = (threadId: ThreadId, runId: RunId) =>
     projection.getRun(threadId, runId).pipe(Effect.catch(projectionError));
@@ -357,14 +408,13 @@ const make = Effect.gen(function* () {
         detail: "Use the frozen Bot model.",
       });
     }
-    const provider = yield* checkModel(bot, modelSelection);
     const target =
       worker === undefined
         ? chat.projectId
         : (yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError)))
             ?.projectId;
     const policy = yield* permissions({
-      bot,
+      bot: worker === undefined ? bot : narrowWorkerTools(bot, worker),
       projectId: target,
       ceiling:
         worker === undefined
@@ -373,17 +423,12 @@ const make = Effect.gen(function* () {
       runtimeMode,
       ...(snapshot === undefined ? {} : { snapshot }),
     });
-    const strict = yield* adapters.get(provider.instanceId).pipe(
-      Effect.orElseSucceed(() => undefined),
-      Effect.flatMap(supportsStrictBotReadOnly),
-    );
-    if (!strict) {
-      return yield* new Y3BotsError({
-        code: "forbidden",
-        botId: bot.id,
-        detail: "This provider cannot enforce gateway-only Bot MCP and a read-only sandbox.",
-      });
-    }
+    yield* requireCapability({
+      model: modelSelection,
+      ceiling: policy.ceiling,
+      mcpServers: policy.tools.mcpServers,
+      botId: bot.id,
+    });
     return policy;
   });
   const currentThreadMessage = Effect.fn("BotExecutionBridge.currentThreadMessage")(function* (
@@ -531,6 +576,8 @@ const make = Effect.gen(function* () {
         botId: bot.id,
         detail: "This worker request was already reserved.",
       });
+    if (existing && existing.authVersion !== bot.authVersion)
+      return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
     const run = yield* attributedRun(input.threadId, input.parentRun);
     const snapshot = run?.configSnapshot;
     if (
@@ -564,8 +611,29 @@ const make = Effect.gen(function* () {
         botId: bot.id,
         detail: "Read-only Bots cannot delegate worktree writes.",
       });
-    yield* checkModel(bot, input.modelSelection);
-    if (existing) return { row: existing, runtimeMode: child.runtimeMode };
+    const inheritedTools = intersectBotToolAllowlist(parent.tools, child.tools);
+    const toolAllowlist = existing
+      ? intersectBotToolAllowlist(inheritedTools, existing.toolAllowlist)
+      : inheritedTools;
+    const ceiling = existing
+      ? narrowerCeiling(child.ceiling, existing.permissionCeiling)
+      : child.ceiling;
+    yield* requireCapability({
+      model: input.modelSelection,
+      ceiling,
+      mcpServers: toolAllowlist.mcpServers,
+      botId: bot.id,
+    });
+    if (existing) {
+      const row = {
+        ...existing,
+        toolAllowlist,
+        permissionCeiling: ceiling,
+        updatedAt: DateTime.formatIso(yield* DateTime.now),
+      };
+      yield* workers.updateAuthority(row);
+      return { row, runtimeMode: ceiling === "read-only" ? "approval-required" : ceiling };
+    }
     if (
       run !== undefined &&
       (yield* workers.list(bot.id, true)).filter(
@@ -598,6 +666,7 @@ const make = Effect.gen(function* () {
       branch: null,
       prUrl: null,
       permissionCeiling: child.ceiling,
+      toolAllowlist,
       status: "queued",
       waitingReason: "queued",
       summary: null,
@@ -653,6 +722,7 @@ const make = Effect.gen(function* () {
   return {
     ownsThread,
     permissions,
+    requireCapability,
     beforeTurn: (input) =>
       ownsThread(input.threadId).pipe(
         Effect.flatMap((owned) => (owned ? beforeTurn(input) : Effect.undefined)),
@@ -758,7 +828,7 @@ const make = Effect.gen(function* () {
           : (yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError)))
               ?.projectId;
       return yield* permissions({
-        bot,
+        bot: worker === undefined ? bot : narrowWorkerTools(bot, worker),
         projectId,
         ceiling:
           worker === undefined

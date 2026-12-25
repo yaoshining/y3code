@@ -24,7 +24,9 @@ import { cn } from "../lib/utils";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
-import { BotAvatar, BotDialog, BotTime } from "./BotControls";
+import { BotAvatar } from "./BotAvatar";
+import { BotDialog, BotTime } from "./BotControls";
+import { BotRolePresetsDialog } from "./BotRolePresetsDialog";
 import { BotStatusBadge } from "./BotStatusAlerts";
 import { CreateBotDialogHost, openCreateBot } from "./CreateBotDialog";
 import { DeleteBotDialog } from "./DeleteBotDialog";
@@ -105,6 +107,7 @@ export function BotsSidebarSection({
   const connected = useConnectedEnvironmentIds();
   const [expanded, setExpanded] = useState(true);
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const [rolesOpen, setRolesOpen] = useState(false);
   const visibleHosts = hosts.filter((id) => !excludedEnvironmentIds.has(id));
   const writableHosts = useBotWritableHosts();
   const canCreate = visibleHosts.some((id) => writableHosts.has(id));
@@ -136,6 +139,10 @@ export function BotsSidebarSection({
                 <EllipsisIcon />
               </MenuTrigger>
               <MenuPopup align="end">
+                <MenuItem onClick={() => setRolesOpen(true)}>
+                  <Settings2Icon />
+                  <T>Manage role presets</T>
+                </MenuItem>
                 <MenuItem onClick={() => setArchivedOpen(true)}>
                   <ArchiveIcon />
                   <T>Archived Bots</T>
@@ -173,6 +180,13 @@ export function BotsSidebarSection({
             </ul>
           )}
         </section>
+      )}
+      {rolesOpen && visibleHosts[0] && (
+        <BotRolePresetsDialog
+          environmentId={visibleHosts[0]}
+          hosts={visibleHosts}
+          onClose={() => setRolesOpen(false)}
+        />
       )}
       {archivedOpen && (
         <BotDialog
@@ -263,7 +277,12 @@ function BotRow({
         }}
         className="flex min-h-14 min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <BotAvatar avatar={bot.avatar} unread={bot.unreadCount > 0} />
+        <BotAvatar
+          avatar={bot.avatar}
+          environmentId={environmentId}
+          botId={bot.id}
+          unread={bot.unreadCount > 0}
+        />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-1">
             <span className="truncate text-sm font-semibold">{bot.name}</span>
@@ -350,7 +369,7 @@ function ArchivedHost({
       ) : (
         bots.map((bot) => (
           <div key={bot.id} className="flex items-center gap-2 rounded-lg border p-2">
-            <BotAvatar avatar={bot.avatar} />
+            <BotAvatar avatar={bot.avatar} environmentId={environmentId} botId={bot.id} />
             <div className="min-w-0 flex-1 truncate font-medium">{bot.name}</div>
             <Button
               variant="ghost"

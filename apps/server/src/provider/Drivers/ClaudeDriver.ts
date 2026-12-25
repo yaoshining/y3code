@@ -202,8 +202,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       instanceId,
       driver: DRIVER_KIND,
       hasNeedsOwnTurn: true,
-      supportsStrictBotReadOnly: hasClaudeManagedMcpConfig({ assumePresentOnError: true }).pipe(
-        Effect.map((managed) => !managed),
+      botCapabilities: hasClaudeManagedMcpConfig({ assumePresentOnError: true }).pipe(
+        Effect.map((managed) => ({
+          readOnlySandbox: "supported" as const,
+          mcpIsolation: managed ? ("unsupported" as const) : ("gateway_only" as const),
+          skillsIsolation: "unsupported" as const,
+          reasons: ["Claude does not expose a verified positive skill allowlist."],
+        })),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
       ),
       getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),

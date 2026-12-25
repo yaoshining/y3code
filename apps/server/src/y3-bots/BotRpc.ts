@@ -53,6 +53,22 @@ const layerHandlers = (
                 .delegateWorker(input)
                 .pipe(Effect.provideService(OrchestratorMcpService.OrchestratorMcpService, mcp)),
         [methods.stopWorker]: service?.stopWorker ?? unavailable,
+        [methods.listRolePresets]: service?.listRolePresets ?? unavailable,
+        [methods.upsertRolePreset]: service?.upsertRolePreset ?? unavailable,
+        [methods.duplicateRolePreset]: service?.duplicateRolePreset ?? unavailable,
+        [methods.deleteRolePreset]: service?.deleteRolePreset ?? unavailable,
+        [methods.getAvatarCapabilities]: service?.getAvatarCapabilities ?? unavailable,
+        [methods.saveImageGenConfig]: service?.saveImageGenConfig ?? unavailable,
+        [methods.testImageGenConfig]: service?.testImageGenConfig ?? unavailable,
+        [methods.uploadAvatarImage]: service?.uploadAvatarImage ?? unavailable,
+        [methods.generateAvatarCandidates]: service?.generateAvatarCandidates ?? unavailable,
+        [methods.listAvatarProposals]: service?.listAvatarProposals ?? unavailable,
+        [methods.applyAvatarProposal]: service?.applyAvatarProposal ?? unavailable,
+        [methods.discardAvatarProposal]: service?.discardAvatarProposal ?? unavailable,
+        [methods.undoAvatarChange]: service?.undoAvatarChange ?? unavailable,
+        [methods.listCreateProposals]: service?.listCreateProposals ?? unavailable,
+        [methods.confirmCreateProposal]: service?.confirmCreateProposal ?? unavailable,
+        [methods.cancelCreateProposal]: service?.cancelCreateProposal ?? unavailable,
       });
     }),
   );

@@ -1,4 +1,7 @@
 import * as Schema from "effect/Schema";
+import { BotProviderCapabilityReason } from "./botProviderCapabilities.ts";
+import { BotAvatarAssetId, BotAvatarProposalId, BotId } from "./botIds.ts";
+export { BotAvatarAssetId, BotAvatarProposalId, BotId } from "./botIds.ts";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
@@ -15,6 +18,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ProjectIconColor } from "./project.ts";
 import { ProviderOptionSelections } from "./model.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
@@ -23,8 +27,6 @@ import { MIN_SCHEDULED_TASK_INTERVAL_MS, ScheduledTaskUpsertSchedule } from "./s
 const botIdBrand = <Brand extends string>(brand: Parameters<typeof Schema.brand<Brand>>[0]) =>
   TrimmedNonEmptyString.pipe(Schema.brand<Brand>(brand));
 
-export const BotId = botIdBrand("BotId");
-export type BotId = typeof BotId.Type;
 export const BotChatId = botIdBrand("BotChatId");
 export type BotChatId = typeof BotChatId.Type;
 export const BotWorkerId = botIdBrand("BotWorkerId");
@@ -50,11 +52,36 @@ export const BotChatStatus = Schema.Literals(["active", "archived"]);
 export type BotChatStatus = typeof BotChatStatus.Type;
 export const BotWorkspaceMode = Schema.Literals(["isolated", "project"]);
 export type BotWorkspaceMode = typeof BotWorkspaceMode.Type;
-export const BotAvatar = Schema.Struct({
-  kind: Schema.Literals(["icon", "emoji", "color"]),
-  value: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
-  color: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
-});
+const emojiBase = String.raw`\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?`;
+const singleEmoji = new RegExp(
+  String.raw`^(?:${emojiBase}(?:\u200D${emojiBase})*|\p{Regional_Indicator}{1,2}|[#*0-9]\uFE0F?\u20E3|\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F})$`,
+  "u",
+);
+export const BotAvatar = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("lucide"),
+    name: TrimmedNonEmptyString.check(
+      Schema.isMaxLength(64),
+      Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    ),
+    color: ProjectIconColor,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("monogram"),
+    text: Schema.String.check(Schema.isPattern(/^[\p{L}\p{N}]{1,2}$/u)),
+    color: ProjectIconColor,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("emoji"),
+    emoji: TrimmedNonEmptyString.check(Schema.isMaxLength(64), Schema.isPattern(singleEmoji)),
+  }),
+  Schema.Struct({ kind: Schema.Literal("image"), assetId: BotAvatarAssetId }),
+  Schema.Struct({
+    kind: Schema.Literals(["icon", "emoji", "color"]),
+    value: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+    color: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
+  }),
+]);
 export type BotAvatar = typeof BotAvatar.Type;
 export const BotModelSelection = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
@@ -429,6 +456,7 @@ export const BotIndexEvent = Schema.Union([BotIndexSnapshot, BotIndexDelta]);
 export type BotIndexEvent = typeof BotIndexEvent.Type;
 
 export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError", {
+  reason: Schema.optionalKey(BotProviderCapabilityReason),
   code: Schema.Literals([
     "disabled",
     "not_found",
@@ -640,6 +668,229 @@ export type BotRunIdInput = typeof BotRunIdInput.Type;
 export type BotDelegateWorkerInput = typeof BotDelegateWorkerInput.Type;
 export type BotWorkerIdInput = typeof BotWorkerIdInput.Type;
 
+export const BotRolePresetId = botIdBrand("BotRolePresetId");
+export type BotRolePresetId = typeof BotRolePresetId.Type;
+export const BotAvatarCandidateId = botIdBrand("BotAvatarCandidateId");
+export type BotAvatarCandidateId = typeof BotAvatarCandidateId.Type;
+export const BotCreateProposalId = botIdBrand("BotCreateProposalId");
+export type BotCreateProposalId = typeof BotCreateProposalId.Type;
+
+const BotRolePresetFields = {
+  name: BotName,
+  description: Schema.String.check(Schema.isMaxLength(2048)),
+  avatar: BotAvatar,
+  avatarStylePrompt: Schema.optionalKey(BotPrompt),
+  soul: BotMemoryContent,
+  enabledSkills: ToolIds,
+  enabledMcpServers: ToolIds,
+  permissionCeiling: BotPermissionCeiling,
+  preferredModelSelection: Schema.optionalKey(BotModelSelection),
+};
+export const BotRolePreset = Schema.Struct({
+  ...BotRolePresetFields,
+  id: BotRolePresetId,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export const BotUpsertRolePresetInput = Schema.Struct({
+  ...BotRolePresetFields,
+  id: Schema.optionalKey(BotRolePresetId),
+  soul: Schema.optionalKey(BotMemoryContent),
+  enabledSkills: Schema.optionalKey(ToolIds),
+  enabledMcpServers: Schema.optionalKey(ToolIds),
+  permissionCeiling: Schema.optionalKey(BotPermissionCeiling),
+});
+export const BotRolePresetIdInput = Schema.Struct({ id: BotRolePresetId });
+export const BotDuplicateRolePresetInput = Schema.Struct({
+  ...BotRolePresetIdInput.fields,
+  name: Schema.optionalKey(BotName),
+});
+
+export const BotImageGenMode = Schema.Literals(["builtin_local", "harness", "custom_api"]);
+const BotImageGenHarnessSelection = Schema.Struct({
+  providerInstanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+});
+const BotCustomImageApi = Schema.Struct({
+  protocol: Schema.Literal("openai_compatible"),
+  baseUrl: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+  model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  stylePrompt: Schema.optionalKey(BotPrompt),
+  size: Schema.optionalKey(Schema.Literals(["256x256", "512x512", "1024x1024"])),
+});
+export const BotImageGenConfig = Schema.Struct({
+  mode: BotImageGenMode,
+  harnessSelection: Schema.optionalKey(BotImageGenHarnessSelection),
+  customApi: Schema.optionalKey(BotCustomImageApi),
+});
+export const BotImageGenConfigView = Schema.Struct({
+  ...BotImageGenConfig.fields,
+  customApi: Schema.optionalKey(
+    Schema.Struct({ ...BotCustomImageApi.fields, hasApiKey: Schema.Boolean }),
+  ),
+});
+export const BotSaveImageGenConfigInput = Schema.Struct({
+  ...BotImageGenConfig.fields,
+  apiKeyAction: Schema.Literals(["keep", "replace", "clear"]),
+  // Reject malformed secrets in the handler so RPC decode errors cannot quote them.
+  apiKey: Schema.optionalKey(Schema.Unknown),
+});
+export const BotAvatarCapabilities = Schema.Struct({
+  harnesses: Schema.Array(
+    Schema.Struct({
+      ...BotImageGenHarnessSelection.fields,
+      label: TrimmedNonEmptyString,
+      mode: Schema.Literals(["standalone", "session_artifact"]),
+    }),
+  ),
+  builtinLocalAvailable: Schema.Literal(true),
+  imageGenConfig: BotImageGenConfigView,
+});
+export const BOT_AVATAR_MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+export const BotUploadAvatarImageInput = Schema.Struct({
+  botId: Schema.optionalKey(BotId),
+  mimeType: Schema.Literals(["image/png", "image/webp", "image/jpeg"]),
+  base64: Schema.String.check(Schema.isMaxLength(4 * Math.ceil(BOT_AVATAR_MAX_UPLOAD_BYTES / 3))),
+});
+export const BotAvatarCreativeInput = Schema.Struct({
+  prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+  motif: Schema.optionalKey(Schema.Literals(["geometric", "robot", "mascot", "emblem"])),
+  palette: Schema.optionalKey(ProjectIconColor),
+  source: Schema.optionalKey(BotImageGenMode),
+});
+export const BotGenerateAvatarCandidatesInput = Schema.Struct({
+  ...BotAvatarCreativeInput.fields,
+  source: BotImageGenMode,
+  botId: Schema.optionalKey(BotId),
+});
+const BotAvatarCandidates = Schema.Array(
+  Schema.Struct({
+    candidateId: BotAvatarCandidateId,
+    assetId: BotAvatarAssetId,
+    label: TrimmedNonEmptyString,
+  }),
+);
+export const BotAvatarProposal = Schema.Struct({
+  proposalId: BotAvatarProposalId,
+  botId: Schema.NullOr(BotId),
+  sourceKind: BotImageGenMode,
+  sourceLabel: TrimmedNonEmptyString,
+  prompt: BotAvatarCreativeInput.fields.prompt,
+  previousAvatar: Schema.optionalKey(BotAvatar),
+  candidates: BotAvatarCandidates,
+  status: Schema.Literals(["pending", "applied", "discarded", "expired"]),
+  appliedCandidateId: Schema.optionalKey(BotAvatarCandidateId),
+  appliedAt: Schema.optionalKey(IsoDateTime),
+  authVersion: Schema.optionalKey(NonNegativeInt),
+  expiresAt: IsoDateTime,
+  createdAt: IsoDateTime,
+});
+export const BotListAvatarProposalsInput = Schema.Struct({
+  botId: Schema.optionalKey(Schema.NullOr(BotId)),
+});
+export const BotListAvatarProposalsResult = Schema.Struct({
+  proposals: Schema.Array(BotAvatarProposal),
+  undoableProposalId: Schema.NullOr(BotAvatarProposalId),
+});
+export const BotDiscardAvatarProposalInput = Schema.Struct({
+  proposalId: BotAvatarProposalId,
+  botId: Schema.NullOr(BotId),
+});
+export const BotApplyAvatarProposalInput = Schema.Struct({
+  proposalId: BotAvatarProposalId,
+  botId: BotId,
+  candidateId: BotAvatarCandidateId,
+  expectedAuthVersion: NonNegativeInt,
+  expectedUpdatedAt: IsoDateTime,
+});
+export const BotUndoAvatarChangeInput = Schema.Struct({
+  botId: BotId,
+  proposalId: BotAvatarProposalId,
+});
+
+export const BotProposeCreateInput = Schema.Struct({
+  rolePresetId: Schema.optionalKey(BotRolePresetId),
+  rolePresetName: Schema.optionalKey(BotName),
+  name: BotName,
+  role: Schema.optionalKey(BotRole),
+  avatar: Schema.optionalKey(BotAvatar),
+  avatarPrompt: Schema.optionalKey(BotAvatarCreativeInput.fields.prompt),
+  workspaceMode: BotWorkspaceMode,
+  projectId: Schema.optionalKey(ProjectId),
+  defaultModelSelection: Schema.optionalKey(BotModelSelection),
+  soul: Schema.optionalKey(BotMemoryContent),
+  enabledSkills: Schema.optionalKey(ToolIds),
+  enabledMcpServers: Schema.optionalKey(ToolIds),
+  permissionCeiling: Schema.optionalKey(BotPermissionCeiling),
+});
+export const BotCreateProposal = Schema.Struct({
+  proposalId: BotCreateProposalId,
+  sourceThreadId: ThreadId,
+  status: Schema.Literals(["pending", "confirmed", "cancelled", "expired"]),
+  createdBotId: Schema.optionalKey(BotId),
+  rolePresetId: Schema.optionalKey(BotRolePresetId),
+  rolePresetName: Schema.optionalKey(BotName),
+  name: BotName,
+  role: BotRole,
+  avatar: BotAvatar,
+  avatarProposalId: Schema.optionalKey(BotAvatarProposalId),
+  avatarCandidateId: Schema.optionalKey(BotAvatarCandidateId),
+  avatarCandidates: Schema.optionalKey(BotAvatarCandidates),
+  workspaceMode: BotWorkspaceMode,
+  projectId: Schema.optionalKey(ProjectId),
+  defaultModelSelection: BotModelSelection,
+  soul: BotMemoryContent,
+  enabledSkills: ToolIds,
+  enabledMcpServers: ToolIds,
+  permissionCeiling: BotPermissionCeiling,
+  requiresElevatedConfirmation: Schema.Boolean,
+  expiresAt: IsoDateTime,
+  createdAt: IsoDateTime,
+});
+export const BotListCreateProposalsInput = Schema.Struct({
+  sourceThreadId: Schema.optionalKey(ThreadId),
+});
+export const BotCreateProposalIdInput = Schema.Struct({ proposalId: BotCreateProposalId });
+export const BotConfirmCreateProposalInput = Schema.Struct({
+  ...BotCreateProposalIdInput.fields,
+  name: Schema.optionalKey(BotName),
+  role: Schema.optionalKey(BotRole),
+  avatar: Schema.optionalKey(BotAvatar),
+  avatarProposalId: Schema.optionalKey(BotAvatarProposalId),
+  avatarCandidateId: Schema.optionalKey(BotAvatarCandidateId),
+  workspaceMode: Schema.optionalKey(BotWorkspaceMode),
+  projectId: Schema.optionalKey(ProjectId),
+  defaultModelSelection: Schema.optionalKey(BotModelSelection),
+  soul: Schema.optionalKey(BotMemoryContent),
+  enabledSkills: Schema.optionalKey(ToolIds),
+  enabledMcpServers: Schema.optionalKey(ToolIds),
+  permissionCeiling: Schema.optionalKey(BotPermissionCeiling),
+  confirmElevatedPermissions: Schema.optionalKey(Schema.Boolean),
+});
+
+export type BotRolePreset = typeof BotRolePreset.Type;
+export type BotUpsertRolePresetInput = typeof BotUpsertRolePresetInput.Type;
+export type BotRolePresetIdInput = typeof BotRolePresetIdInput.Type;
+export type BotDuplicateRolePresetInput = typeof BotDuplicateRolePresetInput.Type;
+export type BotImageGenConfig = typeof BotImageGenConfig.Type;
+export type BotImageGenConfigView = typeof BotImageGenConfigView.Type;
+export type BotSaveImageGenConfigInput = typeof BotSaveImageGenConfigInput.Type;
+export type BotAvatarCapabilities = typeof BotAvatarCapabilities.Type;
+export type BotUploadAvatarImageInput = typeof BotUploadAvatarImageInput.Type;
+export type BotAvatarCreativeInput = typeof BotAvatarCreativeInput.Type;
+export type BotGenerateAvatarCandidatesInput = typeof BotGenerateAvatarCandidatesInput.Type;
+export type BotAvatarProposal = typeof BotAvatarProposal.Type;
+export type BotListAvatarProposalsInput = typeof BotListAvatarProposalsInput.Type;
+export type BotListAvatarProposalsResult = typeof BotListAvatarProposalsResult.Type;
+export type BotDiscardAvatarProposalInput = typeof BotDiscardAvatarProposalInput.Type;
+export type BotApplyAvatarProposalInput = typeof BotApplyAvatarProposalInput.Type;
+export type BotUndoAvatarChangeInput = typeof BotUndoAvatarChangeInput.Type;
+export type BotProposeCreateInput = typeof BotProposeCreateInput.Type;
+export type BotCreateProposal = typeof BotCreateProposal.Type;
+export type BotListCreateProposalsInput = typeof BotListCreateProposalsInput.Type;
+export type BotCreateProposalIdInput = typeof BotCreateProposalIdInput.Type;
+export type BotConfirmCreateProposalInput = typeof BotConfirmCreateProposalInput.Type;
+
 export const Y3_BOTS_WS_METHODS = {
   subscribeIndex: "y3Bots.subscribeIndex",
   list: "y3Bots.list",
@@ -673,6 +924,22 @@ export const Y3_BOTS_WS_METHODS = {
   stopRun: "y3Bots.stopRun",
   delegateWorker: "y3Bots.delegateWorker",
   stopWorker: "y3Bots.stopWorker",
+  listRolePresets: "y3Bots.listRolePresets",
+  upsertRolePreset: "y3Bots.upsertRolePreset",
+  duplicateRolePreset: "y3Bots.duplicateRolePreset",
+  deleteRolePreset: "y3Bots.deleteRolePreset",
+  getAvatarCapabilities: "y3Bots.getAvatarCapabilities",
+  saveImageGenConfig: "y3Bots.saveImageGenConfig",
+  testImageGenConfig: "y3Bots.testImageGenConfig",
+  uploadAvatarImage: "y3Bots.uploadAvatarImage",
+  generateAvatarCandidates: "y3Bots.generateAvatarCandidates",
+  listAvatarProposals: "y3Bots.listAvatarProposals",
+  applyAvatarProposal: "y3Bots.applyAvatarProposal",
+  discardAvatarProposal: "y3Bots.discardAvatarProposal",
+  undoAvatarChange: "y3Bots.undoAvatarChange",
+  listCreateProposals: "y3Bots.listCreateProposals",
+  confirmCreateProposal: "y3Bots.confirmCreateProposal",
+  cancelCreateProposal: "y3Bots.cancelCreateProposal",
 } as const;
 
 const methods = Y3_BOTS_WS_METHODS;
@@ -724,4 +991,24 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.stopRun, BotRunIdInput, BotRunSummary),
   botRpc(methods.delegateWorker, BotDelegateWorkerInput, BotWorker),
   botRpc(methods.stopWorker, BotWorkerIdInput, BotWorker),
+  botRpc(methods.listRolePresets, EmptyInput, Schema.Array(BotRolePreset)),
+  botRpc(methods.upsertRolePreset, BotUpsertRolePresetInput, BotRolePreset),
+  botRpc(methods.duplicateRolePreset, BotDuplicateRolePresetInput, BotRolePreset),
+  botRpc(methods.deleteRolePreset, BotRolePresetIdInput, Schema.Void),
+  botRpc(methods.getAvatarCapabilities, EmptyInput, BotAvatarCapabilities),
+  botRpc(methods.saveImageGenConfig, BotSaveImageGenConfigInput, BotImageGenConfigView),
+  botRpc(methods.testImageGenConfig, EmptyInput, Schema.Void),
+  botRpc(
+    methods.uploadAvatarImage,
+    BotUploadAvatarImageInput,
+    Schema.Struct({ assetId: BotAvatarAssetId }),
+  ),
+  botRpc(methods.generateAvatarCandidates, BotGenerateAvatarCandidatesInput, BotAvatarProposal),
+  botRpc(methods.listAvatarProposals, BotListAvatarProposalsInput, BotListAvatarProposalsResult),
+  botRpc(methods.applyAvatarProposal, BotApplyAvatarProposalInput, BotRecord),
+  botRpc(methods.discardAvatarProposal, BotDiscardAvatarProposalInput, BotAvatarProposal),
+  botRpc(methods.undoAvatarChange, BotUndoAvatarChangeInput, BotRecord),
+  botRpc(methods.listCreateProposals, BotListCreateProposalsInput, Schema.Array(BotCreateProposal)),
+  botRpc(methods.confirmCreateProposal, BotConfirmCreateProposalInput, BotDetail),
+  botRpc(methods.cancelCreateProposal, BotCreateProposalIdInput, BotCreateProposal),
 );

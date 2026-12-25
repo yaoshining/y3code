@@ -1,5 +1,95 @@
 import { describe, expect, it } from "vite-plus/test";
-import { effectiveBotPermissions, type BotPermissionInput } from "./permissions.ts";
+import { ProviderDriverKind } from "@t3tools/contracts";
+import {
+  BOT_PROPOSAL_TOOL_NAMES,
+  effectiveBotPermissions,
+  hasBotProposalToolGrant,
+  evaluateBotProviderCapability,
+  type BotPermissionInput,
+} from "./permissions.ts";
+
+const capabilities = {
+  readOnlySandbox: "supported",
+  mcpIsolation: "gateway_only",
+  skillsIsolation: "allowlist_only",
+} as const;
+const provider = {
+  enabled: true,
+  installed: true,
+  status: "ready",
+  driver: ProviderDriverKind.make("codey"),
+  models: [{ slug: "test", name: "Test", isCustom: false, capabilities: null }],
+} as const;
+const admission = { provider, model: "test", ceiling: "read-only", capabilities } as const;
+
+it.each(BOT_PROPOSAL_TOOL_NAMES)("requires the exact grant for %s", (name) => {
+  expect(hasBotProposalToolGrant(name, ["t3-code", "t3-code/*", name])).toBe(false);
+  expect(hasBotProposalToolGrant(name, [`t3-code/${name}`])).toBe(true);
+  expect(hasBotProposalToolGrant("other_tool", ["t3-code/other_tool"])).toBe(false);
+});
+
+describe("Bot provider capability admission", () => {
+  it.each([
+    [{ provider: undefined, capabilities: undefined }, "provider_unavailable"],
+    [{ provider: { ...provider, enabled: false }, model: "missing" }, "provider_unavailable"],
+    [{ provider: { ...provider, installed: false } }, "provider_unavailable"],
+    [{ provider: { ...provider, status: "error" } }, "provider_unavailable"],
+    [{ model: "missing", capabilities: undefined }, "model_unavailable"],
+    [
+      {
+        capabilities: {
+          readOnlySandbox: "unavailable",
+          mcpIsolation: "unsupported",
+          skillsIsolation: "unsupported",
+        },
+      },
+      "sandbox_unavailable",
+    ],
+    [
+      {
+        capabilities: {
+          ...capabilities,
+          mcpIsolation: "unsupported",
+          skillsIsolation: "unsupported",
+        },
+      },
+      "bot_mcp_isolation_unsupported",
+    ],
+    [
+      {
+        capabilities: { ...capabilities, skillsIsolation: "unsupported" },
+        externalMcpRequested: true,
+      },
+      "bot_skills_isolation_unsupported",
+    ],
+    [
+      { externalMcpRequested: true, gatewayAvailable: false, ceiling: "auto" },
+      "bot_mcp_gateway_unavailable",
+    ],
+    [
+      { externalMcpRequested: true, gatewayAvailable: true, ceiling: "approval-required" },
+      "non_readonly_unsupported",
+    ],
+    [{ capabilities: undefined }, "capability_unknown"],
+    [{ capabilities: { readOnlySandbox: "unknown" } }, "capability_unknown"],
+    [
+      { capabilities: { readOnlySandbox: "supported", skillsIsolation: "allowlist_only" } },
+      "capability_unknown",
+    ],
+    [
+      { capabilities: { readOnlySandbox: "supported", mcpIsolation: "gateway_only" } },
+      "capability_unknown",
+    ],
+    [{ capabilities: { ...capabilities, mcpIsolation: "unknown" } }, "capability_unknown"],
+    [{ capabilities: { ...capabilities, skillsIsolation: "unknown" } }, "capability_unknown"],
+    [{ externalMcpRequested: true, gatewayAvailable: true }, "supported"],
+    [{}, "supported"],
+  ] satisfies ReadonlyArray<
+    readonly [Partial<Parameters<typeof evaluateBotProviderCapability>[0]>, string]
+  >)("evaluates %o as %s", (override, expected) =>
+    expect(evaluateBotProviderCapability({ ...admission, ...override })).toBe(expected),
+  );
+});
 
 const baseline = {
   host: {

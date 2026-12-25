@@ -1,4 +1,12 @@
+import { botCapabilityResult } from "./botCapability";
+import { BotAvatarDraftField } from "./BotAvatarPickerDialog";
+import { sameBotAvatar } from "./botAvatar.logic";
+import { BotImageGenSettingsDialog } from "./BotImageGenSettingsDialog";
+import { BotRolePresetsDialog } from "./BotRolePresetsDialog";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { botAvatarResource } from "@t3tools/client-runtime/state/assets";
+import { useCopyBotAvatarImage } from "./useBotAvatarUpload";
+import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import type {
@@ -6,6 +14,7 @@ import type {
   BotDetail,
   BotModelSelection,
   BotUpdateInput,
+  BotUpsertRolePresetInput,
   EnvironmentId,
 } from "@t3tools/contracts";
 import { T } from "gt-react";
@@ -19,7 +28,7 @@ import {
   BotIdentityFields,
   BotPermissionSelect,
   BotRuntimeFields,
-  isBotModelAvailable,
+  useBotGatewayAvailable,
   useBotProviders,
 } from "./BotControls";
 import { MigrateChatDialog, toThreadSelection } from "./BotChatDialogs";
@@ -116,7 +125,12 @@ export function BotSettingsTab({
     setDraft((previous) => ({ ...previous, [field]: value }));
   };
   const [migrating, setMigrating] = useState<BotChat | null>(null);
+  const [dialog, setDialog] = useState<"roles" | "image" | BotUpsertRolePresetInput | null>(null);
+  const [copyingPreset, setCopyingPreset] = useState(false);
+  const [presetCopyError, setPresetCopyError] = useState(false);
   const providers = useBotProviders(environmentId);
+  const gatewayAvailable = useBotGatewayAvailable(environmentId);
+  const capability = botCapabilityResult(providers, model, ceiling, servers, gatewayAvailable);
   const update = useAtomCommand(y3Bots.update);
   const archive = useAtomCommand(y3Bots.archive);
   const restore = useAtomCommand(y3Bots.restore);
@@ -131,10 +145,39 @@ export function BotSettingsTab({
       toThreadSelection(bot.defaultModelSelection),
     );
   const differentModel = model !== null && !isDefaultModel(model);
-  const isBotAvatar = (value: typeof avatar) =>
-    value.kind === bot.avatar.kind &&
-    value.value === bot.avatar.value &&
-    value.color === bot.avatar.color;
+  const isBotAvatar = (value: typeof avatar) => sameBotAvatar(value, bot.avatar);
+  const ownedImage =
+    avatar.kind === "image" && isBotAvatar(avatar)
+      ? botAvatarResource(bot.id, avatar.assetId)
+      : null;
+  const copiedImage = useCopyBotAvatarImage(environmentId, ownedImage);
+  const readSoul = useAtomQueryRunner(y3Bots.readMemoryFile);
+  const canSaveRole = useAtomValue(y3Bots.upsertRolePreset.permissionAtom(environmentId));
+  const canReadBot = useAtomValue(y3Bots.canReadAtom(environmentId));
+
+  async function preparePreset() {
+    if (copyingPreset || !canSaveRole || !canReadBot) return;
+    setCopyingPreset(true);
+    setPresetCopyError(false);
+    const soul = await readSoul({ environmentId, input: { botId: bot.id, path: "SOUL.md" } });
+    const presetAvatar =
+      soul._tag === "Failure" ? null : ownedImage ? await copiedImage.copy() : avatar;
+    setCopyingPreset(false);
+    if (!presetAvatar || soul._tag === "Failure") {
+      setPresetCopyError(true);
+      return;
+    }
+    setDialog({
+      name,
+      description: role,
+      avatar: presetAvatar,
+      soul: soul.value.content,
+      enabledSkills: skills,
+      enabledMcpServers: servers,
+      permissionCeiling: ceiling,
+      ...(model ? { preferredModelSelection: model } : {}),
+    });
+  }
   const patch: BotUpdateInput = {
     botId: bot.id,
     ...(draft.name !== undefined && name.trim() !== bot.name ? { name: name.trim() } : {}),
@@ -161,7 +204,11 @@ export function BotSettingsTab({
     Object.keys(patch).length > 1 &&
     name.trim() !== "" &&
     model !== null &&
-    (!differentModel || isBotModelAvailable(providers, model));
+    (capability === "supported" ||
+      (patch.defaultModelSelection === undefined &&
+        patch.permissionCeiling === undefined &&
+        patch.enabledSkills === undefined &&
+        patch.enabledMcpServers === undefined));
   return (
     <>
       <BotWorkbench
@@ -204,6 +251,58 @@ export function BotSettingsTab({
               <p className="mt-1 text-sm text-muted-foreground">
                 <T>Manage identity, default runtime, and authorization.</T>
               </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDialog("roles")}
+                >
+                  <T>Manage role presets</T>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    !canSaveRole ||
+                    !canReadBot ||
+                    !name.trim() ||
+                    pending ||
+                    copyingPreset ||
+                    (ownedImage !== null && !copiedImage.allowed)
+                  }
+                  onClick={() => void preparePreset()}
+                >
+                  <T>Save as role preset</T>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDialog("image")}
+                >
+                  <T>Image generation settings</T>
+                </Button>
+              </div>
+              {presetCopyError && (
+                <p role="alert" className="mt-2 text-sm text-destructive-foreground">
+                  <T>Could not prepare a role preset from this Bot.</T>
+                </p>
+              )}
+              {dialog !== null && dialog !== "image" && (
+                <BotRolePresetsDialog
+                  environmentId={environmentId}
+                  {...(dialog === "roles" ? {} : { initialDraft: dialog })}
+                  onClose={() => setDialog(null)}
+                />
+              )}
+              {dialog === "image" && (
+                <BotImageGenSettingsDialog
+                  environmentId={environmentId}
+                  onClose={() => setDialog(null)}
+                />
+              )}
             </header>
             <form
               className="grid gap-4"
@@ -254,10 +353,20 @@ export function BotSettingsTab({
                 <BotIdentityFields
                   name={name}
                   role={role}
-                  avatar={avatar}
+                  avatar={
+                    <BotAvatarDraftField
+                      avatar={avatar}
+                      name={name}
+                      environmentId={environmentId}
+                      {...(isBotAvatar(avatar) ? { botId: bot.id } : {})}
+                      disabled={!canUpdate || pending}
+                      onSelect={(value) =>
+                        editField("avatar", isBotAvatar(value) ? undefined : value)
+                      }
+                    />
+                  }
                   onName={(value) => editField("name", value === bot.name ? undefined : value)}
                   onRole={(value) => editField("role", value === bot.role ? undefined : value)}
-                  onAvatar={(value) => editField("avatar", isBotAvatar(value) ? undefined : value)}
                 />
               </BotCard>
               <BotCard className="grid gap-3 p-4">
@@ -273,7 +382,7 @@ export function BotSettingsTab({
                 <BotRuntimeFields
                   providers={providers}
                   selection={model}
-                  ceiling={ceiling}
+                  capability={capability}
                   onChange={(value) =>
                     editField(
                       "defaultModelSelection",

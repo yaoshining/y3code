@@ -6,6 +6,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { useThreadBotCreateProposals } from "../y3-bots/BotCreateProposalCard";
 import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
@@ -4008,6 +4009,10 @@ export default function ChatView(props: ChatViewProps) {
       .join(" · ") || null;
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
+  const createProposalsFooter = useThreadBotCreateProposals(
+    isServerThread && !backgroundThread ? activeThreadRef : null,
+    activeActivityRun ? `${activeActivityRun.runId}:${activeActivityRun.status}` : null,
+  );
   const timelineFooter =
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -4411,13 +4416,14 @@ export default function ChatView(props: ChatViewProps) {
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
                   isPreparingWorktree={isPreparingWorktree}
                   footer={
-                    workspace?.timelineAfter ? (
+                    createProposalsFooter || workspace?.timelineAfter ? (
                       <>
                         {timelineFooter}
-                        {workspace.timelineAfter}
+                        {createProposalsFooter}
+                        {workspace?.timelineAfter}
                       </>
                     ) : (
-                      timelineFooter
+                      (timelineFooter ?? null)
                     )
                   }
                   footerStatus={

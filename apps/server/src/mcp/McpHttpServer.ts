@@ -62,7 +62,11 @@ import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
+import { hasBotProposalToolGrant } from "@t3tools/y3-bots/permissions";
 import { botReadOnlyMcpTools } from "../y3-bots/BotPermissions.ts";
+import { BotService } from "../y3-bots/BotService.ts";
+import { BotToolkit } from "./toolkits/bots/tools.ts";
+import * as BotHandlers from "./toolkits/bots/handlers.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
@@ -1512,7 +1516,8 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                   const read =
                     botReadOnlyMcpTools.has(name) &&
                     (names.includes("t3-code") || names.includes(`t3-code/${name}`));
-                  if (!read && !delegated) return yield* denied();
+                  const proposal = hasBotProposalToolGrant(name, names);
+                  if (!read && !delegated && !proposal) return yield* denied();
                   return yield* options.handle(payload);
                 });
               }),
@@ -1777,8 +1782,17 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+export const layerBotToolkit = Layer.unwrap(
+  Effect.suspend(() =>
+    Effect.map(BotService, (bots) =>
+      bots === null ? Layer.empty : servedToolkitRegistration(BotToolkit, BotHandlers.layer(bots)),
+    ),
+  ),
+);
+
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
+  layerBotToolkit,
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,

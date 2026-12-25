@@ -1,3 +1,6 @@
+import { botCapabilityMessage, botCapabilityResult } from "./botCapability";
+import { BotAvatar } from "./BotAvatar";
+import { BotAvatarGenerationAction, BotAvatarProposals } from "./BotAvatarProposalCard";
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -63,19 +66,23 @@ import {
   toThreadSelection,
 } from "./BotChatDialogs";
 import {
-  BotAvatar,
   BotCard,
   BotFacts,
   BotPermissionLabel,
   BotTime,
   HostIcon,
-  isBotModelAvailable,
+  useBotGatewayAvailable,
   PermissionIcon,
   useBotProviders,
 } from "./BotControls";
 import { BotMemoryTab } from "./BotMemoryTab";
 import { BotPauseButton, BotSettingsTab } from "./BotSettingsTab";
-import { BotStatusAlert, BotStatusBadge, BotWaitingLabel } from "./BotStatusAlerts";
+import {
+  BotCapabilityAlert,
+  BotStatusAlert,
+  BotStatusBadge,
+  BotWaitingLabel,
+} from "./BotStatusAlerts";
 import { BotSessionLink, BotTasksTab } from "./BotTasksTab";
 import { BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { BotMenu } from "./BotsSidebarSection";
@@ -521,7 +528,7 @@ function BotSummaryPanel({
   return (
     <div className="grid gap-4 p-4">
       <div className="flex items-start gap-2.5">
-        <BotAvatar avatar={bot.avatar} />
+        <BotAvatar avatar={bot.avatar} environmentId={environmentId} botId={bot.id} />
         <div className="min-w-0 flex-1">
           <h2 className="truncate font-semibold">{bot.name}</h2>
           <BotStatusBadge status={status} />
@@ -680,16 +687,25 @@ function BotChatView({
   const resume = useAtomCommand(y3Bots.resume);
   const canResume = useAtomValue(y3Bots.resume.permissionAtom(environmentId));
   const canMigrate = useAtomValue(y3Bots.migrateChatRuntime.permissionAtom(environmentId));
-  const modelAvailable = isBotModelAvailable(providers, chat.frozenModelSelection);
+  const resolve = useMessages();
+  const gatewayAvailable = useBotGatewayAvailable(environmentId);
   const threadRef = scopeThreadRef(environmentId, chat.threadId);
-  const runningParent = useQuietThreadShellSelector(
+  const activityStatus = useQuietThreadShellSelector(
     threadRef,
-    (shell) => shell?.source.activityRunStatus === "running",
+    (shell) => shell?.source.activityRunStatus ?? null,
   );
+  const runningParent = activityStatus === "running";
   const managed = useManagedPolicy(environmentId);
   const ceiling = narrowCeiling(
     narrowCeiling(bot.permissionCeiling, chat.permissionCeiling),
     managed?.limits?.maxRuntimeMode ?? "full-access",
+  );
+  const capability = botCapabilityResult(
+    providers,
+    chat.frozenModelSelection,
+    ceiling,
+    bot.enabledMcpServers,
+    gatewayAvailable,
   );
   const delegateReady = canDelegate && runningParent && ceiling !== "read-only";
   const sendBlock =
@@ -699,8 +715,8 @@ function BotChatView({
         ? gt`Resume the Bot to continue chatting.`
         : chat.status === "archived"
           ? gt`Restore this job chat from history to continue.`
-          : connected && !modelAvailable
-            ? gt`The saved Bot model is unavailable.`
+          : connected && capability !== "supported"
+            ? botCapabilityMessage(resolve, capability)
             : undefined;
   const isActiveWorker = (worker: BotWorker) =>
     worker.status === "running" || worker.status === "needs_you";
@@ -745,7 +761,8 @@ function BotChatView({
                 <MessageSquareIcon className="size-3.5 shrink-0" />
                 <span className="truncate">{chat.workspaceLabel}</span>
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <BotAvatarGenerationAction environmentId={environmentId} bot={bot} />
                 <Button
                   size="xs"
                   variant="ghost"
@@ -777,12 +794,10 @@ function BotChatView({
                 )}
               </p>
             )}
-            {connected && !modelAvailable && bot.status === "active" && (
-              <BotStatusAlert
-                kind="model"
-                model={chat.frozenModelSelection.model}
+            {connected && capability !== "supported" && bot.status === "active" && (
+              <BotCapabilityAlert
+                reason={capability}
                 {...(canMigrate ? { onChoose: onMigrate } : {})}
-                onConnection={() => void navigate({ to: "/settings/connections" })}
               />
             )}
             {run && (
@@ -834,43 +849,48 @@ function BotChatView({
               hideHeader: true,
               modelSelection: toThreadSelection(chat.frozenModelSelection),
               ...(sendBlock ? { sendBlock } : {}),
-              ...(selectedWorkers.length > 0
-                ? {
-                    timelineAfter: (
-                      <div className="grid gap-2 py-2">
-                        {selectedWorkers.map((worker) => (
-                          <WorkerCard
-                            key={worker.id}
-                            environmentId={environmentId}
-                            detail={detail}
-                            chat={chat}
-                            worker={worker}
-                            onOpen={() => onWorker(worker)}
-                            onWorktree={() => onWorktree(worker)}
-                          />
-                        ))}
-                        {workers.length > selectedWorkers.length && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            render={
-                              <Link
-                                to="/bots/$environmentId/$botId"
-                                params={{ environmentId, botId: bot.id }}
-                                search={{
-                                  tab: "tasks",
-                                  ...(chat.kind === "job" ? { chat: chat.id } : {}),
-                                }}
-                              />
-                            }
-                          >
-                            <T>View all workers</T>
-                          </Button>
-                        )}
-                      </div>
-                    ),
-                  }
-                : {}),
+              timelineAfter: (
+                <>
+                  <BotAvatarProposals
+                    environmentId={environmentId}
+                    bot={bot}
+                    runRevision={activityStatus}
+                  />
+                  {selectedWorkers.length > 0 && (
+                    <div className="grid gap-2 py-2">
+                      {selectedWorkers.map((worker) => (
+                        <WorkerCard
+                          key={worker.id}
+                          environmentId={environmentId}
+                          detail={detail}
+                          chat={chat}
+                          worker={worker}
+                          onOpen={() => onWorker(worker)}
+                          onWorktree={() => onWorktree(worker)}
+                        />
+                      ))}
+                      {workers.length > selectedWorkers.length && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          render={
+                            <Link
+                              to="/bots/$environmentId/$botId"
+                              params={{ environmentId, botId: bot.id }}
+                              search={{
+                                tab: "tasks",
+                                ...(chat.kind === "job" ? { chat: chat.id } : {}),
+                              }}
+                            />
+                          }
+                        >
+                          <T>View all workers</T>
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </>
+              ),
             }}
           />
         </>

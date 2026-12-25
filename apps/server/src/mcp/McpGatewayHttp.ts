@@ -107,12 +107,14 @@ const makeHandler = Effect.gen(function* () {
       const thread = yield* projections.getThreadShell(threadId);
       if (thread === null) return false;
       const owned = yield* bots.ownsThread(threadId);
+      const current = yield* settings.getSettings;
       if (owned) {
+        if (!current.mcpGatewayEnabled) return false;
         const policy = yield* bots.tools(threadId, thread.runtimeMode);
         if (!policy?.tools.mcpServers.includes(upstream.name)) return false;
       }
       return gatewayStillAllows(
-        yield* settings.getSettings,
+        current,
         owned ? { projectId: thread.projectId } : thread,
         upstream,
       );
