@@ -17,6 +17,8 @@ import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotDialog, BotField, BotSelect } from "./BotControls";
+import { BotCapabilityAlert } from "./BotStatusAlerts";
+import { useBotTargetCapabilities } from "./useBotTargetCapabilities";
 import { y3Bots } from "./state";
 import { botOnceAt, isBotTimezone, previewBotSchedule } from "./schedule.logic";
 
@@ -134,6 +136,7 @@ export function AutomationEditorDialog({
             scheduleKind: "recurring",
             schedule: { type, timeOfDay: time, ...(days.length ? { weekdays: days } : {}) },
           };
+  const target = useBotTargetCapabilities(environmentId, detail).automation(input.destination);
   const valid =
     isInput(input) &&
     [turns, elapsed, workers, queue].every((value) => value !== "") &&
@@ -147,6 +150,7 @@ export function AutomationEditorDialog({
     (!automation || !!liveAutomation) &&
     !pending &&
     valid &&
+    (automation !== null || target?.capability === "supported") &&
     (type !== "once" ||
       next !== null ||
       (automation?.schedule.type === "once" && automation.schedule.runAt === runAt));
@@ -184,6 +188,17 @@ export function AutomationEditorDialog({
         if (result._tag === "Success") onClose();
       }}
     >
+      {!target ? (
+        <p role="status" className="text-sm text-warning">
+          <T>Edit the schedule and choose an active destination chat.</T>
+        </p>
+      ) : target.capability !== "supported" ? (
+        <BotCapabilityAlert
+          environmentId={environmentId}
+          reason={target.capability}
+          provider={target.provider}
+        />
+      ) : null}
       {pausedRemotely && (
         <p role="status" className="text-sm text-warning">
           <T>This schedule was paused elsewhere. Saving will keep it paused.</T>

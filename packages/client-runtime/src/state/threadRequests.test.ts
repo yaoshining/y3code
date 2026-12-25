@@ -271,6 +271,50 @@ const projection: OrchestrationV2ThreadProjection = {
   ],
 };
 
+it("waits for a provider approval's explicit options across staged projections", () => {
+  const request = {
+    ...projection.runtimeRequests[0]!,
+    kind: "command",
+    responseCapability: {
+      type: "live",
+      providerSessionId: ProviderSessionId.make("strict-bot"),
+      requiresApprovalOptions: true,
+    },
+  } as const;
+  const item = {
+    id: TurnItemId.make("strict-approval-item"),
+    threadId: projection.thread.id,
+    runId: null,
+    nodeId,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "waiting",
+    title: null,
+    startedAt: v2Now,
+    completedAt: null,
+    updatedAt: v2Now,
+    type: "approval_request",
+    requestKind: "command",
+    requestId: request.id,
+    prompt: "Inspect the exact command",
+  } as const;
+  const options = [
+    { decision: "accept", label: "Allow once" },
+    { decision: "decline", label: "Reject once" },
+  ] as const;
+  const pending = (turnItems: OrchestrationV2ThreadProjection["turnItems"]) =>
+    derivePendingThreadRequests({ runtimeRequests: [request], turnItems }).approvals;
+  expect(pending([])).toEqual([]);
+  expect(pending([item])).toEqual([]);
+  expect(pending([{ ...item, options: [] }])).toEqual([]);
+  expect(pending([{ ...item, options }])).toMatchObject([
+    { requestId: request.id, responseCapability: "live", detail: item.prompt, options },
+  ]);
+});
+
 describe("pending v2 questions", () => {
   it("keeps message responses available after the originating runtime exits", () => {
     expect(projection.providerSessions).toEqual([]);

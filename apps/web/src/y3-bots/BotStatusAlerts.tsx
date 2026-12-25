@@ -114,7 +114,13 @@ type Feedback =
       onOpen: () => void;
     }
   | { kind: "paused"; onHistory: () => void; onResume: () => void; resumeDisabled: boolean }
-  | { kind: "failed"; message: string | null; onOpen: () => void; onRetry?: () => void };
+  | {
+      kind: "failed";
+      message: string | null;
+      onOpen: () => void;
+      onRetry?: () => void;
+      retryDisabled?: boolean;
+    };
 
 export function BotCapabilityAlert({
   reason,
@@ -124,7 +130,7 @@ export function BotCapabilityAlert({
 }: {
   reason: BotCapabilityFailure;
   onChoose?: () => void;
-  environmentId?: EnvironmentId | undefined;
+  environmentId: EnvironmentId;
   provider?: ServerProvider | undefined;
 }) {
   const navigate = useNavigate();
@@ -139,12 +145,18 @@ export function BotCapabilityAlert({
         void navigate({
           to: "/settings/providers",
           search: {
-            ...(environmentId === undefined ? {} : { environmentId }),
+            environmentId,
             ...(provider === undefined ? {} : { instanceId: provider.instanceId }),
           },
         })
       }
-      onGateway={() => void navigate({ to: "/settings/labs" })}
+      onGateway={() =>
+        void navigate({
+          to: "/settings/labs",
+          search: { machine: environmentId },
+          hash: "mcp-gateway-beta",
+        })
+      }
     />
   );
 }
@@ -185,7 +197,7 @@ export function BotStatusAlert(props: Feedback) {
             )}
           </AlertTitle>
           <AlertDescription>
-            {botCapabilityMessage(resolve, props.reason)}
+            {botCapabilityMessage(resolve, props.reason, props.driver)}
             {signedOut && props.driver === "claudeAgent" && (
               <span>
                 <T>
@@ -341,7 +353,12 @@ export function BotStatusAlert(props: Feedback) {
               <T>Open session</T>
             </Button>
             {props.onRetry && (
-              <Button size="sm" variant="outline" onClick={props.onRetry}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={props.onRetry}
+                disabled={props.retryDisabled}
+              >
                 <T>Run once</T>
               </Button>
             )}

@@ -43,7 +43,13 @@ import {
   BotPermissionLabel,
   BotTime,
 } from "./BotControls";
-import { BotStatusAlert, BotStatusBadge, BotWaitingLabel } from "./BotStatusAlerts";
+import {
+  BotCapabilityAlert,
+  BotStatusAlert,
+  BotStatusBadge,
+  BotWaitingLabel,
+} from "./BotStatusAlerts";
+import { useBotTargetCapabilities } from "./useBotTargetCapabilities";
 import { BotSessionLink } from "./BotTasksTab";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useOwnerWindow } from "../lib/ownerWindow";
@@ -111,6 +117,31 @@ function Duration({ run }: { run: BotRun }) {
     : null;
 }
 
+type ScheduleTarget = ReturnType<ReturnType<typeof useBotTargetCapabilities>["automation"]>;
+
+function ScheduleTargetRecovery({
+  environmentId,
+  target,
+}: {
+  environmentId: EnvironmentId;
+  target: ScheduleTarget;
+}) {
+  if (!target)
+    return (
+      <p className="text-xs text-warning-foreground">
+        <T>Edit the schedule and choose an active destination chat.</T>
+      </p>
+    );
+  if (target.capability === "supported") return null;
+  return (
+    <BotCapabilityAlert
+      environmentId={environmentId}
+      reason={target.capability}
+      provider={target.provider}
+    />
+  );
+}
+
 export function BotAutomationsTab({
   environmentId,
   detail,
@@ -138,6 +169,7 @@ export function BotAutomationsTab({
     message: string;
   } | null>(null);
   const connected = useConnectedEnvironmentIds().includes(environmentId);
+  const { automation: targetCapability } = useBotTargetCapabilities(environmentId, detail);
   const canRun = useAtomValue(y3Bots.runAutomationNow.permissionAtom(environmentId));
   const canToggle = useAtomValue(y3Bots.setAutomationEnabled.permissionAtom(environmentId));
   const canEdit = useAtomValue(y3Bots.upsertAutomation.permissionAtom(environmentId));
@@ -165,7 +197,12 @@ export function BotAutomationsTab({
     (schedule) => schedule.id === active?.automationId,
   );
   const runnable = (schedule: BotAutomation | undefined) =>
-    !!schedule?.enabled && bot.status === "active" && connected && canRun && pending === null;
+    !!schedule?.enabled &&
+    bot.status === "active" &&
+    connected &&
+    canRun &&
+    pending === null &&
+    targetCapability(schedule.destination)?.capability === "supported";
   async function run(schedule: BotAutomation | undefined) {
     if (!schedule || !runnable(schedule)) return;
     const input =
@@ -220,7 +257,8 @@ export function BotAutomationsTab({
               detail={detail}
               canStop={canStop}
               canRetry={runnable(activeSchedule)}
-              onRun={() => void run(activeSchedule)}
+              retryTarget={activeSchedule ? targetCapability(activeSchedule.destination) : null}
+              onRun={activeSchedule ? () => void run(activeSchedule) : undefined}
               onStop={() =>
                 void stop({ environmentId, input: { botId: bot.id, runId: active.id } })
               }
@@ -305,6 +343,7 @@ export function BotAutomationsTab({
                 const chat = destination
                   ? detail.chats.find(({ id }) => id === destination.jobChatId)
                   : null;
+                const target = targetCapability(schedule.destination);
                 const live = detail.items.flatMap((item) =>
                   item.kind === "run" && item.run.automationId === schedule.id ? [item.run] : [],
                 );
@@ -349,13 +388,18 @@ export function BotAutomationsTab({
                       <Switch
                         aria-label={gt`Enable ${{ name: schedule.name }}`}
                         checked={schedule.enabled}
-                        disabled={!canToggle || bot.status === "archived"}
-                        onCheckedChange={(enabled) =>
+                        disabled={
+                          !canToggle ||
+                          bot.status === "archived" ||
+                          (!schedule.enabled && target?.capability !== "supported")
+                        }
+                        onCheckedChange={(enabled) => {
+                          if (enabled && target?.capability !== "supported") return;
                           void toggle({
                             environmentId,
                             input: { botId: bot.id, automationId: schedule.id, enabled },
-                          })
-                        }
+                          });
+                        }}
                       />
                       <Menu>
                         <MenuTrigger
@@ -410,6 +454,11 @@ export function BotAutomationsTab({
                         </MenuPopup>
                       </Menu>
                     </div>
+                    {target?.capability !== "supported" && (
+                      <div className="w-full">
+                        <ScheduleTargetRecovery environmentId={environmentId} target={target} />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -550,6 +599,7 @@ function AutomationRunDetails({
   detail,
   run,
   canRetry,
+  retryTarget,
   canStop,
   onRun,
   onStop,
@@ -561,8 +611,9 @@ function AutomationRunDetails({
   detail: BotDetail;
   run: BotRun;
   canRetry: boolean;
+  retryTarget: ScheduleTarget;
   canStop: boolean;
-  onRun: () => void;
+  onRun: (() => void) | undefined;
   onStop: () => void;
   onSchedule: () => void;
   onOpenSession: () => void;
@@ -649,12 +700,18 @@ function AutomationRunDetails({
           onOpen={() => {
             if (chat) onChat(chat);
           }}
-          {...(canRetry ? { onRetry: onRun } : {})}
+          {...(onRun ? { onRetry: onRun, retryDisabled: !canRetry } : {})}
         />
       )}
+      {onRun &&
+        (run.status === "failed" ||
+          (run.status === "skipped" && run.waitingReason === "host_offline")) && (
+          <ScheduleTargetRecovery environmentId={environmentId} target={retryTarget} />
+        )}
       <div className="grid gap-2">
         <BotSessionLink
           environmentId={environmentId}
+          detail={detail}
           threadId={run.targetThreadId}
           onOpen={onOpenSession}
         />

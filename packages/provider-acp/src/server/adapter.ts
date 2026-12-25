@@ -646,6 +646,7 @@ export interface AcpAdapterFlavor {
     policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => AcpPermissionDisposition;
+  readonly explicitPermissionDecisionsOnly?: boolean;
   readonly approvalOptions?: (
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => ReadonlyArray<ProviderApprovalOption>;
@@ -3292,6 +3293,61 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           >(),
         );
         const pendingRuntimeRequests = yield* Ref.make(new Map<string, PendingRuntimeRequest>());
+        const approvalWrites = new Map<number, Map<string, Scope.Closeable>>();
+        const closeApprovalWrite = (generation: number, requestId: string) =>
+          Effect.suspend(() => {
+            const writes = approvalWrites.get(generation);
+            const lease = writes?.get(requestId);
+            if (lease === undefined) return Effect.void;
+            writes?.delete(requestId);
+            return Scope.close(lease, Exit.void);
+          });
+        const trackApprovalWrites = Effect.fnUntraced(function* (
+          generation: number,
+          scope: Scope.Scope,
+        ) {
+          if (!flavor.explicitPermissionDecisionsOnly) return;
+          const writes = new Map<string, Scope.Closeable>();
+          approvalWrites.set(generation, writes);
+          // Registered before the transport: shutdown releases leases only after the writer stops.
+          yield* Scope.addFinalizer(
+            scope,
+            Effect.suspend(() => {
+              approvalWrites.delete(generation);
+              return Effect.forEach(writes.values(), (lease) => Scope.close(lease, Exit.void), {
+                discard: true,
+              });
+            }),
+          );
+        });
+        const admitApprovalWrite = (
+          generation: number,
+          requestId: string,
+          ack: Deferred.Deferred<void, EffectAcpErrors.AcpError>,
+        ) =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const authorize = input.authorizeBotApproval;
+              const writes = approvalWrites.get(generation);
+              if (authorize === undefined || writes === undefined) return false;
+              const lease = yield* Scope.make();
+              return yield* restore(authorize(lease)).pipe(
+                Effect.flatMap((authorized) =>
+                  authorized
+                    ? Deferred.isDone(ack).pipe(Effect.map((done) => !done))
+                    : Effect.succeed(false),
+                ),
+                Effect.map((authorized) => {
+                  if (!authorized || approvalWrites.get(generation) !== writes) return false;
+                  writes.set(requestId, lease);
+                  return true;
+                }),
+                Effect.onExit((exit) =>
+                  Exit.isSuccess(exit) && exit.value ? Effect.void : Scope.close(lease, exit),
+                ),
+              );
+            }),
+          );
         const emitNativeResponseLifecycle =
           options.testHooks?.onNativeResponseLifecycle ?? (() => Effect.void);
         const nextElicitationOrdinal = yield* Ref.make(0);
@@ -4140,7 +4196,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ),
                   updated,
                 ] as const;
-              }).pipe(Effect.flatten, Effect.andThen(closeAgentRequest(agentRequests, requestId))),
+              }).pipe(
+                Effect.flatten,
+                Effect.ensuring(closeApprovalWrite(runtimeGeneration, requestId)),
+                Effect.andThen(closeAgentRequest(agentRequests, requestId)),
+              ),
             onOutgoingResponse: (requestId) =>
               Ref.modify(nativeResponseAcknowledgements, (current) => {
                 const entry = current.get(requestId);
@@ -4169,7 +4229,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ),
                   updated,
                 ] as const;
-              }).pipe(Effect.flatten, Effect.andThen(closeAgentRequest(agentRequests, requestId))),
+              }).pipe(
+                Effect.flatten,
+                Effect.ensuring(closeApprovalWrite(runtimeGeneration, requestId)),
+                Effect.andThen(closeAgentRequest(agentRequests, requestId)),
+              ),
             ...(nativeLogging?.requestLogger === undefined
               ? {}
               : { requestLogger: nativeLogging.requestLogger }),
@@ -8971,6 +9035,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             responseCapability: {
               type: "live",
               providerSessionId: input.providerSessionId,
+              ...(approvalOptions === undefined ? {} : { requiresApprovalOptions: true }),
             },
             createdAt: now,
             resolvedAt: null,
@@ -9034,15 +9099,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             node,
           });
           yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver,
+            turnItem,
+          });
+          yield* emitProviderEvent({
             type: "runtime_request.updated",
             driver,
             threadId: context.input.threadId,
             runtimeRequest,
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver,
-            turnItem,
           });
           return {
             context,
@@ -9993,15 +10058,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* targetRuntime.handleRequestPermission((nativeParams, requestContext) =>
             Effect.gen(function* () {
               if (
-                postSettleContinuationEnabled &&
-                flavor.wakeOnDetachedRequest &&
+                (flavor.explicitPermissionDecisionsOnly ||
+                  (postSettleContinuationEnabled && flavor.wakeOnDetachedRequest)) &&
                 nativeParams.sessionId !== (yield* Ref.get(activeSessionId))
               ) {
                 return { outcome: { outcome: "cancelled" } } as const;
               }
               const trackedTurn = yield* Ref.get(activeTurn);
               const params =
-                trackedTurn !== null && nativeParams.sessionId === (yield* Ref.get(activeSessionId))
+                !flavor.explicitPermissionDecisionsOnly &&
+                trackedTurn !== null &&
+                nativeParams.sessionId === (yield* Ref.get(activeSessionId))
                   ? withTrackedPermissionToolCall(
                       nativeParams,
                       trackedTurn.tools.get(nativeParams.toolCall.toolCallId),
@@ -10080,6 +10147,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         : undefined,
                     ),
                   );
+                  if (
+                    flavor.explicitPermissionDecisionsOnly &&
+                    (disposition !== "ask" || context === null)
+                  ) {
+                    return {
+                      _tag: "Immediate" as const,
+                      response: { outcome: { outcome: "cancelled" } } as const,
+                    };
+                  }
                   if (disposition === "allow") {
                     const optionId = selectAutoApprovedPermissionOption(answerableParams);
                     return {
@@ -10141,6 +10217,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 context,
                 decision: pendingDecision,
                 requestId,
+                nativeResponseAcknowledgement,
                 transportRequestId: pendingTransportRequestId,
               } = admitted.value.pending;
               const parsedPermission = parsePermissionRequest(params);
@@ -10161,12 +10238,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               // it by a stale client or a hand-made respond call.
               const offeredOptions = flavor.approvalOptions?.(params);
               const decision =
-                answered === "acceptForSession" &&
-                offeredOptions !== undefined &&
-                !offeredOptions.some((option) => option.decision === "acceptForSession")
-                  ? "accept"
-                  : answered;
-              if (decision === "accept" || decision === "acceptForSession") {
+                flavor.explicitPermissionDecisionsOnly &&
+                !offeredOptions?.some((option) => option.decision === answered)
+                  ? "cancel"
+                  : answered === "acceptForSession" &&
+                      offeredOptions !== undefined &&
+                      !offeredOptions.some((option) => option.decision === "acceptForSession")
+                    ? "accept"
+                    : answered;
+              if (
+                !flavor.explicitPermissionDecisionsOnly &&
+                (decision === "accept" || decision === "acceptForSession")
+              ) {
                 clientPolicyGrants.recordApproval({
                   toolKind: parsedPermission.kind,
                   scope: decision === "acceptForSession" ? "session" : "turn",
@@ -10188,6 +10271,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               );
               if (Option.isNone(checked)) return yield* Effect.never;
               yield* acknowledgeNativeResponse(handlerGeneration, pendingTransportRequestId);
+              if (
+                flavor.explicitPermissionDecisionsOnly &&
+                decision === "accept" &&
+                !(yield* admitApprovalWrite(
+                  handlerGeneration,
+                  pendingTransportRequestId,
+                  nativeResponseAcknowledgement,
+                ))
+              ) {
+                return { outcome: { outcome: "cancelled" } } as const;
+              }
               return checked.value;
             }).pipe(
               Effect.mapError(
@@ -10457,6 +10551,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const mcpContext = yield* readSessionMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
+          yield* trackApprovalWrites(runtimeGeneration, runtimeScope);
           openAgentRequests = new Set();
           runtime = yield* flavor
             .makeRuntime(
@@ -10504,6 +10599,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           // Keep live callbacks active until replacement startup succeeds.
           const replacementGeneration = yield* allocateRuntimeCallbackGeneration;
           const replacementScope = yield* Scope.make();
+          yield* trackApprovalWrites(replacementGeneration, replacementScope);
           const replacementStartedAt = yield* Clock.currentTimeMillis;
           const replacementAgentRequests = new Set<string>();
           type CandidateLifecycle =
@@ -14456,9 +14552,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       detail: `ACP runtime request ${requestInput.requestId} was already resolved`,
                     });
                   }
-                  yield* awaitNativeResponseAcknowledgements([
+                  const acknowledged = yield* awaitNativeResponseAcknowledgements([
                     [pending.transportRequestId, pending.nativeResponseAcknowledgement],
                   ]);
+                  if (
+                    !acknowledged &&
+                    flavor.explicitPermissionDecisionsOnly &&
+                    runtimeScope !== undefined
+                  ) {
+                    // A timed-out reply could still be queued; close the writer before releasing authority.
+                    yield* requireRuntimeRestart;
+                    yield* Scope.close(runtimeScope, Exit.void);
+                  }
                   yield* Deferred.await(pending.nativeResponseAcknowledgement);
                 }).pipe(Effect.ensuring(runtimeTransitionPermit.release(1)));
               }),

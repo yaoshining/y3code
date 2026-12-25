@@ -26,6 +26,11 @@ import workerToolAuthorityMigration from "./migrations/004_WorkerToolAuthority.t
 import rolesAndAvatarsMigration from "./migrations/005_RolesAndAvatars.ts";
 import deletedBotTombstonesMigration from "./migrations/006_DeletedBotTombstones.ts";
 import deletedThreadWriteGuardsMigration from "./migrations/007_DeletedThreadWriteGuards.ts";
+import skillAuthorizationsMigration from "./migrations/008_SkillAuthorizations.ts";
+import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
+
+const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
+const encodeSkillPins = Schema.encodeEffect(SkillPinsJson);
 
 const BotRow = Schema.Struct({
   ...BotRecord.fields,
@@ -65,6 +70,8 @@ export class BotStore extends Context.Service<
     readonly insert: (bot: BotRecord) => Query<void>;
     readonly update: (bot: BotRecord, expected?: UpdateExpectation) => Query<void>;
     readonly delete: (id: BotId) => Query<void>;
+    readonly skillPins: (id: BotId) => Query<readonly SkillPin[]>;
+    readonly saveSkillPins: (id: BotId, pins: readonly SkillPin[]) => Query<void>;
     readonly permanentlyDelete: (bot: BotRecord, deletedAt: string) => Query<ProjectId | undefined>;
     readonly listDeletedBackingProjects: Query<ReadonlyArray<ProjectId>>;
     readonly deletedThreadOwner: (threadId: ThreadId) => Query<{ botId: BotId | null } | undefined>;
@@ -115,6 +122,7 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [5, rolesAndAvatarsMigration],
         [6, deletedBotTombstonesMigration],
         [7, deletedThreadWriteGuardsMigration],
+        [8, skillAuthorizationsMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -272,6 +280,20 @@ const make = Effect.gen(function* () {
       (id: BotId) => sql`DELETE FROM y3_bot_bots WHERE id = ${id}`.pipe(Effect.asVoid),
       mapStorageError,
     ),
+    skillPins: Effect.fn("BotStore.skillPins")(function* (id: BotId) {
+      const [row] = yield* sql<{
+        pins: string;
+      }>`SELECT pins FROM y3_bot_skill_authorizations WHERE bot_id = ${id}`;
+      return row === undefined ? [] : yield* decodeSkillPins(row.pins);
+    }, mapStorageError),
+    saveSkillPins: Effect.fn("BotStore.saveSkillPins")(function* (
+      id: BotId,
+      pins: readonly SkillPin[],
+    ) {
+      const encoded = yield* encodeSkillPins(pins);
+      yield* sql`INSERT INTO y3_bot_skill_authorizations (bot_id, pins) VALUES (${id}, ${encoded})
+        ON CONFLICT (bot_id) DO UPDATE SET pins = excluded.pins`;
+    }, mapStorageError),
     permanentlyDelete: Effect.fn("BotStore.permanentlyDelete")(
       function* (bot: BotRecord, deletedAt: string) {
         const id = bot.id;

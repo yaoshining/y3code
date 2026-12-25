@@ -10,16 +10,15 @@ import { BotAvatarGenerationAction, BotAvatarProposals } from "./BotAvatarPropos
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
-  isRuntimeModeAbove,
   type BotChat,
   type BotChatId,
   type BotDetail,
   type BotId,
-  type BotPermissionCeiling,
   type BotWorker,
   type BotWorkerId,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { narrowerBotCeiling as narrowCeiling } from "@t3tools/y3-bots/permissions";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as DateTime from "effect/DateTime";
@@ -89,7 +88,8 @@ import {
   BotStatusBadge,
   BotWaitingLabel,
 } from "./BotStatusAlerts";
-import { BotSessionLink, BotTasksTab } from "./BotTasksTab";
+import { BotTasksTab } from "./BotTasksTab";
+import { useBotTargetCapabilities } from "./useBotTargetCapabilities";
 import { BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { BotMenu } from "./BotsSidebarSection";
 import { DeleteBotDialog } from "./DeleteBotDialog";
@@ -102,12 +102,6 @@ const tabs = [
   { id: "memory", label: msg({ context: "Bot private memory tab" })`Memory`, icon: NotebookIcon },
   { id: "settings", label: msg("Settings"), icon: Settings2Icon },
 ] as const satisfies ReadonlyArray<{ id: BotHomeTab; label: string | Msg; icon: typeof BotIcon }>;
-const narrowCeiling = (left: BotPermissionCeiling, right: BotPermissionCeiling) =>
-  left === "read-only" || right === "read-only"
-    ? "read-only"
-    : isRuntimeModeAbove(left, right)
-      ? right
-      : left;
 
 export function BotHomeView({
   environmentId,
@@ -762,7 +756,7 @@ function BotChatView({
         : chat.status === "archived"
           ? gt`Restore this job chat from history to continue.`
           : connected && capability !== "supported"
-            ? botCapabilityMessage(resolve, capability)
+            ? botCapabilityMessage(resolve, capability, provider?.driver)
             : undefined;
   const isActiveWorker = (worker: BotWorker) =>
     worker.status === "running" || worker.status === "needs_you";
@@ -1049,13 +1043,8 @@ function WorkerCard({
             onClick={onOpen}
           >
             <ArrowUpRightIcon />
-            <T>Open session</T>
+            <T>Take over</T>
           </Button>
-          {worker.workerThreadId && (
-            <BotSessionLink environmentId={environmentId} threadId={worker.workerThreadId}>
-              <T>Take over</T>
-            </BotSessionLink>
-          )}
           <WorkerStopButton environmentId={environmentId} worker={worker} />
         </div>
       </div>
@@ -1139,14 +1128,21 @@ function WorkerView({
     (item) =>
       item.environmentId === environmentId && item.id === (shell?.projectId ?? chat.projectId),
   );
-  const managed = useManagedPolicy(environmentId);
-  const ceiling = narrowCeiling(
-    narrowCeiling(
-      narrowCeiling(worker.permissionCeiling, chat.permissionCeiling),
-      detail.bot.permissionCeiling,
-    ),
-    managed?.limits?.maxRuntimeMode ?? "full-access",
+  const resolve = useMessages();
+  const { capability, provider, ceiling } = useBotTargetCapabilities(environmentId, detail).session(
+    chat,
+    worker,
   );
+  const sendBlock =
+    detail.bot.status === "archived"
+      ? gt`Restore the Bot to continue chatting.`
+      : detail.bot.status === "paused"
+        ? gt`Resume the Bot to continue chatting.`
+        : chat.status === "archived"
+          ? gt`Restore this job chat from history to continue.`
+          : capability !== "supported"
+            ? botCapabilityMessage(resolve, capability, provider?.driver)
+            : undefined;
   const modelSelection =
     shell?.modelSelection?.instanceId === worker.providerInstanceId &&
     shell.modelSelection.model === worker.model
@@ -1192,14 +1188,12 @@ function WorkerView({
           <p className="text-xs text-muted-foreground">
             <T>Taking over opens the same session with unchanged permissions.</T>
           </p>
-          {worker.workerThreadId && (
-            <BotSessionLink
+          {capability !== "supported" && (
+            <BotCapabilityAlert
               environmentId={environmentId}
-              threadId={worker.workerThreadId}
-              onOpen={panel.closeOnNavigation}
-            >
-              <T>Take over</T>
-            </BotSessionLink>
+              reason={capability}
+              provider={provider}
+            />
           )}
           {worker.worktreePath && ref && (
             <Button size="sm" variant="outline" onClick={onWorktree}>
@@ -1223,7 +1217,7 @@ function WorkerView({
           {ref ? (
             <ThreadRouteView
               target={{ kind: "server", threadRef: ref }}
-              workspace={{ hideHeader: true, modelSelection }}
+              workspace={{ hideHeader: true, modelSelection, ...(sendBlock ? { sendBlock } : {}) }}
             />
           ) : (
             <div className="p-4 text-sm text-muted-foreground">

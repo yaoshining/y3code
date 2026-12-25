@@ -416,6 +416,7 @@ export const layerCore = Layer.mergeAll(
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,
   layerThreadManagementProvided,
+  EffectOutbox.layer,
   layerEffectWorkerProvided,
   layerProviderSessionManagerProvided,
   layerProviderAuthServiceProvided,

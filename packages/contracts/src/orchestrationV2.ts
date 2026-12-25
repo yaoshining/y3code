@@ -1593,6 +1593,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
       type: Schema.Literal("live"),
       providerSessionId: ProviderSessionId,
       supportsFeedback: Schema.optional(Schema.Boolean),
+      requiresApprovalOptions: Schema.optional(Schema.Boolean),
       worktreeTrustRunId: Schema.optional(RunId),
       shortAnswer: Schema.optional(
         Schema.Struct({

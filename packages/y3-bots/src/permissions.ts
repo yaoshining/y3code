@@ -1,5 +1,6 @@
 import {
   evaluateBotIsolation,
+  evaluateCodeyBotMode,
   type BotPermissionCeiling,
   type BotProviderCapabilities,
   type BotProviderCapabilityReason,
@@ -17,6 +18,7 @@ export function evaluateBotProviderCapability(input: {
   readonly model: string;
   readonly capabilities?: Partial<BotProviderCapabilities> | undefined;
   readonly ceiling: BotPermissionCeiling;
+  readonly requestedCeiling?: BotPermissionCeiling | undefined;
   readonly externalMcpRequested?: boolean;
   readonly gatewayAvailable?: boolean;
 }): "supported" | BotProviderCapabilityReason {
@@ -26,22 +28,32 @@ export function evaluateBotProviderCapability(input: {
     capabilities?.authState !== "network_error" && provider.auth?.status === "unauthenticated"
       ? "unauthenticated"
       : capabilities?.authState;
-  // Some drivers put a signed-out instance in the error state, not in the warning state.
-  if (
-    provider.status === "error" &&
-    authState !== "unauthenticated" &&
-    authState !== "network_error"
-  )
-    return "provider_unavailable";
-  const isolation = evaluateBotIsolation({
-    ...capabilities,
-    ...(authState === undefined ? {} : { authState }),
-  });
+  if (authState === "unauthenticated") return "provider_unauthenticated";
+  if (authState === "network_error") return "provider_network_error";
+  if (provider.status === "error") return "provider_unavailable";
+  const isolation = evaluateBotIsolation(capabilities);
+  const requested = input.requestedCeiling;
+  const codeyMode =
+    provider.driver === "codey"
+      ? evaluateCodeyBotMode(
+          capabilities,
+          requested !== undefined &&
+            requested !== "read-only" &&
+            isRuntimeModeAbove(requested, "approval-required")
+            ? requested
+            : ceiling,
+        )
+      : "supported";
+  if (codeyMode === "codey_strict_bot_upgrade_required") return codeyMode;
   if (isolation !== "supported" && isolation !== "capability_unknown") return isolation;
   if (!provider.models.some(({ slug }) => slug === input.model)) return "model_unavailable";
   if (isolation !== "supported") return isolation;
   if (input.externalMcpRequested && !input.gatewayAvailable) return "bot_mcp_gateway_unavailable";
-  if (ceiling !== "read-only" && provider.driver === "codey") return "non_readonly_unsupported";
+  if (codeyMode !== "supported") return codeyMode;
+  if (provider.driver === "codey" && ceiling !== "read-only") {
+    if ((authState ?? provider.auth?.status) !== "authenticated") return "capability_unknown";
+    if (!input.gatewayAvailable) return "bot_mcp_gateway_unavailable";
+  }
   return "supported";
 }
 
@@ -85,7 +97,7 @@ export interface BotPermissionInput {
 const noTools: BotToolAllowlist = { skills: [], mcpServers: [] };
 const restricted: BotPermissionPolicy = { ceiling: "read-only", tools: noTools };
 
-function narrower(left: BotPermissionCeiling, right: BotPermissionCeiling) {
+export function narrowerBotCeiling(left: BotPermissionCeiling, right: BotPermissionCeiling) {
   if (left === "read-only" || right === "read-only") return "read-only" as const;
   return isRuntimeModeAbove(left, right) ? right : left;
 }
@@ -114,10 +126,10 @@ export function effectiveBotPermissions(input: BotPermissionInput) {
     ...(input.execution.kind === "autonomous" ? [input.execution.authorized] : []),
     ...(input.execution.kind === "takeover" ? [input.execution.previous] : []),
   ];
-  let ceiling = narrower(host.ceiling, bot.ceiling);
-  ceiling = narrower(ceiling, chat?.ceiling ?? "read-only");
-  if (chat) ceiling = narrower(ceiling, chat.runtimeMode);
-  for (const policy of additionalPolicies) ceiling = narrower(ceiling, policy.ceiling);
+  let ceiling = narrowerBotCeiling(host.ceiling, bot.ceiling);
+  ceiling = narrowerBotCeiling(ceiling, chat?.ceiling ?? "read-only");
+  if (chat) ceiling = narrowerBotCeiling(ceiling, chat.runtimeMode);
+  for (const policy of additionalPolicies) ceiling = narrowerBotCeiling(ceiling, policy.ceiling);
 
   let tools = host.tools;
   for (const allowlist of [

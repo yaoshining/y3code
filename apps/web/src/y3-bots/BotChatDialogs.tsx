@@ -6,6 +6,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import {
   BotClientRequestId,
+  isRuntimeModeAbove,
   type BotChat,
   type BotDetail,
   type BotModelSelection,
@@ -14,6 +15,8 @@ import {
   type EnvironmentId,
   type ProjectId,
 } from "@t3tools/contracts";
+import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";
+import { useManagedPolicy } from "../state/managedPolicy";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { T, Var, useGT } from "gt-react";
 import { ArchiveIcon, HomeIcon, MessageSquareIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
@@ -422,6 +425,11 @@ export function DelegateWorkerDialog({
   const providers = useBotProviders(environmentId);
   const permitted = useAtomValue(y3Bots.delegateWorker.permissionAtom(environmentId));
   const delegate = useAtomCommand(y3Bots.delegateWorker);
+  const managed = useManagedPolicy(environmentId);
+  const maxWorkerCeiling = narrowerBotCeiling(
+    narrowerBotCeiling(detail.bot.permissionCeiling, chat.permissionCeiling),
+    managed?.limits?.maxRuntimeMode ?? "full-access",
+  );
   const gatewayAvailable = useBotGatewayAvailable(environmentId);
   const capability = botCapabilityResult(
     providers,
@@ -435,8 +443,9 @@ export function DelegateWorkerDialog({
     !pending &&
     detail.bot.status === "active" &&
     chat.status === "active" &&
-    chat.permissionCeiling !== "read-only" &&
-    detail.bot.permissionCeiling !== "read-only" &&
+    ceiling !== "read-only" &&
+    maxWorkerCeiling !== "read-only" &&
+    !isRuntimeModeAbove(ceiling, maxWorkerCeiling) &&
     title.trim() !== "" &&
     prompt.trim() !== "" &&
     project !== null &&
@@ -530,7 +539,7 @@ export function DelegateWorkerDialog({
           changed();
           setCeiling(value);
         }}
-        ceiling={chat.permissionCeiling}
+        ceiling={maxWorkerCeiling}
         includeReadOnly={false}
       />
     </BotDialog>

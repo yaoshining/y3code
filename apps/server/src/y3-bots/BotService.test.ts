@@ -61,12 +61,14 @@ import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapt
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Deferred from "effect/Deferred";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as Path from "effect/Path";
@@ -97,6 +99,7 @@ import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapt
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -241,6 +244,7 @@ const harness = (
   config: ServerConfig.ServerConfig["Service"],
   options?: {
     readonly dispatchCrash?: "before" | "after";
+    readonly additionalProviders?: readonly ServerProvider[];
     readonly adapters?:
       | readonly ProviderAdapter.ProviderAdapter["Service"][]
       | Effect.Effect<
@@ -280,7 +284,12 @@ const harness = (
         ).pipe(Layer.provide(Scheduler.layer));
   const catalog = Layer.effect(
     ProviderRegistry.ProviderRegistry,
-    Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({ ...registry, getProviders })),
+    Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
+      ...registry,
+      getProviders: getProviders.pipe(
+        Effect.map((providers) => [...providers, ...(options?.additionalProviders ?? [])]),
+      ),
+    })),
   ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
   const vcs = Layer.mergeAll(GitVcsDriver.layer, VcsDriverRegistry.layer).pipe(
     Layer.provideMerge(VcsProcess.layer),
@@ -827,6 +836,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_event`;
       yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_receipt`;
       yield* sql`DROP TABLE y3_bot_deleted_threads`;
+      yield* sql`DROP TABLE y3_bot_skill_authorizations`;
       yield* sql`DELETE FROM y3_bot_migrations WHERE version >= 5`;
       return { bot, removedThreadId, activeThreadId: home!.threadId };
     });
@@ -838,7 +848,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        [1, 2, 3, 4, 5, 6, 7].map((version) => ({ version })),
+        [1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ version })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual(before.bot);
       expect(yield* sql`SELECT threadId, botId FROM y3_bot_deleted_threads`).toEqual([
@@ -1736,6 +1746,7 @@ it.effect(
           ),
           Stream.runHead,
         );
+        yield* worker.drain();
         const [turn] = yield* Ref.get(captured);
         expect(turn?.text).toContain("Atlas instructions");
         expect(turn?.text).toContain("Atlas private memory");
@@ -1859,6 +1870,7 @@ it.effect(
         const threads = yield* ThreadManagementService.ThreadManagementService;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const host = yield* identity.getEnvironmentId;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const git = yield* GitVcsDriver.GitVcsDriver;
         const userProject = yield* initGitProject();
         const worktree = path.join(config.baseDir, "preserved-user-worktree");
@@ -1909,7 +1921,18 @@ it.effect(
           deletedBackingProjectIds: [],
         });
         for (const { bot, projectId, artifact, threadId } of isolated) {
-          yield* bots.remove({ botId: bot.id, confirmName: bot.name });
+          const cursor = yield* orchestrator.getThreadEventSequence(threadId);
+          const removal = yield* bots
+            .remove({ botId: bot.id, confirmName: bot.name })
+            .pipe(Effect.forkScoped);
+          yield* waitFor(
+            threadId,
+            cursor,
+            (event) =>
+              event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request",
+          );
+          yield* worker.drain();
+          yield* Fiber.join(removal);
           expect(yield* Queue.take(events)).toMatchObject({
             type: "delta",
             removed: [bot.id],
@@ -3950,6 +3973,647 @@ it.effect("starts a migrated Bot thread through a lazy strict provider", () =>
       expect(turns.map(({ turn }) => turn.message.messageId)).toEqual(["native-after-migration"]);
     }).pipe(Effect.provide(runtime.layer));
   }).pipe(Effect.provide(node)),
+);
+
+const codeyModel = { providerInstanceId: ProviderInstanceId.make("codey"), model: "test-codey" };
+const codeyDriver = ProviderDriverKind.make("codey");
+const codeyFixture = (
+  config: ServerConfig.ServerConfig["Service"],
+  turns: McpToolkitSupport.ScriptedStartedTurn[],
+  responses: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput[],
+  options?: {
+    readonly beforeApprovalSend?: Effect.Effect<void>;
+    readonly beforeApprovalWrite?: Effect.Effect<void>;
+    readonly skills?: ServerProvider["skills"];
+    readonly opened?: ProviderAdapter.ProviderAdapterOpenSessionInput[];
+  },
+) => {
+  const base = McpToolkitSupport.makeScriptedProviderAdapter({
+    instanceId: codeyModel.providerInstanceId,
+    model: codeyModel.model,
+    driver: codeyDriver,
+    cwd: config.baseDir,
+    capabilities: CodexProviderCapabilities,
+    turns,
+    onInterrupt: ({ providerTurnId }) =>
+      Effect.gen(function* () {
+        const { turn, events } = turns.find(
+          ({ turn }) => `provider-turn:${turn.attemptId}` === providerTurnId,
+        )!;
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver: codeyDriver,
+          providerThreadId: turn.providerThread.id,
+          providerTurnId,
+          runOrdinal: turn.runOrdinal,
+          status: "interrupted",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+      }),
+  });
+  return harness(config, {
+    additionalProviders: [
+      {
+        instanceId: codeyModel.providerInstanceId,
+        driver: codeyDriver,
+        enabled: true,
+        installed: true,
+        status: "ready",
+        version: null,
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        skills: options?.skills ?? [],
+        slashCommands: [],
+        auth: { status: "authenticated" },
+        models: [
+          { slug: codeyModel.model, name: "Test Codey", isCustom: false, capabilities: null },
+        ],
+      },
+    ],
+    settings: {
+      defaultRuntimeMode: "full-access",
+      providerInstances: {
+        [codeyModel.providerInstanceId]: { driver: codeyDriver, enabled: true },
+      },
+    },
+    adapters: [
+      ...adapters,
+      {
+        ...base,
+        botCapabilities: verifiedBotCapabilities.pipe(
+          Effect.map(
+            (readOnly) =>
+              ({
+                ...readOnly,
+                strictWritable: {
+                  protocolVersion: 2,
+                  sandbox: "workspace-write",
+                  backend: "darwin-seatbelt",
+                  approval: "acp_request_permission_once",
+                  approvalTools: ["edit", "write", "bash", "mcp"],
+                  mcpIsolation: "gateway_only",
+                  skillsIsolation: "allowlist_only",
+                  workerNetwork: "deny",
+                  status: "supported",
+                  runtimeModes: ["approval-required"],
+                  reasons: [],
+                },
+              }) as const,
+          ),
+        ),
+        openSession: (input) =>
+          base.openSession(input).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                options?.opened?.push(input);
+              }),
+            ),
+            Effect.map((session) => ({
+              ...session,
+              respondToRuntimeRequest: (response) =>
+                Effect.gen(function* () {
+                  if (response.decision === "accept") {
+                    yield* options?.beforeApprovalSend ?? Effect.void;
+                    const scope = yield* Effect.scope;
+                    if (!(yield* input.authorizeBotApproval?.(scope) ?? Effect.succeed(false))) {
+                      responses.push({ requestId: response.requestId, decision: "cancel" });
+                      return;
+                    }
+                    yield* options?.beforeApprovalWrite ?? Effect.void;
+                  }
+                  responses.push(response);
+                }).pipe(Effect.scoped),
+            })),
+          ),
+      },
+    ],
+  });
+};
+
+it.effect(
+  "uses supervised Codey authority for Home, Jobs, automations and Workers without escalating",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = codeyFixture(config, turns, []);
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        const input = {
+          ...botInput(yield* identity.getEnvironmentId),
+          defaultModelSelection: codeyModel,
+        };
+        expect(
+          yield* bots.create({ ...input, permissionCeiling: "auto" }).pipe(Effect.flip),
+        ).toMatchObject({ reason: "runtime_mode_unsupported" });
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({ ...input, permissionCeiling: "approval-required" });
+        const botId = bot.id;
+        const project = yield* initGitProject();
+        const job = yield* bots.createChat({ botId, title: "Codey job", projectId: project.id });
+        expect(home?.permissionCeiling).toBe("approval-required");
+        expect(job.permissionCeiling).toBe("approval-required");
+        expect(
+          yield* bots
+            .createChat({
+              botId,
+              title: "Unsupported runtime",
+              projectId: project.id,
+              permissionCeiling: "full-access",
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "runtime_mode_unsupported" });
+        const automation = yield* bots.upsertAutomation(scheduled(botId));
+        const run = yield* bots.runAutomationNow({
+          botId,
+          automationId: automation.id,
+          clientRequestId: BotClientRequestId.make("codey-auto"),
+        });
+        yield* worker.drain();
+        expect(run.targetThreadId).toBe(home!.threadId);
+        expect(turns[0]?.turn.runtimePolicy.runtimeMode).toBe("approval-required");
+        yield* finishTurn(turns[0]!, "Home automation ran");
+        yield* waitFor(
+          home!.threadId,
+          0,
+          (event) => event.type === "run.updated" && event.payload.status === "completed",
+        );
+        yield* threads.dispatch(nativeMessage(job.threadId, "codey-job"));
+        yield* worker.drain();
+        yield* waitFor(
+          job.threadId,
+          0,
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        const delegate = (
+          chatId: BotChatId,
+          key: string,
+          permissionCeiling: "full-access" | "approval-required",
+        ) =>
+          client[rpc.delegateWorker]({
+            botId,
+            chatId,
+            clientRequestId: BotClientRequestId.make(key),
+            projectId: project.id,
+            title: "Codey Worker",
+            prompt: "Review without escalation",
+            modelSelection: codeyModel,
+            permissionCeiling,
+          });
+        expect(
+          (yield* delegate(job.id, "escalation", "full-access").pipe(Effect.result))._tag,
+        ).toBe("Failure");
+        const child = yield* delegate(job.id, "supervised", "approval-required");
+        expect(child.permissionCeiling).toBe("approval-required");
+        yield* tracker.awaitWorkspaceRelease(child.workerThreadId!);
+        yield* worker.drain();
+        yield* waitFor(
+          child.workerThreadId!,
+          0,
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        expect(
+          turns.find(({ turn }) => turn.threadId === child.workerThreadId)?.turn.runtimePolicy
+            .runtimeMode,
+        ).toBe("approval-required");
+        const readonly = yield* bots.createChat({
+          botId,
+          title: "Read-only",
+          projectId: project.id,
+          permissionCeiling: "read-only",
+        });
+        yield* expectCode(delegate(readonly.id, "read-only", "approval-required"), "forbidden");
+      }).pipe(Effect.provide(runtime.layer));
+    }).pipe(Effect.provide(node)),
+);
+
+const botThreadWrites = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const sql = yield* SqlClient.SqlClient;
+  const sequence = yield* eventSink.latestSequence({ threadId });
+  const rows = yield* sql<{ count: number }>`
+    SELECT count(*) AS count FROM orchestration_command_receipts
+    WHERE aggregate_kind = 'thread' AND aggregate_id = ${threadId}
+  `;
+  return { sequence, receipts: rows[0]!.count };
+});
+
+it.effect.each([true, false])(
+  "settles a writable Codey Job approval on delete and survives restart (Bots enabled: %s)",
+  (botsEnabled) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const responses: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput[] = [];
+      const effectFailures: unknown[] = [];
+      const logs = Logger.layer([
+        Logger.make(({ message }) => {
+          if ([message].flat().includes("Orchestration effect execution failed")) {
+            effectFailures.push(message);
+          }
+        }),
+      ]);
+      const racingInterruptId = CommandId.make("racing-job-interrupt");
+      const { interrupt, writes, admittedSettle } = yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const { bot } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          defaultModelSelection: codeyModel,
+          permissionCeiling: "approval-required",
+        });
+        const { threadId } = yield* bots.createChat({ botId: bot.id, title: "Job" });
+        yield* threads.dispatch(nativeMessage(threadId, "pending-job-write"));
+        yield* worker.drain();
+        const started = turns[0]!;
+        expect(started.turn.runtimePolicy.runtimeMode).toBe("approval-required");
+        const requestId = yield* emitRequest(
+          started,
+          "command",
+          started.turn.providerThread.providerSessionId!,
+        );
+        const pending = yield* eventSink.stream({ threadId }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "runtime-request.updated" &&
+              event.payload.id === requestId &&
+              event.payload.status === "pending",
+          ),
+          Stream.runHead,
+        );
+        const removal = yield* bots
+          .remove({ botId: bot.id, confirmName: bot.name })
+          .pipe(Effect.andThen(botThreadWrites(threadId)), Effect.forkScoped);
+        const stop = yield* eventSink
+          .stream({
+            threadId,
+            afterSequence: Option.getOrThrow(pending).sequence,
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "turn-item.updated" &&
+                event.payload.type === "run_interrupt_request",
+            ),
+            Stream.runHead,
+          );
+        const stopId = Option.getOrThrow(stop).commandId!;
+        const interrupt = (yield* outbox.listByCommandId(stopId)).find(
+          ({ request }) => request.type === "provider-turn.interrupt",
+        )!;
+        const bridge = yield* BotBridge.BotExecutionBridge;
+        if (interrupt.request.type !== "provider-turn.interrupt")
+          throw new Error("Expected a Stop");
+        const admittedSettle = yield* bridge.beforeDispatch({
+          type: "thread.background-work.settle",
+          commandId: CommandId.make(`${racingInterruptId}:background-work-settled`),
+          threadId,
+          providerThreadId: interrupt.request.providerThreadId,
+          providerTurnId: interrupt.request.providerTurnId,
+        });
+        const draining = yield* worker.drain().pipe(Effect.forkScoped);
+        const writes = yield* Fiber.join(removal);
+        expect(yield* outbox.get(interrupt.id)).toMatchObject({ value: { status: "succeeded" } });
+        yield* Fiber.join(draining);
+        const { providerTurns, runtimeRequests } = yield* orchestrator.getThreadRecords(threadId, [
+          "providerTurns",
+          "runtimeRequests",
+        ]);
+        expect(providerTurns).toMatchObject([{ status: "interrupted" }]);
+        expect(runtimeRequests).toMatchObject([{ id: requestId, status: "cancelled" }]);
+        expect(responses).toEqual([]);
+        expect(yield* recovery.reconcile("shutdown")).toMatchObject({ retiredEffects: 0 });
+        expect(yield* botThreadWrites(threadId)).toEqual(writes);
+        return { interrupt, writes, admittedSettle };
+      }).pipe(Effect.provide([codeyFixture(config, turns, responses).layer, logs]), Effect.scoped);
+
+      yield* Effect.gen(function* () {
+        const { threadId, request } = interrupt;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        expect(yield* recovery.recover).toMatchObject({ retiredEffects: 0 });
+        // Exercise the original race deterministically by delivering the same cleanup after the tombstone.
+        const commandId = CommandId.make("late-job-interrupt");
+        const bridge = yield* BotBridge.BotExecutionBridge;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const beforeDispatch = bridge.beforeDispatch;
+        const dispatch = orchestrator.dispatch;
+        const refusals: unknown[] = [];
+        // Resume an admission made before deletion, so the locked dispatch sees the tombstone first.
+        using _admission = vi
+          .spyOn(bridge, "beforeDispatch")
+          .mockImplementation((command) =>
+            command.commandId === admittedSettle.commandId
+              ? Effect.succeed(admittedSettle)
+              : beforeDispatch(command),
+          );
+        using _dispatch = vi.spyOn(orchestrator, "dispatch").mockImplementation((command) => {
+          const result = dispatch(command);
+          return command.commandId === admittedSettle.commandId
+            ? result.pipe(Effect.tapError((error) => Effect.sync(() => refusals.push(error))))
+            : result;
+        });
+        yield* outbox.enqueue(
+          [commandId, racingInterruptId].map((id) => ({ id, commandId: id, threadId, request })),
+        );
+        yield* worker.drain();
+        expect(refusals).toMatchObject([
+          { _tag: "OrchestratorDispatchError", cause: { _tag: "Y3BotsError", code: "deleted" } },
+        ]);
+        for (const id of [commandId, racingInterruptId]) {
+          expect(yield* outbox.get(id)).toMatchObject({
+            value: { lastError: null, status: "succeeded" },
+          });
+        }
+        expect(yield* recovery.reconcile("shutdown")).toMatchObject({ retiredEffects: 0 });
+        expect(yield* botThreadWrites(threadId)).toEqual(writes);
+      }).pipe(Effect.provide([harness({ ...config, botsEnabled }).layer, logs]), Effect.scoped);
+      expect(effectFailures).toEqual([]);
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect.each(["unchanged", "pause", "delete", "tighten", "after-dispatch"] as const)(
+  "rechecks Codey approval authority (%s)",
+  (action) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const responses: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput[] = [];
+      const runtime = codeyFixture(config, turns, responses);
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          defaultModelSelection: codeyModel,
+          permissionCeiling: "approval-required",
+        });
+        const threadId = home!.threadId;
+        yield* threads.dispatch(nativeMessage(threadId, "approval-start"));
+        yield* worker.drain();
+        const started = turns[0]!;
+        const providerSessionId = started.turn.providerThread.providerSessionId!;
+        const requestId = yield* emitRequest(started, "command", providerSessionId);
+        yield* waitFor(
+          threadId,
+          0,
+          (event) => event.type === "runtime-request.updated" && event.payload.id === requestId,
+        );
+        if (action === "pause") yield* bots.pause({ botId: bot.id });
+        else if (action === "delete") {
+          const removal = yield* bots
+            .remove({ botId: bot.id, confirmName: bot.name })
+            .pipe(Effect.forkScoped);
+          yield* waitFor(
+            threadId,
+            0,
+            (event) =>
+              event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request",
+          );
+          yield* worker.drain();
+          yield* Fiber.join(removal);
+        } else if (action === "tighten")
+          yield* bots.update({ botId: bot.id, permissionCeiling: "read-only" });
+        const result = yield* threads
+          .dispatch(
+            ThreadManagementService.withCreationProvenance(
+              {
+                type: "runtime-request.respond",
+                threadId,
+                commandId: CommandId.make("stale-codey-approval"),
+                requestId,
+                decision: "accept",
+              },
+              { createdBy: "user", creationSource: "web" },
+            ),
+          )
+          .pipe(Effect.result);
+        const dispatched = action === "unchanged" || action === "after-dispatch";
+        expect(result._tag).toBe(dispatched ? "Success" : "Failure");
+        if (action === "after-dispatch")
+          yield* bots.update({ botId: bot.id, permissionCeiling: "read-only" });
+        yield* worker.drain();
+        expect(responses).toEqual(
+          action === "unchanged"
+            ? [{ requestId, decision: "accept" }]
+            : action === "after-dispatch"
+              ? [{ requestId, decision: "cancel" }]
+              : [],
+        );
+      }).pipe(Effect.provide(runtime.layer));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "persists Codey skill digests and only re-pins retained skills on explicit re-authorization",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const digest = yield* Effect.service(Digest.Digest).pipe(
+        Effect.provide(Digest.layerWebCrypto),
+      );
+      const contents = (name: string, body: string) =>
+        `---\nname: ${name}\ndescription: test skill\n---\n${body}\n`;
+      const original = contents("review", "Authorized contents");
+      const changed = contents("review", "Changed without authorization");
+      const reviewDir = path.join(config.baseDir, "review");
+      yield* fs.makeDirectory(reviewDir);
+      const review = path.join(reviewDir, "SKILL.md");
+      yield* fs.writeFileString(review, original);
+      const otherDir = path.join(config.baseDir, "other");
+      yield* fs.makeDirectory(otherDir);
+      const other = path.join(otherDir, "SKILL.md");
+      yield* fs.writeFileString(other, contents("other", "A separate skill"));
+      const opened: ProviderAdapter.ProviderAdapterOpenSessionInput[] = [];
+      const runtime = codeyFixture(config, [], [], {
+        opened,
+        skills: [
+          { name: "review", path: review, enabled: true },
+          { name: "other", path: other, enabled: true },
+        ],
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const projects = yield* ProjectService.ProjectService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const store = yield* BotStore.BotStore;
+        const { id: projectId } = yield* projects.create({
+          projectId: ProjectId.make("pinned-skills"),
+          commandId: CommandId.make("create:pinned-skills"),
+          title: "Pinned skills",
+          workspaceRoot: config.baseDir,
+        });
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          workspaceMode: "project",
+          projectId,
+          defaultModelSelection: codeyModel,
+          permissionCeiling: "approval-required",
+          enabledSkills: ["review", "other"],
+        });
+        const pin = {
+          workspace: yield* fs.realPath(config.baseDir),
+          name: "review",
+          path: yield* fs.realPath(review),
+          sha256: yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(original)),
+        };
+        expect(yield* store.skillPins(bot.id)).toContainEqual(pin);
+        yield* fs.writeFileString(review, changed);
+        yield* bots.update({ botId: bot.id, enabledSkills: ["review"] });
+        expect(yield* store.skillPins(bot.id)).toEqual([pin]);
+        yield* threads.dispatch(nativeMessage(home!.threadId, "pin-check"));
+        yield* worker.drain();
+        expect(opened[0]?.botPolicy?.skills).toEqual([
+          { name: pin.name, path: pin.path, sha256: pin.sha256 },
+        ]);
+        const unchanged = yield* bots.update({ botId: bot.id, enabledSkills: ["review"] });
+        expect(yield* store.skillPins(bot.id)).toEqual([pin]);
+        const reauthorized = yield* bots.update({
+          botId: bot.id,
+          enabledSkills: ["review"],
+          reauthorizeSkills: true,
+          expectedUpdatedAt: unchanged.updatedAt,
+        });
+        expect(reauthorized.authVersion).toBe(unchanged.authVersion + 1);
+        expect(yield* store.skillPins(bot.id)).toEqual([
+          {
+            ...pin,
+            sha256: yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(changed)),
+          },
+        ]);
+      }).pipe(Effect.provide(BotStore.layer.pipe(Layer.provideMerge(runtime.layer))));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect.each(["pause", "delete", "tool", "gateway", "gateway during write"] as const)(
+  "orders %s against the final Codey approval response",
+  (action) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const atSend = yield* Deferred.make<void>();
+      const resumeSend = yield* Deferred.make<void>();
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const responses: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput[] = [];
+      const holdSend = Deferred.succeed(atSend, undefined).pipe(
+        Effect.andThen(Deferred.await(resumeSend)),
+      );
+      const runtime = codeyFixture(
+        config,
+        turns,
+        responses,
+        action === "gateway during write"
+          ? { beforeApprovalWrite: holdSend }
+          : { beforeApprovalSend: holdSend },
+      );
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const retained = "t3-code/t3_thread_read";
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          defaultModelSelection: codeyModel,
+          permissionCeiling: "approval-required",
+          enabledMcpServers: [retained, "t3-code/task_status"],
+        });
+        const threadId = home!.threadId;
+        yield* threads.dispatch(nativeMessage(threadId, "racing-approval"));
+        yield* worker.drain();
+        const started = turns[0]!;
+        const requestId = yield* emitRequest(
+          started,
+          "command",
+          started.turn.providerThread.providerSessionId!,
+        );
+        yield* waitFor(
+          threadId,
+          0,
+          (event) => event.type === "runtime-request.updated" && event.payload.id === requestId,
+        );
+        yield* threads.dispatch(
+          ThreadManagementService.withCreationProvenance(
+            {
+              type: "runtime-request.respond",
+              threadId,
+              commandId: CommandId.make("race-approval"),
+              requestId,
+              decision: "accept",
+            },
+            { createdBy: "user", creationSource: "web" },
+          ),
+        );
+        const sending = yield* worker.drain().pipe(Effect.forkScoped);
+        yield* Deferred.await(atSend);
+        const removing =
+          action !== "delete"
+            ? undefined
+            : yield* bots.remove({ botId: bot.id, confirmName: bot.name }).pipe(Effect.forkScoped);
+        if (action === "pause") yield* bots.pause({ botId: bot.id });
+        else if (action === "tool") {
+          const updated = yield* bots.update({ botId: bot.id, enabledMcpServers: [retained] });
+          expect(updated.status).toBe("active");
+          expect(updated.enabledMcpServers).toEqual([retained]);
+        } else if (action === "gateway") {
+          yield* settings.updateSettings({ mcpGatewayEnabled: false });
+        } else if (action === "delete") {
+          yield* waitFor(
+            threadId,
+            0,
+            (event) =>
+              event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request",
+          );
+        }
+        const disabling =
+          action === "gateway during write"
+            ? yield* settings.updateSettings({ mcpGatewayEnabled: false }).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => expect(responses).toEqual([{ requestId, decision: "accept" }])),
+                ),
+                Effect.forkScoped({ startImmediately: true }),
+              )
+            : undefined;
+        if (disabling) expect((yield* settings.getSettings).mcpGatewayEnabled).toBe(true);
+        yield* Deferred.succeed(resumeSend, undefined);
+        yield* Fiber.join(sending);
+        yield* worker.drain();
+        if (removing) yield* Fiber.join(removing);
+        if (disabling) expect((yield* Fiber.join(disabling)).mcpGatewayEnabled).toBe(false);
+        expect(responses).toEqual([
+          { requestId, decision: disabling === undefined ? "cancel" : "accept" },
+        ]);
+      }).pipe(Effect.provide(runtime.layer));
+    }).pipe(Effect.provide(node)),
 );
 
 it.effect("refuses a read-only chat on an adapter without a strict sandbox", () =>

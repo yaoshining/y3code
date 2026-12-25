@@ -22,7 +22,8 @@ import type {
   BotUpsertRolePresetInput,
   EnvironmentId,
 } from "@t3tools/contracts";
-import { T, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
+import { requestConfirmDialog } from "../confirmDialog";
 import { ArchiveIcon, PauseIcon, PlayIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button";
@@ -69,7 +70,15 @@ export function BotPauseButton({
   if (bot.status === "archived") return null;
   const active = bot.status === "active";
   const blocked =
-    !active && activation !== "supported" ? botCapabilityMessage(resolve, activation) : undefined;
+    !active && activation !== "supported"
+      ? botCapabilityMessage(
+          resolve,
+          activation,
+          providers.find(
+            ({ instanceId }) => instanceId === bot.defaultModelSelection.providerInstanceId,
+          )?.driver,
+        )
+      : undefined;
   return (
     <div className="grid justify-items-start gap-1">
       <Button
@@ -117,11 +126,17 @@ export function BotSettingsTab({
   onDelete: () => void;
 }) {
   const { bot } = detail;
+  const gt = useGT();
   const resolve = useMessages();
+  const [skillsReauthorized, setSkillsReauthorized] = useState(false);
   const [draft, setDraft] = useState<
     Omit<
       BotUpdateInput,
-      "botId" | "defaultModelSelection" | "expectedAuthVersion" | "expectedUpdatedAt"
+      | "botId"
+      | "defaultModelSelection"
+      | "expectedAuthVersion"
+      | "expectedUpdatedAt"
+      | "reauthorizeSkills"
     > & {
       defaultModelSelection?: BotModelSelection | null;
     }
@@ -159,7 +174,15 @@ export function BotSettingsTab({
     detail.capabilityReason,
   );
   const restoreBlock =
-    activation === "supported" ? undefined : botCapabilityMessage(resolve, activation);
+    activation === "supported"
+      ? undefined
+      : botCapabilityMessage(
+          resolve,
+          activation,
+          providers.find(
+            ({ instanceId }) => instanceId === bot.defaultModelSelection.providerInstanceId,
+          )?.driver,
+        );
   const capability =
     savedBotProviderReason(model, bot.defaultModelSelection, detail.capabilityReason) ??
     botCapabilityResult(providers, model, ceiling, servers, gatewayAvailable);
@@ -229,6 +252,34 @@ export function BotSettingsTab({
       : {}),
   };
   const settingsChanged = conflicted || (editing && updatedAtEdit !== bot.updatedAt);
+  const canReauthorize =
+    canUpdate && !editing && !pending && !settingsChanged && bot.enabledSkills.length > 0;
+  async function reauthorizeSkills() {
+    if (!canReauthorize) return;
+    setPending(true);
+    setSkillsReauthorized(false);
+    const confirmed = await requestConfirmDialog(
+      gt`Re-authorize the current skill files? Review them for changes before confirming.`,
+      { initialFocus: "cancel" },
+    );
+    if (confirmed) {
+      const result = await update({
+        environmentId,
+        input: {
+          botId: bot.id,
+          enabledSkills: bot.enabledSkills,
+          reauthorizeSkills: true,
+          expectedUpdatedAt: bot.updatedAt,
+        },
+      });
+      if (result._tag === "Success") setSkillsReauthorized(true);
+      else {
+        const error = Option.getOrUndefined(Cause.findErrorOption(result.cause));
+        if (error?._tag === "Y3BotsError" && error.code === "conflict") setConflicted(true);
+      }
+    }
+    setPending(false);
+  }
   const enabled =
     canUpdate &&
     !pending &&
@@ -458,6 +509,24 @@ export function BotSettingsTab({
                     )
                   }
                 />
+                {bot.enabledSkills.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!canReauthorize}
+                      onClick={() => void reauthorizeSkills()}
+                    >
+                      <T>Re-authorize skills</T>
+                    </Button>
+                    {skillsReauthorized && (
+                      <p role="status" className="text-sm text-muted-foreground">
+                        <T>Skills re-authorized.</T>
+                      </p>
+                    )}
+                  </div>
+                )}
               </BotCard>
               <div className="flex justify-end">
                 <Button type="submit" variant="silk" disabled={!enabled}>

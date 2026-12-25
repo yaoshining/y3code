@@ -629,7 +629,12 @@ export type ProviderAdapterError = typeof ProviderAdapterError.Type;
 
 export interface BotAdapterSessionPolicy {
   readonly ceiling: import("@t3tools/contracts").BotPermissionCeiling;
-  readonly skills: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+  readonly canonicalWorkspace?: string;
+  readonly skills: ReadonlyArray<{
+    readonly name: string;
+    readonly path: string;
+    readonly sha256?: string;
+  }>;
   readonly builtinMcp: boolean;
 }
 
@@ -637,6 +642,8 @@ export interface ProviderAdapterOpenSessionInput {
   /** Host-resolved Bot authority; never accepted from a client command. */
   readonly botPolicy?: BotAdapterSessionPolicy;
   readonly botPolicyFingerprint?: string;
+  /** Strict Bot approval lease: the transport closes the scope after writing or abandoning the reply. */
+  readonly authorizeBotApproval?: (scope: Scope.Scope) => Effect.Effect<boolean>;
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;

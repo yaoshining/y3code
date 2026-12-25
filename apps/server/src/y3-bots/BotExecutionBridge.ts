@@ -9,6 +9,7 @@ import {
   type CommandId,
   Y3BotsError,
   isRuntimeModeAbove,
+  type BotChat,
   type BotModelSelection,
   type BotProviderCapabilities,
   type OrchestrationV2ConversationMessage,
@@ -28,9 +29,12 @@ import {
   evaluateBotProviderCapability,
   intersectBotToolAllowlist,
   isExternalBotMcp,
+  narrowerBotCeiling as narrowerCeiling,
 } from "@t3tools/y3-bots/permissions";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -107,30 +111,20 @@ export const BotWorkerProject = Context.Reference<ProjectId | undefined>(
   },
 );
 
-const narrowerCeiling = (
-  left: BotPermissionCeiling,
-  right: BotPermissionCeiling,
-): BotPermissionCeiling =>
-  left === "read-only" || right === "read-only"
-    ? "read-only"
-    : isRuntimeModeAbove(left, right)
-      ? right
-      : left;
-
 const workerIsActive = (worker: StoredBotWorker) =>
   worker.status === "running" || worker.status === "needs_you" || worker.status === "queued";
-
-function narrowWorkerTools(bot: BotRecord, worker: StoredBotWorker): BotRecord {
-  const tools = intersectBotToolAllowlist(
-    { skills: bot.enabledSkills, mcpServers: bot.enabledMcpServers },
-    worker.toolAllowlist,
-  );
-  return { ...bot, enabledSkills: tools.skills, enabledMcpServers: tools.mcpServers };
-}
 
 type Policy = Effect.Success<ReturnType<PermissionResolver>>;
 type Check<A> = Effect.Effect<A, Y3BotsError>;
 interface ExecutionBridge {
+  readonly withAuthorizationCommit: <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+  readonly authorizeApprovalSend: (
+    scope: Scope.Scope,
+    check: Effect.Effect<boolean>,
+  ) => Effect.Effect<boolean>;
+  readonly skillPins: BotStore.BotStore["Service"]["skillPins"];
   readonly ownsThread: (threadId: ThreadId) => Check<boolean>;
   readonly isThreadDeleted: (threadId: ThreadId) => Check<boolean>;
   readonly assertThreadWritable: (threadId: ThreadId) => Check<void>;
@@ -143,6 +137,7 @@ interface ExecutionBridge {
   readonly capability: (input: {
     readonly model: ModelSelection;
     readonly ceiling: BotPermissionCeiling;
+    readonly requestedCeiling?: BotPermissionCeiling;
     readonly mcpServers: readonly string[];
   }) => Effect.Effect<"supported" | BotProviderCapabilityReason>;
   readonly requireCapability: (
@@ -162,7 +157,12 @@ interface ExecutionBridge {
     readonly continuing?: boolean;
   }) => Check<Policy | undefined>;
   readonly context: (threadId: ThreadId, text: string) => Check<string>;
-  readonly tools: (threadId: ThreadId, runtimeMode: RuntimeMode) => Check<Policy | undefined>;
+  readonly tools: (
+    threadId: ThreadId,
+    runtimeMode: RuntimeMode,
+  ) => Check<
+    (Policy & { readonly authVersion: number; readonly botId: BotRecord["id"] }) | undefined
+  >;
   readonly beforeDispatch: (command: BotCommand) => Check<OrchestrationV2ServerCommand>;
   readonly skipsDelegatedFollowup: (threadId: ThreadId) => Check<boolean>;
   readonly workerReportControls: <A extends WorkerReportControls>(
@@ -240,6 +240,9 @@ const mutationThreads = (command: BotCommand): readonly ThreadId[] => {
 };
 
 const disabled: ExecutionBridge = {
+  withAuthorizationCommit: (effect) => effect,
+  authorizeApprovalSend: () => Effect.succeed(false),
+  skillPins: () => Effect.succeed([]),
   ownsThread: () => Effect.succeed(false),
   isThreadDeleted: () => Effect.succeed(false),
   assertThreadWritable: () => Effect.void,
@@ -276,6 +279,9 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const gateway = yield* Effect.serviceOption(McpGateway.McpGateway);
   const ownsThread = store.ownsThread;
+  const authorization = yield* Semaphore.make(1);
+  const withAuthorizationCommit = authorization.withPermits(1);
+  yield* settings.registerWriteGuard?.(withAuthorizationCommit) ?? Effect.void;
   const authChanges = yield* PubSub.sliding<ProviderInstanceId>(64);
   const lastAuth = new Map<ProviderInstanceId, BotProviderAuthState>();
   const beforeThreadMutation = Effect.fn("BotExecutionBridge.beforeThreadMutation")(function* (
@@ -320,9 +326,36 @@ const make = Effect.gen(function* () {
       return yield* new Y3BotsError({ code: "forbidden", botId: owned.bot.id });
     return { ...owned, worker };
   });
+  const ownedPermissions = Effect.fn("BotExecutionBridge.ownedPermissions")(function* (
+    threadId: ThreadId,
+    bot: BotRecord,
+    chat: Pick<BotChat, "projectId" | "permissionCeiling">,
+    worker: StoredBotWorker | undefined,
+    runtimeMode: RuntimeMode,
+    snapshot: Parameters<PermissionResolver>[0]["snapshot"],
+  ) {
+    const parent = yield* permissions({
+      bot,
+      projectId: chat.projectId,
+      ceiling: chat.permissionCeiling,
+      runtimeMode,
+      ...(snapshot === undefined ? {} : { snapshot }),
+    });
+    if (worker === undefined) return parent;
+    const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
+    const tools = intersectBotToolAllowlist(parent.tools, worker.toolAllowlist);
+    return yield* permissions({
+      bot: { ...bot, enabledSkills: tools.skills, enabledMcpServers: tools.mcpServers },
+      projectId: shell?.projectId,
+      ceiling: narrowerCeiling(parent.ceiling, worker.permissionCeiling),
+      runtimeMode,
+      ...(snapshot === undefined ? {} : { snapshot }),
+    });
+  });
   const capability = Effect.fn("BotExecutionBridge.capability")(function* ({
     model,
     ceiling,
+    requestedCeiling,
     mcpServers,
   }: Parameters<ExecutionBridge["capability"]>[0]) {
     const provider = (yield* providers.getProviders).find(
@@ -346,9 +379,10 @@ const make = Effect.gen(function* () {
       model: model.model,
       capabilities,
       ceiling,
+      requestedCeiling,
       externalMcpRequested,
       gatewayAvailable:
-        externalMcpRequested &&
+        (externalMcpRequested || (provider?.driver === "codey" && ceiling !== "read-only")) &&
         Option.isSome(gateway) &&
         (yield* settings.getSettings.pipe(
           Effect.map(({ mcpGatewayEnabled }) => mcpGatewayEnabled),
@@ -473,21 +507,7 @@ const make = Effect.gen(function* () {
         detail: "Use the frozen Bot model.",
       });
     }
-    const target =
-      worker === undefined
-        ? chat.projectId
-        : (yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError)))
-            ?.projectId;
-    const policy = yield* permissions({
-      bot: worker === undefined ? bot : narrowWorkerTools(bot, worker),
-      projectId: target,
-      ceiling:
-        worker === undefined
-          ? chat.permissionCeiling
-          : narrowerCeiling(chat.permissionCeiling, worker.permissionCeiling),
-      runtimeMode,
-      ...(snapshot === undefined ? {} : { snapshot }),
-    });
+    const policy = yield* ownedPermissions(threadId, bot, chat, worker, runtimeMode, snapshot);
     yield* requireCapability({
       model: modelSelection,
       ceiling: policy.ceiling,
@@ -686,6 +706,7 @@ const make = Effect.gen(function* () {
     yield* requireCapability({
       model: input.modelSelection,
       ceiling,
+      requestedCeiling: input.runtimeMode,
       mcpServers: toolAllowlist.mcpServers,
       botId: bot.id,
     });
@@ -785,6 +806,16 @@ const make = Effect.gen(function* () {
     };
   });
   return {
+    withAuthorizationCommit,
+    authorizeApprovalSend: Effect.fn("BotExecutionBridge.authorizeApprovalSend")((scope, check) =>
+      Effect.uninterruptibleMask((restore) =>
+        restore(authorization.take(1)).pipe(
+          Effect.andThen(Scope.addFinalizer(scope, authorization.release(1))),
+          Effect.andThen(restore(check)),
+        ),
+      ),
+    ),
+    skillPins: store.skillPins,
     ownsThread,
     isThreadDeleted: (threadId) =>
       store.deletedThreadOwner(threadId).pipe(Effect.map((owner) => owner !== undefined)),
@@ -847,6 +878,11 @@ const make = Effect.gen(function* () {
     ) {
       if (!(yield* ownsThread(threadId))) return undefined;
       const { bot, chat, worker } = yield* checkOwnedThread(threadId, true);
+      const withRevision = (policy: Policy) => ({
+        ...policy,
+        authVersion: bot.authVersion,
+        botId: bot.id,
+      });
       const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
       const activeRun =
         shell?.activeRunId == null
@@ -864,7 +900,7 @@ const make = Effect.gen(function* () {
           run: activeRun,
           continuing: activeRun.status === "running" || activeRun.status === "waiting",
           ...(message === undefined ? {} : { message }),
-        });
+        }).pipe(Effect.map(withRevision));
       }
       if (worker !== undefined && (worker.autonomousRunId !== null || !workerIsActive(worker))) {
         const message = yield* currentThreadMessage(threadId);
@@ -876,7 +912,7 @@ const make = Effect.gen(function* () {
             modelSelection: thread.modelSelection,
             runtimeMode,
             message,
-          });
+          }).pipe(Effect.map(withRevision));
         }
         if (!workerIsActive(worker))
           return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
@@ -897,21 +933,14 @@ const make = Effect.gen(function* () {
                 active.configSnapshot.bounds.maxElapsedMs)))
       )
         return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
-      const projectId =
-        worker === undefined
-          ? chat.projectId
-          : (yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError)))
-              ?.projectId;
-      return yield* permissions({
-        bot: worker === undefined ? bot : narrowWorkerTools(bot, worker),
-        projectId,
-        ceiling:
-          worker === undefined
-            ? chat.permissionCeiling
-            : narrowerCeiling(chat.permissionCeiling, worker.permissionCeiling),
+      return yield* ownedPermissions(
+        threadId,
+        bot,
+        chat,
+        worker,
         runtimeMode,
-        ...(active === undefined ? {} : { snapshot: active.configSnapshot }),
-      });
+        active?.configSnapshot,
+      ).pipe(Effect.map(withRevision));
     }),
     beforeDispatch: Effect.fn("BotExecutionBridge.beforeDispatch")(function* (command: BotCommand) {
       yield* Effect.forEach(mutationThreads(command), beforeThreadMutation, { discard: true });

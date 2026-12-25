@@ -1,5 +1,6 @@
 import { Y3BotsError } from "@t3tools/contracts";
 import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
+import { selectBotSkills } from "../y3-bots/BotSkillAuthorizations.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { StrictBotMcp } from "../mcp/AgentMcpServers.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -971,23 +972,55 @@ export const layerWithOptions = (
           const provider = (yield* botCatalog.value.getProviders).find(
             ({ instanceId }) => instanceId === input.modelSelection.instanceId,
           );
-          const workspace = provider?.workspaceSnapshots?.find(({ cwd }) => cwd === input.cwd);
-          const skills = [
-            ...new Map(
-              [...(provider?.skills ?? []), ...(workspace?.skills ?? [])]
-                .filter(
-                  ({ name, enabled, path, userInvocationOnly }) =>
-                    enabled &&
-                    !userInvocationOnly &&
-                    policy.tools.skills.includes(name) &&
-                    /^\//.test(path),
-                )
-                .map(({ name, path }) => [name, { name, path }]),
-            ).values(),
-          ].sort((left, right) => left.name.localeCompare(right.name));
-          const botPolicy = { ceiling: policy.ceiling, skills, builtinMcp: botBuiltinMcp };
+          const writableCodey =
+            provider?.driver === "codey" && policy.ceiling === "approval-required";
+          if (
+            writableCodey &&
+            (input.cwd === null || Option.isNone(mcpGateway) || !(yield* mcpGatewayEnabled))
+          )
+            return yield* denied(
+              new Y3BotsError({ code: "unavailable", reason: "bot_mcp_gateway_unavailable" }),
+            );
+          const canonicalWorkspace =
+            writableCodey && input.cwd !== null
+              ? yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(denied))
+              : undefined;
+          const selected = selectBotSkills(provider, input.cwd, policy.tools.skills);
+          const pins =
+            canonicalWorkspace === undefined || selected.length === 0
+              ? []
+              : yield* bots.skillPins(policy.botId).pipe(Effect.mapError(denied));
+          const skills =
+            canonicalWorkspace === undefined
+              ? selected
+              : yield* Effect.forEach(selected, ({ name, path }) =>
+                  Effect.gen(function* () {
+                    const canonical = yield* fileSystem
+                      .realPath(path)
+                      .pipe(Effect.mapError(denied));
+                    const authorized = pins.filter(
+                      (pin) => pin.workspace === canonicalWorkspace && pin.name === name,
+                    );
+                    const pin = authorized.find((pin) => pin.path === canonical);
+                    if (pin !== undefined) return { name, path: canonical, sha256: pin.sha256 };
+                    if (authorized.length > 0)
+                      return yield* denied(
+                        "An allowlisted Bot skill no longer resolves to its authorized path.",
+                      );
+                    return { name, path };
+                  }),
+                );
+          const botPolicy = {
+            ceiling: policy.ceiling,
+            skills,
+            builtinMcp: botBuiltinMcp,
+            ...(canonicalWorkspace === undefined ? {} : { canonicalWorkspace }),
+          };
           const fingerprint = McpProviderSessions.hashToolInput({
-            lane: "strict-bot-v1",
+            lane: writableCodey ? "strict-bot-v2" : "strict-bot-v1",
+            ...(writableCodey
+              ? { runtimeMode: policy.runtimeMode, authVersion: policy.authVersion }
+              : {}),
             threadId: input.threadId,
             instanceId: input.modelSelection.instanceId,
             cwd: input.cwd,
@@ -995,7 +1028,7 @@ export const layerWithOptions = (
             tools: access.tools.fingerprint,
             mcpServers: [...policy.tools.mcpServers].sort(),
           });
-          return { access, botPolicy, fingerprint };
+          return { access, botPolicy, fingerprint, writableCodey };
         },
       );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
@@ -1036,7 +1069,7 @@ export const layerWithOptions = (
                 const botBuiltinMcp = "botBuiltinMcp" in access && access.botBuiltinMcp === true;
                 if (
                   strict &&
-                  tools.servers.length > 0 &&
+                  (tools.servers.length > 0 || botAccess?.writableCodey === true) &&
                   (Option.isNone(mcpGateway) || !(yield* mcpGatewayEnabled))
                 )
                   return yield* denied(
@@ -3117,6 +3150,7 @@ export const layerWithOptions = (
         eventSubscribers: LiveSessionEntry["eventSubscribers"],
         preparingCompactions: LiveSessionEntry["preparingCompactions"],
         readyCompactions: LiveSessionEntry["readyCompactions"],
+        authorizeApproval?: Effect.Effect<boolean>,
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
         const prepareCompaction = runtime.prepareCompaction;
@@ -3421,9 +3455,16 @@ export const layerWithOptions = (
           respondToRuntimeRequest: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(
-                runtime
-                  .respondToRuntimeRequest(input)
-                  .pipe(turnMetrics("runtime-request-response")),
+                (authorizeApproval !== undefined && input.decision?.startsWith("accept")
+                  ? authorizeApproval.pipe(
+                      Effect.flatMap((authorized) =>
+                        runtime.respondToRuntimeRequest(
+                          authorized ? input : { requestId: input.requestId, decision: "cancel" },
+                        ),
+                      ),
+                    )
+                  : runtime.respondToRuntimeRequest(input)
+                ).pipe(turnMetrics("runtime-request-response")),
               ),
             ),
         };
@@ -3988,7 +4029,17 @@ export const layerWithOptions = (
                 instanceId: input.modelSelection.instanceId,
                 expectedDriver: input.expectedDriver,
               };
-              const botAccess = yield* strictBotAccess({ ...input, cwd });
+              const botAccess = yield* strictBotAccess({ ...input, cwd }).pipe(
+                Effect.tapError(() =>
+                  existing?.botPolicyFingerprint === undefined
+                    ? Effect.void
+                    : releaseEntry({
+                        providerSessionId: input.providerSessionId,
+                        reason: "manual_shutdown",
+                        detail: "Bot session isolation is no longer available.",
+                      }),
+                ),
+              );
               if (
                 existing !== undefined &&
                 existing.botPolicyFingerprint !== botAccess?.fingerprint
@@ -4102,6 +4153,13 @@ export const layerWithOptions = (
                   Effect.forkIn(sessionScope),
                 );
               }
+              const authorizeApproval =
+                botAccess?.writableCodey === true
+                  ? strictBotAccess({ ...input, cwd }).pipe(
+                      Effect.map((current) => current?.fingerprint === botAccess.fingerprint),
+                      Effect.orElseSucceed(() => false),
+                    )
+                  : undefined;
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -4115,6 +4173,12 @@ export const layerWithOptions = (
                       : {
                           botPolicy: botAccess.botPolicy,
                           botPolicyFingerprint: botAccess.fingerprint,
+                          ...(authorizeApproval === undefined
+                            ? {}
+                            : {
+                                authorizeBotApproval: (scope: Scope.Scope) =>
+                                  bots.authorizeApprovalSend(scope, authorizeApproval),
+                              }),
                         }),
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
@@ -4176,6 +4240,7 @@ export const layerWithOptions = (
                 eventSubscribers,
                 preparingCompactions,
                 readyCompactions,
+                authorizeApproval,
               );
               const shared =
                 runtime.providerSession.capabilities.sessions

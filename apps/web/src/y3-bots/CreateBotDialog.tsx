@@ -130,19 +130,19 @@ export function CreateBotDialog({
     avatarStylePrompt,
   } = draft;
   const refreshStamp = useAtomValue(providerManualRefreshStampAtom(environmentId));
+  const rejectionKey = JSON.stringify([
+    environmentId,
+    selection,
+    ceiling,
+    servers.toSorted(),
+    gatewayAvailable,
+    refreshStamp,
+  ]);
   const [rejection, setRejection] = useState<{
-    environmentId: EnvironmentId;
-    selection: NonNullable<BotCreateDraft["selection"]>;
-    refreshStamp: typeof refreshStamp;
+    key: string;
     reason: BotCapabilityFailure;
   } | null>(null);
-  const liveReason =
-    rejection?.environmentId === environmentId &&
-    rejection.selection.providerInstanceId === selection?.providerInstanceId &&
-    rejection.selection.model === selection.model &&
-    rejection.refreshStamp === refreshStamp
-      ? rejection.reason
-      : undefined;
+  const liveReason = rejection?.key === rejectionKey ? rejection.reason : undefined;
   const capability =
     liveReason ?? botCapabilityResult(providers, selection, ceiling, servers, gatewayAvailable);
   const canCreate = useAtomValue(y3Bots.create.permissionAtom(environmentId));
@@ -282,7 +282,7 @@ export function CreateBotDialog({
             });
         if (result._tag === "Failure") {
           const reason = botCapabilityFailureReason(result.cause);
-          if (reason !== null) setRejection({ environmentId, selection, refreshStamp, reason });
+          if (reason !== null) setRejection({ key: rejectionKey, reason });
           if (proposal && isBotProposalConflict(result.cause)) {
             setConflicted(true);
             onConflict?.();

@@ -109,6 +109,7 @@ const make = Effect.gen(function* () {
       yield* execution.requireCapability({
         model: toModelSelection(modelSelection),
         ceiling: policy.ceiling,
+        requestedCeiling: ceiling,
         mcpServers: policy.tools.mcpServers,
         botId: bot.id,
       });

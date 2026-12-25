@@ -3,6 +3,7 @@ import {
   type BotPermissionCeiling,
   type BotRecord,
   type BotRunState,
+  CODEY_STRICT_BOT_UPGRADE_REQUIRED,
   BotProviderCapabilityReason,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -23,7 +24,7 @@ const messages = {
   ),
   model_unavailable: msg("The selected Bot model is unavailable."),
   sandbox_unavailable: msg(
-    "The strict read-only sandbox is unavailable on this platform or provider version.",
+    "The strict read-only sandbox is unavailable. Check the sandbox on the Bot host and refresh the provider.",
   ),
   bot_mcp_isolation_unsupported: msg(
     "Bot MCP isolation is not supported by this provider version.",
@@ -33,19 +34,35 @@ const messages = {
   ),
   bot_mcp_gateway_unavailable: msg("The Bot MCP gateway is unavailable."),
   non_readonly_unsupported: msg("This provider supports only read-only Bot sessions."),
+  runtime_mode_unsupported: msg("Strict Codey Bots support only Read-only or Approval required."),
+  writable_sandbox_unavailable: msg(
+    "Codey failed to verify the writable sandbox on this host. Use a read-only Bot or check the Codey sandbox and refresh the provider.",
+  ),
   capability_unknown: msg("Strict Bot isolation capabilities could not be verified."),
-} satisfies Record<BotProviderCapabilityReason, string>;
-
-const codeyUpgradeReason = "codey_strict_bot_upgrade_required";
+} satisfies Record<
+  Exclude<BotProviderCapabilityReason, typeof CODEY_STRICT_BOT_UPGRADE_REQUIRED>,
+  string
+>;
 const codeyInstallCommand = 'bash codey/install.sh "$(git rev-parse HEAD)"';
 const codeyProbeCommand = "codey acp --probe-bot-capabilities";
 const codeyProtocol = "protocolVersion: 1";
 
-export type BotCapabilityFailure = BotProviderCapabilityReason | typeof codeyUpgradeReason;
+export type BotCapabilityFailure = BotProviderCapabilityReason;
 export type BotCapabilityResult = "supported" | BotCapabilityFailure;
 
-export function botCapabilityMessage(resolve: MessageResolver, reason: BotCapabilityFailure) {
-  return reason === codeyUpgradeReason
+export function botCapabilityMessage(
+  resolve: MessageResolver,
+  reason: BotCapabilityFailure,
+  driver?: ServerProvider["driver"],
+) {
+  if (reason === "non_readonly_unsupported" && driver === "codey") {
+    return resolve(
+      msg(
+        "This Codey version supports only read-only Bot sessions. Upgrade Codey for strict Bot v2 to use Approval required.",
+      ),
+    );
+  }
+  return reason === CODEY_STRICT_BOT_UPGRADE_REQUIRED
     ? resolve(
         msg`This Codey binary does not support strict-Bot ACP v1 (Codey PR #91+). On the macOS host with Node.js 22.19 or newer, check out a reviewed Codey commit that includes PR #91 and run the official installer from that checkout: ${{ codeyInstallCommand }}. Then run ${{ codeyProbeCommand }} and confirm ${{ codeyProtocol }} before refreshing the Codey provider.`,
       )
@@ -113,7 +130,7 @@ export function botCapabilityResult(
   gatewayAvailable: boolean,
 ): BotCapabilityResult {
   const provider = providers.find(({ instanceId }) => instanceId === model?.providerInstanceId);
-  const capability = evaluateBotProviderCapability({
+  return evaluateBotProviderCapability({
     provider,
     model: model?.model ?? "",
     capabilities: provider?.botCapabilities,
@@ -121,11 +138,4 @@ export function botCapabilityResult(
     externalMcpRequested: servers.some(isExternalBotMcp),
     gatewayAvailable,
   });
-  return (capability === "capability_unknown" ||
-    capability === "sandbox_unavailable" ||
-    capability === "bot_mcp_isolation_unsupported") &&
-    provider?.driver === "codey" &&
-    provider.botCapabilities?.reasons?.includes(codeyUpgradeReason)
-    ? codeyUpgradeReason
-    : capability;
 }

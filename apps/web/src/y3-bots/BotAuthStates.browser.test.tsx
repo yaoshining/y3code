@@ -8,6 +8,7 @@ import {
   Y3BotsError,
   type BotDetail,
   type BotIndexEvent,
+  type BotProviderCapabilityReason,
   type BotIndexSnapshot,
   type BotSummary,
 } from "@t3tools/contracts";
@@ -92,11 +93,30 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
       instanceId: "codey",
       displayName: "Verified Codey",
       models,
-      botCapabilities: verified,
+      botCapabilities: {
+        ...verified,
+        strictWritable: {
+          protocolVersion: 2,
+          sandbox: "workspace-write",
+          backend: "darwin-seatbelt",
+          approval: "acp_request_permission_once",
+          approvalTools: ["edit", "write", "bash", "mcp"],
+          mcpIsolation: "gateway_only",
+          skillsIsolation: "allowlist_only",
+          workerNetwork: "deny",
+          runtimeModes: ["approval-required"],
+          status: "supported",
+          reasons: [],
+        },
+      },
     },
   ];
   const thread = threadWithHistory("bot-auth-states", 0);
-  using _environment = installFakeEnvironment([thread], { botsEnabled: true, providers });
+  using _environment = installFakeEnvironment([thread], {
+    botsEnabled: true,
+    providers,
+    settings: { mcpGatewayEnabled: true },
+  });
   const botId = BotId.make("signed-out-bot");
   const chatId = BotChatId.make("signed-out-home");
   const selection = { providerInstanceId: signedOutId, model: "fixture" };
@@ -175,8 +195,9 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
   using _list = answerRpc(methods.list, () =>
     Effect.succeed({ revision: index.revision, bots: [...index.bots, archived] }),
   );
+  let rejection: BotProviderCapabilityReason = "provider_unauthenticated";
   const createRejected = vi.fn(() =>
-    Effect.fail(new Y3BotsError({ code: "unavailable", reason: "provider_unauthenticated" })),
+    Effect.fail(new Y3BotsError({ code: "unavailable", reason: rejection })),
   );
   using _create = answerRpc(methods.create, createRejected);
   using _get = answerRpc(methods.get, () => Effect.succeed(detail));
@@ -244,6 +265,26 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
     }),
   );
   await expect.element(create).toBeEnabled();
+
+  rejection = "writable_sandbox_unavailable";
+  const ceiling = dialog.getByRole("combobox", { name: "Permission ceiling", exact: true });
+  await userEvent.click(ceiling);
+  await userEvent.click(page.getByRole("option", { name: "Approval required", exact: true }));
+  await userEvent.click(
+    dialog.getByRole("checkbox", { name: "I approve the elevated permission ceiling." }),
+  );
+  await expect.element(create).toBeEnabled();
+  await userEvent.click(create);
+  await expect
+    .element(alert.getByText("Codey failed to verify the writable sandbox", { exact: false }))
+    .toBeVisible();
+  await expect.element(create).toBeDisabled();
+  await userEvent.click(ceiling);
+  await userEvent.click(page.getByRole("option", { name: "Read-only", exact: true }));
+  await expect.element(alert).not.toBeInTheDocument();
+  await expect.element(create).toBeEnabled();
+  expect(createRejected).toHaveBeenCalledTimes(2);
+
   await userEvent.click(dialog.getByRole("button", { name: "Cancel", exact: true }));
   await userEvent.click(page.getByRole("button", { name: "Bots menu", exact: true }));
   await userEvent.click(page.getByRole("menuitem", { name: "Archived Bots", exact: true }));

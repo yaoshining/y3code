@@ -1,4 +1,9 @@
-import type { BotProviderCapabilities } from "@t3tools/contracts";
+import {
+  BotStrictWritableCapability,
+  CODEY_STRICT_BOT_UPGRADE_REQUIRED,
+  CODEY_STRICT_WRITABLE_INVALID,
+  type BotProviderCapabilities,
+} from "@t3tools/contracts";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
@@ -18,7 +23,9 @@ const ProbeResponse = Schema.Struct({
   mcpIsolation: Schema.Literals(["gateway_only", "unsupported"]),
   skillsIsolation: Schema.Literals(["allowlist_only", "unsupported"]),
   reasons: Schema.Array(Schema.String),
+  strictWritable: Schema.optionalKey(Schema.Unknown),
 });
+const decodeWritable = Schema.decodeUnknownOption(BotStrictWritableCapability);
 const decodeProbe = Schema.decodeUnknownOption(Schema.fromJsonString(ProbeResponse));
 const decodeProbeVersion = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ protocolVersion: Schema.Literal(1) })),
@@ -32,7 +39,7 @@ const unavailable = (reason: string): BotProviderCapabilities => ({
 });
 const unsupportedPlatform = unavailable("sandbox_unsupported_platform");
 const upgradeRequired = {
-  ...unavailable("codey_strict_bot_upgrade_required"),
+  ...unavailable(CODEY_STRICT_BOT_UPGRADE_REQUIRED),
   readOnlySandbox: "unknown",
 } satisfies BotProviderCapabilities;
 const unknown = (reason: string): BotProviderCapabilities => ({
@@ -46,7 +53,7 @@ export const runBotAcpProbe = Effect.fn("Codey.runBotAcpProbe")(function* (
   executable: string,
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
-  timeout: Duration.Input = "1500 millis",
+  timeout: Duration.Input = "3000 millis",
 ) {
   if (platform !== "darwin") return unsupportedPlatform;
   const result = yield* spawnAndCollect(
@@ -68,14 +75,21 @@ export const runBotAcpProbe = Effect.fn("Codey.runBotAcpProbe")(function* (
       const { readOnlySandbox, mcpIsolation, skillsIsolation, reasons } = parsed.value;
       if (code !== 0 && readOnlySandbox !== "unavailable")
         return unknown("Codey capability probe failed.");
+      const writable = decodeWritable(parsed.value.strictWritable);
+      const writableInvalid =
+        Object.hasOwn(parsed.value, "strictWritable") && Option.isNone(writable);
+      const probeReasons =
+        readOnlySandbox === "unavailable" && reasons.length === 0
+          ? ["sandbox_preflight_failed"]
+          : reasons;
       return {
         readOnlySandbox,
         mcpIsolation,
         skillsIsolation,
-        reasons:
-          readOnlySandbox === "unavailable" && reasons.length === 0
-            ? ["sandbox_preflight_failed"]
-            : reasons,
+        reasons: writableInvalid ? [...probeReasons, CODEY_STRICT_WRITABLE_INVALID] : probeReasons,
+        ...(Option.isSome(writable) && (code === 0 || writable.value.status === "unavailable")
+          ? { strictWritable: writable.value }
+          : {}),
       };
     }),
     Effect.orElseSucceed(() => unknown("Codey capability probe failed.")),
@@ -103,7 +117,9 @@ export const makeBotAcpProbe = Effect.fn("Codey.makeBotAcpProbe")(function* (
     {
       capacity: 1,
       timeToLive: (exit) =>
-        exit._tag === "Success" && exit.value.readOnlySandbox !== "unknown"
+        exit._tag === "Success" &&
+        exit.value.readOnlySandbox !== "unknown" &&
+        exit.value.strictWritable?.status !== "unavailable"
           ? Duration.infinity
           : "30 seconds",
     },

@@ -531,6 +531,7 @@ export const BotUpdateInput = Schema.Struct({
   botId: BotId,
   expectedAuthVersion: Schema.optionalKey(Schema.Int),
   expectedUpdatedAt: Schema.optionalKey(IsoDateTime),
+  reauthorizeSkills: Schema.optionalKey(Schema.Literal(true)),
   name: Schema.optionalKey(BotName),
   avatar: Schema.optionalKey(BotAvatar),
   role: Schema.optionalKey(BotRole),

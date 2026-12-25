@@ -43,6 +43,7 @@ import {
   type BotRecord,
   type BotRollbackMemoryFileInput,
   type BotStatus,
+  type ProviderInstanceId,
   type BotSummary,
   type BotUpdateInput,
   type BotWriteMemoryFileInput,
@@ -64,6 +65,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { isInteractiveLocalMcpThread } from "../mcp/McpInvocationContext.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -85,6 +87,7 @@ import {
 } from "./BotExecutionBridge.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotSessions from "./BotSessions.ts";
+import { makeSkillAuthorizer } from "./BotSkillAuthorizations.ts";
 import * as BotStore from "./BotStore.ts";
 import * as BotWorkers from "./BotWorkers.ts";
 
@@ -101,8 +104,11 @@ const make = Effect.gen(function* () {
   const automation = yield* BotAutomations.make(workers.cancelRunWorkers);
   const scheduler = yield* Scheduler.Scheduler;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const bridge = yield* BotExecutionBridge;
+  const pinSkills = yield* makeSkillAuthorizer;
+  const authorizationCommit = bridge.withAuthorizationCommit;
   const gateway = Option.getOrUndefined(yield* Effect.serviceOption(McpGateway.McpGateway));
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hostEnvironmentId = yield* environment.getEnvironmentId;
@@ -451,6 +457,52 @@ const make = Effect.gen(function* () {
     };
   });
   const avatars = yield* RolesAndAvatars.make({ now, serialized, needBot, publish });
+  const resolveSkillPins = Effect.fn("BotService.resolveSkillPins")(function* (
+    bot: BotRecord,
+    allowed: readonly string[],
+    existing: boolean,
+  ) {
+    if (allowed.length === 0) return [];
+    const targets: Array<{ instanceId: ProviderInstanceId; cwd: string }> = [];
+    const readFailed = Effect.tapError((cause) =>
+      Effect.logWarning("Could not resolve a Bot skill authorization target", {
+        botId: bot.id,
+        cause,
+      }),
+    );
+    const internal = () => new Y3BotsError({ code: "internal", botId: bot.id });
+    const add = Effect.fnUntraced(function* (
+      instanceId: ProviderInstanceId,
+      projectId: ProjectId | undefined,
+      worktreePath?: string | null,
+    ) {
+      if (worktreePath != null) targets.push({ instanceId, cwd: worktreePath });
+      else if (projectId !== undefined) {
+        const project = yield* projects
+          .getById(projectId)
+          .pipe(readFailed, Effect.mapError(internal));
+        if (Option.isSome(project)) targets.push({ instanceId, cwd: project.value.workspaceRoot });
+      }
+    });
+    yield* add(bot.defaultModelSelection.providerInstanceId, bot.projectId ?? bot.backingProjectId);
+    if (existing) {
+      for (const chat of yield* store.listChats(bot.id)) {
+        const shell = yield* threads
+          .getThreadShell(chat.threadId)
+          .pipe(readFailed, Effect.mapError(internal));
+        yield* add(
+          chat.frozenModelSelection.providerInstanceId,
+          shell?.projectId ?? chat.projectId,
+          shell?.worktreePath,
+        );
+      }
+      for (const worker of yield* workerStore.list(bot.id, true)) {
+        if (worker.worktreePath !== null)
+          yield* add(worker.providerInstanceId, undefined, worker.worktreePath);
+      }
+    }
+    return yield* pinSkills(targets, allowed);
+  });
   const provisionBot = Effect.fn("BotService.provisionBot")(function* (
     input: BotCreateInput,
     onProvisioned?: (bot: BotRecord) => Effect.Effect<void, Y3BotsError>,
@@ -494,7 +546,14 @@ const make = Effect.gen(function* () {
         createdAt,
         updatedAt: createdAt,
       };
-      yield* store.insert(bot);
+      const pins = yield* resolveSkillPins(bot, bot.enabledSkills, false);
+      yield* store.transaction(
+        store
+          .insert(bot)
+          .pipe(
+            Effect.andThen(pins.length === 0 ? Effect.void : store.saveSkillPins(bot.id, pins)),
+          ),
+      );
       yield* memory.write({
         botId: id,
         path: "SOUL.md",
@@ -523,57 +582,79 @@ const make = Effect.gen(function* () {
     botId,
     expectedAuthVersion,
     expectedUpdatedAt,
+    reauthorizeSkills,
     ...patch
   }: BotUpdateInput) {
     const sameAllowlist = (left: readonly string[], right: readonly string[]) =>
       left.every((entry) => right.includes(entry)) && right.every((entry) => left.includes(entry));
-    const { bot, changedAuthority } = yield* store.transaction(
-      Effect.gen(function* () {
-        const previous = yield* needBot(botId);
-        if (
-          (expectedAuthVersion !== undefined && previous.authVersion !== expectedAuthVersion) ||
-          (expectedUpdatedAt !== undefined && previous.updatedAt !== expectedUpdatedAt)
-        )
-          return yield* new Y3BotsError({ code: "conflict", botId });
-        if (patch.avatar !== undefined) {
-          yield* avatars.validateReference(patch.avatar, botId);
-          if (!RolesAndAvatars.avatarsEqual(patch.avatar, previous.avatar)) {
-            yield* avatars.clearAvatarHistory(botId);
+    const current = yield* needBot(botId);
+    if (
+      (expectedAuthVersion !== undefined && current.authVersion !== expectedAuthVersion) ||
+      (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt)
+    )
+      return yield* new Y3BotsError({ code: "conflict", botId });
+    const updated = { ...current, ...patch };
+    const changedSkills = !sameAllowlist(updated.enabledSkills, current.enabledSkills);
+    if (reauthorizeSkills && (!patch.enabledSkills?.length || changedSkills))
+      return yield* new Y3BotsError({ code: "invalid_input", botId });
+    if (
+      patch.defaultModelSelection !== undefined ||
+      patch.permissionCeiling !== undefined ||
+      patch.enabledMcpServers !== undefined ||
+      patch.enabledSkills !== undefined
+    ) {
+      yield* bridge.requireCapability({
+        model: toModelSelection(updated.defaultModelSelection),
+        ceiling: updated.permissionCeiling,
+        mcpServers: updated.enabledMcpServers,
+        botId,
+      });
+    }
+    // Revoking a skill must not bless edits made by the Bot to any skill that remains enabled.
+    const newPins = reauthorizeSkills
+      ? yield* resolveSkillPins(updated, updated.enabledSkills, true)
+      : changedSkills
+        ? yield* resolveSkillPins(
+            updated,
+            updated.enabledSkills.filter((name) => !current.enabledSkills.includes(name)),
+            true,
+          )
+        : [];
+    const { bot, changedAuthority } = yield* authorizationCommit(
+      store.transaction(
+        Effect.gen(function* () {
+          if (patch.avatar !== undefined) {
+            yield* avatars.validateReference(patch.avatar, botId);
+            if (!RolesAndAvatars.avatarsEqual(patch.avatar, current.avatar)) {
+              yield* avatars.clearAvatarHistory(botId);
+            }
           }
-        }
-        const updated = {
-          ...previous,
-          ...patch,
-          updatedAt: BotStore.nextBotUpdatedAt(previous.updatedAt, yield* now),
-        };
-        if (
-          patch.defaultModelSelection !== undefined ||
-          patch.permissionCeiling !== undefined ||
-          patch.enabledMcpServers !== undefined ||
-          patch.enabledSkills !== undefined
-        ) {
-          yield* bridge.requireCapability({
-            model: toModelSelection(updated.defaultModelSelection),
-            ceiling: updated.permissionCeiling,
-            mcpServers: updated.enabledMcpServers,
-            botId,
+          const changedAuthority =
+            reauthorizeSkills === true ||
+            changedSkills ||
+            updated.permissionCeiling !== current.permissionCeiling ||
+            !sameAllowlist(updated.enabledMcpServers, current.enabledMcpServers);
+          const bot = {
+            ...updated,
+            updatedAt: BotStore.nextBotUpdatedAt(current.updatedAt, yield* now),
+            authVersion: changedAuthority ? current.authVersion + 1 : current.authVersion,
+          };
+          yield* store.update(bot, {
+            ...(expectedAuthVersion === undefined ? {} : { expectedAuthVersion }),
+            ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
           });
-        }
-        const changedAuthority =
-          updated.permissionCeiling !== previous.permissionCeiling ||
-          !sameAllowlist(updated.enabledSkills, previous.enabledSkills) ||
-          !sameAllowlist(updated.enabledMcpServers, previous.enabledMcpServers);
-        const bot = {
-          ...updated,
-          authVersion: changedAuthority ? previous.authVersion + 1 : previous.authVersion,
-        };
-        yield* store.update(bot, {
-          ...(expectedAuthVersion === undefined ? {} : { expectedAuthVersion }),
-          ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
-        });
-        if (changedAuthority) yield* automation.clearQueued(bot.id, "authorization_revoked");
-        return { bot, changedAuthority };
-      }),
+          if (reauthorizeSkills || changedSkills) {
+            const retained = reauthorizeSkills
+              ? []
+              : (yield* store.skillPins(botId)).filter(({ name }) =>
+                  bot.enabledSkills.includes(name),
+                );
+            yield* store.saveSkillPins(botId, [...retained, ...newPins]);
+          }
+          if (changedAuthority) yield* automation.clearQueued(bot.id, "authorization_revoked");
+          return { bot, changedAuthority };
+        }),
+      ),
     );
     if (changedAuthority) {
       yield* invalidateThreadAuthority(bot);
@@ -600,16 +681,18 @@ const make = Effect.gen(function* () {
       authVersion: status === "active" ? previous.authVersion : previous.authVersion + 1,
       updatedAt: BotStore.nextBotUpdatedAt(previous.updatedAt, yield* now),
     };
-    yield* store.transaction(
-      Effect.gen(function* () {
-        yield* store.update(bot);
-        if (status !== "active")
-          yield* automation.clearQueued(
-            bot.id,
-            status === "paused" ? "bot_paused" : "bot_archived",
-          );
-        yield* automation.reschedule(bot);
-      }),
+    yield* authorizationCommit(
+      store.transaction(
+        Effect.gen(function* () {
+          yield* store.update(bot);
+          if (status !== "active")
+            yield* automation.clearQueued(
+              bot.id,
+              status === "paused" ? "bot_paused" : "bot_archived",
+            );
+          yield* automation.reschedule(bot);
+        }),
+      ),
     );
     if (status !== "active") {
       yield* invalidateThreadAuthority(bot);
@@ -626,11 +709,13 @@ const make = Effect.gen(function* () {
     const failure = () => new Y3BotsError({ code: "conflict", botId });
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failure));
     if (shell === null || shell.deletedAt !== null) return;
+    const stopCommandId = CommandId.make(`y3-bot-delete-stop:${yield* random.uuidV4()}`);
+    const interruptCommands = [stopCommandId];
     const stopped = yield* threads
       .dispatch({
         type: "thread.stop",
         threadId,
-        commandId: CommandId.make(`y3-bot-delete-stop:${yield* random.uuidV4()}`),
+        commandId: stopCommandId,
         reason: "Bot deleted",
       })
       .pipe(Effect.mapError(failure));
@@ -660,12 +745,14 @@ const make = Effect.gen(function* () {
     const active = runs.filter(ThreadManagementService.isActiveRun);
     for (const run of active) {
       if (requested.has(run.id)) continue;
+      const commandId = CommandId.make(`y3-bot-delete-interrupt:${yield* random.uuidV4()}`);
+      interruptCommands.push(commandId);
       yield* orchestrator
         .dispatch({
           type: "run.interrupt",
           threadId,
           runId: run.id,
-          commandId: CommandId.make(`y3-bot-delete-interrupt:${yield* random.uuidV4()}`),
+          commandId,
           reason: "Bot deleted",
           holdQueue: true,
           allowAlreadySettled: true,
@@ -678,6 +765,20 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(failure));
       if (result.timedOut) return yield* failure();
     }
+    // The terminal event cancels the approval, but the Stop follow-up and checkpoint still write.
+    const effects = yield* Effect.forEach(interruptCommands, outbox.listByCommandId).pipe(
+      Effect.mapError(failure),
+    );
+    const settling = effects
+      .flat()
+      .flatMap(({ id, request }) => (request.type === "provider-turn.interrupt" ? [id] : []));
+    for (const runId of new Set([...requested, ...active.map(({ id }) => id)])) {
+      if (runId !== null) settling.push(`effect:checkpoint.capture:${runId}`);
+    }
+    yield* Effect.forEach(settling, outbox.awaitSettled, { discard: true }).pipe(
+      Effect.timeoutOption(15_000),
+      Effect.mapError(failure),
+    );
   });
   const remove = Effect.fn("BotService.delete")(function* (input: BotDeleteInput) {
     const bot = yield* needBot(input.botId);
@@ -689,7 +790,7 @@ const make = Effect.gen(function* () {
       authVersion: bot.authVersion + 1,
       updatedAt: BotStore.nextBotUpdatedAt(bot.updatedAt, yield* now),
     } as const;
-    yield* store.update(revoked);
+    yield* authorizationCommit(store.update(revoked));
     yield* invalidateThreadAuthority(revoked);
     yield* workers.abortWorkers(revoked);
     const ownedThreads = new Set([
@@ -768,14 +869,16 @@ const make = Effect.gen(function* () {
       updatedAt,
       archivedAt: status === "archived" ? updatedAt : null,
     };
-    yield* store.transaction(
-      Effect.gen(function* () {
-        yield* store.updateChat(chat);
-        if (status === "archived") {
-          yield* store.revokeNativeMessages(chat.id);
-          yield* automation.clearQueued(bot.id, "chat_archived", { chatId: chat.id });
-        }
-      }),
+    yield* authorizationCommit(
+      store.transaction(
+        Effect.gen(function* () {
+          yield* store.updateChat(chat);
+          if (status === "archived") {
+            yield* store.revokeNativeMessages(chat.id);
+            yield* automation.clearQueued(bot.id, "chat_archived", { chatId: chat.id });
+          }
+        }),
+      ),
     );
     if (status === "archived") yield* invalidateThreadAuthority(bot, chat.id);
     yield* publish(bot);
@@ -909,6 +1012,7 @@ const make = Effect.gen(function* () {
     yield* bridge.requireCapability({
       model: modelSelection,
       ceiling: policy.ceiling,
+      requestedCeiling: ceiling,
       mcpServers: policy.tools.mcpServers,
       botId: bot.id,
     });
@@ -953,7 +1057,7 @@ const make = Effect.gen(function* () {
       permissionCeiling: policy.ceiling,
       updatedAt: yield* now,
     };
-    yield* store.updateChat(updated);
+    yield* authorizationCommit(store.updateChat(updated));
     yield* publish(bot);
     return updated;
   }, serialized);
@@ -1502,9 +1606,11 @@ const make = Effect.gen(function* () {
     upsertAutomation: (input: BotUpsertAutomationInput) =>
       changeAutomation(input, automation.upsert),
     deleteAutomation: (input: BotAutomationIdInput) =>
-      changeAutomation(input, automation.remove).pipe(Effect.as(input)),
+      changeAutomation(input, (input) => authorizationCommit(automation.remove(input))).pipe(
+        Effect.as(input),
+      ),
     setAutomationEnabled: (input: BotSetAutomationEnabledInput) =>
-      changeAutomation(input, automation.setEnabled),
+      changeAutomation(input, (input) => authorizationCommit(automation.setEnabled(input))),
     runAutomationNow: (input: BotRunAutomationNowInput) =>
       changeAutomation(input, automation.runNow),
     listRuns: automation.listRuns,

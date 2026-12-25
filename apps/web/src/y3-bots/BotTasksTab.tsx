@@ -23,21 +23,34 @@ import { y3Bots } from "./state";
 
 export function BotSessionLink({
   environmentId,
+  detail,
   threadId,
   children,
   onOpen,
 }: {
   environmentId: EnvironmentId;
+  detail: BotDetail;
   threadId: ThreadId;
   children?: React.ReactNode;
   onOpen?: () => void;
 }) {
+  const worker = detail.workers.find(({ workerThreadId }) => workerThreadId === threadId);
+  const chat = worker
+    ? detail.chats.find(({ id }) => id === worker.chatId)
+    : detail.chats.find((item) => item.threadId === threadId);
+  if (!chat) return null;
   return (
     <Button
       size="sm"
       variant="outline"
       onClick={() => onOpen?.()}
-      render={<Link to="/$environmentId/$threadId" params={{ environmentId, threadId }} />}
+      render={
+        <Link
+          to="/bots/$environmentId/$botId"
+          params={{ environmentId, botId: detail.bot.id }}
+          search={{ chat: chat.id, ...(worker ? { worker: worker.id } : {}) }}
+        />
+      }
     >
       <ArrowUpRightIcon />
       {children ?? <T>Open session</T>}
@@ -302,7 +315,12 @@ function TaskDetails({
       />
       <div className="grid gap-2">
         {item.kind === "runtime_request" && threadId ? (
-          <BotSessionLink environmentId={environmentId} threadId={threadId} onOpen={onOpenSession}>
+          <BotSessionLink
+            environmentId={environmentId}
+            detail={detail}
+            threadId={threadId}
+            onOpen={onOpenSession}
+          >
             <ShieldIcon />
             {reason === "approval" ? <T>Inspect approval</T> : <T>Open request</T>}
           </BotSessionLink>
@@ -316,12 +334,6 @@ function TaskDetails({
             <ArrowUpRightIcon />
             <T>Open session</T>
           </Button>
-        ) : threadId ? (
-          <BotSessionLink
-            environmentId={environmentId}
-            threadId={threadId}
-            onOpen={onOpenSession}
-          />
         ) : null}
         {mayStop && item.kind === "run" && (
           <Button

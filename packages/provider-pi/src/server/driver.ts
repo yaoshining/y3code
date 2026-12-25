@@ -1,4 +1,9 @@
-import { evaluateBotIsolation, type ServerProvider, Y3BotsError } from "@t3tools/contracts";
+import {
+  evaluateBotIsolation,
+  evaluateCodeyBotMode,
+  type ServerProvider,
+  Y3BotsError,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { CodeySettings, PiSettings } from "../settings.ts";
 import * as Effect from "effect/Effect";
@@ -190,14 +195,16 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                 if (input.botPolicy === undefined) return yield* nativeAdapter.openSession(input);
                 const binary = yield* botAcp?.inspect() ?? Effect.undefined;
                 const isolation = evaluateBotIsolation(binary?.capabilities);
+                const mode = evaluateCodeyBotMode(binary?.capabilities, input.botPolicy.ceiling);
                 const reason =
-                  isolation !== "supported"
-                    ? isolation
-                    : input.botPolicy.ceiling !== "read-only"
-                      ? "non_readonly_unsupported"
-                      : undefined;
+                  mode === "codey_strict_bot_upgrade_required" ||
+                  mode === "writable_sandbox_unavailable"
+                    ? mode
+                    : isolation !== "supported"
+                      ? isolation
+                      : mode;
                 if (
-                  reason !== undefined ||
+                  reason !== "supported" ||
                   binary === undefined ||
                   botSelfInvocation === undefined
                 ) {
@@ -206,7 +213,7 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                     providerSessionId: input.providerSessionId,
                     cause: new Y3BotsError({
                       code: "unavailable",
-                      reason: reason ?? "capability_unknown",
+                      reason: reason === "supported" ? "capability_unknown" : reason,
                     }),
                   });
                 }

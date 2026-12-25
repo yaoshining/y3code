@@ -574,6 +574,12 @@ export function derivePendingThreadRequests(
     const item = projection.turnItems.findLast(
       (candidate) => candidate.type === "approval_request" && candidate.requestId === request.id,
     );
+    if (
+      request.responseCapability.type === "live" &&
+      request.responseCapability.requiresApprovalOptions &&
+      (item?.type !== "approval_request" || !item.options?.length)
+    )
+      continue;
     approvals.push({
       requestId: request.id,
       requestKind: request.kind,

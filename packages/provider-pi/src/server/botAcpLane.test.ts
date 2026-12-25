@@ -13,6 +13,7 @@ import type { ProviderAdapterOpenSessionInput } from "@t3tools/provider-core/ser
 import { appThread, testLayer, turnMessage } from "@t3tools/provider-testing/adapterHarness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -27,6 +28,16 @@ const strict = {
   mcpIsolation: "gateway_only",
   skillsIsolation: "allowlist_only",
 } as const;
+const strictWritable = {
+  protocolVersion: 2,
+  sandbox: "workspace-write",
+  backend: "darwin-seatbelt",
+  approval: "acp_request_permission_once",
+  approvalTools: ["edit", "write", "bash", "mcp"],
+  workerNetwork: "deny",
+  mcpIsolation: "gateway_only",
+  skillsIsolation: "allowlist_only",
+} as const;
 const instanceId = ProviderInstanceId.make("codey-test");
 const threadId = ThreadId.make("strict-bot-fixture");
 const providerSessionId = ProviderSessionId.make("strict-bot-session");
@@ -38,7 +49,17 @@ const fixture = Effect.fnUntraced(function* (scenario: string) {
   const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "y3-codey-test-" });
   const executable = path.join(cwd, "codey.cjs");
   const traceFile = path.join(cwd, "trace.jsonl");
-  const skillPath = path.join(cwd, "review", "SKILL.md");
+  const skillDir = path.join(cwd, "review");
+  yield* fs.makeDirectory(skillDir);
+  const skillPath = path.join(skillDir, "SKILL.md");
+  const skillContents =
+    "---\nname: review\ndescription: Reviews changes\n---\nReview these changes.\n";
+  yield* fs.writeFileString(skillPath, skillContents);
+  const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(Digest.layerWebCrypto));
+  const skillSha256 = yield* digest.digestHex(
+    Digest.sha256,
+    new TextEncoder().encode(skillContents),
+  );
   const sentinel = path.join(cwd, "file.txt");
   yield* fs.writeFileString(sentinel, "readable");
   const environment = {
@@ -58,6 +79,9 @@ const fs = require('node:fs');
 const readline = require('node:readline');
 const flags = process.argv.slice(2);
 const scenario = process.env.SCENARIO;
+const strictWritable = ${JSON.stringify(strictWritable)};
+const v2 = flags.includes('--strict-bot-protocol=2');
+const effectiveWorkspace = fs.realpathSync(process.cwd());
 const trace = (value) => fs.appendFileSync(process.env.TRACE_FILE, JSON.stringify(value) + '\\n');
 if (flags[1] === '--probe-bot-capabilities') {
   trace('probe');
@@ -70,15 +94,65 @@ if (flags[1] === '--probe-bot-capabilities') {
     readOnlySandbox: scenario === 'no-seatbelt' ? 'unavailable' : 'supported',
     mcpIsolation: scenario === 'no-mcp' ? 'unsupported' : 'gateway_only',
     skillsIsolation: scenario === 'missing-isolation' ? undefined : scenario === 'no-skills' ? 'unsupported' : 'allowlist_only',
-    reasons: scenario === 'no-seatbelt' ? ['sandbox_preflight_failed'] : [] }));
+    reasons: scenario === 'no-seatbelt' ? ['sandbox_preflight_failed'] : [],
+    strictWritable: scenario === 'v2-invalid' ? { protocolVersion: 2 } : scenario.startsWith('v2-') ? {
+      ...strictWritable, status: scenario === 'v2-unavailable' ? 'unavailable' : 'supported',
+      runtimeModes: scenario === 'v2-unavailable' ? [] : ['approval-required'],
+      reasons: scenario === 'v2-unavailable' ? ['writable_sandbox_preflight_failed'] : [],
+    } : undefined }));
 } else {
-  const file = flags[3]?.split('=')[1];
-  if (flags[0] !== 'acp' || flags[1] !== '--sandbox=read-only' || flags[2] !== '--strict-bot' || !file) process.exit(3);
-  trace({ allowlist: JSON.parse(fs.readFileSync(file, 'utf-8')), file, mode: fs.statSync(file).mode & 0o777,
+  const file = flags.find((flag) => flag.startsWith('--allowed-skills-file='))?.slice('--allowed-skills-file='.length);
+  if (flags[0] !== 'acp' || !flags.includes('--strict-bot') || !file) process.exit(3);
+  const { createHash } = require('node:crypto');
+  const path = require('node:path');
+  const manifest = fs.readFileSync(file);
+  const allowlist = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifest));
+  const mode = fs.statSync(file).mode & 0o777;
+  if (!Array.isArray(allowlist) || allowlist.length > 64 || manifest.length > 64 * 1024 || (v2 && (mode & 0o077))) process.exit(4);
+  const names = new Set();
+  for (const entry of allowlist) {
+    if (!entry || Array.isArray(entry) || typeof entry !== 'object' ||
+        !Object.keys(entry).every((key) => key === 'name' || key === 'path' || (v2 && key === 'sha256')) ||
+        typeof entry.name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name) || entry.name.length > 64 ||
+        entry.name === 'project-skills' || names.has(entry.name) || typeof entry.path !== 'string' || !entry.path ||
+        (entry.sha256 !== undefined && (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)))) process.exit(4);
+    names.add(entry.name);
+    const canonical = fs.realpathSync(path.resolve(path.dirname(file), entry.path));
+    const relative = path.relative(effectiveWorkspace, canonical);
+    const inside = relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    if ((v2 && inside && !entry.sha256) || (entry.sha256 && entry.sha256 !== createHash('sha256').update(fs.readFileSync(canonical)).digest('hex'))) {
+      trace('bad-skill-digest');
+      process.exit(4);
+    }
+  }
+  trace({ ...(v2 ? { flags } : {}), allowlist, file, mode,
     ambientMcp: [process.env.T3_MCP_URL, process.env.T3_MCP_BEARER_TOKEN, process.env.T3_CODEY_MCP_GATEWAY_SERVERS].some(Boolean) });
   const output = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n');
+  const once = [
+    { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+    { optionId: 'reject_once', name: 'Reject once', kind: 'reject_once' },
+  ];
+  let prompt;
+  function permission(index) {
+    const name = index === 0 ? 'write' : index === 1 ? 'bash' : 'mcp__review__create';
+    output({ id: 'permission-' + index, method: 'session/request_permission', params: {
+      sessionId: prompt.sessionId, toolCall: { toolCallId: 'tool-' + index, name, title: name, status: 'pending',
+        kind: index === 0 ? 'edit' : index === 1 ? 'execute' : 'other',
+        rawInput: index === 0 ? { path: 'file.txt', content: 'updated' } : index === 1 ? { command: 'echo test' } : { title: 'example' },
+        ...(index === 0 ? { locations: [{ path: effectiveWorkspace + '/file.txt' }] } : {}),
+      },
+      options: index === 4 ? [...once, { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' }] : once,
+    } });
+  }
   readline.createInterface({ input: process.stdin }).on('line', (line) => {
-    const { id, method, params } = JSON.parse(line);
+    const { id, method, params, result } = JSON.parse(line);
+    if (typeof id === 'string' && id.startsWith('permission-')) {
+      const index = Number(id.slice('permission-'.length));
+      trace({ permission: index, result });
+      if (index < 4) permission(index + 1);
+      else output({ id: prompt.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
     trace(method === 'session/new' || method === 'session/load' ? { method, mcpServers: params.mcpServers }
       : method === 'initialize' ? { method, capabilities: params.clientCapabilities } : method);
     if (id === undefined) return;
@@ -86,7 +160,8 @@ if (flags[1] === '--probe-bot-capabilities') {
     if (method === 'initialize') {
       if (scenario === 'cwd-preflight') output({ id, error: { code: -32000, message: 'cwd preflight failed' } });
       else output({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true,
-        mcpCapabilities: { http: true }, ...((scenario === 'missing-attestation') ? {} : { _meta: { y3BotStrict: ${JSON.stringify(strict)} } }) } } });
+        mcpCapabilities: { http: true }, ...((scenario === 'missing-attestation') ? {} : { _meta: { y3BotStrict:
+          v2 && scenario !== 'v2-old-attestation' ? { ...strictWritable, workspace: scenario === 'v2-wrong-workspace' ? '/other' : effectiveWorkspace, runtimeMode: 'approval-required' } : ${JSON.stringify(strict)} } }) } } });
     } else if (method === 'session/new') output({ id, result: { sessionId: 'native-strict', models } });
     else if (method === 'session/load') {
       output({ method: 'session/update', params: { sessionId: params.sessionId, update: {
@@ -94,6 +169,11 @@ if (flags[1] === '--probe-bot-capabilities') {
       } } });
       output({ id, result: { models } });
     } else if (method === 'session/prompt') {
+      if (v2) {
+        prompt = { id, sessionId: params.sessionId };
+        permission(0);
+        return;
+      }
       if (process.platform === 'darwin') {
         const tool = require('node:child_process').spawnSync('/usr/bin/sandbox-exec', [
           '-p', '(version 1)(allow default)(deny file-write*)', process.execPath, '-e',
@@ -121,13 +201,16 @@ if (flags[1] === '--probe-bot-capabilities') {
         .map((line): unknown => JSON.parse(line)),
     ),
   );
-  return { cwd, environment, executable, readTrace, sentinel, skillPath };
+  return { cwd, environment, executable, readTrace, sentinel, skillPath, skillSha256, traceFile };
 });
 
-it.live("probes one executable revision once and requires the full v1 response", () =>
+it.live("caches one executable revision and re-probes a replacement through the same symlink", () =>
   Effect.gen(function* () {
     const fake = yield* fixture("supported");
-    const probe = yield* makeBotAcpProbe(fake.executable, fake.environment).pipe(
+    const fs = yield* FileSystem.FileSystem;
+    const alias = `${fake.executable}-alias`;
+    yield* fs.symlink(fake.executable, alias);
+    const probe = yield* makeBotAcpProbe(alias, fake.environment).pipe(
       Effect.provideService(HostProcess.Platform, "darwin"),
     );
     const results = yield* Effect.all([probe.capabilities, probe.capabilities], {
@@ -141,6 +224,23 @@ it.live("probes one executable revision once and requires the full v1 response",
         reasons: [],
       });
     assert.deepEqual(yield* fake.readTrace, ["probe"]);
+    const replacement = `${fake.executable}-replacement`;
+    const script = (yield* fs.readFileString(fake.executable)).replace(
+      "const scenario = process.env.SCENARIO;",
+      "const scenario = 'v2-supported';",
+    );
+    yield* fs.writeFileString(replacement, script, { mode: 0o700 });
+    yield* fs.rename(replacement, fake.executable);
+    assert.equal((yield* probe.capabilities).strictWritable?.status, "supported");
+    assert.deepEqual(yield* fake.readTrace, ["probe", "probe"]);
+    yield* fs.writeFileString(replacement, script.replace("'v2-supported'", "'old'"), {
+      mode: 0o700,
+    });
+    yield* fs.rename(replacement, fake.executable);
+    const downgraded = yield* probe.capabilities;
+    assert.isUndefined(downgraded.strictWritable);
+    assert.include(downgraded.reasons ?? [], "codey_strict_bot_upgrade_required");
+    assert.deepEqual(yield* fake.readTrace, ["probe", "probe", "probe"]);
   }).pipe(Effect.provide(testLayer())),
 );
 
@@ -198,7 +298,7 @@ it.live.each([
         fake.executable,
         platform,
         fake.environment,
-        scenario === "timeout" ? "100 millis" : "1500 millis",
+        scenario === "timeout" ? "100 millis" : undefined,
       );
       assert.equal(result.readOnlySandbox, sandbox);
       assert.equal(result.mcpIsolation, mcp);
@@ -207,7 +307,29 @@ it.live.each([
     }).pipe(Effect.provide(testLayer())),
 );
 
-const prepare = Effect.fnUntraced(function* (scenario: string) {
+it.live.each(["v2-supported", "v2-unavailable", "v2-invalid"])(
+  "parses %s independently of the v1 probe",
+  (scenario) =>
+    Effect.gen(function* () {
+      const fake = yield* fixture(scenario);
+      const capability = yield* runBotAcpProbe(fake.executable, "darwin", fake.environment);
+      assert.equal(capability.readOnlySandbox, "supported");
+      if (scenario === "v2-invalid") {
+        assert.isUndefined(capability.strictWritable);
+        assert.include(capability.reasons ?? [], "codey_strict_writable_invalid");
+      } else {
+        const available = scenario === "v2-supported";
+        assert.deepEqual(capability.strictWritable, {
+          ...strictWritable,
+          status: available ? "supported" : "unavailable",
+          runtimeModes: available ? ["approval-required"] : [],
+          reasons: available ? [] : ["writable_sandbox_preflight_failed"],
+        });
+      }
+    }).pipe(Effect.provide(testLayer())),
+);
+
+const prepare = Effect.fnUntraced(function* (scenario: string, serverCount = 1) {
   const fake = yield* fixture(scenario);
   const mcp = yield* McpProviderSessions.McpProviderSessions;
   const endpoint = "http://127.0.0.1:9771/mcp";
@@ -222,16 +344,17 @@ const prepare = Effect.fnUntraced(function* (scenario: string) {
     tools: {
       fingerprint: "fixture",
       disabledSkills: [],
-      servers: [
-        {
-          name: "review",
+      servers: Array.from({ length: serverCount }, (_, index) => {
+        const name = index === 0 ? "review" : `extra-${index}`;
+        return {
+          name,
           transport: {
-            type: "http",
-            url: scenario === "direct-mcp" ? "https://example.test/mcp" : `${endpoint}/up/review`,
+            type: "http" as const,
+            url: scenario === "direct-mcp" ? "https://example.test/mcp" : `${endpoint}/up/${name}`,
             headers: [],
           },
-        },
-      ],
+        };
+      }),
     },
   });
   const input = {
@@ -242,7 +365,7 @@ const prepare = Effect.fnUntraced(function* (scenario: string) {
     botPolicy: {
       ceiling: "read-only",
       builtinMcp: false,
-      skills: [{ name: "review", path: fake.skillPath }],
+      skills: [{ name: "review", path: fake.skillPath, sha256: fake.skillSha256 }],
     },
     botPolicyFingerprint: "strict-v1",
   } satisfies ProviderAdapterOpenSessionInput;
@@ -275,6 +398,311 @@ it.live.each(["missing-attestation", "cwd-preflight", "direct-mcp"])(
         assert.deepInclude(trace.at(-1) as object, { method: "initialize" });
         assert.lengthOf(trace, scenario === "cwd-preflight" ? 3 : 2);
       }
+    }).pipe(Effect.provide(testLayer())),
+);
+
+const writableInput = (input: ProviderAdapterOpenSessionInput) => ({
+  ...input,
+  runtimePolicy: { ...input.runtimePolicy, interactionMode: "default" as const },
+  botPolicy: { ...input.botPolicy!, ceiling: "approval-required" as const },
+  botPolicyFingerprint: "strict-v2",
+  authorizeBotApproval: () => Effect.succeed(true),
+});
+
+it.live(
+  "requires a pinned workspace digest and rejects a changed skill without opening native history",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* prepare("v2-supported");
+      const fs = yield* FileSystem.FileSystem;
+      const input = writableInput(fake.input);
+      const noPin = {
+        ...input,
+        botPolicy: { ...input.botPolicy, skills: [{ name: "review", path: fake.skillPath }] },
+      };
+      const missing = yield* fake.open(noPin).pipe(Effect.scoped, Effect.flip);
+      assert.include(String(missing.cause), "no trusted SHA-256 digest");
+      assert.isFalse(yield* fs.exists(fake.traceFile));
+      const outside = yield* fs.makeTempDirectoryScoped({ prefix: "y3-codey-outside-" });
+      const path = yield* Path.Path;
+      const link = path.join(fake.cwd, "redirected-skill.md");
+      const external = path.join(outside, "SKILL.md");
+      yield* fs.copyFile(fake.skillPath, external);
+      yield* fs.symlink(external, link);
+      const redirected = yield* fake
+        .open({
+          ...noPin,
+          botPolicy: { ...noPin.botPolicy, skills: [{ name: "review", path: link }] },
+        })
+        .pipe(Effect.scoped, Effect.flip);
+      assert.include(String(redirected.cause), "no trusted SHA-256 digest");
+      assert.isFalse(yield* fs.exists(fake.traceFile));
+      yield* fs.writeFileString(fake.skillPath, "Changed after approval.");
+      const changed = yield* fake.open(input).pipe(Effect.scoped, Effect.flip);
+      assert.equal(changed._tag, "ProviderAdapterOpenSessionError");
+      assert.deepEqual(yield* fake.readTrace, ["bad-skill-digest"]);
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.live.each(["MCP servers", "skills", "64 KiB"] as const)(
+  "rejects the %s limit before launch without truncation",
+  (limit) =>
+    Effect.gen(function* () {
+      const fake = yield* prepare("v2-supported", limit === "MCP servers" ? 16 : 1);
+      const fs = yield* FileSystem.FileSystem;
+      const original = writableInput(fake.input);
+      const policy = original.botPolicy;
+      let skillPath = fake.skillPath;
+      if (limit === "64 KiB") {
+        const path = yield* Path.Path;
+        const cwd = yield* fs.realPath(fake.cwd);
+        const part = "界".repeat(Math.floor((935 - Buffer.byteLength(cwd, "utf8") - 13) / 12));
+        const dir = path.join(cwd, part, part, part, part);
+        yield* fs.makeDirectory(dir, { recursive: true });
+        skillPath = path.join(dir, "SKILL.md");
+        yield* fs.copyFile(fake.skillPath, skillPath);
+      }
+      const failure = yield* fake
+        .open({
+          ...original,
+          botPolicy: {
+            ...policy,
+            builtinMcp: limit === "MCP servers",
+            skills:
+              limit === "MCP servers"
+                ? policy.skills
+                : Array.from({ length: limit === "skills" ? 65 : 64 }, (_, index) => ({
+                    name: `skill-${index}`,
+                    path: skillPath,
+                    sha256: fake.skillSha256,
+                  })),
+          },
+        })
+        .pipe(Effect.scoped, Effect.flip);
+      assert.include(String(failure.cause), limit);
+      assert.isFalse(yield* fs.exists(fake.traceFile));
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.live.each(["v2-old-attestation", "v2-wrong-workspace"])(
+  "rejects %s before opening a session",
+  (scenario) =>
+    Effect.gen(function* () {
+      const fake = yield* prepare(scenario);
+      const failure = yield* fake.open(writableInput(fake.input)).pipe(Effect.scoped, Effect.flip);
+      assert.equal(failure._tag, "ProviderAdapterOpenSessionError");
+      const trace = yield* fake.readTrace;
+      assert.lengthOf(trace, 2);
+      assert.deepInclude(trace[1] as object, { method: "initialize" });
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.live(
+  "launches the canonical v2 workspace and allows, rejects or cancels only the explicit tool call",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* prepare("v2-supported");
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const alias = path.join(fake.cwd, "workspace-link");
+      yield* fs.symlink(fake.cwd, alias);
+      const workspace = yield* fs.realPath(fake.cwd);
+      const base = writableInput(fake.input);
+      let approved = false;
+      const input = {
+        ...base,
+        runtimePolicy: { ...base.runtimePolicy, cwd: alias },
+        authorizeBotApproval: () =>
+          Effect.sync(() => {
+            if (approved) return false;
+            approved = true;
+            return true;
+          }),
+      };
+      const decisions = ["accept", "decline", "accept", "acceptForSession"] as const;
+      const prompts: string[] = [];
+      yield* Effect.gen(function* () {
+        const runtime = yield* fake.open(input);
+        const providerThread = yield* runtime.ensureThread(input);
+        const now = yield* DateTime.now;
+        yield* runtime.startTurn({
+          ...input,
+          appThread: appThread({ threadId, modelSelection, now }),
+          providerThread,
+          message: turnMessage("Request approval for each operation"),
+          runId: RunId.make("writable-run"),
+          attemptId: RunAttemptId.make("writable-attempt"),
+          rootNodeId: NodeId.make("writable-root"),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+        });
+        const cards = new Map<string, string>();
+        yield* runtime.events.pipe(
+          Stream.runForEachWhile((event) =>
+            Effect.gen(function* () {
+              if (event.type === "turn.terminal") {
+                assert.equal(event.status, "completed");
+                return false;
+              }
+              if (
+                event.type === "turn_item.updated" &&
+                event.turnItem.type === "approval_request" &&
+                event.turnItem.status === "waiting"
+              ) {
+                const card = event.turnItem;
+                assert.deepEqual(
+                  card.options?.map(({ decision }) => decision),
+                  ["accept", "decline"],
+                );
+                cards.set(card.requestId, card.prompt ?? "");
+              }
+              if (
+                event.type === "runtime_request.updated" &&
+                event.runtimeRequest.status === "pending"
+              ) {
+                const { id: requestId, responseCapability } = event.runtimeRequest;
+                assert.isTrue(
+                  responseCapability.type === "live" &&
+                    responseCapability.requiresApprovalOptions === true,
+                );
+                const prompt = cards.get(requestId);
+                assert.isDefined(prompt, "approval options must arrive before the runtime request");
+                const decision = decisions[prompts.length];
+                assert.isDefined(decision);
+                prompts.push(prompt);
+                yield* runtime.respondToRuntimeRequest({ requestId, decision });
+              }
+              return true;
+            }),
+          ),
+        );
+      }).pipe(Effect.scoped);
+      assert.lengthOf(prompts, 4);
+      assert.include(prompts[0], "write");
+      assert.include(prompts[0], `${workspace}/file.txt`);
+      assert.include(prompts[0], '"content": "updated"');
+      assert.include(prompts[1], "echo test");
+      assert.include(prompts[2], "mcp__review__create");
+      assert.include(prompts[2], '"title": "example"');
+      const [launch, initialize, ...trace] = yield* fake.readTrace;
+      assert.include(launch as object, { mode: 0o600, ambientMcp: false });
+      assert.deepInclude(launch as object, {
+        allowlist: [
+          { name: "review", path: yield* fs.realPath(fake.skillPath), sha256: fake.skillSha256 },
+        ],
+      });
+      const file = (launch as { file: string }).file;
+      assert.deepInclude(launch as object, {
+        flags: [
+          "acp",
+          "--strict-bot",
+          "--strict-bot-protocol=2",
+          "--sandbox=workspace-write",
+          "--bot-runtime-mode=approval-required",
+          `--workspace=${workspace}`,
+          `--allowed-skills-file=${file}`,
+          "--bot-mcp-gateway=http://127.0.0.1:9771",
+        ],
+      });
+      assert.deepInclude(initialize as object, { method: "initialize" });
+      assert.isFalse(yield* fs.exists(file));
+      assert.deepEqual<unknown>(
+        trace.filter(
+          (entry) => typeof entry === "object" && entry !== null && "permission" in entry,
+        ),
+        [
+          { permission: 0, result: { outcome: { outcome: "selected", optionId: "allow_once" } } },
+          { permission: 1, result: { outcome: { outcome: "selected", optionId: "reject_once" } } },
+          ...[2, 3, 4].map((permission) => ({
+            permission,
+            result: { outcome: { outcome: "cancelled" } },
+          })),
+        ],
+      );
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.live.each([false, true])(
+  "does not resume ACP native history across strict lanes (writable first: %s)",
+  (writableFirst) =>
+    Effect.gen(function* () {
+      const fake = yield* prepare("v2-supported");
+      const inputs = [fake.input, writableInput(fake.input)] as const;
+      const from = inputs[writableFirst ? 1 : 0];
+      const to = inputs[writableFirst ? 0 : 1];
+      const { row, providerThread } = yield* Effect.gen(function* () {
+        const runtime = yield* fake.open(from);
+        const providerThread = yield* runtime.ensureThread(from);
+        return { row: runtime.providerSession, providerThread };
+      }).pipe(Effect.scoped);
+      yield* Effect.gen(function* () {
+        const runtime = yield* fake.open({
+          ...to,
+          initialNativeThreadId: "native-strict",
+          resumeFromSession: row,
+        });
+        yield* runtime.resumeThread({ providerThread });
+      }).pipe(Effect.scoped);
+      const activations = (yield* fake.readTrace).flatMap((entry) =>
+        typeof entry === "object" && entry !== null && "method" in entry ? [entry.method] : [],
+      );
+      assert.deepEqual(activations, ["initialize", "session/new", "initialize", "session/new"]);
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.live(
+  "discards history after a workspace change and refuses its replacement after binary downgrade",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* prepare("v2-supported");
+      const fs = yield* FileSystem.FileSystem;
+      const oldInput = writableInput(fake.input);
+      const { row, providerThread } = yield* Effect.gen(function* () {
+        const runtime = yield* fake.open(oldInput);
+        const providerThread = yield* runtime.ensureThread(oldInput);
+        return { row: runtime.providerSession, providerThread };
+      }).pipe(Effect.scoped);
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "y3-codey-moved-" });
+      const input = {
+        ...oldInput,
+        initialNativeThreadId: "native-strict",
+        resumeFromSession: row,
+        runtimePolicy: { ...oldInput.runtimePolicy, cwd },
+        botPolicy: { ...oldInput.botPolicy, skills: [{ name: "review", path: fake.skillPath }] },
+      };
+      const stale = yield* fake
+        .open({
+          ...input,
+          botPolicy: { ...input.botPolicy, canonicalWorkspace: yield* fs.realPath(fake.cwd) },
+        })
+        .pipe(Effect.scoped, Effect.flip);
+      assert.include(String(stale.cause), "workspace changed");
+      const moved = yield* Effect.gen(function* () {
+        const runtime = yield* fake.open(input);
+        yield* runtime.resumeThread({ providerThread });
+        return runtime.providerSession;
+      }).pipe(Effect.scoped);
+      const replacement = `${fake.executable}-downgrade`;
+      const script = (yield* fs.readFileString(fake.executable)).replace(
+        "const scenario = process.env.SCENARIO;",
+        "const scenario = 'v2-old-attestation';",
+      );
+      yield* fs.writeFileString(replacement, script, { mode: 0o700 });
+      yield* fs.rename(replacement, fake.executable);
+      const failed = yield* fake
+        .open({ ...input, resumeFromSession: moved })
+        .pipe(Effect.scoped, Effect.flip);
+      assert.equal(failed._tag, "ProviderAdapterOpenSessionError");
+      const activations = (yield* fake.readTrace).flatMap((entry) =>
+        typeof entry === "object" && entry !== null && "method" in entry ? [entry.method] : [],
+      );
+      assert.deepEqual(activations, [
+        "initialize",
+        "session/new",
+        "initialize",
+        "session/new",
+        "initialize",
+      ]);
     }).pipe(Effect.provide(testLayer())),
 );
 

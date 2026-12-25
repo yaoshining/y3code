@@ -57,7 +57,15 @@ export function BotMenu({
   const gatewayAvailable = useBotGatewayAvailable(environmentId);
   const activation = botActivationCapability(providers, bot, gatewayAvailable, capabilityReason);
   const blocked =
-    activation === "supported" ? undefined : botCapabilityMessage(resolve, activation);
+    activation === "supported"
+      ? undefined
+      : botCapabilityMessage(
+          resolve,
+          activation,
+          providers.find(
+            ({ instanceId }) => instanceId === bot.defaultModelSelection.providerInstanceId,
+          )?.driver,
+        );
   const pause = useAtomCommand(y3Bots.pause);
   const resume = useAtomCommand(y3Bots.resume);
   const archive = useAtomCommand(y3Bots.archive);
@@ -404,7 +412,15 @@ function ArchivedHost({
             bot.capabilityReason,
           );
           const blocked =
-            activation === "supported" ? undefined : botCapabilityMessage(resolve, activation);
+            activation === "supported"
+              ? undefined
+              : botCapabilityMessage(
+                  resolve,
+                  activation,
+                  providers.find(
+                    ({ instanceId }) => instanceId === bot.defaultModelSelection.providerInstanceId,
+                  )?.driver,
+                );
           return (
             <div key={bot.id} className="grid gap-2 rounded-lg border p-2">
               <div className="flex flex-wrap items-center gap-2">
