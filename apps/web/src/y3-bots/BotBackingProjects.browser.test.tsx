@@ -25,6 +25,7 @@ import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
@@ -65,6 +66,33 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   ]);
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
+
+function waitForListRevision(revision: number) {
+  const list = y3Bots.list({ environmentId: ENVIRONMENT_ID, input: {} });
+  const result = Promise.withResolvers<readonly BotSummary[]>();
+  const unsubscribe = appAtomRegistry.subscribe(
+    list,
+    (value) => {
+      if (AsyncResult.isSuccess(value) && value.value.revision === revision) {
+        result.resolve(value.value.bots);
+      }
+    },
+    { immediate: true },
+  );
+  return result.promise.finally(unsubscribe);
+}
+
+function waitForDetach(element: Element) {
+  if (!element.isConnected) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (element.isConnected) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(element.ownerDocument, { childList: true, subtree: true });
+  });
+}
 
 it.each(["local", "peer"] as const)(
   "drops a permanently deleted Bot from the open Archived Bots dialog (%s)",
@@ -198,6 +226,7 @@ it.each(["local", "peer"] as const)(
       await act(deleteOnServer);
       expect(remove).not.toHaveBeenCalled();
     }
+    expect(await waitForListRevision(3)).toEqual([]);
     await expect.element(empty).toBeVisible();
     expect(archivedRow.query()).toBeNull();
     await userEvent.keyboard("{Escape}");
@@ -538,7 +567,9 @@ it("keeps legacy backing projects out of ordinary project surfaces before and af
     confirm.getByRole("textbox", { name: "Type Delete fixture Bot to confirm" }),
     bot.name,
   );
+  const popup = confirm.element();
   await userEvent.click(confirm.getByRole("button", { name: "Permanently Delete" }));
+  await Promise.all([waitForDetach(popup), waitForListRevision(2)]);
   await expect.element(activeBot).not.toBeInTheDocument();
   expect(remove).toHaveBeenCalledWith({ botId: bot.id, confirmName: bot.name });
   await checkOrdinaryProjects();
@@ -554,10 +585,16 @@ it("keeps legacy backing projects out of ordinary project surfaces before and af
   };
   localStorage.setItem(LAST_USED_PROJECT_STORAGE_KEY, JSON.stringify(scopedProjectKey(deletedRef)));
   await router.navigate({ to: `/${ENVIRONMENT_ID}/visible-project-chat` });
+  const landed = Promise.withResolvers<void>();
+  const unsubscribe = router.subscribe("onResolved", ({ toLocation }) => {
+    if (toLocation.pathname.startsWith("/draft/")) landed.resolve();
+  });
+  using _route = { [Symbol.dispose]: unsubscribe };
   await act(() => {
     expect(
       runMainWindowCommand("chat.newLocal", new KeyboardEvent("keydown", { cancelable: true })),
     ).toBe(true);
   });
-  await expect.poll(landedProject).toBe(PROJECT_ID);
+  await landed.promise;
+  expect(landedProject()).toBe(PROJECT_ID);
 });

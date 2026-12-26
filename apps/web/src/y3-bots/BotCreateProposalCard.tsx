@@ -3,7 +3,8 @@ import { useNavigate } from "@tanstack/react-router";
 import type {
   BotAvatarCandidateId,
   BotCreateProposal,
-  BotDetail,
+  BotId,
+  BotRecord,
   EnvironmentId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -22,6 +23,7 @@ import { BotAvatar } from "./BotAvatar";
 import { BotAvatarCandidates } from "./BotAvatarCandidates";
 import { BotAvatarGenerator } from "./BotAvatarGenerator";
 import { botCapabilityResult } from "./botCapability";
+import { BotCreateOutcomeNotice, useBotCreateOutcome } from "./BotCreateOutcome";
 import {
   BotCard,
   BotPermissionLabel,
@@ -61,7 +63,7 @@ export function useThreadBotCreateProposals(
     <div className="grid gap-2 py-2">
       {visible.map((proposal) => (
         <BotCreateProposalCard
-          key={proposal.proposalId}
+          key={`${thread.environmentId}:${proposal.proposalId}`}
           environmentId={thread.environmentId}
           proposal={proposal}
           onConflict={refresh}
@@ -90,14 +92,24 @@ function BotCreateProposalCard({
   const canConfirm = useAtomValue(y3Bots.confirmCreateProposal.permissionAtom(environmentId));
   const canCancel = useAtomValue(y3Bots.cancelCreateProposal.permissionAtom(environmentId));
   const canGenerate = useAtomValue(y3Bots.generateAvatarCandidates.permissionAtom(environmentId));
-  const confirm = useAtomCommand(y3Bots.confirmCreateProposal);
+  const confirm = useAtomCommand(y3Bots.confirmCreateProposal, { reportFailure: false });
   const cancel = useAtomCommand(y3Bots.cancelCreateProposal);
-  const [pending, setPending] = useState(false);
-  const [created, setCreated] = useState<BotDetail["bot"] | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [created, setCreated] = useState<{ id: BotId; bot?: BotRecord } | null>(null);
+  const [checkedProposal, setCheckedProposal] = useState<BotCreateProposal | null>(null);
   const [cancelled, setCancelled] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [refine, setRefine] = useState(false);
   const [conflicted, setConflicted] = useState(false);
+  const creation = useBotCreateOutcome({
+    environmentId,
+    active: !refine,
+    onCreated: (id, bot) => setCreated(bot ? { id, bot } : { id }),
+    onProposalRead: setCheckedProposal,
+  });
+  const pending = cancelling || creation.pending;
+  const serverProposal = proposal.status === "pending" ? (checkedProposal ?? proposal) : proposal;
+  const createdId = serverProposal.createdBotId ?? created?.id;
   const initialPrompt = gt`Avatar for ${{ name: proposal.name }}. ${{ role: proposal.role }}`;
   const generation = useBotAvatarGeneration({
     environmentId,
@@ -106,14 +118,13 @@ function BotCreateProposalCard({
     active:
       canGenerate &&
       !cancelled &&
-      !created &&
+      !createdId &&
       !conflicted &&
       !refine &&
-      proposal.status === "pending",
+      serverProposal.status === "pending",
   });
   const [chosenId, setChosenId] = useState<BotAvatarCandidateId | null>(null);
   const lock = useRef(false);
-  const createdId = proposal.createdBotId ?? created?.id;
   const elevated = needsBotCreatePermissionConfirmation(proposal);
   const selection = proposal.defaultModelSelection;
   const capability = botCapabilityResult(
@@ -149,34 +160,40 @@ function BotCreateProposalCard({
   const avatarProposalId = candidate?.proposalId ?? proposal.avatarProposalId;
   const busy = pending || refine || generation.pending;
   const confirmEnabled =
-    canConfirm && !busy && capability === "supported" && (!elevated || acknowledged);
+    canConfirm &&
+    !busy &&
+    !creation.blocked &&
+    serverProposal.status === "pending" &&
+    capability === "supported" &&
+    (!elevated || acknowledged);
 
-  async function submit() {
+  function submit() {
     if (!confirmEnabled || lock.current) return;
-    lock.current = true;
-    setPending(true);
     setConflicted(false);
-    const result = await confirm({
-      environmentId,
-      input: {
-        proposalId: proposal.proposalId,
-        ...(elevated ? { confirmElevatedPermissions: true } : {}),
-        ...createProposalAvatarInput(proposal, candidate),
+    void creation.submit(
+      { proposal },
+      () =>
+        confirm({
+          environmentId,
+          input: {
+            proposalId: proposal.proposalId,
+            ...(elevated ? { confirmElevatedPermissions: true } : {}),
+            ...createProposalAvatarInput(proposal, candidate),
+          },
+        }),
+      (cause) => {
+        if (!isBotProposalConflict(cause)) return false;
+        setConflicted(true);
+        onConflict();
+        return true;
       },
-    });
-    if (result._tag === "Success") setCreated(result.value.bot);
-    else if (isBotProposalConflict(result.cause)) {
-      setConflicted(true);
-      onConflict();
-    }
-    lock.current = false;
-    setPending(false);
+    );
   }
 
   async function cancelProposal() {
-    if (!canCancel || busy || lock.current) return;
+    if (!canCancel || busy || creation.blocked || lock.current) return;
     lock.current = true;
-    setPending(true);
+    setCancelling(true);
     const result = await cancel({ environmentId, input: { proposalId: proposal.proposalId } });
     if (result._tag === "Success") setCancelled(true);
     else if (isBotProposalConflict(result.cause)) {
@@ -184,10 +201,10 @@ function BotCreateProposalCard({
       onConflict();
     }
     lock.current = false;
-    setPending(false);
+    setCancelling(false);
   }
 
-  if (cancelled || proposal.status === "cancelled") {
+  if (cancelled || serverProposal.status === "cancelled") {
     return (
       <BotCard className="p-3 text-sm">
         <p role="status">
@@ -200,7 +217,11 @@ function BotCreateProposalCard({
     <BotCard className="grid min-w-0 gap-3 p-3 sm:p-4">
       <header className="flex items-center gap-3">
         <BotAvatar
-          avatar={proposal.status === "confirmed" ? proposal.avatar : (created?.avatar ?? avatar)}
+          avatar={
+            serverProposal.status === "confirmed"
+              ? serverProposal.avatar
+              : (created?.bot?.avatar ?? avatar)
+          }
           environmentId={environmentId}
           {...(createdId
             ? { botId: createdId }
@@ -337,13 +358,14 @@ function BotCreateProposalCard({
               onChange={setAcknowledged}
             />
           )}
+          <BotCreateOutcomeNotice {...creation} />
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               variant="silk"
               size="sm"
               disabled={!confirmEnabled}
-              onClick={() => void submit()}
+              onClick={submit}
             >
               <T>Confirm creation and enable</T>
             </Button>
@@ -351,7 +373,7 @@ function BotCreateProposalCard({
               type="button"
               variant="outline"
               size="sm"
-              disabled={!canConfirm || busy}
+              disabled={!canConfirm || busy || creation.blocked}
               onClick={() => setRefine(true)}
             >
               <T>Refine in dialog</T>
@@ -360,23 +382,24 @@ function BotCreateProposalCard({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={!canCancel || busy}
+              disabled={!canCancel || busy || creation.blocked}
               onClick={() => void cancelProposal()}
             >
               <T>Cancel</T>
             </Button>
           </div>
-          {refine && (
-            <CreateBotDialog
-              initialHost={environmentId}
-              proposal={proposal}
-              initialAvatar={avatar}
-              initialCandidate={candidate}
-              onConflict={onConflict}
-              onClose={() => setRefine(false)}
-            />
-          )}
         </>
+      )}
+      {refine && (
+        <CreateBotDialog
+          initialHost={environmentId}
+          proposal={serverProposal}
+          initialAvatar={avatar}
+          initialCandidate={candidate}
+          onConflict={onConflict}
+          onUncertain={creation.markUncertain}
+          onClose={() => setRefine(false)}
+        />
       )}
     </BotCard>
   );

@@ -745,6 +745,7 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
         const botTables =
           yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'y3_bot_*'`;
         expect(botTables.length > 0).toBe(botsEnabled);
+        expect(botTables.some(({ name }) => name === "y3_bot_create_receipts")).toBe(botsEnabled);
         expect(runtime.sources.has("y3-bots")).toBe(botsEnabled);
         const bots = yield* BotService.BotService;
         if (bots !== null) expect((yield* bots.list()).bots).toEqual([]);
@@ -783,6 +784,7 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
             [rpc.list]: client[rpc.list]({}),
             [rpc.get]: client[rpc.get]({ botId }),
             [rpc.create]: client[rpc.create](botInput(yield* identity.getEnvironmentId)),
+            [rpc.getCreateReceipt]: client[rpc.getCreateReceipt]({ clientRequestId }),
             [rpc.update]: client[rpc.update]({ botId, name: "New name" }),
             [rpc.pause]: client[rpc.pause]({ botId }),
             [rpc.resume]: client[rpc.resume]({ botId }),
@@ -912,6 +914,114 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
   }).pipe(Effect.provide(node)),
 );
 
+it.effect(
+  "replays a Bot create exactly once across concurrent project creation and Bot deletion",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const provisioning = yield* Deferred.make<Context.Context<never>>();
+      const release = yield* Deferred.make<void>();
+      const runtime = harness(config, {
+        fileSystem: {
+          ...fs,
+          makeDirectory: (directory, options) =>
+            (path.basename(directory) === "workspace"
+              ? Effect.context().pipe(
+                  Effect.flatMap((context) => Deferred.succeed(provisioning, context)),
+                  Effect.andThen(Deferred.await(release)),
+                )
+              : Effect.void
+            ).pipe(Effect.andThen(fs.makeDirectory(directory, options))),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const projects = yield* ProjectService.ProjectService;
+        const clientRequestId = BotClientRequestId.make("create-atlas");
+        const key = { clientRequestId };
+        const input = { ...botInput(yield* identity.getEnvironmentId), ...key };
+        expect(yield* bots.getCreateReceipt(key)).toEqual({ status: "missing" });
+
+        const creating = yield* bots.create(input).pipe(Effect.forkScoped);
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+        const context = yield* Deferred.await(provisioning);
+        const sql = yield* SqlClient.SqlClient;
+        expect(Context.getOption(context, sql.transactionService)).toEqual(Option.none());
+        const ordinaryProject = yield* projects.create({
+          projectId: ProjectId.make("ordinary-project"),
+          commandId: CommandId.make("create-ordinary-project"),
+          title: "Ordinary project",
+          workspaceRoot: config.baseDir,
+        });
+        const lookup = yield* bots
+          .getCreateReceipt(key)
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        const pending = lookup.pollUnsafe();
+        yield* Deferred.succeed(release, undefined);
+        expect(pending).toBeUndefined();
+        const created = yield* Fiber.join(creating);
+        expect(yield* Fiber.join(lookup)).toEqual({ status: "created", bot: created });
+
+        expect(yield* bots.create({ ...input, enabledSkills: [], role: "" })).toEqual(created);
+        yield* expectCode(bots.create({ ...input, name: "Different" }), "conflict");
+        expect((yield* bots.list()).bots.map(({ id }) => id)).toEqual([created.bot.id]);
+        expect(new Set((yield* projects.listShells()).map(({ id }) => id))).toEqual(
+          new Set([created.bot.backingProjectId, ordinaryProject.id]),
+        );
+
+        yield* bots.archive({ botId: created.bot.id });
+        const archived = yield* bots.get({ botId: created.bot.id });
+        expect(yield* bots.getCreateReceipt(key)).toEqual({ status: "created", bot: archived });
+        expect(yield* bots.create(input)).toEqual(archived);
+        yield* bots.remove({ botId: created.bot.id, confirmName: created.bot.name });
+        expect(yield* bots.getCreateReceipt(key)).toEqual({
+          status: "deleted",
+          botId: created.bot.id,
+        });
+        const projectsAfterDelete = yield* projects.listShells();
+        yield* expectCode(bots.create(input), "deleted");
+        expect((yield* bots.list()).bots).toEqual([]);
+        expect(yield* projects.listShells()).toEqual(projectsAfterDelete);
+      }).pipe(Effect.provide(runtime.layer));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect("rolls back failed Bot provisioning and allows a retry with the same request ID", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const projects = yield* ProjectService.ProjectService;
+      const sql = yield* SqlClient.SqlClient;
+      const key = { clientRequestId: BotClientRequestId.make("retry-atlas") };
+      const input = { ...botInput(yield* identity.getEnvironmentId), ...key };
+      yield* sql`CREATE TRIGGER fail_home_launch BEFORE INSERT ON y3_bot_owned_threads
+        BEGIN SELECT RAISE(ABORT, 'injected Home Chat launch failure'); END`;
+      yield* expectCode(bots.create(input), "internal");
+      expect(yield* bots.getCreateReceipt(key)).toEqual({ status: "missing" });
+      expect(yield* projects.listShells()).toEqual([]);
+      yield* sql`DROP TRIGGER fail_home_launch`;
+
+      yield* sql`CREATE TRIGGER fail_create_receipt AFTER INSERT ON y3_bot_create_receipts
+        BEGIN SELECT RAISE(FAIL, 'injected receipt write failure'); END`;
+
+      yield* expectCode(bots.create(input), "internal");
+      expect(yield* bots.getCreateReceipt(key)).toEqual({ status: "missing" });
+      expect((yield* bots.list()).bots).toEqual([]);
+      expect(yield* projects.listShells()).toEqual([]);
+      expect(yield* sql`SELECT id FROM y3_bot_chats`).toEqual([]);
+
+      yield* sql`DROP TRIGGER fail_create_receipt`;
+      const created = yield* bots.create(input);
+      expect(yield* bots.getCreateReceipt(key)).toEqual({ status: "created", bot: created });
+    }).pipe(Effect.provide(harness(config).layer));
+  }).pipe(Effect.provide(node)),
+);
+
 const downgradeWorkerSchemaToV8 = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`DROP INDEX y3_bot_run_worker_message`;
@@ -1010,7 +1120,7 @@ it.effect("upgrades live v9 chat children and preserves their cascade targets", 
       yield* BotStore.migrate();
       expect(
         yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version DESC LIMIT 1`,
-      ).toEqual([{ version: 10 }]);
+      ).toEqual([{ version: 11 }]);
       expect(yield* readChildren).toEqual(before);
       expect(
         yield* sql`SELECT revocation_generation, authority_epoch, detached_at FROM y3_bot_chats`,
@@ -1048,6 +1158,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_receipt`;
       yield* sql`DROP TABLE y3_bot_deleted_threads`;
       yield* sql`DROP TABLE y3_bot_skill_authorizations`;
+      yield* sql`DROP TABLE y3_bot_create_receipts`;
       yield* downgradeWorkerSchemaToV8;
       yield* sql`DELETE FROM y3_bot_migrations WHERE version >= 5`;
       return { bot, removedThreadId, activeThreadId: home!.threadId };
@@ -1060,7 +1171,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((version) => ({ version })),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((version) => ({ version })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual(before.bot);
       expect(yield* sql`SELECT threadId, botId FROM y3_bot_deleted_threads`).toEqual([

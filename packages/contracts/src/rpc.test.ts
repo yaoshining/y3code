@@ -13,7 +13,10 @@ import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import {
   BotAvatar,
+  BotCreateInput,
+  BotCreateReceipt,
   BotDeleteInput,
+  BotGetCreateReceiptInput,
   BotUpsertAutomationInput,
   Y3_BOTS_WS_METHODS,
 } from "./y3Bots.ts";
@@ -118,6 +121,7 @@ describe("WebSocket RPC contracts", () => {
         methods.subscribeIndex,
         methods.list,
         methods.get,
+        methods.getCreateReceipt,
         methods.markChatRead,
         methods.listTasks,
         methods.listMemoryFiles,
@@ -192,6 +196,33 @@ describe("WebSocket RPC contracts", () => {
         expect(clientRpcRequiredScopes(tag, undefined)).toEqual(scopes);
       }
     }
+  });
+
+  it("supports optional bounded Bot create request IDs and explicit receipt statuses", () => {
+    const create = Schema.decodeExit(BotCreateInput);
+    const lookup = Schema.decodeExit(BotGetCreateReceiptInput);
+    const input = {
+      name: "Atlas",
+      avatar: { kind: "emoji", emoji: "🤖" },
+      defaultModelSelection: { providerInstanceId: "codex", model: "model" },
+      hostEnvironmentId: "host",
+      workspaceMode: "isolated",
+    } as const;
+    expect(create(input)).toEqual(Exit.succeed(input));
+    const id = "a".repeat(128);
+    expect(create({ ...input, clientRequestId: ` ${id} ` })).toEqual(
+      Exit.succeed({ ...input, clientRequestId: id }),
+    );
+    expect(lookup({ clientRequestId: id })).toEqual(Exit.succeed({ clientRequestId: id }));
+    for (const clientRequestId of [" ", "a".repeat(129)]) {
+      expect(Exit.isFailure(create({ ...input, clientRequestId }))).toBe(true);
+      expect(Exit.isFailure(lookup({ clientRequestId }))).toBe(true);
+    }
+    const isReceipt = Schema.is(BotCreateReceipt);
+    expect(isReceipt({ status: "missing" })).toBe(true);
+    expect(isReceipt({ status: "deleted", botId: "bot" })).toBe(true);
+    expect(isReceipt({ status: "deleted" })).toBe(false);
+    expect(isReceipt({ status: "created" })).toBe(false);
   });
 
   it("requires an explicit Bot delete confirmation and only accepts supported schedule definitions", () => {

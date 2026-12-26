@@ -375,6 +375,7 @@ effectIt.effect("does not retry a Bot index authorization error", () =>
 type TestBotRpc =
   | typeof methods.list
   | typeof methods.get
+  | typeof methods.getCreateReceipt
   | typeof methods.delete
   | typeof methods.applyAvatarProposal
   | typeof methods.undoAvatarChange
@@ -758,6 +759,80 @@ effectIt.effect.each(["local", "removed", "tombstone", "snapshot", "reconnect"] 
     }),
 );
 
+effectIt.effect("discards a late Bot list reply after the post-delete list has settled", () =>
+  Effect.gen(function* () {
+    const atlas = { ...bot("Atlas"), status: "archived" as const };
+    const environmentId = atlas.hostEnvironmentId;
+    const before = { revision: 1, bots: [atlas] };
+    const after = { revision: 2, bots: [] };
+    const older = yield* Deferred.make<EnvironmentRpcSuccess<typeof methods.list>>();
+    const newer = yield* Deferred.make<EnvironmentRpcSuccess<typeof methods.list>>();
+    const started = yield* Queue.unbounded<number>();
+    const finished = yield* Queue.unbounded<number>();
+    let next = 0;
+    const { bots, registry } = yield* mountBotClient(environmentId, {
+      [methods.subscribeIndex]: () =>
+        Stream.make({ type: "snapshot", ...after, revision: 1 }).pipe(Stream.concat(Stream.never)),
+      [methods.list]: () => {
+        const call = ++next;
+        return Effect.uninterruptible(
+          Queue.offer(started, call).pipe(
+            Effect.andThen(Deferred.await(call === 1 ? older : newer)),
+            Effect.tap(() => Queue.offer(finished, call)),
+          ),
+        );
+      },
+      [methods.delete]: ({ botId }) => Effect.succeed({ botId }),
+    });
+    const index = bots.index(environmentId);
+    const list = bots.list({ environmentId, input: {} });
+    registry.mount(index);
+    yield* AtomRegistry.getResult(registry, index);
+    registry.mount(list);
+    expect(yield* Queue.take(started)).toBe(1);
+    yield* bots.delete.run(registry, {
+      environmentId,
+      input: { botId: atlas.id, confirmName: atlas.name },
+    });
+    expect(yield* Queue.take(started)).toBe(2);
+    yield* Deferred.succeed(newer, after);
+    expect(yield* Queue.take(finished)).toBe(2);
+    expect(yield* AtomRegistry.getResult(registry, list, { suspendOnWaiting: true })).toEqual(
+      after,
+    );
+    yield* Deferred.succeed(older, before);
+    expect(yield* Queue.take(finished)).toBe(1);
+    yield* TestClock.adjust(0);
+    expect(AsyncResult.getOrElse(registry.get(list), () => null)).toEqual(after);
+    expect(next).toBe(2);
+  }),
+);
+
+effectIt.effect.each(["missing", "deleted"] as const)(
+  "reads a %s creation receipt by request ID",
+  (status) =>
+    Effect.gen(function* () {
+      const atlas = bot("Atlas");
+      const environmentId = atlas.hostEnvironmentId;
+      const clientRequestId = BotClientRequestId.make("creation-attempt");
+      const receipt = status === "missing" ? { status } : { status, botId: atlas.id };
+      const readReceipt = vi.fn(() => Effect.succeed(receipt));
+      const { bots, registry } = yield* mountBotClient(
+        environmentId,
+        {
+          [methods.getCreateReceipt]: readReceipt,
+          [methods.subscribeIndex]: () => Stream.never,
+        },
+        [AuthOrchestrationReadScope],
+      );
+      expect(registry.get(bots.getCreateReceipt.permissionAtom(environmentId))).toBe(true);
+      expect(
+        yield* bots.getCreateReceipt.run(registry, { environmentId, input: { clientRequestId } }),
+      ).toEqual(receipt);
+      expect(readReceipt).toHaveBeenCalledExactlyOnceWith({ clientRequestId });
+    }),
+);
+
 effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
   Effect.gen(function* () {
     const environmentId = EnvironmentId.make("disabled");
@@ -806,6 +881,12 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
     );
     const blocked = yield* Effect.all([
       Effect.flip(
+        bots.getCreateReceipt.run(registry, {
+          environmentId,
+          input: { clientRequestId: authority.clientRequestId },
+        }),
+      ),
+      Effect.flip(
         bots.assignThread.run(registry, {
           environmentId,
           input: { ...authority, botId, expectedConfirmationVersion },
@@ -837,11 +918,12 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       ),
     ]);
     expect([denied, ...blocked].map(({ _tag }) => _tag)).toEqual(
-      Array(6).fill("EnvironmentRpcUnavailableError"),
+      Array(7).fill("EnvironmentRpcUnavailableError"),
     );
     yield* TestClock.adjust(0);
     expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
     expect(registry.get(bots.create.permissionAtom(environmentId))).toBe(false);
+    expect(registry.get(bots.getCreateReceipt.permissionAtom(environmentId))).toBe(false);
     expect(registry.get(bots.generateAvatarCandidates.permissionAtom(environmentId))).toBe(false);
     expect(registry.get(bots.cancelAvatarGeneration.permissionAtom(environmentId))).toBe(false);
     expect(AsyncResult.isInitial(registry.get(index))).toBe(true);

@@ -2,6 +2,7 @@ import {
   BotChat,
   BotThreadAssignment,
   type BotChatId,
+  type BotClientRequestId,
   type EnvironmentId,
   type BotId,
   type BotUpdateInput,
@@ -31,6 +32,7 @@ import deletedThreadWriteGuardsMigration from "./migrations/007_DeletedThreadWri
 import skillAuthorizationsMigration from "./migrations/008_SkillAuthorizations.ts";
 import workerFollowupRunsMigration from "./migrations/009_WorkerFollowupRuns.ts";
 import assignedProjectThreadsMigration from "./migrations/010_AssignedProjectThreads.ts";
+import botCreateReceiptsMigration from "./migrations/011_BotCreateReceipts.ts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -58,6 +60,7 @@ const mapStorageError = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 type Query<A> = Effect.Effect<A, Y3BotsError>;
+type CreateReceipt = { readonly botId: BotId; readonly requestFingerprint: string };
 type UpdateExpectation = Pick<BotUpdateInput, "expectedAuthVersion" | "expectedUpdatedAt">;
 
 // A same-millisecond edit still needs a new optimistic concurrency token.
@@ -73,6 +76,15 @@ export class BotStore extends Context.Service<
     readonly list: (includeArchived?: boolean) => Query<ReadonlyArray<BotRecord>>;
     readonly find: (id: BotId) => Query<BotRecord | undefined>;
     readonly insert: (bot: BotRecord) => Query<void>;
+    readonly findCreateReceipt: (
+      clientRequestId: BotClientRequestId,
+    ) => Query<CreateReceipt | undefined>;
+    readonly insertCreateReceipt: (
+      receipt: CreateReceipt & {
+        readonly clientRequestId: BotClientRequestId;
+        readonly createdAt: string;
+      },
+    ) => Query<void>;
     readonly update: (bot: BotRecord, expected?: UpdateExpectation) => Query<void>;
     readonly delete: (id: BotId) => Query<void>;
     readonly skillPins: (id: BotId) => Query<readonly SkillPin[]>;
@@ -149,6 +161,7 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [8, skillAuthorizationsMigration],
         [9, workerFollowupRunsMigration],
         [10, assignedProjectThreadsMigration],
+        [11, botCreateReceiptsMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -293,6 +306,28 @@ const make = Effect.gen(function* () {
     insert: Effect.fn("BotStore.insert")(
       (bot: BotRecord) =>
         sql`INSERT INTO y3_bot_bots ${sql.insert(botValues(bot))}`.pipe(Effect.asVoid),
+      mapStorageError,
+    ),
+    findCreateReceipt: Effect.fn("BotStore.findCreateReceipt")(function* (
+      clientRequestId: BotClientRequestId,
+    ) {
+      const [receipt] = yield* sql<CreateReceipt>`
+        SELECT bot_id AS botId, request_fingerprint AS requestFingerprint
+        FROM y3_bot_create_receipts WHERE client_request_id = ${clientRequestId}
+      `;
+      return receipt;
+    }, mapStorageError),
+    insertCreateReceipt: Effect.fn("BotStore.insertCreateReceipt")(
+      ({
+        clientRequestId,
+        requestFingerprint,
+        botId,
+        createdAt,
+      }: Parameters<BotStore["Service"]["insertCreateReceipt"]>[0]) =>
+        sql`INSERT INTO y3_bot_create_receipts (client_request_id, request_fingerprint, bot_id, created_at)
+          VALUES (${clientRequestId}, ${requestFingerprint}, ${botId}, ${createdAt})`.pipe(
+          Effect.asVoid,
+        ),
       mapStorageError,
     ),
     update: Effect.fn("BotStore.update")(function* (

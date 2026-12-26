@@ -34,17 +34,29 @@ import {
 import { translatableMessage } from "../errors/translatable.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import {
+  type AtomCommandResult,
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
+  isAtomCommandOutcomeUnknown,
   requestScopedEnvironmentRead,
+  squashAtomCommandFailure,
 } from "./runtime.ts";
 
 const isY3BotsError = Schema.is(Y3BotsError);
+const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 
 export function botAvatarGenerationFailureReason(cause: Cause.Cause<unknown>) {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
   return isY3BotsError(error) ? error.avatarGenerationReason : undefined;
+}
+
+export function isBotCreateOutcomeUnknown(result: AtomCommandResult<unknown, unknown>) {
+  return (
+    result._tag === "Failure" &&
+    (isAtomCommandOutcomeUnknown(result) ||
+      isEnvironmentRpcUnavailable(squashAtomCommandFailure(result)))
+  );
 }
 
 const emptyInput = {};
@@ -260,6 +272,7 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
 type ReadMethod = (typeof methods)[
   | "list"
   | "get"
+  | "getCreateReceipt"
   | "listTasks"
   | "listMemoryFiles"
   | "readMemoryFile"
@@ -643,7 +656,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     registry.refresh(readMemoryFile(file));
     registry.refresh(listMemoryRevisions(file));
   }
-  function command<Tag extends WriteMethod>(
+  function request<
+    Tag extends WriteMethod | typeof methods.getCreateReceipt | typeof methods.listCreateProposals,
+  >(
     tag: Tag,
     refresh?: (
       target: { environmentId: EnvironmentId; input: EnvironmentRpcInput<NoInfer<Tag>> },
@@ -658,7 +673,12 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       onSuccess: (target, registry, result) =>
         Effect.sync(() => {
           const { environmentId, input } = target;
-          if (tag === methods.markChatRead) return;
+          if (
+            tag === methods.markChatRead ||
+            tag === methods.getCreateReceipt ||
+            tag === methods.listCreateProposals
+          )
+            return;
           refresh?.(target, registry, result);
           if (
             tag === methods.upsertRolePreset ||
@@ -738,6 +758,10 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       ),
     };
   }
+  const command = <Tag extends WriteMethod>(
+    tag: Tag,
+    refresh?: Parameters<typeof request<Tag>>[1],
+  ) => request(tag, refresh);
   return {
     enabledAtom,
     canReadAtom,
@@ -758,6 +782,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     },
     list: query(methods.list),
     get: getBot,
+    // Reconciliation needs a fresh, single-shot read instead of a cached live query.
+    getCreateReceipt: request(methods.getCreateReceipt),
+    readCreateProposals: request(methods.listCreateProposals),
     listTasks: query(methods.listTasks),
     listMemoryFiles,
     readMemoryFile,

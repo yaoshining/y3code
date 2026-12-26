@@ -26,6 +26,7 @@ const layerHandlers = (
         [methods.list]: service?.list ?? unavailable,
         [methods.get]: service?.get ?? unavailable,
         [methods.create]: service?.create ?? unavailable,
+        [methods.getCreateReceipt]: service?.getCreateReceipt ?? unavailable,
         [methods.update]: service?.update ?? unavailable,
         [methods.pause]: service?.pause ?? unavailable,
         [methods.resume]: service?.resume ?? unavailable,

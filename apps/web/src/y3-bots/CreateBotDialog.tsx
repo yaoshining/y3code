@@ -1,12 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
-import type {
-  BotCreateProposal,
-  BotRolePreset,
-  BotUpsertRolePresetInput,
-  BotWorkspaceMode,
-  EnvironmentId,
+import {
+  BotClientRequestId,
+  type BotCreateProposal,
+  type BotRolePreset,
+  type BotUpsertRolePresetInput,
+  type BotWorkspaceMode,
+  type EnvironmentId,
 } from "@t3tools/contracts";
+import type { Cause } from "effect/Cause";
 import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { create } from "zustand";
@@ -14,12 +16,19 @@ import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { useSidebarMobile } from "../components/ui/sidebar";
+import { useStableCallback } from "../hooks/useStableCallback";
 import { Textarea } from "../components/ui/textarea";
+import { randomUUID } from "../lib/utils";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { providerManualRefreshStampAtom } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotAvatar } from "./BotAvatar";
+import {
+  BotCreateOutcomeNotice,
+  useBotCreateOutcome,
+  type BotCreateAttempt,
+} from "./BotCreateOutcome";
 import { BotAvatarDraftField, type BotAvatarCandidateSelection } from "./BotAvatarPickerDialog";
 import { DEFAULT_BOT_AVATAR, sameBotAvatar } from "./botAvatar.logic";
 import {
@@ -83,6 +92,7 @@ export function CreateBotDialog({
   initialAvatar,
   initialCandidate,
   onConflict,
+  onUncertain,
   onClose,
 }: {
   initialHost: EnvironmentId;
@@ -91,6 +101,7 @@ export function CreateBotDialog({
   initialAvatar?: BotCreateDraft["avatar"];
   initialCandidate?: BotAvatarCandidateSelection | null;
   onConflict?: () => void;
+  onUncertain?: (attempt: BotCreateAttempt) => void;
   onClose: () => void;
 }) {
   const gt = useGT();
@@ -109,8 +120,23 @@ export function CreateBotDialog({
   const [preset, setPreset] = useState<BotRolePreset | null>(null);
   const [modelVersion, setModelVersion] = useState(0);
   const [roles, setRoles] = useState<"manage" | BotUpsertRolePresetInput | null>(null);
-  const [pending, setPending] = useState(false);
+  const [savingPreset, setSavingPreset] = useState(false);
   const lock = useRef(false);
+  const createRequestId = useRef<BotClientRequestId | null>(null);
+  const creation = useBotCreateOutcome({
+    environmentId,
+    ...(onUncertain ? { onUncertain } : {}),
+    onCreated: (botId) => {
+      onClose();
+      if (isMobile) setOpenMobile(false);
+      void navigate({
+        to: "/bots/$environmentId/$botId",
+        params: { environmentId, botId },
+        search: {},
+      });
+    },
+  });
+  const pending = savingPreset || creation.pending;
   const [confirmedCeiling, setConfirmedCeiling] = useState<BotCreateDraft["ceiling"] | null>(null);
   const [avatarError, setAvatarError] = useState(false);
   const presets = useEnvironmentQuery(y3Bots.listRolePresets({ environmentId, input: {} }));
@@ -148,8 +174,8 @@ export function CreateBotDialog({
   const canCreate = useAtomValue(y3Bots.create.permissionAtom(environmentId));
   const canConfirm = useAtomValue(y3Bots.confirmCreateProposal.permissionAtom(environmentId));
   const savePreset = useAtomValue(y3Bots.upsertRolePreset.permissionAtom(environmentId));
-  const createBot = useAtomCommand(y3Bots.create);
-  const confirmProposal = useAtomCommand(y3Bots.confirmCreateProposal);
+  const createBot = useAtomCommand(y3Bots.create, { reportFailure: false });
+  const confirmProposal = useAtomCommand(y3Bots.confirmCreateProposal, { reportFailure: false });
   const candidate =
     avatarCandidate && avatar.kind === "image"
       ? { botId: null, proposalId: avatarCandidate.proposalId, assetId: avatar.assetId }
@@ -158,15 +184,25 @@ export function CreateBotDialog({
   const canSubmit =
     (proposal ? canConfirm && proposal.status === "pending" : canCreate) &&
     !pending &&
+    !creation.blocked &&
     name.trim() !== "" &&
     capability === "supported" &&
     (workspaceMode === "isolated" || projectId !== null) &&
     (ceiling === "read-only" || confirmedCeiling === ceiling);
 
+  const showCapabilityFailure = useStableCallback((cause: Cause<unknown>, submittedKey: string) => {
+    const reason = botCapabilityFailureReason(cause);
+    if (reason === null || submittedKey !== rejectionKey) return false;
+    setRejection({ key: rejectionKey, reason });
+    return true;
+  });
+
   function edit<K extends keyof BotCreateDraft>(key: K, value: BotCreateDraft[K]) {
+    createRequestId.current = null;
     setDraft((current) => ({ ...current, [key]: value }));
   }
   function pickPreset(next: BotRolePreset) {
+    createRequestId.current = null;
     if (
       next.preferredModelSelection?.providerInstanceId !== selection?.providerInstanceId ||
       next.preferredModelSelection?.model !== selection?.model
@@ -191,6 +227,7 @@ export function CreateBotDialog({
     setModelVersion((value) => value + 1);
   }
   function startBlank() {
+    createRequestId.current = null;
     setRejection(null);
     setAvatarCandidate(null);
     setPreset(null);
@@ -200,12 +237,12 @@ export function CreateBotDialog({
     setModelVersion((value) => value + 1);
   }
   async function saveAsPreset() {
-    if (lock.current || !savePreset || !name.trim()) return;
+    if (pending || lock.current || !savePreset || !name.trim()) return;
     lock.current = true;
-    setPending(true);
+    setSavingPreset(true);
     setAvatarError(false);
     const selectedAvatar = candidate ? await copiedAvatar.copy() : avatar;
-    setPending(false);
+    setSavingPreset(false);
     lock.current = false;
     if (!selectedAvatar) {
       setAvatarError(true);
@@ -242,16 +279,15 @@ export function CreateBotDialog({
       onClose={() => {
         if (!pending) onClose();
       }}
+      status={<BotCreateOutcomeNotice {...creation} className="shrink-0 px-6 pb-2" />}
       footer={
         <Button type="submit" variant="silk" disabled={!canSubmit}>
           <T>Create &amp; Enable</T>
         </Button>
       }
-      onSubmit={async (event) => {
+      onSubmit={(event) => {
         event.preventDefault();
         if (!canSubmit || selection === null || lock.current) return;
-        lock.current = true;
-        setPending(true);
         setConflicted(false);
         const base = {
           name: name.trim(),
@@ -266,38 +302,43 @@ export function CreateBotDialog({
           workspaceMode === "project" && projectId !== null
             ? { ...base, workspaceMode, projectId }
             : { ...base, workspaceMode: "isolated" as const };
-        const result = proposal
-          ? await confirmProposal({
-              environmentId,
-              input: {
-                ...input,
-                proposalId: proposal.proposalId,
-                ...createProposalAvatarInput(proposal, avatarCandidate, avatar),
-                ...(ceiling !== "read-only" ? { confirmElevatedPermissions: true } : {}),
-              },
-            })
-          : await createBot({
-              environmentId,
-              input: { ...input, avatar, hostEnvironmentId: environmentId },
-            });
-        if (result._tag === "Failure") {
-          const reason = botCapabilityFailureReason(result.cause);
-          if (reason !== null) setRejection({ key: rejectionKey, reason });
-          if (proposal && isBotProposalConflict(result.cause)) {
-            setConflicted(true);
-            onConflict?.();
-          }
-          setPending(false);
-          lock.current = false;
-          return;
+        if (proposal) {
+          void creation.submit(
+            { proposal },
+            () =>
+              confirmProposal({
+                environmentId,
+                input: {
+                  ...input,
+                  proposalId: proposal.proposalId,
+                  ...createProposalAvatarInput(proposal, avatarCandidate, avatar),
+                  ...(ceiling !== "read-only" ? { confirmElevatedPermissions: true } : {}),
+                },
+              }),
+            (cause) => {
+              if (showCapabilityFailure(cause, rejectionKey)) return true;
+              if (!isBotProposalConflict(cause)) return false;
+              setConflicted(true);
+              onConflict?.();
+              return true;
+            },
+          );
+        } else {
+          const clientRequestId =
+            creation.feedback.kind !== "deleted" && createRequestId.current
+              ? createRequestId.current
+              : BotClientRequestId.make(randomUUID());
+          createRequestId.current = clientRequestId;
+          void creation.submit(
+            { clientRequestId },
+            () =>
+              createBot({
+                environmentId,
+                input: { ...input, avatar, clientRequestId, hostEnvironmentId: environmentId },
+              }),
+            (cause) => showCapabilityFailure(cause, rejectionKey),
+          );
         }
-        onClose();
-        if (isMobile) setOpenMobile(false);
-        await navigate({
-          to: "/bots/$environmentId/$botId",
-          params: { environmentId, botId: result.value.bot.id },
-          search: {},
-        });
       }}
     >
       <section className="grid gap-2 rounded-xl border bg-muted/25 p-3">
@@ -395,6 +436,9 @@ export function CreateBotDialog({
             label: environments.find((host) => host.environmentId === id)?.label ?? id,
           }))}
           onChange={(id) => {
+            if (id === environmentId) return;
+            creation.reset();
+            createRequestId.current = null;
             setEnvironment(id);
             setRejection(null);
             setPreset(null);
@@ -433,6 +477,7 @@ export function CreateBotDialog({
         providers={providers}
         selection={selection}
         capability={capability}
+        disabled={creation.pending}
         onChange={(value) => {
           if (
             value?.providerInstanceId !== selection?.providerInstanceId ||
@@ -455,11 +500,13 @@ export function CreateBotDialog({
         providers={providers}
         skills={skills}
         mcpServers={servers}
+        disabled={creation.pending}
         onSkills={(value) => edit("skills", value)}
         onMcpServers={(value) => edit("servers", value)}
       />
       <BotPermissionSelect
         value={ceiling}
+        disabled={creation.pending}
         onChange={(value) => {
           setConfirmedCeiling(null);
           edit("ceiling", value);
@@ -469,7 +516,10 @@ export function CreateBotDialog({
         <BotElevatedPermissionConfirmation
           checked={confirmedCeiling === ceiling}
           disabled={pending}
-          onChange={(checked) => setConfirmedCeiling(checked ? ceiling : null)}
+          onChange={(checked) => {
+            createRequestId.current = null;
+            setConfirmedCeiling(checked ? ceiling : null);
+          }}
         />
       )}
       {roles !== null && (

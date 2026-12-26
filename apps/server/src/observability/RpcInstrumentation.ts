@@ -21,6 +21,7 @@ const RPC_AGGREGATES = {
   [Y3_BOTS_WS_METHODS.list]: "y3Bots",
   [Y3_BOTS_WS_METHODS.get]: "y3Bots",
   [Y3_BOTS_WS_METHODS.create]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.getCreateReceipt]: "y3Bots",
   [Y3_BOTS_WS_METHODS.update]: "y3Bots",
   [Y3_BOTS_WS_METHODS.pause]: "y3Bots",
   [Y3_BOTS_WS_METHODS.resume]: "y3Bots",

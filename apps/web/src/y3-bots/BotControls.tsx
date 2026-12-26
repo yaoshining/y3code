@@ -97,7 +97,7 @@ export function BotSelect<Value extends string>({
         {...(onOpenChange === undefined ? {} : { onOpenChange })}
         disabled={disabled}
         onValueChange={(next) => {
-          if (next !== null) onChange(next);
+          if (next !== null && next !== value) onChange(next);
         }}
       >
         <SelectTrigger aria-labelledby={id}>
@@ -139,11 +139,13 @@ export function BotPermissionSelect({
   value,
   onChange,
   ceiling,
+  disabled = false,
   includeReadOnly = true,
 }: {
   value: BotPermissionCeiling;
   onChange: (value: BotPermissionCeiling) => void;
   ceiling?: BotPermissionCeiling;
+  disabled?: boolean;
   includeReadOnly?: boolean;
 }) {
   const gt = useGT();
@@ -157,6 +159,7 @@ export function BotPermissionSelect({
     <BotSelect
       label={gt`Permission ceiling`}
       value={value}
+      disabled={disabled}
       choices={choices.map((mode) => ({ value: mode, label: m(permissionLabels[mode]) }))}
       onChange={onChange}
     />
@@ -244,11 +247,13 @@ export function BotRuntimeFields({
   selection,
   onChange,
   capability,
+  disabled = false,
 }: {
   environmentId: EnvironmentId;
   providers: ReadonlyArray<ServerProvider>;
   selection: BotModelSelection | null;
   capability: BotCapabilityResult;
+  disabled?: boolean;
   onChange: (selection: BotModelSelection | null) => void;
 }) {
   const gt = useGT();
@@ -294,6 +299,7 @@ export function BotRuntimeFields({
         <BotSelect
           label={gt`Provider`}
           value={providerId}
+          disabled={disabled}
           choices={
             providerId !== null && !provider
               ? [...providerChoices, { value: providerId, label: providerId, disabled: true }]
@@ -319,7 +325,7 @@ export function BotRuntimeFields({
                 ]
               : modelChoices
           }
-          disabled={!provider || !providerSelectable(provider)}
+          disabled={disabled || !provider || !providerSelectable(provider)}
           onChange={(slug) => {
             if (provider && provider.models.some((candidate) => candidate.slug === slug))
               onChange({ providerInstanceId: provider.instanceId, model: slug });
@@ -340,6 +346,7 @@ export function BotRuntimeFields({
                 key={option.id}
                 label={option.label}
                 value={typeof value === "string" ? value : ""}
+                disabled={disabled}
                 choices={[
                   { value: "", label: gt`Provider default` },
                   ...option.options.map(({ id, label }) => ({ value: id, label })),
@@ -351,6 +358,7 @@ export function BotRuntimeFields({
                 key={option.id}
                 label={option.label}
                 value={value === undefined ? "" : String(value)}
+                disabled={disabled}
                 choices={[
                   { value: "", label: gt`Provider default` },
                   { value: "true", label: gt`On` },
@@ -369,6 +377,7 @@ export function BotAllowlistFields({
   providers,
   skills,
   mcpServers,
+  disabled = false,
   onSkills,
   onMcpServers,
 }: {
@@ -376,6 +385,7 @@ export function BotAllowlistFields({
   providers: ReadonlyArray<ServerProvider>;
   skills: readonly string[];
   mcpServers: readonly string[];
+  disabled?: boolean;
   onSkills: (values: readonly string[]) => void;
   onMcpServers: (values: readonly string[]) => void;
 }) {
@@ -409,6 +419,7 @@ export function BotAllowlistFields({
             <label key={value} className="flex min-w-0 items-center gap-2 text-xs">
               <Checkbox
                 checked={skills.includes(value)}
+                disabled={disabled}
                 onCheckedChange={(enabled) => onSkills(change(skills, value, enabled))}
               />
               <span className="truncate">{value}</span>
@@ -432,6 +443,7 @@ export function BotAllowlistFields({
               <label key={value} className="flex min-w-0 items-center gap-2 text-xs">
                 <Checkbox
                   checked={mcpServers.includes(value)}
+                  disabled={disabled}
                   onCheckedChange={(enabled) => onMcpServers(change(mcpServers, value, enabled))}
                 />
                 <span className="truncate">{value}</span>
@@ -452,6 +464,7 @@ export function BotAllowlistFields({
           <label className="flex items-start gap-2 text-xs">
             <Checkbox
               checked={mcpServers.includes(avatarTool)}
+              disabled={disabled}
               onCheckedChange={(enabled) => onMcpServers(change(mcpServers, avatarTool, enabled))}
             />
             <span>
@@ -464,6 +477,7 @@ export function BotAllowlistFields({
           <label className="flex items-start gap-2 text-xs">
             <Checkbox
               checked={mcpServers.includes(createTool)}
+              disabled={disabled}
               onCheckedChange={(enabled) => onMcpServers(change(mcpServers, createTool, enabled))}
             />
             <span>
@@ -484,6 +498,7 @@ export function BotDialog({
   description,
   children,
   footer,
+  status,
   onClose,
   onSubmit,
   width = "standard",
@@ -492,6 +507,7 @@ export function BotDialog({
   description: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  status?: ReactNode;
   onClose: () => void;
   onSubmit?: FormEventHandler<HTMLFormElement>;
   width?: "standard" | "history" | "job" | "schedule" | "avatar" | "roles";
@@ -528,6 +544,7 @@ export function BotDialog({
             className="flex min-h-0 flex-col overflow-hidden"
           >
             <div className="grid min-h-0 gap-4 overflow-auto px-6 py-1 pb-5">{children}</div>
+            {status}
             <DialogFooter className="shrink-0">
               <DialogClose render={<Button variant="outline" type="button" />}>
                 <T>Cancel</T>

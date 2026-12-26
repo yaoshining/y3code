@@ -616,8 +616,10 @@ export const BotListResult = Schema.Struct({
   assignments: Schema.optionalKey(Schema.Array(BotThreadAssignment)),
   deletedBackingProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
 });
+const BotCreateRequestId = BotClientRequestId.check(Schema.isMaxLength(128));
 const BotCreateFields = {
   ...BotIdentityFields,
+  clientRequestId: Schema.optionalKey(BotCreateRequestId),
   role: Schema.optionalKey(BotRole),
   permissionCeiling: Schema.optionalKey(BotPermissionCeiling),
   enabledSkills: Schema.optionalKey(ToolIds),
@@ -633,6 +635,14 @@ export const BotCreateInput = Schema.Union([
     projectId: ProjectId,
   }),
 ]);
+export const BotGetCreateReceiptInput = Schema.Struct({ clientRequestId: BotCreateRequestId });
+export type BotGetCreateReceiptInput = typeof BotGetCreateReceiptInput.Type;
+export const BotCreateReceipt = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("missing") }),
+  Schema.Struct({ status: Schema.Literal("created"), bot: BotDetail }),
+  Schema.Struct({ status: Schema.Literal("deleted"), botId: BotId }),
+]);
+export type BotCreateReceipt = typeof BotCreateReceipt.Type;
 export const BotUpdateInput = Schema.Struct({
   botId: BotId,
   expectedAuthVersion: Schema.optionalKey(Schema.Int),
@@ -1024,6 +1034,7 @@ export const Y3_BOTS_WS_METHODS = {
   list: "y3Bots.list",
   get: "y3Bots.get",
   create: "y3Bots.create",
+  getCreateReceipt: "y3Bots.getCreateReceipt",
   update: "y3Bots.update",
   pause: "y3Bots.pause",
   resume: "y3Bots.resume",
@@ -1096,6 +1107,7 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.list, EmptyInput, BotListResult),
   botRpc(methods.get, BotIdInput, BotDetail),
   botRpc(methods.create, BotCreateInput, BotDetail),
+  botRpc(methods.getCreateReceipt, BotGetCreateReceiptInput, BotCreateReceipt),
   botRpc(methods.update, BotUpdateInput, BotRecord),
   botRpc(methods.pause, BotIdInput, BotRecord),
   botRpc(methods.resume, BotIdInput, BotRecord),

@@ -32,7 +32,9 @@ import {
   type ThreadId,
   type BotChatIdInput,
   type BotCreateInput,
+  type BotCreateReceipt,
   type BotCreateMemoryTopicInput,
+  type BotGetCreateReceiptInput,
   type BotDeleteInput,
   type BotGetMemoryRevisionInput,
   type BotIdInput,
@@ -51,6 +53,7 @@ import {
   type BotCreateChatInput,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import { validateBotMemoryContent } from "@t3tools/y3-bots/memory";
 import { botTaskBucket } from "@t3tools/y3-bots/sidebar";
 import * as Context from "effect/Context";
@@ -64,6 +67,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Hex from "effect/encoding/Hex";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
@@ -93,6 +97,32 @@ import * as BotWorkers from "./BotWorkers.ts";
 const decodeBotMessage = Schema.decodeEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
 );
+
+const fingerprintCreateRequest = Effect.fn("BotService.fingerprintCreateRequest")(function* ({
+  clientRequestId: _clientRequestId,
+  ...input
+}: BotCreateInput) {
+  const { defaultModelSelection } = input;
+  const normalized = stableStringify({
+    ...input,
+    role: input.role ?? "",
+    permissionCeiling: input.permissionCeiling ?? "read-only",
+    soul: input.soul ?? "",
+    enabledSkills: [...(input.enabledSkills ?? [])].sort(),
+    enabledMcpServers: [...(input.enabledMcpServers ?? [])].sort(),
+    defaultModelSelection: {
+      ...defaultModelSelection,
+      // Keep the relative order of duplicate IDs: model option readers use the first match.
+      options: [...(defaultModelSelection.options ?? [])].sort((a, b) =>
+        a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+      ),
+    },
+  });
+  const digest = yield* Effect.promise(() =>
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized)),
+  );
+  return Hex.encode(new Uint8Array(digest));
+});
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -519,8 +549,8 @@ const make = Effect.gen(function* () {
       input,
     );
   });
-  const get = Effect.fn("BotService.get")(function* ({ botId }: BotIdInput) {
-    const bot = yield* needBot(botId);
+  const detail = Effect.fn("BotService.detail")(function* (bot: BotRecord) {
+    const botId = bot.id;
     const chats = yield* store.listChats(botId);
     const files = yield* memory.list(botId);
     const tasks = yield* collectTasks({ botId });
@@ -545,6 +575,18 @@ const make = Effect.gen(function* () {
       automations,
     };
   });
+  const get = Effect.fn("BotService.get")(function* ({ botId }: BotIdInput) {
+    return yield* detail(yield* needBot(botId));
+  });
+  const getCreateReceipt = Effect.fn("BotService.getCreateReceipt")(function* ({
+    clientRequestId,
+  }: BotGetCreateReceiptInput): Effect.fn.Return<BotCreateReceipt, Y3BotsError> {
+    const receipt = yield* store.findCreateReceipt(clientRequestId);
+    if (receipt === undefined) return { status: "missing" };
+    const bot = yield* store.find(receipt.botId);
+    if (bot === undefined) return { status: "deleted", botId: receipt.botId };
+    return { status: "created", bot: yield* detail(bot) };
+  }, serialized);
   const avatars = yield* RolesAndAvatars.make({ now, serialized, needBot, publish });
   const resolveSkillPins = Effect.fn("BotService.resolveSkillPins")(function* (
     bot: BotRecord,
@@ -594,7 +636,13 @@ const make = Effect.gen(function* () {
   });
   const provisionBot = Effect.fn("BotService.provisionBot")(function* (
     input: BotCreateInput,
-    onProvisioned?: (bot: BotRecord) => Effect.Effect<void, Y3BotsError>,
+    {
+      onCommit,
+      avatarValidated,
+    }: {
+      onCommit?: (bot: BotRecord) => Effect.Effect<void, Y3BotsError>;
+      avatarValidated?: true;
+    } = {},
   ) {
     if (input.hostEnvironmentId !== hostEnvironmentId)
       return yield* new Y3BotsError({ code: "invalid_input" });
@@ -605,9 +653,11 @@ const make = Effect.gen(function* () {
     });
     if (!validateBotMemoryContent(input.soul ?? "").ok)
       return yield* new Y3BotsError({ code: "unsafe_memory" });
-    if (onProvisioned === undefined) yield* avatars.validateReference(input.avatar, null);
+    if (!avatarValidated) yield* avatars.validateReference(input.avatar, null);
     const id = BotId.make(yield* random.uuidV4());
     return yield* memory.withMutations(({ write, remove }) => {
+      let backingProjectId: ProjectId | undefined;
+      let homeThreadId: ThreadId | undefined;
       const provision = Effect.gen(function* () {
         const isolated = input.workspaceMode === "isolated";
         const projectId = input.workspaceMode === "project" ? input.projectId : undefined;
@@ -617,6 +667,7 @@ const make = Effect.gen(function* () {
           workspace,
           ...(projectId === undefined ? {} : { projectId }),
         });
+        if (isolated) backingProjectId = workspaceProject;
         const createdAt = yield* now;
         const bot: BotRecord = {
           id,
@@ -637,35 +688,79 @@ const make = Effect.gen(function* () {
           updatedAt: createdAt,
         };
         const pins = yield* resolveSkillPins(bot, bot.enabledSkills, false);
-        yield* store.transaction(
-          store
-            .insert(bot)
-            .pipe(
-              Effect.andThen(pins.length === 0 ? Effect.void : store.saveSkillPins(bot.id, pins)),
-            ),
-        );
-        yield* write({
-          botId: id,
-          path: "SOUL.md",
-          content: input.soul ?? "",
-          expectedRevision: null,
-        });
-        yield* write({ botId: id, path: "MEMORY.md", content: "", expectedRevision: null });
+        // Project and thread creation publish their own commits and must not inherit our transaction.
         const home = yield* sessions.launch({ bot, kind: "home", title: "Home" });
-        yield* store.insertChat(home);
-        if (onProvisioned !== undefined) yield* onProvisioned(bot);
+        homeThreadId = home.threadId;
+        yield* store.transaction(
+          Effect.gen(function* () {
+            yield* store.insert(bot);
+            if (pins.length > 0) yield* store.saveSkillPins(bot.id, pins);
+            yield* write({
+              botId: id,
+              path: "SOUL.md",
+              content: input.soul ?? "",
+              expectedRevision: null,
+            });
+            yield* write({ botId: id, path: "MEMORY.md", content: "", expectedRevision: null });
+            yield* store.insertChat(home);
+            if (onCommit !== undefined) yield* onCommit(bot);
+          }),
+        );
         return bot;
       });
-      return (onProvisioned === undefined ? provision : store.transaction(provision)).pipe(
+      return provision.pipe(
         Effect.tapError(() =>
-          store.delete(id).pipe(Effect.ignore, Effect.andThen(remove(id).pipe(Effect.ignore))),
+          Effect.gen(function* () {
+            const logCleanupFailure = (cause: unknown) =>
+              Effect.logWarning("Could not clean up resources from failed Bot provisioning", {
+                botId: id,
+                cause,
+              });
+            if (homeThreadId !== undefined)
+              yield* orchestrator
+                .dispatch({
+                  type: "thread.delete",
+                  threadId: homeThreadId,
+                  commandId: CommandId.make(yield* random.uuidV4()),
+                  onlyIfUnused: true,
+                })
+                .pipe(Effect.catch(logCleanupFailure));
+            if (backingProjectId !== undefined)
+              yield* projects
+                .delete({
+                  projectId: backingProjectId,
+                  commandId: CommandId.make(yield* random.uuidV4()),
+                })
+                .pipe(Effect.catch(logCleanupFailure));
+            yield* remove(id).pipe(Effect.ignore);
+          }),
         ),
         Effect.uninterruptible,
       );
     });
   });
   const create = Effect.fn("BotService.create")(function* (input: BotCreateInput) {
-    const bot = yield* provisionBot(input);
+    const { clientRequestId } = input;
+    let onCommit: ((bot: BotRecord) => Effect.Effect<void, Y3BotsError>) | undefined;
+    if (clientRequestId !== undefined) {
+      const requestFingerprint = yield* fingerprintCreateRequest(input);
+      const receipt = yield* store.findCreateReceipt(clientRequestId);
+      if (receipt !== undefined) {
+        if (receipt.requestFingerprint !== requestFingerprint)
+          return yield* new Y3BotsError({
+            code: "conflict",
+            botId: receipt.botId,
+            detail: "clientRequestId was already used to create a Bot with different parameters.",
+          });
+        const bot = yield* store.find(receipt.botId);
+        if (bot === undefined)
+          return yield* new Y3BotsError({ code: "deleted", botId: receipt.botId });
+        return yield* detail(bot);
+      }
+      onCommit = ({ id: botId, createdAt }) =>
+        store.insertCreateReceipt({ clientRequestId, requestFingerprint, botId, createdAt });
+    }
+    const bot = yield* provisionBot(input, onCommit === undefined ? {} : { onCommit });
     yield* publish(bot);
     return yield* get({ botId: bot.id });
   }, serialized);
@@ -1558,8 +1653,9 @@ const make = Effect.gen(function* () {
           ? { workspaceMode: "isolated" }
           : { workspaceMode: "project", projectId }),
       },
-      (bot) =>
-        Effect.gen(function* () {
+      {
+        avatarValidated: true,
+        onCommit: Effect.fn("BotService.commitCreateProposal")(function* (bot: BotRecord) {
           if (candidate !== undefined && avatarProposal !== undefined) {
             yield* avatars.claim(candidate.assetId, bot.id, null);
             yield* avatars.proposals.putAvatar({
@@ -1601,6 +1697,7 @@ const make = Effect.gen(function* () {
                 }),
           });
         }),
+      },
     );
     yield* publish(bot);
     return yield* get({ botId: bot.id });
@@ -1814,6 +1911,7 @@ const make = Effect.gen(function* () {
     stopWorker: (input: BotWorkerIdInput) => changeAutomation(input, workers.stopWorker),
     get: (input: BotIdInput) => serialized(get(input)),
     create,
+    getCreateReceipt,
     update,
     remove,
     listRolePresets: avatars.listRolePresets,
