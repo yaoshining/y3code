@@ -12,7 +12,7 @@ import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { useProjects } from "../state/entities";
+import { useNonBotProjects } from "../y3-bots/state";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { projectIconFallbacksByKeyAtom } from "../state/projects";
 import { sortLogicalProjectsByRanks, useProjectSortRanks } from "../hooks/useSidebarProjectGroups";
@@ -51,7 +51,7 @@ export function useEnvironmentLookups() {
 }
 
 export function useProjectLookups() {
-  const projects = useProjects();
+  const projects = useNonBotProjects();
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectIconFallbacksByKey = useAtomValue(projectIconFallbacksByKeyAtom(groupingSettings));
   const projectByKey = new Map(
@@ -69,7 +69,7 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
 
 export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>) {
   const resolve = useMessages();
-  const projects = useProjects();
+  const projects = useNonBotProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const ranks = useProjectSortRanks(clientSettings.sidebarProjectSortOrder, "all");

@@ -611,6 +611,9 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Issues linked to this thread; optional so pre-linking servers still decode. */
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
+  authorityEpoch: Schema.optionalKey(NonNegativeInt),
+  botAssigned: Schema.optionalKey(Schema.Boolean),
+  authorityProviderBoundary: Schema.optionalKey(PositiveInt),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
@@ -1275,6 +1278,8 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
   startupPhase: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
   /** Set by a session that serves several threads: the one thread whose start the phase describes. */
   startupPhaseThreadId: Schema.optionalKey(ThreadId),
+  /** Identifies the isolation lane and authority under which a Bot session was opened. */
+  botPolicyFingerprint: Schema.optionalKey(TrimmedNonEmptyString),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   lastError: Schema.NullOr(Schema.String),
@@ -1591,6 +1596,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
       type: Schema.Literal("live"),
       providerSessionId: ProviderSessionId,
       supportsFeedback: Schema.optional(Schema.Boolean),
+      requiresApprovalOptions: Schema.optional(Schema.Boolean),
       worktreeTrustRunId: Schema.optional(RunId),
       shortAnswer: Schema.optional(
         Schema.Struct({
@@ -2719,6 +2725,8 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  authorityEpoch: Schema.optionalKey(NonNegativeInt),
+  botAssigned: Schema.optionalKey(Schema.Boolean),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -2824,6 +2832,8 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   title: Schema.optionalKey(OrchestrationV2ThreadShell.fields.title),
   providerInstanceId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.providerInstanceId),
   modelSelection: Schema.optionalKey(OrchestrationV2ThreadShell.fields.modelSelection),
+  authorityEpoch: OrchestrationV2ThreadShell.fields.authorityEpoch,
+  botAssigned: OrchestrationV2ThreadShell.fields.botAssigned,
   runtimeMode: Schema.optionalKey(OrchestrationV2ThreadShell.fields.runtimeMode),
   interactionMode: Schema.optionalKey(OrchestrationV2ThreadShell.fields.interactionMode),
   branch: Schema.optionalKey(OrchestrationV2ThreadShell.fields.branch),
@@ -3876,6 +3886,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    expectedAuthorityEpoch: Schema.optionalKey(NonNegativeInt),
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
@@ -4016,6 +4027,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
+    expectedAuthorityEpoch: Schema.optionalKey(NonNegativeInt),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
@@ -4076,6 +4088,8 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    /** @deprecated Accepted only to explicitly reject legacy cross-project Worker requests. */
+    botWorkerProjectId: Schema.optional(ProjectId),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),
@@ -4959,6 +4973,7 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     commandType: Schema.String,
     message: Schema.String,
     detail: Schema.optional(Schema.String),
+    refusal: Schema.optional(Schema.Literal("deleted")),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

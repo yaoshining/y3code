@@ -282,6 +282,8 @@ function makePendingCustomAnswerSetter(input: {
 export function usePendingThreadRequests(input: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
+  readonly authoritySyncing?: boolean;
+  readonly expectedAuthorityEpoch?: number | undefined;
   readonly serverProjection: ThreadStructure | null;
   readonly supportsQuestionAttachments: boolean;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
@@ -294,6 +296,8 @@ export function usePendingThreadRequests(input: {
   const {
     environmentId,
     activeThreadId,
+    authoritySyncing,
+    expectedAuthorityEpoch,
     serverProjection,
     supportsQuestionAttachments,
     composerDraftTarget,
@@ -370,7 +374,11 @@ export function usePendingThreadRequests(input: {
     decision: ProviderApprovalDecision,
     feedback?: string,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+    if (
+      authoritySyncing ||
+      !activeThreadId ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
       return;
     if (
       pendingApprovals.find((approval) => approval.requestId === requestId)?.responseCapability !==
@@ -390,6 +398,7 @@ export function usePendingThreadRequests(input: {
         threadId: activeThreadId,
         requestId,
         decision,
+        ...(expectedAuthorityEpoch === undefined ? {} : { expectedAuthorityEpoch }),
         ...(feedback === undefined ? {} : { feedback }),
       },
     });
@@ -410,7 +419,11 @@ export function usePendingThreadRequests(input: {
     requestId: RuntimeRequestId,
     answers: Record<string, unknown>,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+    if (
+      authoritySyncing ||
+      !activeThreadId ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
       return;
     const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
@@ -504,6 +517,7 @@ export function usePendingThreadRequests(input: {
           threadId: activeThreadId,
           requestId,
           answers: providerAnswers,
+          ...(expectedAuthorityEpoch === undefined ? {} : { expectedAuthorityEpoch }),
           ...questionAnswerModel(pendingInput, serverProjection?.thread.modelSelection, pick),
           ...(attachmentsByQuestionId.size > 0
             ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }

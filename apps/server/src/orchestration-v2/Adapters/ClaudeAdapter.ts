@@ -267,6 +267,18 @@ import {
   normalizeMcpText,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import { StrictBotMcp } from "../../mcp/AgentMcpServers.ts";
+import {
+  checkClaudeBotManagedPolicy,
+  ClaudeBotIsolationError,
+  isStrictClaudeBotOptions,
+  prepareClaudeBotSkills,
+  registerClaudeBotGateway,
+  strictClaudeBotEnvironment,
+  strictClaudeBotOptions,
+  verifyClaudeBotGateway,
+  verifyClaudeBotQuery,
+} from "../../y3-bots/ClaudeBotIsolation.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -1784,6 +1796,14 @@ export const makeClaudeQueryRunner = (
       );
       // Send MCP credentials over stdin to keep them out of SDK argv and inherited command environments.
       const { mcpServers, ...sdkOptions } = input.options;
+      const strictBotIsolation = isStrictClaudeBotOptions(input.options);
+      if (strictBotIsolation) {
+        yield* checkClaudeBotManagedPolicy(sdkOptions.env ?? hostEnvironment).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.mapError((cause) => queryRunnerError(cause, "query")),
+        );
+      }
       // Jobs the agent starts inherit the thread, so port discovery can attribute their servers.
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
@@ -1950,7 +1970,45 @@ export const makeClaudeQueryRunner = (
           Effect.tap((queryRuntime) =>
             restore(
               Effect.gen(function* () {
-                if (mcpServers !== undefined) {
+                if (strictBotIsolation) {
+                  yield* Effect.tryPromise({
+                    try: () => verifyClaudeBotQuery(queryRuntime, input.options.skills ?? []),
+                    catch: (cause) => queryRunnerError(cause, "initialize"),
+                  }).pipe(
+                    Effect.timeoutOrElse({
+                      duration: CLAUDE_BOOT_TIMEOUT,
+                      orElse: () =>
+                        Effect.fail(
+                          queryRunnerError(
+                            new ClaudeBotIsolationError({ reason: "capability_unknown" }),
+                            "initialize",
+                          ),
+                        ),
+                    }),
+                  );
+                  if (mcpServers !== undefined && Object.keys(mcpServers).length > 0) {
+                    const onStartupPhase = input.onStartupPhase ?? (() => Effect.void);
+                    yield* onStartupPhase("mcp");
+                    yield* Effect.tryPromise({
+                      try: () => registerClaudeBotGateway(queryRuntime, mcpServers),
+                      catch: (cause) => queryRunnerError(cause, "setMcpServers"),
+                    }).pipe(
+                      Effect.timeoutOrElse({
+                        duration: CLAUDE_MCP_REGISTRATION_TIMEOUT,
+                        orElse: () =>
+                          Effect.fail(
+                            queryRunnerError(
+                              new ClaudeBotIsolationError({
+                                reason: "bot_mcp_isolation_unsupported",
+                              }),
+                              "setMcpServers",
+                            ),
+                          ),
+                      }),
+                      Effect.ensuring(Effect.suspend(() => onStartupPhase(undefined))),
+                    );
+                  }
+                } else if (mcpServers !== undefined) {
                   const timedOut = (phase: ClaudeMcpRegistrationTimeoutError["phase"]) => () =>
                     Effect.logWarning("orchestration-v2.claude-mcp-registration-timeout", {
                       threadId: input.threadId,
@@ -2391,6 +2449,7 @@ export const makeClaudeQueryRunner = (
           const sessionId = yield* random.uuidV4();
           return yield* openQuery({ ...retry, options: { ...options, sessionId } });
         });
+        if (isStrictClaudeBotOptions(input.options)) return yield* openQuery(input);
         const servers = input.options.mcpServers ?? {};
         const userServers = Object.keys(servers).filter((name) => name !== CLAUDE_T3_MCP_SERVER);
         // Claude answers no request while it retries one server's connect, so which server
@@ -2720,6 +2779,8 @@ export function makeClaudeQueryOptions(input: {
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly strictBotMcp?: boolean;
+  readonly botIsolation?: ReturnType<typeof strictClaudeBotOptions>;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `preview` capability. */
   readonly browserToolsAvailable?: boolean;
@@ -2938,10 +2999,16 @@ export function makeClaudeQueryOptions(input: {
           },
         }
       : {}),
-    ...(pluginDirectories.length === 0
-      ? {}
-      : { plugins: pluginDirectories.map((path) => ({ type: "local" as const, path })) }),
-    ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
+    ...(input.strictBotMcp
+      ? { strictMcpConfig: true, settingSources: [], plugins: [] }
+      : {
+          ...(pluginDirectories.length === 0
+            ? {}
+            : {
+                plugins: pluginDirectories.map((path) => ({ type: "local" as const, path })),
+              }),
+          ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
+        }),
   };
   const additionalDirectories = [
     ...(input.cwd === null ? [] : [input.cwd]),
@@ -2949,8 +3016,21 @@ export function makeClaudeQueryOptions(input: {
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
   ];
+  const isolatedOptions =
+    input.botIsolation === undefined
+      ? options
+      : {
+          ...options,
+          ...input.botIsolation,
+          settings: {
+            ...(typeof options.settings === "object" ? options.settings : {}),
+            ...input.botIsolation.settings,
+          },
+        };
   const withDirectories =
-    additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
+    additionalDirectories.length === 0
+      ? isolatedOptions
+      : { ...isolatedOptions, additionalDirectories };
   return input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
 }
 
@@ -3032,6 +3112,7 @@ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
+  readonly builtinMcp?: boolean;
   readonly readOnlySandbox: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
@@ -3044,6 +3125,14 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const builtinMcp = input.builtinMcp ?? (!(StrictBotMcp in tools) || tools[StrictBotMcp] === true);
+  if (!builtinMcp) {
+    return {
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
+      mcpServers: claudeUserMcpServers(tools.servers),
+      ...claudeToolSwitchSettings(tools),
+    };
+  }
   const mcpAllowedTools = input.readOnlySandbox
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
@@ -6822,6 +6911,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
+        const strictBotPolicy =
+          input.botPolicy?.ceiling === "read-only" ? input.botPolicy : undefined;
+        const stagedBotSkills =
+          strictBotPolicy === undefined
+            ? undefined
+            : yield* prepareClaudeBotSkills(strictBotPolicy.skills);
+        const trustedBotNativeIds = new Set<string>();
+        const freshBotNativeIds = new Map<string, string>();
+        if (
+          strictBotPolicy !== undefined &&
+          input.botPolicyFingerprint !== undefined &&
+          input.resumeFromSession?.botPolicyFingerprint === input.botPolicyFingerprint &&
+          input.resumeFromSession.providerInstanceId === adapterOptions.instanceId &&
+          input.resumeFromSession.cwd === input.runtimePolicy.cwd &&
+          input.initialNativeThreadId !== undefined
+        ) {
+          trustedBotNativeIds.add(input.initialNativeThreadId);
+        }
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -6897,6 +7004,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
         ) {
+          if (strictBotPolicy !== undefined) {
+            const policy: ClaudeRuntimeQueryPolicy = {
+              permissionMode: "default",
+              installPermissionCallback: true,
+            };
+            return policy;
+          }
           if (
             permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) !== "bypassPermissions"
           ) {
@@ -15249,6 +15363,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const strictBotMcp = input.botPolicy !== undefined;
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
           const onStop: HookCallback = (hookInput) =>
@@ -15270,12 +15385,44 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
+            ...(input.botPolicy === undefined ? {} : { builtinMcp: input.botPolicy.builtinMcp }),
             readOnlySandbox:
+              strictBotPolicy !== undefined ||
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
             ...(queryPolicy.allowedTools === undefined
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
+          let botGateway: Parameters<typeof strictClaudeBotOptions>[1] | undefined;
+          if (strictBotPolicy !== undefined) {
+            const tools = mcpSession?.tools;
+            if (
+              mcpSession === undefined ||
+              mcpOverrides.mcpServers === undefined ||
+              mcpSession.providerInstanceId !== adapterOptions.instanceId ||
+              tools === undefined ||
+              !(StrictBotMcp in tools) ||
+              tools[StrictBotMcp] !== strictBotPolicy.builtinMcp
+            ) {
+              return yield* new ClaudeBotIsolationError({
+                reason: "bot_mcp_isolation_unsupported",
+              });
+            }
+            yield* verifyClaudeBotGateway(
+              mcpSession.endpoint,
+              mcpSession.authorizationHeader,
+              strictBotPolicy.builtinMcp,
+              CLAUDE_T3_MCP_SERVER,
+              mcpOverrides.mcpServers,
+            );
+            botGateway = {
+              servers: Object.keys(mcpOverrides.mcpServers),
+              builtinServer: CLAUDE_T3_MCP_SERVER,
+              builtinAllowedTools: strictBotPolicy.builtinMcp
+                ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+                : [],
+            };
+          }
           const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(
             turnInput.runtimePolicy,
           );
@@ -15296,6 +15443,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
             !existing.stopping &&
+            (strictBotPolicy === undefined || existing.queryPolicyKey === openedQueryPolicyKey) &&
             isClaudeProviderContinuationTurn(turnInput)
           ) {
             const continuationSelection = compileClaudeModelSelection(
@@ -15366,9 +15514,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             fileSystem,
             path,
           });
-          let launchArgSettings = reuseLaunchSettings
-            ? existing.launchArgSettings
-            : yield* readLaunchSettings;
+          let launchArgSettings = strictBotMcp
+            ? undefined
+            : reuseLaunchSettings
+              ? existing.launchArgSettings
+              : yield* readLaunchSettings;
           let catalog = yield* routeModelCatalog(
             modelCatalog,
             turnInput.runtimePolicy.cwd,
@@ -15446,7 +15596,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
           }
 
-          if (reuseLaunchSettings) {
+          if (reuseLaunchSettings && !strictBotMcp) {
             launchArgSettings = yield* readLaunchSettings;
             catalog = yield* routeModelCatalog(
               modelCatalog,
@@ -15458,22 +15608,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           // Read before closing the live process so a bad path leaves it running.
           const [appendSystemPromptFileText, toolSearchOverride, claudeInChrome] =
-            yield* Effect.all(
-              [
-                readClaudeAppendSystemPromptFile({
-                  settings: adapterOptions.settings,
-                  cwd: turnInput.runtimePolicy.cwd,
-                  fileSystem,
-                  path,
-                }),
-                resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
-                resolveClaudeInChrome(
-                  mcpSession?.capabilities?.has("preview") === true,
-                  turnInput.runtimePolicy.cwd,
-                ),
-              ],
-              { concurrency: "unbounded" },
-            );
+            strictBotPolicy !== undefined
+              ? ([undefined, undefined, false] as const)
+              : yield* Effect.all(
+                  [
+                    readClaudeAppendSystemPromptFile({
+                      settings: adapterOptions.settings,
+                      cwd: turnInput.runtimePolicy.cwd,
+                      fileSystem,
+                      path,
+                    }),
+                    resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
+                    resolveClaudeInChrome(
+                      mcpSession?.capabilities?.has("preview") === true,
+                      turnInput.runtimePolicy.cwd,
+                    ),
+                  ],
+                  { concurrency: "unbounded" },
+                );
           const closingExisting =
             existing !== null && (yield* Ref.get(queryContext)) === existing ? existing : null;
           const closedExistingNativeThreadId =
@@ -15515,6 +15667,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
+          const botIsolation =
+            stagedBotSkills === undefined || botGateway === undefined
+              ? undefined
+              : strictClaudeBotOptions(
+                  yield* stagedBotSkills
+                    .get()
+                    .pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(Path.Path, path),
+                    ),
+                  botGateway,
+                );
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
@@ -15528,22 +15692,37 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
             attachmentsDir,
-            settings: adapterOptions.settings,
+            settings: strictBotMcp
+              ? { ...adapterOptions.settings, launchArgs: "" }
+              : adapterOptions.settings,
+            strictBotMcp,
+            ...(botIsolation === undefined ? {} : { botIsolation }),
             // Delegated threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
-              !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
-            ...(sdkSettings === undefined ? {} : { sdkSettings }),
-            environment: claudeQueryEnvironment(
-              {
-                ...adapterOptions.environment,
-                ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
-              },
-              turnInput.appThread,
-              turnInput.appThread.lineage.relationshipToParent === "subagent"
-                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
-                : undefined,
-              shouldResume,
-            ),
+              strictBotPolicy === undefined &&
+              !isDelegatedAppThread(turnInput.appThread) &&
+              (yield* promptSuggestionsEnabled),
+            ...(strictBotMcp
+              ? mcpOverrides.sdkSettings === undefined
+                ? {}
+                : { sdkSettings: mcpOverrides.sdkSettings }
+              : sdkSettings === undefined
+                ? {}
+                : { sdkSettings }),
+            environment:
+              strictBotPolicy !== undefined
+                ? strictClaudeBotEnvironment(adapterOptions.environment)
+                : claudeQueryEnvironment(
+                    {
+                      ...adapterOptions.environment,
+                      ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
+                    },
+                    turnInput.appThread,
+                    turnInput.appThread.lineage.relationshipToParent === "subagent"
+                      ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
+                      : undefined,
+                    shouldResume,
+                  ),
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
             ...(mcpOverrides.allowedTools === undefined
               ? {}
@@ -15564,10 +15743,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   allowDangerouslySkipPermissions: queryPolicy.allowDangerouslySkipPermissions,
                 }),
             canUseTool,
-            onUserDialog,
-            onElicitation,
-            onStop,
-            supportedDialogKinds: ["resume_return"],
+            ...(strictBotPolicy === undefined
+              ? {
+                  onUserDialog,
+                  onElicitation,
+                  onStop,
+                  supportedDialogKinds: ["resume_return" as const],
+                }
+              : {}),
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
@@ -15612,6 +15795,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? openQueryRuntime
               : adapterOptions.installationGate.execute(adapterOptions.instanceId, openQueryRuntime)
           ).pipe(
+            Effect.onError(() => stagedBotSkills?.discard ?? Effect.void),
             Effect.onError(() =>
               closedExistingNativeThreadId === nativeThreadId
                 ? Effect.gen(function* () {
@@ -15854,6 +16038,26 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const startTurn = Effect.fn("ClaudeAdapter.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+            if (strictBotPolicy !== undefined) {
+              if (turnInput.message.text.trimStart().startsWith("/"))
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CLAUDE_PROVIDER,
+                  detail: "Native slash commands are not authorized for read-only Bots.",
+                });
+              const original = yield* getNativeThreadId(turnInput.providerThread);
+              if (!trustedBotNativeIds.has(original)) {
+                const nativeId =
+                  freshBotNativeIds.get(original) ?? (yield* queryRunner.allocateSessionId);
+                freshBotNativeIds.set(original, nativeId);
+                trustedBotNativeIds.add(nativeId);
+                const { resume: _resume, ...freshTurn } = turnInput;
+                turnInput = {
+                  ...freshTurn,
+                  providerThread: adoptProviderThread(turnInput.providerThread, nativeId),
+                  nativeThreadHasTurns: (yield* Ref.get(openedNativeThreads)).has(nativeId),
+                };
+              }
+            }
             const turnCatalog = yield* loadModelCatalog;
             modelCatalog = turnCatalog;
             const startedAt = yield* DateTime.now;
@@ -15935,16 +16139,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             // Plain prompts can launch Claude while skill discovery runs; promotion still needs the
             // installed names cached before the turn begins accepting steers.
-            const loadTurnSkills = userInvocableSkills(turnInput.runtimePolicy.cwd).pipe(
-              Effect.tap((loaded) =>
-                Effect.sync(() => {
-                  runningTurnSkills.set(turnInput.providerThread.id, {
-                    providerTurnId,
-                    skills: loaded,
-                  });
-                }),
-              ),
-            );
+            const loadTurnSkills =
+              strictBotPolicy !== undefined
+                ? Effect.undefined
+                : userInvocableSkills(turnInput.runtimePolicy.cwd).pipe(
+                    Effect.tap((loaded) =>
+                      Effect.sync(() => {
+                        runningTurnSkills.set(turnInput.providerThread.id, {
+                          providerTurnId,
+                          skills: loaded,
+                        });
+                      }),
+                    ),
+                  );
             const needsSkillsBeforeMessage =
               promptUuid !== null &&
               !turnInput.resume &&
@@ -16533,7 +16740,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
-            if (hasClaudeSkillMention(turnInput.message.text)) {
+            if (
+              strictBotPolicy !== undefined &&
+              turnInput.message.text.trimStart().startsWith("/")
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER,
+                detail: "Native slash commands are not authorized for read-only Bots.",
+              });
+            }
+            if (strictBotPolicy === undefined && hasClaudeSkillMention(turnInput.message.text)) {
               const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
               if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
@@ -17278,6 +17494,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             function* (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput) {
               const createdAt = yield* DateTime.now;
               const nativeThreadId = yield* queryRunner.allocateSessionId;
+              if (strictBotPolicy !== undefined) trustedBotNativeIds.add(nativeThreadId);
               if (threadInput.title !== undefined) {
                 appliedSessionTitles.set(nativeThreadId, threadInput.title);
               }
@@ -17313,6 +17530,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               readonly importedNativeSession?: boolean;
             }) {
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
+              if (
+                strictBotPolicy !== undefined &&
+                (nativeThreadId == null || !trustedBotNativeIds.has(nativeThreadId))
+              ) {
+                const fresh =
+                  nativeThreadId == null ? undefined : freshBotNativeIds.get(nativeThreadId);
+                const freshId = fresh ?? (yield* queryRunner.allocateSessionId);
+                trustedBotNativeIds.add(freshId);
+                if (nativeThreadId != null) freshBotNativeIds.set(nativeThreadId, freshId);
+                const thread = adoptProviderThread(threadInput.providerThread, freshId);
+                yield* rememberProviderThread(thread);
+                return thread;
+              }
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
                 const recordedTitle = threadInput.providerThread.nativeMetadata?.title;
                 if (recordedTitle !== undefined && recordedTitle !== null) {

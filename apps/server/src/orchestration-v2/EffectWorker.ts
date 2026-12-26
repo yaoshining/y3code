@@ -21,10 +21,12 @@ import {
   orchestrationEffectClaimsTotal,
   orchestrationEffectQueueWait,
 } from "../observability/Metrics.ts";
+import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { DelegateLaunches, type LaunchSlot } from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import { isBotTombstoneRefusal } from "./BotTombstoneRefusal.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
@@ -112,6 +114,7 @@ export const layerExecutor: Layer.Layer<
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
+    const bots = yield* BotExecutionBridge;
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const checkpointRollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
@@ -341,22 +344,34 @@ export const layerExecutor: Layer.Layer<
                       })
                     : request.subagent !== undefined && outcome === undefined
                       ? Effect.void
-                      : threads.dispatch({
-                          type: "thread.background-work.settle",
-                          commandId: CommandId.make(`${effect.id}:background-work-settled`),
-                          ...(request.subagent === undefined || outcome === undefined
-                            ? {}
-                            : {
-                                subagent: {
-                                  id: request.subagent.id,
-                                  stoppedAt: DateTime.makeUnsafe(effect.createdAt),
-                                  outcome,
-                                },
-                              }),
-                          threadId: effect.threadId,
-                          providerThreadId: request.providerThreadId,
-                          providerTurnId: request.providerTurnId,
-                        }),
+                      : threads
+                          .dispatch({
+                            type: "thread.background-work.settle",
+                            commandId: CommandId.make(`${effect.id}:background-work-settled`),
+                            ...(request.subagent === undefined || outcome === undefined
+                              ? {}
+                              : {
+                                  subagent: {
+                                    id: request.subagent.id,
+                                    stoppedAt: DateTime.makeUnsafe(effect.createdAt),
+                                    outcome,
+                                  },
+                                }),
+                            threadId: effect.threadId,
+                            providerThreadId: request.providerThreadId,
+                            providerTurnId: request.providerTurnId,
+                          })
+                          .pipe(
+                            Effect.catchIf(isBotTombstoneRefusal, (cause) =>
+                              bots
+                                .isThreadDeleted(effect.threadId)
+                                .pipe(
+                                  Effect.flatMap((deleted) =>
+                                    deleted ? Effect.void : Effect.fail(cause),
+                                  ),
+                                ),
+                            ),
+                          ),
                 ),
                 Effect.mapError(
                   (cause) =>

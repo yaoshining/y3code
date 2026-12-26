@@ -96,7 +96,9 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
 });
 
 /** managed-mcp.json excludes other MCP config and forbids --strict-mcp-config; omit the flag when present. */
-export const hasClaudeManagedMcpConfig = Effect.fn("hasClaudeManagedMcpConfig")(function* () {
+export const hasClaudeManagedMcpConfig = Effect.fn("hasClaudeManagedMcpConfig")(function* ({
+  assumePresentOnError = false,
+}: { readonly assumePresentOnError?: boolean } = {}) {
   const fileSystem = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
   const managedMcpConfigPath =
@@ -105,7 +107,9 @@ export const hasClaudeManagedMcpConfig = Effect.fn("hasClaudeManagedMcpConfig")(
       : platform === "win32"
         ? "C:\\Program Files\\ClaudeCode\\managed-mcp.json"
         : "/etc/claude-code/managed-mcp.json";
-  return yield* fileSystem.exists(managedMcpConfigPath).pipe(Effect.orElseSucceed(() => false));
+  return yield* fileSystem
+    .exists(managedMcpConfigPath)
+    .pipe(Effect.orElseSucceed(() => assumePresentOnError));
 });
 
 // A worktree's .git file points at <main>/.git/worktrees/<name>, whose commondir leads back to

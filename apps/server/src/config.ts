@@ -92,6 +92,7 @@ export class ServerConfig extends Context.Service<
     readonly privateNetworkOnly?: boolean | undefined;
     readonly cwd: string;
     readonly baseDir: string;
+    readonly botsEnabled: boolean;
     readonly staticDir: string | undefined;
     readonly devUrl: URL | undefined;
     readonly devAuthToken?: Redacted.Redacted<string> | undefined;
@@ -118,7 +119,8 @@ export class ServerConfig extends Context.Service<
   static readonly layerTest = (
     cwd: string,
     baseDirOrPrefix: string | { readonly prefix: string },
-  ) => layerTest(cwd, baseDirOrPrefix);
+    options?: { readonly botsEnabled?: boolean },
+  ) => layerTest(cwd, baseDirOrPrefix, options);
 }
 
 export const sampleRoutineSpans = (config: ServerConfig["Service"]) =>
@@ -230,6 +232,7 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
 const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
   cwd: string,
   baseDirOrPrefix: string | { readonly prefix: string },
+  options?: { readonly botsEnabled?: boolean },
 ) {
   const devUrl = undefined;
   const fs = yield* FileSystem.FileSystem;
@@ -258,6 +261,7 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
     otelEnvironment: OtelEnvironment.none,
     cwd,
     baseDir,
+    botsEnabled: options?.botsEnabled ?? false,
     ...derivedPaths,
     mode: "web",
     autoBootstrapProjectFromCwd: false,
@@ -280,8 +284,11 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
   });
 });
 
-export const layerTest = (cwd: string, baseDirOrPrefix: string | { readonly prefix: string }) =>
-  Layer.effect(ServerConfig, makeTest(cwd, baseDirOrPrefix));
+export const layerTest = (
+  cwd: string,
+  baseDirOrPrefix: string | { readonly prefix: string },
+  options?: { readonly botsEnabled?: boolean },
+) => Layer.effect(ServerConfig, makeTest(cwd, baseDirOrPrefix, options));
 
 export const resolveStaticDir = Effect.fn(function* () {
   const { join, resolve } = yield* Path.Path;

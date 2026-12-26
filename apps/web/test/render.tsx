@@ -5,7 +5,7 @@ import {
   RouterProvider,
   type AnyRouter,
 } from "@tanstack/react-router";
-import { setLocale, GTProvider } from "gt-react";
+import { getLocale, GTProvider, setLocale } from "gt-react";
 import { act as reactAct, createContext, use, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
@@ -72,6 +72,32 @@ function createTestRouter(location: string | AnyRouter["history"]): AnyRouter {
   });
 }
 
+function captureLocale() {
+  const locale = getLocale();
+  const html = document.documentElement;
+  const attributes = (["lang", "dir"] as const).map(
+    (name) => [name, html.getAttribute(name)] as const,
+  );
+  // GT persists setLocale() in this cookie, which outlives Vitest's per-file module state.
+  const cookieName = "generaltranslation.locale";
+  const readCookie = () =>
+    document.cookie.split("; ").find((part) => part.startsWith(`${cookieName}=`));
+  const cookie = readCookie();
+  return async () => {
+    try {
+      if (getLocale() !== locale) await setLocale(locale);
+    } finally {
+      if (readCookie() !== cookie) {
+        document.cookie = cookie ? `${cookie};path=/` : `${cookieName}=;path=/;max-age=0`;
+      }
+      for (const [name, value] of attributes) {
+        if (value === null) html.removeAttribute(name);
+        else html.setAttribute(name, value);
+      }
+    }
+  };
+}
+
 /**
  * Renders `ui` for one test. Acquire it with `await using` so the tree unmounts and the
  * container and router go away when the test ends, pass or fail.
@@ -89,8 +115,7 @@ export async function render(
   const router = path === false ? undefined : createTestRouter(path);
   // The router element is created once so a rerender updates the tree instead of remounting it.
   const routerElement = router && <RouterProvider router={router} />;
-  // Loaded first, so GT's provider renders the language at once instead of its fallback.
-  if (locale !== false) await setLocale(locale);
+  const restoreLocale = locale === false ? undefined : captureLocale();
   const wrap = (node: ReactNode) => {
     const routed = routerElement ? <RoutedUi value={node}>{routerElement}</RoutedUi> : node;
     // GT's hooks need its provider, as in the app.
@@ -115,11 +140,14 @@ export async function render(
         await unmount();
       } finally {
         container.remove();
+        await restoreLocale?.();
       }
     },
   };
 
   try {
+    // Loaded first, so GT's provider renders the language at once instead of its fallback.
+    if (locale !== false) await setLocale(locale);
     await screen.rerender(ui);
   } catch (error) {
     await screen[Symbol.asyncDispose]();

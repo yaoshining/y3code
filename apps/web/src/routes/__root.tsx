@@ -26,6 +26,8 @@ import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog"
 import { ThreadGroupDialogHost } from "../components/ThreadGroupDialog";
 import { ThreadPopoutHost } from "../components/ThreadPopoutHost";
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
+import { BotThreadAssignmentDialogHost } from "../y3-bots/BotThreadAssignmentDialog";
+import { BotDeletionReportHost } from "../y3-bots/BotDeletionReports";
 import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
@@ -242,6 +244,8 @@ function RootRouteBranch() {
       <CustomSnoozeDialogHost />
       <ThreadGroupDialogHost />
       <GuestShareDialogHost />
+      <BotThreadAssignmentDialogHost />
+      <BotDeletionReportHost />
       <ThreadHandoffDialogHost />
       <ThreadWorkspaceDialogHost />
       <ProjectCloneToastCoordinator />

@@ -10,6 +10,7 @@ import {
 import { ProjectFaviconPath } from "./project.ts";
 import { ToolActivityNativeAppReference } from "./providerRuntime.ts";
 import { EnvironmentThemeId } from "./server.ts";
+import { BotAvatarAssetId, BotAvatarProposalId, BotId } from "./botIds.ts";
 
 const ASSET_PATH_MAX_LENGTH = 4096;
 
@@ -26,6 +27,16 @@ export const NativeAppIconReference = Schema.Union([
   }),
 ]);
 export type NativeAppIconReference = typeof NativeAppIconReference.Type;
+
+export const BotAvatarAssetResource = Schema.Union([
+  Schema.TaggedStruct("bot_avatar", { botId: Schema.NullOr(BotId), assetId: BotAvatarAssetId }),
+  Schema.TaggedStruct("bot_avatar_candidate", {
+    botId: Schema.NullOr(BotId),
+    assetId: BotAvatarAssetId,
+    proposalId: BotAvatarProposalId,
+  }),
+]);
+export type BotAvatarAssetResource = typeof BotAvatarAssetResource.Type;
 
 export const AssetResource = Schema.Union([
   Schema.TaggedStruct("workspace-file", {
@@ -70,6 +81,7 @@ export const AssetResource = Schema.Union([
   // to a request that carries a credential, which the client has none of, so the server fetches
   // them with the credential the host's driver holds for the repository at `cwd`. `repository`
   // names the change request's repository, which can differ from the checkout at `cwd`.
+  BotAvatarAssetResource,
   Schema.TaggedStruct("environment-theme-background", {
     themeId: EnvironmentThemeId,
   }),

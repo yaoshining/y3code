@@ -20,7 +20,6 @@ import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import {
   readProject,
   useAllEnvironmentShellsBootstrapped,
-  useProjects,
   useVisibleThreadShells,
 } from "../state/entities";
 import {
@@ -29,6 +28,7 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import { expectsPrimaryEnvironment, useEnvironmentShellHasSnapshot } from "../state/shell";
+import { useNonBotProjects, useNonBotThreads } from "../y3-bots/state";
 import { isY3ConnectGatewayApp } from "../y3ConnectEntry";
 
 const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
@@ -52,8 +52,8 @@ function IndexDraftLanding({
 }: {
   readonly focused?: ReturnType<typeof useEnvironments>["environments"][number] | undefined;
 }) {
-  const projects = useProjects();
-  const threads = useVisibleThreadShells();
+  const projects = useNonBotProjects();
+  const threads = useNonBotThreads(useVisibleThreadShells());
   const bootstrapped = useAllEnvironmentShellsBootstrapped();
   const focusedReady = useEnvironmentShellHasSnapshot(focused?.environmentId ?? null);
   const primary = usePrimaryEnvironment();

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  BotChatId,
+  BotId,
   CommandId,
+  RuntimeRequestId,
+  type BotThreadAuthority,
   EnvironmentId,
   MessageId,
   RunId,
@@ -96,6 +100,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly loadEarlier?: () => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
+  readonly botAuthority?: true;
   /** Shared between harnesses to stand in for a restart. */
   readonly storage?: { value: string | null };
   /** Another tab's writes to `storage`. */
@@ -213,7 +218,18 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
       ),
     ),
   );
-  const commands = createThreadEnvironmentAtoms(runtime, snapshotAtom, history);
+  const enabled = Atom.make(true);
+  const authority = Atom.make<BotThreadAuthority | undefined>(undefined);
+  registry.mount(enabled);
+  registry.mount(authority);
+  const commands = createThreadEnvironmentAtoms(
+    runtime,
+    snapshotAtom,
+    history,
+    options?.botAuthority
+      ? { enabledAtom: () => enabled, threadAuthorityAtom: () => authority }
+      : undefined,
+  );
   const visibleAtom = commands.snapshotAtom(ENVIRONMENT_ID);
   registry.mount(visibleAtom);
   const pendingSyncAtom = commands.pendingSyncAtom(ENVIRONMENT_ID);
@@ -224,6 +240,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     );
   return {
     registry,
+    enabled,
+    authority,
     commands,
     snapshotAtom,
     statusAtom,
@@ -238,6 +256,112 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     connectionFollowed,
   };
 });
+
+const sendTarget = {
+  environmentId: ENVIRONMENT_ID,
+  input: {
+    threadId: THREAD_ID,
+    message: {
+      messageId: MessageId.make("authority-message"),
+      role: "user" as const,
+      text: "Hello",
+      attachments: [],
+    },
+    runtimeMode: "full-access" as const,
+    interactionMode: "default" as const,
+    dispatchMode: "start" as const,
+  },
+};
+const approvalTarget = {
+  environmentId: ENVIRONMENT_ID,
+  input: {
+    threadId: THREAD_ID,
+    requestId: RuntimeRequestId.make("approval"),
+    decision: "accept" as const,
+  },
+};
+const setShellAuthority = (
+  h: Effect.Success<ReturnType<typeof makeHarness>>,
+  authorityEpoch: number,
+  botAssigned: boolean,
+) =>
+  h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), {
+    ...SNAPSHOT,
+    threads: [{ ...SNAPSHOT.threads[0]!, authorityEpoch, botAssigned }],
+  });
+
+it.effect.each([
+  { label: "Bots disabled", botAuthority: true },
+  { label: "no Bot dependencies", botAuthority: undefined },
+] as const)(
+  "uses the detached epoch for ordinary send and approval with $label",
+  ({ botAuthority }) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness(botAuthority ? { botAuthority } : undefined);
+      const detached = {
+        environmentId: ENVIRONMENT_ID,
+        threadId: THREAD_ID,
+        authorityEpoch: 2,
+        assignment: null,
+      };
+      setShellAuthority(h, 2, false);
+      h.registry.set(h.authority, detached);
+      h.registry.set(h.enabled, false);
+      const send = yield* Effect.forkChild(h.commands.startTurn.run(h.registry, sendTarget));
+      const message = yield* Queue.take(h.requests);
+      expect(message.command).toMatchObject({
+        type: "message.dispatch",
+        expectedAuthorityEpoch: 2,
+      });
+      yield* Deferred.succeed(message.reply, { sequence: 1 });
+      yield* Fiber.join(send);
+      const respond = yield* Effect.forkChild(
+        h.commands.respondToApproval.run(h.registry, approvalTarget),
+      );
+      const approval = yield* Queue.take(h.requests);
+      expect(approval.command).toMatchObject({
+        expectedAuthorityEpoch: 2,
+        requestId: approvalTarget.input.requestId,
+      });
+      yield* Deferred.succeed(approval.reply, { sequence: 2 });
+      yield* Fiber.join(respond);
+    }),
+);
+
+it.effect.each(["shell", "index"] as const)(
+  "does not dispatch while the %s leads the authority change",
+  (first) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ botAuthority: true });
+      const assigned = {
+        environmentId: ENVIRONMENT_ID,
+        threadId: THREAD_ID,
+        authorityEpoch: 1,
+        botId: BotId.make("bot"),
+        botName: "Bot",
+        chatId: BotChatId.make("assigned"),
+      };
+      const syncShell = () => setShellAuthority(h, 1, true);
+      const syncIndex = () => h.registry.set(h.authority, { ...assigned, assignment: assigned });
+      (first === "shell" ? syncShell : syncIndex)();
+      const blocked = yield* h.commands.startTurn.run(h.registry, sendTarget).pipe(Effect.flip);
+      expect(blocked).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+      expect(
+        yield* h.commands.respondToApproval.run(h.registry, approvalTarget).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+      expect(yield* Queue.size(h.requests)).toBe(0);
+      (first === "shell" ? syncIndex : syncShell)();
+      const send = yield* Effect.forkChild(h.commands.startTurn.run(h.registry, sendTarget));
+      const message = yield* Queue.take(h.requests);
+      expect(message.command).toMatchObject({
+        type: "message.dispatch",
+        expectedAuthorityEpoch: 1,
+      });
+      expect(message.command).not.toHaveProperty("modelSelection");
+      yield* Deferred.succeed(message.reply, { sequence: 1 });
+      yield* Fiber.join(send);
+    }),
+);
 
 describe("history loading", () => {
   it.effect("sends a message on the thread while earlier history is loading", () =>

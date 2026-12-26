@@ -341,6 +341,29 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+type SettingsWriteGuard = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+const makeSettingsWriter = Effect.gen(function* () {
+  const semaphore = yield* Semaphore.make(1);
+  let guard: SettingsWriteGuard | undefined;
+  const registerWriteGuard = (next: SettingsWriteGuard) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        guard = next;
+      }),
+      () =>
+        Effect.sync(() => {
+          if (guard === next) guard = undefined;
+        }),
+    );
+  const withWrite: SettingsWriteGuard = (effect) => {
+    const write = semaphore.withPermits(1)(effect);
+    // Wait for the guard before taking the settings lock: its holder may read settings.
+    return Effect.suspend(() => (guard === undefined ? write : guard(write)));
+  };
+  return { semaphore, registerWriteGuard, withWrite };
+});
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -373,6 +396,10 @@ export class ServerSettingsService extends Context.Service<
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
 
+    readonly registerWriteGuard?: (
+      guard: SettingsWriteGuard,
+    ) => Effect.Effect<void, never, Scope.Scope>;
+
     readonly streamChanges: Stream.Stream<ServerSettings>;
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
@@ -403,13 +430,13 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   });
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
-  const writeSemaphore = yield* Semaphore.make(1);
+  const { semaphore: writeSemaphore, registerWriteGuard, withWrite } = yield* makeSettingsWriter;
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
-    writeSemaphore.withPermits(1)(
+    withWrite(
       Ref.get(currentSettingsRef).pipe(
         Effect.flatMap(update),
         Effect.flatMap(normalizeServerSettings),
@@ -442,6 +469,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
+    registerWriteGuard,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },
@@ -957,7 +985,7 @@ const make = Effect.gen(function* () {
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
-  const writeSemaphore = yield* Semaphore.make(1);
+  const { semaphore: writeSemaphore, registerWriteGuard, withWrite } = yield* makeSettingsWriter;
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const startedRef = yield* Ref.make(false);
@@ -1508,7 +1536,7 @@ const make = Effect.gen(function* () {
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
-    writeSemaphore.withPermits(1)(
+    withWrite(
       Effect.gen(function* () {
         const { settings: current, parseFailure } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
@@ -1592,7 +1620,7 @@ const make = Effect.gen(function* () {
     writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
-  const revalidateAndEmit = writeSemaphore.withPermits(1)(
+  const revalidateAndEmit = withWrite(
     Effect.gen(function* () {
       const { settings } = yield* reloadSettings;
       const value = yield* getMaterializedSettings.pipe(
@@ -1728,7 +1756,7 @@ const make = Effect.gen(function* () {
 
     const startup = Effect.gen(function* () {
       yield* startWatcher;
-      yield* reloadSettings;
+      yield* withWrite(reloadSettings);
     });
 
     const startupExit = yield* Effect.exit(startup);
@@ -1765,6 +1793,7 @@ const make = Effect.gen(function* () {
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
       ),
     withSettingsSnapshot,
+    registerWriteGuard,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

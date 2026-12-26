@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isBotBackingProjectId,
   isListedThreadLineage,
   type OrchestrationProjectShell,
   PROJECT_TRACKED_FOLDERS_MAX,
@@ -26,6 +27,7 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -217,6 +219,7 @@ export const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const sql = yield* SqlClient.SqlClient;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -685,6 +688,15 @@ export const make = Effect.gen(function* () {
         return yield* new ProjectNotFoundError({ projectId: input.projectId });
       }
       const previousRoot = existing.value.workspaceRoot;
+      if (
+        isBotBackingProjectId(input.projectId) &&
+        (input.scripts !== undefined ||
+          (input.workspaceRoot !== undefined && input.workspaceRoot !== previousRoot))
+      )
+        return yield* new ProjectInvalidError({
+          projectId: input.projectId,
+          detail: "Bot backing project workspaces and scripts cannot be changed.",
+        });
       if (input.workspaceRoot !== undefined && input.workspaceRoot !== previousRoot) {
         yield* rejectWslSharePath(input.projectId, input.workspaceRoot);
       }
@@ -922,7 +934,7 @@ export const make = Effect.gen(function* () {
       projectThreads,
       (thread) =>
         threadCommands
-          .withDeletionLock(threadCommands.withLock(thread.id, deleteChildThread(input, thread.id)))
+          .withLock(thread.id, deleteChildThread(input, thread.id))
           .pipe(
             Effect.mapError(
               (cause) =>
@@ -962,10 +974,33 @@ export const make = Effect.gen(function* () {
       }
 
       const isFirstDelete = existing.value.deletedAt === null;
-      if (isFirstDelete) {
-        yield* deleteChildThreads(input);
-      }
-      yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
+      yield* threadCommands.withDeletionLock(
+        Effect.gen(function* () {
+          if (isFirstDelete) {
+            const readAssignmentsError = (cause: unknown) =>
+              new ProjectOperationError({
+                projectId,
+                operation: "list-threads",
+                cause,
+              });
+            const columns = yield* sql`SELECT 1 FROM pragma_table_info('y3_bot_chats')
+            WHERE name = 'detached_at'`.pipe(Effect.mapError(readAssignmentsError));
+            if (columns.length > 0) {
+              const rows = yield* sql`SELECT 1 FROM y3_bot_chats
+              WHERE project_id = ${projectId} AND kind = 'assigned' AND detached_at IS NULL LIMIT 1`.pipe(
+                Effect.mapError(readAssignmentsError),
+              );
+              if (rows.length > 0)
+                return yield* new ProjectInvalidError({
+                  projectId,
+                  detail: "Unassign the project's Bot threads before deleting the project.",
+                });
+            }
+            yield* deleteChildThreads(input);
+          }
+          yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
+        }),
+      );
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
       }

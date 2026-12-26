@@ -236,6 +236,8 @@ export class GitManager extends Context.Service<
         readonly confirmTerminal?: boolean;
         /** Also accept a pull request merged inside a fork when the host searched upstream. */
         readonly includeHeadRepository?: boolean;
+        /** Fail when the host cannot give a complete same-repository branch answer. */
+        readonly strictForRemoval?: boolean;
       },
     ) => Effect.Effect<GitBranchPullRequest | null, GitManagerServiceError>;
     /**
@@ -2675,10 +2677,11 @@ export const make = Effect.gen(function* () {
     cwd: string,
     headContext: BranchHeadContext,
     defaultBranch: string | null,
+    removalProvider?: SourceControlProvider.SourceControlProvider["Service"],
   ) {
     const parsedByNumber = new Map<number, PullRequestInfo>();
-
-    const provider = yield* branchChangeRequestProvider(cwd, headContext.remoteName);
+    const provider =
+      removalProvider ?? (yield* branchChangeRequestProvider(cwd, headContext.remoteName));
     const probe = headBranchProbe(
       provider,
       headContext.headSelectors,
@@ -2710,6 +2713,16 @@ export const make = Effect.gen(function* () {
     const latestOpenPr = parsed.find((pr) => pr.state === "open");
     if (latestOpenPr) {
       return latestOpenPr;
+    }
+    if (removalProvider !== undefined) {
+      const unmerged = parsed.find((pr) => pr.state !== "merged");
+      if (unmerged !== undefined) return unmerged;
+      if (pageWasFull)
+        return yield* new GitManagerError({
+          operation: "branchPullRequest",
+          cwd,
+          detail: "The branch pull request history is incomplete.",
+        });
     }
     // Forks reusing the head name can fill the page before the branch's own open PR.
     if (pageWasFull) {
@@ -3949,6 +3962,7 @@ export const make = Effect.gen(function* () {
       readonly retryFailure?: boolean | undefined;
       readonly freshGitState: boolean;
       readonly includeHeadRepository?: boolean | undefined;
+      readonly strictForRemoval?: boolean | undefined;
     },
   ) {
     const remember = <E>(key: string, read: Effect.Effect<string | null, E>) =>
@@ -4029,6 +4043,57 @@ export const make = Effect.gen(function* () {
       `defaultBranch\u0000${defaultRemoteName}`,
       gitCore.resolveDefaultBranchName(cacheCwd, defaultRemoteName),
     ).pipe(Effect.orElseSucceed(() => null));
+    if (options.strictForRemoval === true) {
+      const unverified = new GitManagerError({
+        operation: "branchPullRequest",
+        cwd: cacheCwd,
+        detail: "The branch pull request repository is unverified.",
+      });
+      if (
+        !localBranchExists ||
+        remoteNames.length !== 1 ||
+        remoteName === null ||
+        upstreamRef !== `${remoteName}/${branch}`
+      )
+        return yield* unverified;
+      const { headContext, lookup } = yield* resolveLookupHeadContext(cacheCwd, {
+        branch,
+        upstreamRef,
+        defaultBranch,
+        remoteName,
+      });
+      if (
+        !lookup ||
+        headContext.isCrossRepository ||
+        headContext.headRepositoryNameWithOwner === null
+      )
+        return yield* unverified;
+      const remoteUrl = yield* readRemoteUrlNullable(cacheCwd, remoteName);
+      const remoteProvider =
+        remoteUrl === null ? null : sourceControlDefinitions.recognizeRemote(remoteUrl);
+      if (remoteUrl === null || remoteProvider == null || remoteProvider.kind === "unknown")
+        return yield* unverified;
+      const { provider } = yield* sourceControlProviders.resolveHandle({
+        cwd: cacheCwd,
+        context: { provider: remoteProvider, remoteName, remoteUrl },
+        requireRegistered: true,
+      });
+      const latest = yield* findLatestPrForHeadContext(
+        cacheCwd,
+        headContext,
+        defaultBranch,
+        provider,
+      );
+      return latest === null
+        ? null
+        : {
+            ...toStatusPr(latest),
+            closedAt: latest.closedAt ?? null,
+            mergedAt: latest.mergedAt ?? null,
+            headSha: latest.headSha ?? null,
+            repositoryKey: pullRequestRepositoryKey(latest.url),
+          };
+    }
     const cacheKey = prLookupCacheKey(cacheCwd, {
       branch,
       upstreamRef,
@@ -4165,8 +4230,10 @@ export const make = Effect.gen(function* () {
       retryFailure: options?.retryFailure,
       freshGitState,
       includeHeadRepository: options?.includeHeadRepository,
+      strictForRemoval: options?.strictForRemoval,
     });
     if (
+      options?.strictForRemoval === true ||
       pullRequest === null ||
       pullRequest.state === "open" ||
       freshGitState ||

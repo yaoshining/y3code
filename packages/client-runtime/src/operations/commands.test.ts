@@ -301,6 +301,47 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect("uses the Bot model and queues under the captured assignment epoch", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      for (const botAssigned of [true, false]) {
+        yield* startThreadTurn({
+          commandId: CommandId.make(`authority-${botAssigned}`),
+          threadId: v2ThreadId,
+          botAssigned,
+          expectedAuthorityEpoch: botAssigned ? 1 : 2,
+          message: {
+            messageId: MessageId.make(`authority-${botAssigned}`),
+            role: "user",
+            text: "Review",
+            attachments: [],
+          },
+          modelSelection: v2Projection.thread.modelSelection,
+          freshContext: true,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          dispatchMode: "steer",
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      }
+      expect(commands[0]).toMatchObject({
+        type: "message.dispatch",
+        expectedAuthorityEpoch: 1,
+        dispatchMode: { type: "queue_after_active" },
+      });
+      expect(commands[0]).not.toHaveProperty("modelSelection");
+      expect(commands[0]).not.toHaveProperty("deliveryIntent");
+      expect(commands[0]).not.toHaveProperty("freshContext");
+      expect(commands[1]).toMatchObject({
+        type: "message.dispatch",
+        expectedAuthorityEpoch: 2,
+        modelSelection: v2Projection.thread.modelSelection,
+        deliveryIntent: "steer",
+        freshContext: true,
+      });
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("sends title seed and delivery intent without fetching the full projection", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];

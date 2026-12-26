@@ -151,6 +151,14 @@ vi.mock("../state/entities", async (original) => ({
   useServerConfigs: () => new Map(),
   waitForProject: scopes.waitForProject,
 }));
+vi.mock("../y3-bots/state", async (original) => ({
+  ...(await original<typeof import("../y3-bots/state")>()),
+  useBotsIndex: () => ({ hosts: [], bots: [], readyHosts: new Set() }),
+  useBotWritableHosts: () => new Set(),
+  useBotBackingProjectKeys: () => new Set(),
+  useNonBotProjects: () => scopes.projects,
+  useNonBotThreads: <T,>(threads: ReadonlyArray<T>) => threads,
+}));
 vi.mock("../state/queries", async (original) => ({
   ...(await original<typeof import("../state/queries")>()),
   useThreadSearch: (_environmentIds: unknown, query: string) => ({

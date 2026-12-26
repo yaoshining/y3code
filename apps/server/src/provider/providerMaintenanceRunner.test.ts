@@ -218,6 +218,12 @@ function makeRegistry(
 
     const registry: ProviderRegistry.ProviderRegistry["Service"] = {
       getProviders: Ref.get(providersRef),
+      getCheckedProvider: ({ instanceId }) =>
+        Ref.get(providersRef).pipe(
+          Effect.map((providers) =>
+            providers.find((provider) => provider.instanceId === instanceId),
+          ),
+        ),
       refresh: () => Ref.get(providersRef),
       refreshInstance: () => Ref.get(providersRef),
       reloadSecretsAndRefresh: () => Ref.get(providersRef),

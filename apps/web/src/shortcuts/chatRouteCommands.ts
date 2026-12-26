@@ -1,4 +1,8 @@
-import { AuthPreviewOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthPreviewOperateScope,
+  type EnvironmentId,
+  type ScopedProjectRef,
+} from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg, mSource, type M } from "gt-react";
 
@@ -31,7 +35,7 @@ import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScopeKeys,
 } from "../sidebarProjectGrouping";
-import { readProjects, readThreadShell } from "../state/entities";
+import { readThreadShell } from "../state/entities";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -40,6 +44,7 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../termina
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
+import { readNonBotProjects } from "../y3-bots/state";
 import { type CommandHandler, registerCommands } from "./dispatcher";
 
 const CHAT_ROUTE_ID = "/_chat";
@@ -91,11 +96,16 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         ? drafts.getDraftThread(target.threadRef)
         : drafts.getDraftSession(target.draftId)
       : null;
+    const projects = readNonBotProjects();
     return {
       activeDraftThread,
       activeThread: activeThread ?? undefined,
+      isProjectVisible: ({ environmentId, projectId }: ScopedProjectRef) =>
+        projects.some(
+          (project) => project.environmentId === environmentId && project.id === projectId,
+        ),
       defaultProjectRef: resolveDefaultProjectRef(
-        readProjects(),
+        projects,
         useUiStateStore.getState().projectOrder,
         lastUsedProjectKey,
         appAtomRegistry.get(defaultProjectFallbackReadyAtom(lastUsedProjectKey)),
@@ -108,7 +118,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
   const readProjectGroups = (excludedEnvironmentIds: ReadonlySet<EnvironmentId>) =>
     buildSidebarProjectSnapshots(
       {
-        projects: readProjects(),
+        projects: readNonBotProjects(),
         excludedEnvironmentIds,
         groupScratchProjects: true,
         settings: selectProjectGroupingSettings(getClientSettings()),
@@ -180,7 +190,9 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         });
         if (scopedProjectRef) {
           claim(event);
-          void handleNewThread(scopedProjectRef);
+          void handleNewThread(scopedProjectRef).then((draft) => {
+            if (draft === null) openCommandPalette({ open: "new-thread-in" });
+          });
           return;
         }
         if (

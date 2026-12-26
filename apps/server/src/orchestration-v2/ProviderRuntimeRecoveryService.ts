@@ -25,6 +25,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BotExecutionBridge from "../y3-bots/BotExecutionBridge.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
@@ -181,6 +182,7 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const bots = yield* BotExecutionBridge.BotExecutionBridge;
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -1155,13 +1157,23 @@ export const make = Effect.gen(function* () {
     let retiredEffects = 0;
     const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
     const stoppedThisPass = new Map<string, RecoverySession>();
-    const grouped = trigger === "shutdown" && threadIds.length > 1;
-    const groupSize = grouped ? 32 : 1;
+    const groupSize = trigger === "shutdown" ? 32 : 1;
     for (let offset = 0; offset < threadIds.length; offset += groupSize) {
       const cancelledEffectIds: string[] = [];
-      // Read and decide on the writer so shared sessions see earlier updates in this group.
+      // Read tombstones and projections on the writer before producing any recovery events.
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of threadIds.slice(offset, offset + groupSize)) {
+          const deleted = yield* bots.isThreadDeleted(threadId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "read-projections",
+                  threadId,
+                  cause,
+                }),
+            ),
+          );
+          if (deleted) continue;
           const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
             Effect.mapError(
               (cause) =>
@@ -1190,13 +1202,15 @@ export const make = Effect.gen(function* () {
           retiredEffects += result.retiredEffects;
         }
       });
-      yield* (grouped ? eventSink.withProviderBatch(reconcileGroup) : reconcileGroup).pipe(
-        Effect.mapError((cause) =>
-          isProviderRuntimeRecoveryError(cause)
-            ? cause
-            : new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),
-        ),
-      );
+      yield* eventSink
+        .withProviderBatch(reconcileGroup)
+        .pipe(
+          Effect.mapError((cause) =>
+            isProviderRuntimeRecoveryError(cause)
+              ? cause
+              : new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),
+          ),
+        );
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
     }

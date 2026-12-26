@@ -3,6 +3,7 @@ import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled"
 import { mSource, msg } from "gt-react";
 
 import type { MessageResolver } from "../i18n/messages";
+import type { BotThreadMenuAction } from "../y3-bots/BotThreadAssignmentDialog";
 
 export type ThreadActionMenuId =
   | "find"
@@ -35,7 +36,8 @@ export type ThreadActionMenuId =
   | "copy-thread"
   | "copy-thread-id"
   | "archive"
-  | "delete";
+  | "delete"
+  | BotThreadMenuAction;
 
 /** `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself. */
 export type GroupMenuId = "groups" | "group" | `group:${string}` | "ungroup";
@@ -171,6 +173,10 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "project-settings",
     "mark-unread",
     "share-guest",
+    "bot-assign",
+    "bot-open",
+    "bot-transfer",
+    "bot-unassign",
     "copy",
     "copy-path",
     "copy-branch",

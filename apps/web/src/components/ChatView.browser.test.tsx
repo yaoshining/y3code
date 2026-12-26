@@ -5,9 +5,22 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  BotAvatarAssetId,
+  BotAvatarCandidateId,
+  BotAvatarProposalId,
+  BotChatId,
+  BotCreateProposalId,
+  BotId,
+  BotWorkerId,
+  ProviderInstanceId,
+  Y3_BOTS_WS_METHODS,
   ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   WS_METHODS,
+  type BotConfirmCreateProposalInput,
+  type BotCreateProposal,
+  type BotDetail,
+  type BotIndexSnapshot,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -30,6 +43,7 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
@@ -529,6 +543,399 @@ it("a rejected send leaves the timeline when a new draft was typed meanwhile", a
   await expect.element(page.getByText("Attachment 'sample.png' cannot be sent.")).toBeVisible();
   await expect.element(page.getByText("Failed prompt")).not.toBeInTheDocument();
   expect(editor.element().textContent).toContain("Next draft");
+});
+
+it.each([
+  { session: "Home", running: false },
+  { session: "Home", running: true },
+  { session: "Worker", running: true },
+])(
+  "read-only Bot $session sends with its saved runtime (running=$running)",
+  async ({ session, running }) => {
+    const worker = session === "Worker";
+    const history = threadWithHistory(worker ? "y3-bot-worker-atlas" : "y3-bot-home-atlas", 1, {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.5",
+    });
+    const thread = {
+      ...history,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "plan" as const,
+      runs: running
+        ? [{ ...history.runs[0]!, status: "running" as const, completedAt: null }]
+        : history.runs,
+    };
+    using _environment = installFakeEnvironment([thread], {
+      botsEnabled: true,
+      acceptCommands: true,
+      providers: [
+        {
+          ...CODEX_PROVIDER,
+          botCapabilities: {
+            readOnlySandbox: "supported",
+            mcpIsolation: "gateway_only",
+            skillsIsolation: "allowlist_only",
+          },
+        },
+      ],
+      rejectCommand: (command) => {
+        if (
+          command.type === "thread.interaction-mode.set" ||
+          command.type === "thread.runtime-mode.set"
+        ) {
+          return "The Bot owns the thread modes.";
+        }
+        if (
+          command.type === "message.dispatch" &&
+          (command.deliveryIntent === "steer" || command.deliveryIntent === "restart")
+        ) {
+          return "The Bot only supports queueing new turns.";
+        }
+        return undefined;
+      },
+    });
+    const timestamp = "2026-06-01T12:00:00.000Z";
+    const botId = BotId.make("atlas");
+    const chatId = BotChatId.make("atlas-chat");
+    const workerId = BotWorkerId.make("atlas-worker");
+    const homeThreadId = worker ? ThreadId.make("y3-bot-home-atlas") : thread.id;
+    const model = { providerInstanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+    const detail: BotDetail = {
+      bot: {
+        id: botId,
+        name: "Atlas",
+        role: "",
+        avatar: { kind: "icon", value: "bot" },
+        status: "active",
+        hostEnvironmentId: ENVIRONMENT_ID,
+        workspaceMode: "project",
+        projectId: PROJECT_ID,
+        defaultModelSelection: model,
+        permissionCeiling: "read-only",
+        enabledSkills: [],
+        enabledMcpServers: [],
+        homeChatId: chatId,
+        authVersion: 0,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+      chats: [
+        {
+          id: chatId,
+          botId,
+          kind: "home",
+          title: "Home",
+          threadId: homeThreadId,
+          projectId: PROJECT_ID,
+          workspaceLabel: "render",
+          frozenModelSelection: model,
+          permissionCeiling: "read-only",
+          status: "active",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          archivedAt: null,
+        },
+      ],
+      workers: worker
+        ? [
+            {
+              id: workerId,
+              botId,
+              chatId,
+              originThreadId: homeThreadId,
+              workerThreadId: thread.id,
+              taskId: null,
+              title: "Atlas Worker",
+              ...model,
+              worktreePath: null,
+              branch: null,
+              prUrl: null,
+              permissionCeiling: "read-only",
+              status: "running",
+              waitingReason: null,
+              summary: null,
+              reportedBackAt: null,
+              createdAt: timestamp,
+              updatedAt: timestamp,
+            },
+          ]
+        : [],
+      items: [],
+      memoryFiles: [],
+      automations: [],
+    };
+    const snapshot: BotIndexSnapshot = {
+      type: "snapshot",
+      revision: 1,
+      bots: [
+        {
+          ...detail.bot,
+          latestMessagePreview: null,
+          latestActivityAt: null,
+          unreadCount: 0,
+          needsYouCount: 0,
+          activeRunCount: 0,
+          runState: "idle",
+        },
+      ],
+    };
+    using _index = answerRpc(Y3_BOTS_WS_METHODS.subscribeIndex, () =>
+      Stream.make(snapshot).pipe(Stream.concat(Stream.never)),
+    );
+    using _list = answerRpc(Y3_BOTS_WS_METHODS.list, () =>
+      Effect.succeed({ revision: snapshot.revision, bots: snapshot.bots }),
+    );
+    const { promise: detailsReady, resolve: publishDetails } = Promise.withResolvers<void>();
+    using _details = answerRpc(Y3_BOTS_WS_METHODS.get, () =>
+      running ? Effect.succeed(detail) : Effect.promise(() => detailsReady).pipe(Effect.as(detail)),
+    );
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      followUpBehavior: "steer",
+      onboardingCompletedAt: timestamp,
+    });
+    const router = getRouter(
+      createMemoryHistory({
+        initialEntries: [
+          `/bots/${ENVIRONMENT_ID}/${botId}${worker ? `?worker=${workerId}` : running ? "" : "?chat=missing"}`,
+        ],
+      }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    using _uploads = acceptAttachmentUploads();
+    const editor = page.getByTestId("composer-editor");
+    if (!running) {
+      await expect.element(page.getByText("Opening Bot…", { exact: true })).toBeVisible();
+      await expect.element(editor).not.toBeInTheDocument();
+      publishDetails();
+      await expect.element(page.getByText("Chat not found", { exact: true })).toBeVisible();
+      await expect.element(editor).not.toBeInTheDocument();
+      await userEvent.click(page.getByRole("link", { name: "Back to Home Chat" }));
+    }
+    await expect.element(editor).toBeVisible();
+    await userEvent.click(editor);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([PNG], "bot-report.png", { type: "image/png" }));
+    editor
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    await expect.element(page.getByRole("img", { name: "bot-report.png" })).toBeVisible();
+    await insertText("Review the report");
+    if (running)
+      await expect.element(page.getByRole("button", { name: "Queue message" })).toBeEnabled();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      const sends = dispatchedCommands().filter((command) => command.type === "message.dispatch");
+      expect(sends).toHaveLength(1);
+      expect(sends[0]).toMatchObject({
+        threadId: thread.id,
+        text: "Review the report",
+        modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+      });
+      expect(sends[0]?.attachments.map((attachment) => attachment.name)).toEqual([
+        "bot-report.png",
+      ]);
+      expect(sends[0]?.dispatchMode.type).toBe(
+        running ? "queue_after_active" : "start_immediately",
+      );
+      expect([undefined, "auto"]).toContain(sends[0]?.deliveryIntent);
+      expect(
+        dispatchedCommands().filter(
+          (command) =>
+            command.type === "thread.interaction-mode.set" ||
+            command.type === "thread.runtime-mode.set",
+        ),
+      ).toEqual([]);
+    });
+  },
+);
+
+it("shows the empty state in an ordinary thread when Bots are disabled", async () => {
+  const thread = threadWithHistory("empty-ordinary-thread", 0);
+  using _environment = installFakeEnvironment([thread], { botsEnabled: false });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-06-01T12:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText("No messages yet", { exact: true })).toBeVisible();
+});
+
+it("atomically confirms an edited Bot proposal only after elevated permission consent", async () => {
+  await page.viewport(1100, 900);
+  const thread = threadWithHistory("bot-create-proposal-thread", 1);
+  const at = "2026-06-01T12:00:00.000Z";
+  const candidateA = {
+    candidateId: BotAvatarCandidateId.make("first"),
+    assetId: BotAvatarAssetId.make("11111111-1111-4111-8111-111111111111"),
+    label: "First",
+  };
+  const candidateB = {
+    candidateId: BotAvatarCandidateId.make("second"),
+    assetId: BotAvatarAssetId.make("22222222-2222-4222-8222-222222222222"),
+    label: "Second",
+  };
+  const proposal: BotCreateProposal = {
+    proposalId: BotCreateProposalId.make("echo-proposal"),
+    sourceThreadId: thread.id,
+    status: "pending",
+    name: "Echo review",
+    role: "Release reviewer",
+    avatar: { kind: "image", assetId: candidateA.assetId },
+    avatarProposalId: BotAvatarProposalId.make("linked-avatar"),
+    avatarCandidateId: candidateA.candidateId,
+    avatarCandidates: [candidateA, candidateB],
+    workspaceMode: "project",
+    projectId: PROJECT_ID,
+    defaultModelSelection: {
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.5",
+    },
+    soul: "Review release readiness before shipping.",
+    enabledSkills: [],
+    enabledMcpServers: ["t3-code"],
+    permissionCeiling: "approval-required",
+    requiresElevatedConfirmation: true,
+    createdAt: at,
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  };
+  using _environment = installFakeEnvironment([thread], {
+    botsEnabled: true,
+    providers: [
+      {
+        ...CODEX_PROVIDER,
+        botCapabilities: {
+          readOnlySandbox: "supported",
+          mcpIsolation: "gateway_only",
+          skillsIsolation: "allowlist_only",
+        },
+      },
+    ],
+  });
+  const botId = BotId.make("echo");
+  const detail: BotDetail = {
+    bot: {
+      id: botId,
+      name: proposal.name,
+      role: proposal.role,
+      avatar: proposal.avatar,
+      status: "active",
+      hostEnvironmentId: ENVIRONMENT_ID,
+      workspaceMode: "project",
+      projectId: PROJECT_ID,
+      defaultModelSelection: proposal.defaultModelSelection,
+      permissionCeiling: proposal.permissionCeiling,
+      enabledSkills: [],
+      enabledMcpServers: proposal.enabledMcpServers,
+      homeChatId: BotChatId.make("echo-home"),
+      authVersion: 0,
+      createdAt: at,
+      updatedAt: at,
+    },
+    chats: [],
+    workers: [],
+    items: [],
+    memoryFiles: [],
+    automations: [],
+  };
+  using _index = answerRpc(Y3_BOTS_WS_METHODS.subscribeIndex, () =>
+    Stream.make({ type: "snapshot", revision: 0, bots: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  using _list = answerRpc(Y3_BOTS_WS_METHODS.list, () => Effect.succeed({ revision: 0, bots: [] }));
+  using _presets = answerRpc(Y3_BOTS_WS_METHODS.listRolePresets, () => Effect.succeed([]));
+  using _proposals = answerRpc(Y3_BOTS_WS_METHODS.listCreateProposals, () =>
+    Effect.succeed([proposal]),
+  );
+  const release = Promise.withResolvers<void>();
+  const confirmed = vi.fn((_input: BotConfirmCreateProposalInput) =>
+    Effect.promise(() => release.promise).pipe(Effect.as(detail)),
+  );
+  using _confirmed = answerRpc(Y3_BOTS_WS_METHODS.confirmCreateProposal, confirmed);
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: at });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const confirm = page.getByRole("button", { name: "Confirm creation and enable" });
+  await expect.element(confirm).toBeDisabled();
+  expect(confirmed).not.toHaveBeenCalled();
+  const alternate = page.getByRole("radio", { name: "Option 2" });
+  await expect.element(alternate).not.toBeChecked();
+  const radio = alternate.element();
+  if (radio instanceof HTMLElement) radio.focus();
+  await userEvent.keyboard(" ");
+  await expect.element(alternate).toBeChecked();
+  await userEvent.click(page.getByRole("button", { name: "Refine in dialog" }));
+  const dialog = page.getByRole("dialog", { name: "New Bot" });
+  await expect
+    .element(dialog.getByRole("textbox", { name: "Name", exact: true }))
+    .toHaveValue(proposal.name);
+  await expect
+    .element(dialog.getByRole("textbox", { name: "Role", exact: true }))
+    .toHaveValue(proposal.role);
+  await expect
+    .element(dialog.getByRole("textbox", { name: "Initial instructions (SOUL.md)" }))
+    .toHaveValue(proposal.soul);
+  const avatarTool = dialog.getByRole("checkbox", {
+    name: /Generate avatar candidates in chat/,
+  });
+  await expect.element(avatarTool).not.toBeChecked();
+  await expect
+    .element(dialog.getByRole("checkbox", { name: /Propose new Bots in chat/ }))
+    .not.toBeChecked();
+  const avatarToolElement = avatarTool.element();
+  if (avatarToolElement instanceof HTMLElement) avatarToolElement.focus();
+  await userEvent.keyboard(" ");
+  await expect.element(avatarTool).toBeChecked();
+  const editedName = "Echo release review";
+  const submit = dialog.getByRole("button", { name: "Create & Enable" });
+  await expect.element(submit).toBeDisabled();
+  await userEvent.fill(dialog.getByRole("textbox", { name: "Name", exact: true }), editedName);
+  const consent = dialog
+    .getByRole("checkbox", { name: "I approve the elevated permission ceiling." })
+    .element();
+  if (consent instanceof HTMLElement) consent.focus();
+  await userEvent.keyboard(" ");
+  await expect.element(submit).toBeEnabled();
+  const submitEl = submit.element();
+  if (submitEl instanceof HTMLElement) submitEl.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(submit).toBeDisabled();
+  expect(confirmed).toHaveBeenCalledExactlyOnceWith({
+    proposalId: proposal.proposalId,
+    name: editedName,
+    role: proposal.role,
+    avatarCandidateId: candidateB.candidateId,
+    workspaceMode: "isolated",
+    authorizedProjectIds: [PROJECT_ID],
+    defaultModelSelection: proposal.defaultModelSelection,
+    soul: proposal.soul,
+    enabledSkills: proposal.enabledSkills,
+    enabledMcpServers: [...proposal.enabledMcpServers, "t3-code/y3_bot_generate_avatar"],
+    permissionCeiling: proposal.permissionCeiling,
+    confirmElevatedPermissions: true,
+  });
+  release.resolve();
+  await vi.waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/bots/${ENVIRONMENT_ID}/${botId}`),
+  );
 });
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {

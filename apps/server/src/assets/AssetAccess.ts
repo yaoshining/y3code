@@ -18,6 +18,7 @@ import {
   NativeAppIconReference,
   TurnItemId,
   EnvironmentThemeId,
+  BotAvatarAssetResource,
 } from "@t3tools/contracts";
 import {
   hostPreviewMimeTypeFromExtension,
@@ -35,6 +36,9 @@ import {
 import { isNetworkPath } from "@t3tools/shared/path";
 import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as BotAvatarAssets from "../y3-bots/BotAvatarAssets.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -187,6 +191,12 @@ const AssetClaimsSchema = Schema.Union([
   }),
   Schema.Struct({
     version: Schema.Literal(1),
+    kind: Schema.Literal("bot-avatar"),
+    resource: BotAvatarAssetResource,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
     kind: Schema.Literal("environment-theme-background"),
     themeId: EnvironmentThemeId,
     expiresAt: Schema.Number,
@@ -230,6 +240,7 @@ export type ResolvedAsset =
       readonly kind: "bytes";
       readonly bytes: Uint8Array;
       readonly mimeType: string;
+      readonly noStore?: true;
     }
   | {
       readonly kind: "source-control-media";
@@ -623,6 +634,20 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
   },
 );
 
+const readBotAvatar = Effect.fn("AssetAccess.readBotAvatar")(function* (
+  resource: BotAvatarAssetResource,
+) {
+  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+  if (sql === undefined) return null;
+  const now = DateTime.formatIso(yield* DateTime.now);
+  return yield* BotAvatarAssets.read(resource, now).pipe(
+    Effect.provideService(SqlClient.SqlClient, sql),
+    Effect.orElseSucceed(() => null),
+  );
+});
+const avatarFileName = (mimeType: string) =>
+  mimeType === "image/webp" ? "avatar.webp" : "avatar.png";
+
 export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (input: {
   readonly resource: AssetResource;
   readonly workspaceRoot?: string;
@@ -641,6 +666,16 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   let fileRevision: string | undefined;
 
   switch (input.resource._tag) {
+    case "bot_avatar":
+    case "bot_avatar_candidate": {
+      const asset = yield* readBotAvatar(input.resource);
+      if (!asset) return yield* new AssetWorkspaceAssetNotFoundError({ resource: input.resource });
+      claims = { version: 1, kind: "bot-avatar", resource: input.resource, expiresAt };
+      fileName = avatarFileName(asset.mimeType);
+      imageDimensions = readImageDimensions(asset.bytes);
+      fileRevision = input.resource.assetId;
+      break;
+    }
     case "media-file": {
       let requestedPath = expandHomePath(
         yield* toHostDrivePath(input.resource.path),
@@ -1023,6 +1058,13 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
 
   const claims = decodeClaims(encodedPayload);
   if (!claims || claims.expiresAt <= (yield* Clock.currentTimeMillis)) return null;
+
+  if (claims.kind === "bot-avatar") {
+    const asset = yield* readBotAvatar(claims.resource);
+    return asset && relativePath === avatarFileName(asset.mimeType)
+      ? ({ kind: "bytes", ...asset, noStore: true } satisfies ResolvedAsset)
+      : null;
+  }
 
   if (claims.kind === "attachment") {
     const config = yield* ServerConfig.ServerConfig;

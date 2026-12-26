@@ -1,7 +1,13 @@
-import type { ServerProvider } from "@t3tools/contracts";
+import {
+  evaluateBotIsolation,
+  evaluateCodeyBotMode,
+  type ServerProvider,
+  Y3BotsError,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { CodeySettings, PiSettings } from "../settings.ts";
 import * as Effect from "effect/Effect";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
@@ -14,6 +20,9 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type { ProviderUsageReader } from "@t3tools/provider-core/server/usage";
+import { makeBotAcpProbe } from "./botAcpProbe.ts";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { codeyUsageReader, piUsageReader } from "./usage.ts";
 import {
   makeLazyProviderAdapter,
@@ -54,6 +63,7 @@ import {
 
 export type PiDriverEnv =
   | PiAdapterDriverEnv
+  | SecureRandom.SecureRandom
   | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
@@ -142,7 +152,13 @@ function makePiFamilyDriver<Config extends CodeySettings>(
         family === "codey"
           ? yield* makeCodeyWorkspaceTrust(effectiveConfig.launchArgs, processEnv, home)
           : undefined;
-      const orchestrationAdapter = yield* makeLazyProviderAdapter({
+      const botAcp =
+        family === "codey" && enabled
+          ? yield* makeBotAcpProbe(effectiveConfig.binaryPath || "codey", processEnv)
+          : undefined;
+      const botServices = yield* Effect.context<PiAdapterDriverEnv | SecureRandom.SecureRandom>();
+      const botSelfInvocation = botAcp === undefined ? undefined : yield* resolveSelfInvocation();
+      const nativeAdapter = yield* makeLazyProviderAdapter({
         instanceId,
         driver,
         getCapabilities: (mode) => Effect.succeed(piFamilyCapabilities(family, mode)),
@@ -167,6 +183,52 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                 }),
           }),
       });
+      const orchestrationAdapter =
+        family !== "codey"
+          ? nativeAdapter
+          : {
+              ...nativeAdapter,
+              ...(botAcp === undefined ? {} : { botCapabilities: botAcp.capabilities }),
+              openSession: Effect.fn("Codey.openSession")(function* (
+                input: ProviderAdapter.ProviderAdapterOpenSessionInput,
+              ) {
+                if (input.botPolicy === undefined) return yield* nativeAdapter.openSession(input);
+                const binary = yield* botAcp?.inspect() ?? Effect.undefined;
+                const isolation = evaluateBotIsolation(binary?.capabilities);
+                const mode = evaluateCodeyBotMode(binary?.capabilities, input.botPolicy.ceiling);
+                const reason =
+                  mode === "codey_strict_bot_upgrade_required" ||
+                  mode === "writable_sandbox_unavailable"
+                    ? mode
+                    : isolation !== "supported"
+                      ? isolation
+                      : mode;
+                if (
+                  reason !== "supported" ||
+                  binary === undefined ||
+                  botSelfInvocation === undefined
+                ) {
+                  return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
+                    driver,
+                    providerSessionId: input.providerSessionId,
+                    cause: new Y3BotsError({
+                      code: "unavailable",
+                      reason: reason === "supported" ? "capability_unknown" : reason,
+                    }),
+                  });
+                }
+                const { openCodeyBotAcpSession } = yield* Effect.promise(
+                  () => import("./botAcpLane.ts"),
+                );
+                return yield* openCodeyBotAcpSession({
+                  input,
+                  instanceId,
+                  executable: binary.executable,
+                  environment: processEnv,
+                  selfInvocation: botSelfInvocation,
+                }).pipe(Effect.provideContext(botServices));
+              }),
+            };
       const workspaceTrustRevision =
         workspaceTrust === undefined
           ? undefined

@@ -862,6 +862,17 @@ export const layerAssetRoute = HttpRouter.add(
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
     if (asset.kind === "bytes") {
+      if ("noStore" in asset && asset.noStore) {
+        return bytesOrHeadResponse(
+          asset.bytes,
+          {
+            "cache-control": "private, no-store",
+            "x-content-type-options": "nosniff",
+          },
+          request.method === "HEAD" ? "HEAD" : "GET",
+          asset.mimeType,
+        );
+      }
       const digest = yield* Digest.Digest;
       const hash = yield* digest.digestHex(Digest.sha256, asset.bytes);
       const etag = `W/"b-${hash.slice(0, 32)}"`;

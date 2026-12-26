@@ -1,0 +1,101 @@
+import * as Schema from "effect/Schema";
+
+export const BotProviderAuthState = Schema.Literals([
+  "authenticated",
+  "unauthenticated",
+  "network_error",
+  "unknown",
+]);
+export type BotProviderAuthState = typeof BotProviderAuthState.Type;
+
+export const CodeyStrictWritableIsolation = Schema.Struct({
+  protocolVersion: Schema.Literal(2),
+  sandbox: Schema.Literal("workspace-write"),
+  backend: Schema.Literal("darwin-seatbelt"),
+  approval: Schema.Literal("acp_request_permission_once"),
+  approvalTools: Schema.Tuple([
+    Schema.Literal("edit"),
+    Schema.Literal("write"),
+    Schema.Literal("bash"),
+    Schema.Literal("mcp"),
+  ]),
+  mcpIsolation: Schema.Literal("gateway_only"),
+  skillsIsolation: Schema.Literal("allowlist_only"),
+  workerNetwork: Schema.Literal("deny"),
+});
+
+export const BotStrictWritableCapability = CodeyStrictWritableIsolation.mapFields((fields) => ({
+  ...fields,
+  status: Schema.Literals(["supported", "unavailable"]),
+  runtimeModes: Schema.Array(Schema.Literal("approval-required")),
+  reasons: Schema.Array(Schema.String),
+}));
+
+export const CODEY_STRICT_BOT_UPGRADE_REQUIRED = "codey_strict_bot_upgrade_required";
+export const CODEY_STRICT_WRITABLE_INVALID = "codey_strict_writable_invalid";
+
+export const BotProviderCapabilities = Schema.Struct({
+  authState: Schema.optionalKey(BotProviderAuthState),
+  readOnlySandbox: Schema.Literals(["supported", "unavailable", "unknown"]),
+  mcpIsolation: Schema.Literals(["gateway_only", "unsupported", "unknown"]),
+  skillsIsolation: Schema.Literals(["allowlist_only", "unsupported", "unknown"]),
+  reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+  strictWritable: Schema.optionalKey(BotStrictWritableCapability),
+});
+export type BotProviderCapabilities = typeof BotProviderCapabilities.Type;
+
+export const BotProviderCapabilityReason = Schema.Literals([
+  "provider_unavailable",
+  "provider_unauthenticated",
+  "provider_network_error",
+  "model_unavailable",
+  "sandbox_unavailable",
+  "bot_mcp_isolation_unsupported",
+  "bot_skills_isolation_unsupported",
+  "bot_mcp_gateway_unavailable",
+  CODEY_STRICT_BOT_UPGRADE_REQUIRED,
+  "non_readonly_unsupported",
+  "runtime_mode_unsupported",
+  "writable_sandbox_unavailable",
+  "capability_unknown",
+]);
+export type BotProviderCapabilityReason = typeof BotProviderCapabilityReason.Type;
+
+const isStrictWritable = Schema.is(BotStrictWritableCapability);
+
+export function evaluateCodeyBotMode(
+  capabilities: Partial<BotProviderCapabilities> | undefined,
+  mode: string,
+): "supported" | BotProviderCapabilityReason {
+  if (capabilities?.reasons?.includes(CODEY_STRICT_BOT_UPGRADE_REQUIRED))
+    return CODEY_STRICT_BOT_UPGRADE_REQUIRED;
+  if (mode === "read-only") return "supported";
+  const writable = capabilities?.strictWritable;
+  if (writable === undefined)
+    return capabilities?.reasons?.includes(CODEY_STRICT_WRITABLE_INVALID)
+      ? "capability_unknown"
+      : "non_readonly_unsupported";
+  if (!isStrictWritable(writable)) return "capability_unknown";
+  if (writable.status === "unavailable") return "writable_sandbox_unavailable";
+  if (writable.reasons.length > 0 || !writable.runtimeModes.includes("approval-required"))
+    return "capability_unknown";
+  return mode === "approval-required" ? "supported" : "runtime_mode_unsupported";
+}
+
+export function evaluateBotIsolation(
+  capabilities: Partial<BotProviderCapabilities> | undefined,
+): "supported" | BotProviderCapabilityReason {
+  if (capabilities?.readOnlySandbox === "unavailable") return "sandbox_unavailable";
+  if (capabilities?.mcpIsolation === "unsupported") return "bot_mcp_isolation_unsupported";
+  if (capabilities?.skillsIsolation === "unsupported") return "bot_skills_isolation_unsupported";
+  if (capabilities?.authState === "unauthenticated") return "provider_unauthenticated";
+  if (capabilities?.authState === "network_error") return "provider_network_error";
+  if (capabilities?.authState === "unknown") return "capability_unknown";
+  if (
+    capabilities?.readOnlySandbox === "supported" &&
+    capabilities.mcpIsolation === "gateway_only" &&
+    capabilities.skillsIsolation === "allowlist_only"
+  )
+    return "supported";
+  return "capability_unknown";
+}

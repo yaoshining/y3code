@@ -1469,6 +1469,20 @@ const make = Effect.gen(function* () {
     const scratchRoot = yield* fs
       .realPath(scratchFolderRoot(config.baseDir, path))
       .pipe(Effect.orElseSucceed(() => null));
+    const botRegistry =
+      (yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'y3_bot_owned_worktrees'`).length > 0;
+    const botOwnsCheckout = Effect.fn("StorageCleanup.botOwnsCheckout")(function* (folder: string) {
+      if (!botRegistry) return false;
+      const key = yield* canonical(folder);
+      const registered = yield* sql<{
+        path: string;
+      }>`SELECT worktree_path AS path FROM y3_bot_owned_worktrees`;
+      for (const row of registered) {
+        const checkout = yield* canonical(row.path);
+        if (key === checkout || insideKey(key, checkout) || insideKey(checkout, key)) return true;
+      }
+      return false;
+    });
     // Nothing can bring a scratch folder's files back, so these hold whatever the retention says.
     let cachedScheduledThreadIds: ReadonlySet<string> | undefined;
     const readScheduledThreadIds = Effect.fn("StorageCleanup.readScheduledThreadIds")(function* () {
@@ -1484,6 +1498,7 @@ const make = Effect.gen(function* () {
       rules: WorktreeCleanupRules,
       fresh = true,
     ) {
+      if (yield* botOwnsCheckout(folder)) return "registered Bot worktree";
       const realParent = yield* fs.realPath(path.dirname(folder));
       if ((yield* fs.realPath(folder)) !== path.join(realParent, path.basename(folder)))
         return "folder is a symbolic link";
@@ -1503,6 +1518,7 @@ const make = Effect.gen(function* () {
     const worktreePathReason = Effect.fn("StorageCleanup.worktreePathReason")(function* (
       worktreePath: string,
     ) {
+      if (yield* botOwnsCheckout(worktreePath)) return "registered Bot worktree";
       // Allow symlinked parents, never a symlinked worktree directory.
       const realPath = yield* fs.realPath(worktreePath);
       const realParent = yield* fs.realPath(path.dirname(worktreePath));
@@ -1836,6 +1852,7 @@ const make = Effect.gen(function* () {
         const taskFolder = yield* taskFolders.find(worktreePath);
         // Terminals, sessions and project folders anywhere in a task folder protect all of it.
         const guardedPath = taskFolder?.root ?? worktreePath;
+        if (yield* botOwnsCheckout(guardedPath)) return keep("registered Bot worktree");
         const guardedPaths =
           taskFolder === null ? worktreePaths : [guardedPath, yield* canonical(guardedPath)];
         const exists = yield* fs.exists(guardedPath).pipe(

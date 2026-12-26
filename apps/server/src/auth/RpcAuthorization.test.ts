@@ -5,6 +5,8 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
+  BotId,
+  BotChatId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
@@ -26,6 +28,8 @@ import {
   RunId,
   WS_METHODS,
   WsRpcGroup,
+  Y3_BOTS_WS_METHODS,
+  Y3BotsError,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -45,6 +49,38 @@ describe("RPC authorization scopes", () => {
   it("declares exactly one scope for every RPC in the server group", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
+
+  it.effect("requires both settings and orchestration authority to migrate a Bot chat", () =>
+    Effect.gen(function* () {
+      const method = Y3_BOTS_WS_METHODS.migrateChatRuntime;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+        ),
+      );
+      const input = {
+        botId: BotId.make("test-bot"),
+        chatId: BotChatId.make("test-chat"),
+        modelSelection: { providerInstanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        permissionCeiling: "read-only" as const,
+      };
+      const handlers = group.toLayerHandler(method, () =>
+        Effect.fail(new Y3BotsError({ code: "unavailable" })),
+      );
+      for (const [scopes, missing] of [
+        [[AuthSettingsWriteScope], AuthOrchestrationOperateScope],
+        [[AuthOrchestrationOperateScope], AuthSettingsWriteScope],
+      ] as const) {
+        const client = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+        );
+        expect(yield* client[method](input).pipe(Effect.flip)).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          requiredPermission: missing,
+        });
+      }
+    }),
+  );
 
   it("keeps worktree removal separate from worktree audit reads", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverListWorktreeAudit)).toBe(

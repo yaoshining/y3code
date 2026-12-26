@@ -1,4 +1,5 @@
-import { useGT } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
+import type { BotWorkspaceContext } from "../../y3-bots/botWorkspaceContext";
 import type {
   EditorId,
   EnvironmentId,
@@ -79,6 +80,7 @@ interface RightPanelFileProps {
 
 export function RightPanelSurfaceContent(props: {
   readonly surface: RightPanelSurface | null;
+  readonly botWorkspace?: BotWorkspaceContext | undefined;
   readonly activeSurfaceId: string | null;
   readonly threadRef: ScopedThreadRef;
   /** Null for a new thread that has no server thread yet. */
@@ -109,7 +111,27 @@ export function RightPanelSurfaceContent(props: {
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
+  const m = useMessages();
   if (surface === null) return null;
+  const workspace = props.botWorkspace;
+  const projectSurface =
+    surface.kind === "terminal" ||
+    surface.kind === "pull-request" ||
+    surface.kind === "pull-requests";
+  const workspaceFile =
+    surface.kind === "files" || (surface.kind === "file" && !surface.attachment);
+  const workspaceError =
+    workspace?.kind === "blocked" && (projectSurface || workspaceFile)
+      ? workspace.reason
+      : workspace?.kind === "private" && projectSurface
+        ? m(msg("This project workspace is unavailable."))
+        : null;
+  if (workspaceError)
+    return (
+      <p className="p-4 text-sm" role="status">
+        {workspaceError}
+      </p>
+    );
   switch (surface.kind) {
     case "preview":
       return (
@@ -143,6 +165,7 @@ export function RightPanelSurfaceContent(props: {
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}
             visible={visible}
+            botWorkspace={workspace}
           />
         </Suspense>
       );

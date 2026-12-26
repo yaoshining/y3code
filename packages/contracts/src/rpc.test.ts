@@ -2,9 +2,29 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
-import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
+import { AssetCreateUrlResult, AssetResource, AttachmentCreateUploadUrlResult } from "./assets.ts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+} from "./auth.ts";
+import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
+import {
+  BotAvatar,
+  BotAvatarProposal,
+  BotAuthorizeProjectInput,
+  BotCreateInput,
+  BotDeletionReport,
+  BotCreateReceipt,
+  BotDeleteInput,
+  BotGetCreateReceiptInput,
+  BotUpsertAutomationInput,
+  Y3_BOTS_WS_METHODS,
+} from "./y3Bots.ts";
+
+const isDeletionReport = Schema.is(BotDeletionReport);
 
 describe("WebSocket RPC contracts", () => {
   it("only accepts asset and upload URLs on their own server routes", () => {
@@ -41,6 +61,62 @@ describe("WebSocket RPC contracts", () => {
     }
   });
 
+  it("preserves legacy Bot avatars and uses opaque asset IDs for image avatars", () => {
+    const isAvatar = Schema.is(BotAvatar);
+    const isAsset = Schema.is(AssetResource);
+    const assetId = "03022132-0212-4150-8104-04c109db4a99";
+    for (const avatar of [
+      { kind: "icon", value: "bot" },
+      { kind: "emoji", value: "🧭", color: "#fff" },
+      { kind: "color", value: "#fff" },
+      { kind: "lucide", name: "bot-message-square", color: "sky" },
+      { kind: "monogram", text: "探7", color: "rose" },
+      { kind: "emoji", emoji: "👩🏽‍🚀" },
+      { kind: "emoji", emoji: "🇸🇬" },
+      { kind: "image", assetId },
+    ])
+      expect(isAvatar(avatar)).toBe(true);
+    for (const invalid of [
+      { kind: "monogram", text: "ABC", color: "sky" },
+      { kind: "emoji", emoji: "🤖🤖" },
+      { kind: "image", assetId: "https://example.test/avatar.png" },
+      { kind: "image", assetId: "/tmp/avatar.png" },
+      { kind: "image", assetId: "data:image/png;base64,AAAA" },
+    ])
+      expect(isAvatar(invalid)).toBe(false);
+    expect(
+      isAsset({ _tag: "bot_avatar_candidate", assetId, botId: null, proposalId: "draft" }),
+    ).toBe(true);
+    expect(isAsset({ _tag: "bot_avatar_candidate", assetId, botId: null })).toBe(false);
+  });
+
+  it("round-trips chat-scoped and undone avatar proposals without requiring chat IDs on legacy records", () => {
+    const rpc = WsRpcGroup.requests.get(Y3_BOTS_WS_METHODS.generateAvatarCandidates);
+    if (!rpc) throw new Error("Avatar generation is not registered");
+    const decodeInput = Schema.decodeUnknownSync(rpc.payloadSchema);
+    const input = { botId: "bot-1", source: "builtin_local", prompt: "A compass" };
+    expect(decodeInput(input)).toEqual(input);
+    expect(decodeInput({ ...input, chatId: "chat-1" })).toEqual({ ...input, chatId: "chat-1" });
+
+    const codec = Schema.fromJsonString(BotAvatarProposal);
+    const decode = Schema.decodeUnknownSync(codec);
+    const legacy = {
+      proposalId: "proposal-1",
+      botId: input.botId,
+      sourceKind: input.source,
+      sourceLabel: "Built-in",
+      prompt: input.prompt,
+      candidates: [],
+      status: "applied",
+      createdAt: "2026-08-03T01:00:00.000Z",
+      appliedAt: "2026-08-03T01:01:00.000Z",
+      expiresAt: "2026-08-03T02:00:00.000Z",
+    };
+    expect(decode(JSON.stringify(legacy))).toEqual(legacy);
+    const undone = { ...legacy, chatId: "chat-1", status: "undone" };
+    expect(JSON.parse(Schema.encodeSync(codec)(decode(JSON.stringify(undone))))).toEqual(undone);
+  });
+
   it("rejects server-internal commands sent to dispatchCommand", () => {
     const dispatchCommand = WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.dispatchCommand);
     if (dispatchCommand === undefined) throw new Error("dispatchCommand is not registered");
@@ -68,6 +144,182 @@ describe("WebSocket RPC contracts", () => {
         }),
       ),
     ).toBe(true);
+  });
+
+  it("registers every Bot method with the expected client scopes", () => {
+    const methods = Y3_BOTS_WS_METHODS;
+    const expected = {
+      read: [
+        methods.subscribeIndex,
+        methods.list,
+        methods.get,
+        methods.getCreateReceipt,
+        methods.markChatRead,
+        methods.listTasks,
+        methods.listMemoryFiles,
+        methods.readMemoryFile,
+        methods.listMemoryRevisions,
+        methods.getMemoryRevision,
+        methods.listRuns,
+        methods.listRolePresets,
+        methods.getAvatarCapabilities,
+        methods.listAvatarProposals,
+        methods.listCreateProposals,
+      ],
+      operate: [
+        methods.listEligibleBotsForProject,
+        methods.previewThreadAssignment,
+        methods.assignThread,
+        methods.unassignThread,
+        methods.transferThread,
+        methods.createChat,
+        methods.archiveChat,
+        methods.restoreChat,
+        methods.sendChatMessage,
+        methods.runAutomationNow,
+        methods.stopRun,
+        methods.delegateWorker,
+        methods.stopWorker,
+      ],
+      settings: [
+        methods.getDeletionReport,
+        methods.listDeletionReports,
+        methods.writeMemoryFile,
+        methods.createMemoryTopic,
+        methods.rollbackMemoryFile,
+        methods.upsertRolePreset,
+        methods.duplicateRolePreset,
+        methods.deleteRolePreset,
+        methods.saveImageGenConfig,
+        methods.testImageGenConfig,
+        methods.uploadAvatarImage,
+        methods.generateAvatarCandidates,
+        methods.cancelAvatarGeneration,
+        methods.applyAvatarProposal,
+        methods.discardAvatarProposal,
+        methods.undoAvatarChange,
+        methods.cancelCreateProposal,
+      ],
+      both: [
+        methods.create,
+        methods.confirmCreateProposal,
+        methods.update,
+        methods.pause,
+        methods.resume,
+        methods.archive,
+        methods.restore,
+        methods.delete,
+        methods.authorizeProject,
+        methods.revokeProjectAuthorization,
+        methods.migrateChatRuntime,
+        methods.upsertAutomation,
+        methods.deleteAutomation,
+        methods.setAutomationEnabled,
+      ],
+    };
+    const tags = Object.values(methods).sort();
+    expect(
+      [...WsRpcGroup.requests.keys()].filter((tag) => tag.startsWith("y3Bots.")).sort(),
+    ).toEqual(tags);
+    expect(Object.values(expected).flat().sort()).toEqual(tags);
+    for (const [group, scopes] of [
+      [expected.read, [AuthOrchestrationReadScope]],
+      [expected.operate, [AuthOrchestrationOperateScope]],
+      [expected.settings, [AuthSettingsWriteScope]],
+      [expected.both, [AuthSettingsWriteScope, AuthOrchestrationOperateScope]],
+    ] as const) {
+      for (const tag of group) {
+        expect(CLIENT_GUARDED_RPC_SCOPES[tag]).toBe(scopes[0]);
+        expect(clientRpcRequiredScopes(tag, undefined)).toEqual(scopes);
+      }
+    }
+  });
+
+  it("supports optional bounded Bot create request IDs and explicit receipt statuses", () => {
+    const create = Schema.decodeExit(BotCreateInput);
+    const lookup = Schema.decodeExit(BotGetCreateReceiptInput);
+    const input = {
+      name: "Atlas",
+      avatar: { kind: "emoji", emoji: "🤖" },
+      defaultModelSelection: { providerInstanceId: "codex", model: "model" },
+      hostEnvironmentId: "host",
+      workspaceMode: "isolated",
+    } as const;
+    expect(create(input)).toEqual(Exit.succeed(input));
+    const id = "a".repeat(128);
+    expect(create({ ...input, clientRequestId: ` ${id} ` })).toEqual(
+      Exit.succeed({ ...input, clientRequestId: id }),
+    );
+    expect(lookup({ clientRequestId: id })).toEqual(Exit.succeed({ clientRequestId: id }));
+    for (const clientRequestId of [" ", "a".repeat(129)]) {
+      expect(Exit.isFailure(create({ ...input, clientRequestId }))).toBe(true);
+      expect(Exit.isFailure(lookup({ clientRequestId }))).toBe(true);
+    }
+    const isReceipt = Schema.is(BotCreateReceipt);
+    expect(isReceipt({ status: "missing" })).toBe(true);
+    expect(isReceipt({ status: "deleted", botId: "bot" })).toBe(true);
+    expect(isReceipt({ status: "deleted" })).toBe(false);
+    expect(isReceipt({ status: "created" })).toBe(false);
+  });
+
+  it("requires confirmation and settings authority before widening Bot project access", () => {
+    const authorization = { botId: "bot", projectId: "project" };
+    const confirm = Schema.is(BotAuthorizeProjectInput);
+    expect(confirm(authorization)).toBe(false);
+    expect(confirm({ ...authorization, confirmed: false })).toBe(false);
+    expect(confirm({ ...authorization, confirmed: true })).toBe(true);
+    const assignment = {
+      botId: "bot",
+      threadId: "thread",
+      clientRequestId: "assign",
+      expectedAuthorityEpoch: 0,
+      expectedConfirmationVersion: "preview",
+    };
+    expect(clientRpcRequiredScopes(Y3_BOTS_WS_METHODS.assignThread, assignment)).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
+    expect(
+      clientRpcRequiredScopes(Y3_BOTS_WS_METHODS.assignThread, {
+        ...assignment,
+        authorizeProject: true,
+      }),
+    ).toEqual([AuthSettingsWriteScope, AuthOrchestrationOperateScope]);
+    expect(
+      isDeletionReport({
+        jobId: "job",
+        botId: "bot",
+        status: "completed",
+        preservedWorktrees: [
+          { path: "/tmp/fixture", reasons: ["open_pr"], branch: "feature", prUrl: null },
+        ],
+        completedSteps: ["bot_deleted"],
+        updatedAt: "2026-08-03T01:00:00.000Z",
+      }),
+    ).toBe(true);
+  });
+
+  it("requires an explicit Bot delete confirmation and only accepts supported schedule definitions", () => {
+    const isDelete = Schema.is(BotDeleteInput);
+    expect(isDelete({ botId: "bot" })).toBe(false);
+    expect(isDelete({ botId: "bot", confirmName: "Bot" })).toBe(true);
+    const isDefinition = Schema.is(BotUpsertAutomationInput);
+    const definition = {
+      botId: "bot",
+      name: "Reminder",
+      prompt: "Summarize",
+      timezone: "Asia/Shanghai",
+      destination: { type: "home" },
+      enabled: false,
+      bounds: { maxTurns: 2, maxElapsedMs: 60_000, maxConcurrentWorkers: 0, maxQueueDepth: 0 },
+      scheduleKind: "once",
+      schedule: { type: "once", runAt: "2026-12-25T09:00:00+08:00" },
+    };
+    expect(isDefinition(definition)).toBe(true);
+    expect(isDefinition({ ...definition, timezone: "+08:00" })).toBe(false);
+    expect(isDefinition({ ...definition, scheduleKind: "recurring" })).toBe(false);
+    expect(
+      isDefinition({ ...definition, schedule: { type: "once", runAt: "2026-02-30T09:00:00Z" } }),
+    ).toBe(false);
   });
 
   it("lets the server pick a new worktree's folder", () => {

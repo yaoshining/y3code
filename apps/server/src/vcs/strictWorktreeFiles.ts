@@ -14,6 +14,10 @@ export const strictWorktreeGitEnv = {
   GIT_CONFIG_GLOBAL: NodeOS.devNull,
   GIT_OPTIONAL_LOCKS: "0",
   GIT_NO_LAZY_FETCH: "1",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: NodeOS.devNull,
+  GIT_EXTERNAL_DIFF: undefined,
+  GIT_TERMINAL_PROMPT: "0",
   GIT_ALLOW_PROTOCOL: "",
 };
 
@@ -28,6 +32,14 @@ export const strictWorktreeGitArgs = [
   "core.trustctime=true",
   "-c",
   "core.checkStat=default",
+  "-c",
+  "diff.external=",
+  "-c",
+  "core.sshCommand=",
+  "-c",
+  "core.askPass=",
+  "-c",
+  "credential.helper=",
   "-c",
   "protocol.allow=never",
 ];

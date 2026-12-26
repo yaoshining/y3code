@@ -235,6 +235,10 @@ function run(
 }
 
 export interface FakeThread {
+  readonly authorityEpoch?: number;
+  readonly botAssigned?: boolean;
+  readonly messages?: OrchestrationV2ThreadProjection["messages"];
+  readonly checkpoints?: OrchestrationV2ThreadProjection["checkpoints"];
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -246,10 +250,13 @@ export interface FakeThread {
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
   readonly id: ThreadId;
+  readonly projectId?: ProjectId;
+  readonly worktreePath?: string;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: OrchestrationV2ThreadShell["runtimeMode"];
+  readonly interactionMode?: OrchestrationV2ThreadShell["interactionMode"];
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
@@ -296,14 +303,16 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    ...(thread.authorityEpoch === undefined ? {} : { authorityEpoch: thread.authorityEpoch }),
+    ...(thread.botAssigned === undefined ? {} : { botAssigned: thread.botAssigned }),
+    projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: thread.runtimeMode ?? "full-access",
-    interactionMode: "default",
+    interactionMode: thread.interactionMode ?? "default",
     branch: "main",
-    worktreePath: null,
+    worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
@@ -353,6 +362,8 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
   return {
     thread: {
       id: shell.id,
+      ...(shell.authorityEpoch === undefined ? {} : { authorityEpoch: shell.authorityEpoch }),
+      ...(shell.botAssigned === undefined ? {} : { botAssigned: shell.botAssigned }),
       projectId: shell.projectId,
       title: shell.title,
       providerInstanceId: shell.providerInstanceId,
@@ -384,11 +395,11 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     providerThreads: [...(thread.providerThreads ?? [])],
     providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
-    messages: [],
+    messages: [...(thread.messages ?? [])],
     plans: [],
     turnItems: [...thread.items],
     checkpointScopes: [],
-    checkpoints: [],
+    checkpoints: [...(thread.checkpoints ?? [])],
     contextHandoffs: [],
     contextTransfers: [],
     visibleTurnItems,
@@ -406,6 +417,7 @@ let shellSubscriber: Queue.Queue<OrchestrationV2ShellStreamItem> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
 let dispatched: OrchestrationV2Command[] = [];
 let acceptCommands = false;
+let rejectCommand: (command: OrchestrationV2Command) => string | undefined = () => undefined;
 let projects: ReadonlyArray<OrchestrationProjectShell> = [project];
 let holdCommand: (command: OrchestrationV2Command) => boolean = () => false;
 let pendingDispatches: Array<{
@@ -470,6 +482,15 @@ const handlers: Record<string, (input: never) => unknown> = {
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
     Effect.suspend(() => {
       dispatched.push(command);
+      const rejection = rejectCommand(command);
+      if (rejection !== undefined)
+        return Effect.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: command.commandId,
+            commandType: command.type,
+            message: rejection,
+          }),
+        );
       if (acceptCommands && !holdCommand(command)) {
         if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
@@ -613,8 +634,14 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
+    readonly rejectCommand?: typeof rejectCommand;
+    readonly botsEnabled?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
-    readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
+    readonly extraProjects?: ReadonlyArray<
+      Pick<OrchestrationProjectShell, "id" | "title"> &
+        Partial<Pick<OrchestrationProjectShell, "workspaceRoot" | "scripts">>
+    >;
+    readonly availableEditors?: ServerConfig["availableEditors"];
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
@@ -633,15 +660,18 @@ export function installFakeEnvironment(
       options?.providerInstances,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    availableEditors: options?.availableEditors ?? [],
+    ...(options?.botsEnabled === undefined ? {} : { botsEnabled: options.botsEnabled }),
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
+  rejectCommand = options?.rejectCommand ?? (() => undefined);
   projects = [
     project,
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,
-      workspaceRoot: `/workspace/${extra.title}`,
+      workspaceRoot: extra.workspaceRoot ?? `/workspace/${extra.title}`,
     })),
   ];
   publishSnapshots();
@@ -671,12 +701,65 @@ export function installFakeEnvironment(
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
       dispatched = [];
       acceptCommands = false;
+      rejectCommand = () => undefined;
       projects = [project];
       holdCommand = () => false;
       pendingDispatches = [];
       publishSnapshots();
     },
   };
+}
+
+export function publishFakeThread(thread: FakeThread, detail = false): void {
+  threads = [...threads.filter(({ id }) => id !== thread.id), thread];
+  if (shellSubscriber !== null)
+    Effect.runSync(
+      Queue.offer(shellSubscriber, {
+        kind: "thread.updated",
+        sequence: ++sequence,
+        location: "active",
+        thread: shellOf(thread),
+      }),
+    );
+  const subscriber = threadSubscribers.get(thread.id);
+  if (detail && subscriber !== undefined)
+    Effect.runSync(
+      Queue.offerAll(subscriber, [
+        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+        { kind: "synchronized" },
+      ]),
+    );
+}
+
+export function setFakeBotsEnabled(botsEnabled: boolean): void {
+  baseServerConfig = { ...baseServerConfig, botsEnabled };
+  for (const subscriber of configSubscribers)
+    Effect.runSync(Queue.offer(subscriber, configSnapshot()));
+}
+
+/** Make a committed thread available to detail readers without releasing its shell frames. */
+export function stageFakeThread(thread: FakeThread): void {
+  threads = [...threads, thread];
+}
+
+export function publishFakeProject(
+  input: Pick<OrchestrationProjectShell, "id" | "title"> &
+    Partial<Pick<OrchestrationProjectShell, "archivedAt">>,
+): void {
+  if (shellSubscriber === null) throw new Error("No connected shell subscriber");
+  const existing = projects.find(({ id }) => id === input.id);
+  const created = {
+    ...(existing ?? { ...project, workspaceRoot: `/workspace/${input.id}` }),
+    ...input,
+  };
+  projects = [...projects.filter(({ id }) => id !== input.id), created];
+  Effect.runSync(
+    Queue.offer(shellSubscriber, {
+      kind: "project.updated",
+      sequence: ++sequence,
+      project: created,
+    }),
+  );
 }
 
 /** Answers the oldest unanswered command with the server's rejection. */

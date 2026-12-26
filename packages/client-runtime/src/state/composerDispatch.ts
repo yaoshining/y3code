@@ -1,3 +1,4 @@
+import type { BotThreadAuthority } from "@t3tools/contracts";
 import {
   isClearComposerCommand,
   isForkComposerCommand,
@@ -12,6 +13,36 @@ export const FORK_UNAVAILABLE = msg("Cannot fork from the last response.");
 
 /** History can load after navigation or another edit. Only consume the original command. */
 export type ForkLatest = (consumeCommand: () => boolean) => Promise<void>;
+
+// Origin, unlike execution authority, never changes when a project thread is assigned.
+export const isBotOriginatedThread = (threadId: string) => threadId.startsWith("y3-bot-");
+
+export function hasBotExecutionAuthority(threadId: string, assigned: boolean): boolean {
+  return assigned || isBotOriginatedThread(threadId);
+}
+
+export const BOT_AUTHORITY_SYNCING = msg("Syncing Bot assignment…");
+
+export function resolveThreadExecutionAuthority(
+  shell: { readonly authorityEpoch?: number; readonly botAssigned?: boolean } | null,
+  authority: BotThreadAuthority | undefined,
+  botsEnabled: boolean,
+) {
+  const epoch = shell?.authorityEpoch;
+  // Before the index lists a first assignment, only the shell can distinguish it from an ordinary thread.
+  const syncing =
+    botsEnabled &&
+    (authority !== undefined
+      ? authority.authorityEpoch !== (epoch ?? 0)
+      : shell?.botAssigned === true);
+  const assignment = botsEnabled && !syncing ? authority?.assignment : undefined;
+  return {
+    epoch,
+    syncing,
+    assignment,
+    botAssigned: shell?.botAssigned === true || assignment != null,
+  };
+}
 
 export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;

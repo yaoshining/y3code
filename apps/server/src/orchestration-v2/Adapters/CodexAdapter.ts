@@ -9724,6 +9724,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       runtimePolicy: threadInput.runtimePolicy,
                       reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
                     }),
+                    ...(input.botPolicy?.ceiling === "read-only"
+                      ? { sandbox: "read-only" as const, approvalPolicy: "never" as const }
+                      : {}),
                     threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
                       ? "subagent"
                       : "user",

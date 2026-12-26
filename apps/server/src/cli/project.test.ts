@@ -62,6 +62,7 @@ const makeConfig = (baseDir: string) =>
     return {
       logLevel: "Info",
       traceMinLevel: "Info",
+      botsEnabled: false,
       traceTimingEnabled: true,
       traceBatchWindowMs: 200,
       traceMaxBytes: 10 * 1024 * 1024,

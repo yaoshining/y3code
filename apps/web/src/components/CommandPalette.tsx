@@ -133,6 +133,14 @@ import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesys
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
+import { openCreateBot } from "../y3-bots/CreateBotDialog";
+import {
+  isNonBotThread,
+  useBotBackingProjectKeys,
+  useBotsIndex,
+  useBotWritableHosts,
+  useNonBotProjects,
+} from "../y3-bots/state";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
@@ -157,12 +165,17 @@ import {
   useAnyEnvironmentHiding,
   useHiddenThreadKeys,
   useEnvironmentThreadRefs,
-  useProjects,
   useServerConfigs,
   useThreadHasSubagents,
   waitForProject,
 } from "../state/entities";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
+import {
+  hasBotExecutionAuthority,
+  isBotOriginatedThread,
+} from "@t3tools/client-runtime/state/composer-dispatch";
+import { readBotControlledThread, useBotThreadAuthority } from "../y3-bots/state";
+import { unassignFirstLabel } from "../lib/chatThreadActions";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import {
   resolveThreadActionProjectRef,
@@ -489,6 +502,8 @@ function OpenCommandPaletteDialog(props: {
   const messages = useMessages();
   const router = useRouter();
   const navigate = useNavigate();
+  const botIndex = useBotsIndex();
+  const writableBotHosts = useBotWritableHosts();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
@@ -583,7 +598,8 @@ function OpenCommandPaletteDialog(props: {
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
   const paletteRouteTarget = useThreadRouteTarget();
-  const projects = useProjects();
+  const projects = useNonBotProjects();
+  const backingProjects = useBotBackingProjectKeys();
   const issuesPanelEnvironmentId =
     environments.find((environment) => environment.serverConfig?.environment.capabilities.issues)
       ?.environmentId ?? null;
@@ -614,6 +630,13 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
+  const activeBotAuthority = useBotThreadAuthority(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
+  const botControlled =
+    activeThread !== undefined &&
+    activeThread !== null &&
+    hasBotExecutionAuthority(activeThread.id, activeBotAuthority?.assignment != null);
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
@@ -1063,9 +1086,11 @@ function OpenCommandPaletteDialog(props: {
       : null;
     const now = new Date().toISOString();
     // Exclude subagents, delegated tasks, side chats, workflow steps, and departed copies so opening a project lands on a top-level thread.
-    const openableThreads = filterSearchableThreads(readVisibleThreadShells()).filter(
-      (thread) => thread.settledOverride !== "settled" && !effectiveSnoozed(thread, { now }),
-    );
+    const openableThreads = filterSearchableThreads(readVisibleThreadShells())
+      .filter((thread) => isNonBotThread(thread, backingProjects))
+      .filter(
+        (thread) => thread.settledOverride !== "settled" && !effectiveSnoozed(thread, { now }),
+      );
     const latestThread = groupedProjectKeys
       ? (sortThreads(
           openableThreads.filter(
@@ -1821,7 +1846,7 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (
-    activeThread !== null &&
+    activeThread &&
     threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !== "unsupported"
   ) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
@@ -1869,30 +1894,40 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThread !== null && canShareActiveThreadWithGuest) {
+  if (activeThread && canShareActiveThreadWithGuest && !isBotOriginatedThread(activeThread.id)) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     actionItems.push({
       kind: "action",
       value: "action:share-thread-with-guest",
       searchTerms: ["share", "guest", "invite", "link", "teammate"],
       title: gt`Share with guest`,
+      ...(botControlled ? { disabled: true, description: messages(unassignFirstLabel) } : {}),
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
+        if (readBotControlledThread(threadRef)) {
+          toastManager.add({ type: "warning", title: messages(unassignFirstLabel) });
+          return;
+        }
         openGuestShareDialog(threadRef);
       },
     });
   }
 
-  if (activeThread !== null) {
+  if (activeThread && !isBotOriginatedThread(activeThread.id)) {
     const thread = activeThread;
     actionItems.push({
       kind: "action",
       value: "action:restart-agent-session",
       searchTerms: ["restart", "reset", "reload", "agent", "session", "skills", "plugins", "mcp"],
       title: gt`Restart agent session`,
+      ...(botControlled ? { disabled: true, description: messages(unassignFirstLabel) } : {}),
       icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         const { environmentId } = thread;
+        if (readBotControlledThread(scopeThreadRef(environmentId, thread.id))) {
+          toastManager.add({ type: "warning", title: messages(unassignFirstLabel) });
+          return;
+        }
         if (thread.runtime !== null) {
           const stopped = await stopThreadSession({
             environmentId,
@@ -2214,6 +2249,37 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (botIndex.hosts.length > 0) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-bot",
+      title: gt`New Bot`,
+      searchTerms: ["bot", "assistant", "new"],
+      icon: <BotIcon className={ITEM_ICON_CLASS} />,
+      disabled: writableBotHosts.size === 0,
+      run: async () =>
+        openCreateBot(writableBotHosts.size === 1 ? ([...writableBotHosts][0] ?? null) : null),
+    });
+    for (const { environmentId, bot } of botIndex.bots) {
+      if (bot.status === "archived") continue;
+      actionItems.push({
+        kind: "action",
+        value: `action:bot:${environmentId}:${bot.id}`,
+        title: gt`Open Bot: ${{ name: bot.name }}`,
+        description: bot.role,
+        searchTerms: ["bot", "assistant", bot.name],
+        icon: <BotIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/bots/$environmentId/$botId",
+            params: { environmentId, botId: bot.id },
+            search: {},
+          });
+        },
+      });
+    }
+  }
+
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
@@ -2269,7 +2335,9 @@ function OpenCommandPaletteDialog(props: {
               {
                 ...linkedThreadSearch.linkedThreads,
                 threads: visibleLinkedThreads(
-                  linkedThreadSearch.linkedThreads.threads,
+                  linkedThreadSearch.linkedThreads.threads.filter(
+                    (thread) => !isBotOriginatedThread(thread.id),
+                  ),
                   linkedThreadSearch.linkedThreads.environmentId,
                   linkedThreadRefs,
                   hiddenKeys,
@@ -2457,9 +2525,9 @@ function OpenCommandPaletteDialog(props: {
         return;
       }
       const latestThread = getLatestThreadForProject(
-        filterSearchableThreads(readVisibleThreadShells()).filter(
-          (thread) => thread.environmentId === existing.environmentId,
-        ),
+        filterSearchableThreads(readVisibleThreadShells())
+          .filter((thread) => isNonBotThread(thread, backingProjects))
+          .filter((thread) => thread.environmentId === existing.environmentId),
         existing.id,
         clientSettings.sidebarThreadSortOrder,
       );

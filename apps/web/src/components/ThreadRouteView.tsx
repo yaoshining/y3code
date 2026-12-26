@@ -12,7 +12,7 @@ import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-rou
 import { T, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
-import ChatView from "./ChatView";
+import ChatView, { type ChatWorkspaceOptions } from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { Button } from "./ui/button";
@@ -84,9 +84,11 @@ export function useThreadLoadFailure(
 export function ThreadRouteView({
   target,
   background = false,
+  workspace,
 }: {
   target: ThreadRouteTarget;
   background?: boolean;
+  workspace?: ChatWorkspaceOptions;
 }) {
   const navigate = useNavigate();
   // Matches still name the thread being left while a navigation away from it loads.
@@ -265,19 +267,29 @@ export function ThreadRouteView({
         environmentId={target.threadRef.environmentId}
         threadId={target.threadRef.threadId}
         routeKind="server"
+        workspace={workspace}
       />
     );
   }
 
-  return (
-    <SidebarInset
-      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
-      inert={background}
-    >
+  const content = (
+    <>
       <BackgroundThreadContext value={background}>
         <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
       </BackgroundThreadContext>
       {background ? null : redirect}
+    </>
+  );
+  return workspace ? (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" inert={background}>
+      {content}
+    </div>
+  ) : (
+    <SidebarInset
+      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+      inert={background}
+    >
+      {content}
     </SidebarInset>
   );
 }

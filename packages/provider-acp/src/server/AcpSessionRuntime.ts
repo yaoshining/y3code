@@ -127,6 +127,9 @@ export interface AcpSpawnInput {
 const spawnExtendsEnv = (spawn: AcpSpawnInput): boolean =>
   spawn.extendEnv ?? spawn.env === undefined;
 
+export const rejectSessionPolicy = (method: string, errorMessage: string) =>
+  Effect.fail(new EffectAcpErrors.AcpRequestError({ code: -32000, method, errorMessage }));
+
 export interface AcpSessionRuntimeOptions {
   readonly spawn: AcpSpawnInput;
   readonly cwd: string;
@@ -181,7 +184,7 @@ export interface AcpSessionRuntimeOptions {
   readonly authenticateOnAuthRequired?: boolean;
   readonly onInitialized?: (
     result: EffectAcpSchema.InitializeResponse,
-  ) => Effect.Effect<void, never>;
+  ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */

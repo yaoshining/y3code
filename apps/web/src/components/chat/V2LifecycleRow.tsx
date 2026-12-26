@@ -80,6 +80,7 @@ import { formatShortTimestamp } from "../../timestampFormat";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
+import { DelegatedWorkerFollowup } from "~/y3-bots/BotWorkerFollowup";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
@@ -629,7 +630,14 @@ function SubagentTimelineLink(props: {
             </span>
           ) : null}
         </TooltipTrigger>
-        <ThreadHoverCardPopup {...BACKGROUND_WORK_TOOLTIP}>{tooltip}</ThreadHoverCardPopup>
+        <ThreadHoverCardPopup {...BACKGROUND_WORK_TOOLTIP}>
+          {tooltip}
+          <DelegatedWorkerFollowup
+            environmentId={props.parentRef.environmentId}
+            parentThreadId={props.parentRef.threadId}
+            taskId={props.subagentId}
+          />
+        </ThreadHoverCardPopup>
       </Tooltip>
     );
   }
@@ -659,6 +667,11 @@ function SubagentTimelineLink(props: {
             {gt`on ${{ environment: remote.label }}`}
           </span>
         ) : null}
+        <DelegatedWorkerFollowup
+          environmentId={props.parentRef.environmentId}
+          parentThreadId={props.parentRef.threadId}
+          taskId={props.subagentId}
+        />
         {attention ? (
           <span className="shrink-0 text-xs text-warning-foreground">{attention}</span>
         ) : detail !== null && detail !== props.title && detail !== statusLabel ? (

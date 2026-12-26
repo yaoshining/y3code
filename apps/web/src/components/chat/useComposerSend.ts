@@ -251,12 +251,17 @@ interface ComposerSendInput {
   readonly activeProjectDefaultModelSelection: ModelSelection | null;
   readonly activeMessageCount: number;
   readonly isServerThread: boolean;
+  readonly botOwned: boolean;
+  readonly authoritySyncing: boolean;
+  readonly botAssigned: boolean;
+  readonly expectedAuthorityEpoch: number | undefined;
   readonly isLocalDraftThread: boolean;
   readonly isGitRepo: boolean;
   /** Undefined until the project folder's Git status has loaded. */
   readonly knownIsGitRepo: boolean | undefined;
   readonly phase: SessionPhase;
   readonly runtimeMode: RuntimeMode;
+  readonly botInteractionMode: ProviderInteractionMode | undefined;
   readonly sendEnvMode: DraftThreadEnvMode;
   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
   readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -358,6 +363,11 @@ export function useComposerSend(input: ComposerSendInput) {
     activeProjectDefaultModelSelection,
     activeMessageCount,
     isServerThread,
+    botOwned,
+    authoritySyncing,
+    botAssigned,
+    expectedAuthorityEpoch,
+    botInteractionMode,
     isLocalDraftThread,
     isGitRepo,
     knownIsGitRepo,
@@ -467,7 +477,7 @@ export function useComposerSend(input: ComposerSendInput) {
 
   const onSend = async (
     e?: { preventDefault: () => void },
-    dispatchMode: ComposerDispatchMode = "auto",
+    requestedDispatchMode: ComposerDispatchMode = "auto",
     submissionIntent: ComposerSubmissionIntent = "foreground",
     directAnnotation?: {
       annotation: PreviewAnnotationPayload;
@@ -479,6 +489,12 @@ export function useComposerSend(input: ComposerSendInput) {
     },
   ) => {
     e?.preventDefault();
+    if (authoritySyncing) return;
+    const dispatchMode = botOwned
+      ? phase === "running" || phase === "connecting"
+        ? "queue"
+        : "auto"
+      : requestedDispatchMode;
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
@@ -514,7 +530,7 @@ export function useComposerSend(input: ComposerSendInput) {
         if (openUsageLimits()) clearCommand();
         return;
       }
-      if (!isCurrentRouteThread() || !onForkLatest) {
+      if (botOwned || !isCurrentRouteThread() || !onForkLatest) {
         toastManager.add({ type: "info", title: m(FORK_UNAVAILABLE) });
         return;
       }
@@ -1367,7 +1383,7 @@ export function useComposerSend(input: ComposerSendInput) {
     // drafts leave them alone. After navigating away during an upload, the shown approvals
     // are another thread's, so this send leaves them alone too.
     const approvalsToDecline =
-      currentRouteThreadKeyRef.current === routeThreadKey
+      !botOwned && currentRouteThreadKeyRef.current === routeThreadKey
         ? pendingApprovalsRef.current.filter((approval) =>
             sendCtx?.shownPendingApprovalIds.includes(approval.requestId),
           )
@@ -1606,7 +1622,7 @@ export function useComposerSend(input: ComposerSendInput) {
 
     let failure: AtomCommandResult<unknown, unknown> | null = null;
 
-    if (failure === null && isServerThread) {
+    if (failure === null && isServerThread && !botOwned) {
       const settingsResult = await persistThreadSettingsForNextTurn({
         threadId: threadIdForSend,
         createdAt: messageCreatedAt,
@@ -1737,8 +1753,10 @@ export function useComposerSend(input: ComposerSendInput) {
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: botInteractionMode ?? DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
+          ...(botAssigned ? { botAssigned } : {}),
+          ...(expectedAuthorityEpoch === undefined ? {} : { expectedAuthorityEpoch }),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,

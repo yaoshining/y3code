@@ -1,3 +1,8 @@
+import {
+  bindPreparedBotWorkspace,
+  BotDispatch,
+  BotExecutionBridge,
+} from "../y3-bots/BotExecutionBridge.ts";
 import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -347,6 +352,7 @@ function failureDetail(error: unknown): string {
 
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
+  const bots = yield* BotExecutionBridge;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
   const terminals = yield* TerminalManager.TerminalManager;
@@ -397,6 +403,11 @@ const make = Effect.gen(function* () {
     input: PreparationInput,
     threadId: ThreadId,
   ) {
+    if (
+      (yield* BotDispatch) ||
+      (yield* bots.ownsThread(threadId).pipe(Effect.orElseSucceed(() => true)))
+    )
+      return "agent-below-full-access" as const;
     if (input.askedByAgent === undefined)
       return TaskFolders.projectCommandsForLink(input.linkOrigin);
     const live = (id: ThreadId) =>
@@ -1048,14 +1059,16 @@ const make = Effect.gen(function* () {
           (worktreePath === null
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
+        const binding = {
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`${input.commandId}:workspace`),
+          threadId,
+          branch: recordedBranch,
+          worktreePath,
+          ...(createdWorktreePath === null ? {} : { expectedWorktreePath: null }),
+        } as const;
         yield* threads
-          .dispatch({
-            type: "thread.metadata.update",
-            commandId: CommandId.make(`${input.commandId}:workspace`),
-            threadId,
-            branch: recordedBranch,
-            worktreePath,
-          })
+          .dispatch(createdWorktreePath === null ? binding : bindPreparedBotWorkspace(binding))
           .pipe(
             Effect.mapError(mapError(input, "update-thread", threadId)),
             Effect.tap(() =>
@@ -1120,7 +1133,6 @@ const make = Effect.gen(function* () {
                   commandId: CommandId.make(`${input.commandId}:branch-rename`),
                   threadId,
                   branch: renamed.branch,
-                  worktreePath: worktreeCwd,
                   expectedBranch: oldBranch,
                   expectedWorktreePath: worktreeCwd,
                 })
@@ -1374,14 +1386,16 @@ const make = Effect.gen(function* () {
               // Keep the binding if removal fails so a retry can find the checkout.
               yield* remove;
               yield* threads
-                .dispatch({
-                  type: "thread.metadata.update",
-                  commandId: CommandId.make(`${input.commandId}:cancel-workspace`),
-                  threadId,
-                  expectedWorktreePath: workspaceRecorded ? removedPath : null,
-                  worktreePath: null,
-                  branch: null,
-                })
+                .dispatch(
+                  bindPreparedBotWorkspace({
+                    type: "thread.metadata.update",
+                    commandId: CommandId.make(`${input.commandId}:cancel-workspace`),
+                    threadId,
+                    expectedWorktreePath: workspaceRecorded ? removedPath : null,
+                    worktreePath: null,
+                    branch: null,
+                  }),
+                )
                 .pipe(Effect.ignore);
             }).pipe(
               Effect.catchCause((removeCause) =>
@@ -1602,6 +1616,10 @@ const make = Effect.gen(function* () {
           .thread({ projectId: input.projectId })
           .pipe(Effect.mapError(mapError(input, "create-thread"))));
 
+      yield* bots
+        .assertThreadWritable(candidateThreadId)
+        .pipe(Effect.mapError(mapError(input, "update-thread", candidateThreadId)));
+
       if (reusableLaunchReceipt !== undefined) {
         const shell = yield* threads
           .getThreadShell(candidateThreadId)
@@ -1784,7 +1802,12 @@ const make = Effect.gen(function* () {
         Option.isSome(launchReceipt) &&
         workspaceStrategy.type === "worktree" &&
         committedThread.worktreePath === null;
-      const shouldSchedule = runId !== null || Option.isNone(launchReceipt) || resumesEmptyWorktree;
+      // An empty thread created in the project folder already recorded its workspace in the claim.
+      const claimedEmptyRoot =
+        runId === null && input.reuseExistingThread !== true && workspaceStrategy.type === "root";
+      const shouldSchedule =
+        !claimedEmptyRoot &&
+        (runId !== null || Option.isNone(launchReceipt) || resumesEmptyWorktree);
       if (shouldSchedule && (yield* reservePreparation(input.commandId))) {
         yield* Effect.gen(function* () {
           // An overlapping retry may have bound a worktree and released the reservation

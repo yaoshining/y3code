@@ -1,4 +1,10 @@
-import { CommandId, type ModelSelection, type RunId, type ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type BotThreadAuthority,
+  type ModelSelection,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
@@ -75,6 +81,9 @@ import * as EnvironmentThreads from "./environmentThreads.ts";
 import * as ThreadCommandQueue from "./threadCommandQueue.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
 import { bumpMcpGatewayRevision } from "./mcpGatewayRevision.ts";
+import { BOT_AUTHORITY_SYNCING, resolveThreadExecutionAuthority } from "./composerDispatch.ts";
+import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
+import { translatableMessage } from "../errors/translatable.ts";
 
 export type LoadEarlierThreadHistoryInput = {
   readonly threadId: ThreadId;
@@ -99,6 +108,13 @@ export function createThreadEnvironmentAtoms<R, E>(
   commandHistoryAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentShellState["commandHistory"]>,
+  botAuthority?: {
+    readonly enabledAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+    readonly threadAuthorityAtom: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+    ) => Atom.Atom<BotThreadAuthority | undefined>;
+  },
 ) {
   const scheduler = createAtomCommandScheduler();
   type Target<Input> = { readonly environmentId: EnvironmentId; readonly input: Input };
@@ -243,6 +259,58 @@ export function createThreadEnvironmentAtoms<R, E>(
     input: { readonly threadId: ThreadId; readonly server: string; readonly noticeAt: number },
   ) =>
     mcpNoticeSignedInFamily(JSON.stringify([mcpSignInKey(environmentId, input), input.noticeAt]));
+  function withAuthority<
+    Input extends { readonly threadId: ThreadId; readonly expectedAuthorityEpoch?: number },
+    A,
+    CE,
+  >(
+    command: AtomCommand<Target<Input>, A, CE>,
+  ): AtomCommand<Target<Input>, A, CE | EnvironmentRpcUnavailableError> {
+    return {
+      ...command,
+      run: (registry, { environmentId, input }) =>
+        Effect.suspend<A, CE | EnvironmentRpcUnavailableError, never>(() => {
+          const snapshot = registry.get(snapshotAtom(environmentId));
+          const shell =
+            snapshot?.threads.find(({ id }) => id === input.threadId) ??
+            snapshot?.archivedThreads.find(({ id }) => id === input.threadId);
+          const enabled =
+            botAuthority !== undefined && registry.get(botAuthority.enabledAtom(environmentId));
+          const authority = enabled
+            ? registry.get(botAuthority.threadAuthorityAtom(environmentId, input.threadId))
+            : undefined;
+          const execution = resolveThreadExecutionAuthority(
+            shell ??
+              (input.expectedAuthorityEpoch === undefined
+                ? null
+                : { authorityEpoch: input.expectedAuthorityEpoch }),
+            authority,
+            enabled,
+          );
+          if (
+            execution.syncing ||
+            (shell &&
+              input.expectedAuthorityEpoch !== undefined &&
+              input.expectedAuthorityEpoch !== (execution.epoch ?? 0))
+          ) {
+            return Effect.fail(
+              new EnvironmentRpcUnavailableError({
+                environmentId,
+                ...translatableMessage(BOT_AUTHORITY_SYNCING),
+              }),
+            );
+          }
+          return command.run(registry, {
+            environmentId,
+            input: {
+              ...input,
+              ...(execution.epoch === undefined ? {} : { expectedAuthorityEpoch: execution.epoch }),
+              ...(execution.botAssigned ? { botAssigned: true } : {}),
+            },
+          });
+        }),
+    };
+  }
   const sent = {
     armTitleRegeneration: threadCommand("regenerate-title", armTitleRegeneration),
 
@@ -278,10 +346,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     setRuntimeMode: threadCommand("set-runtime-mode", setThreadRuntimeMode),
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
-    startTurn: threadCommand("start-turn", startThreadTurn),
+    startTurn: withAuthority(threadCommand("start-turn", startThreadTurn)),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),
-    respondToApproval: threadCommand("respond-to-approval", respondToThreadApproval),
-    respondToUserInput: threadCommand("respond-to-user-input", respondToThreadUserInput),
+    respondToApproval: withAuthority(threadCommand("respond-to-approval", respondToThreadApproval)),
+    respondToUserInput: withAuthority(
+      threadCommand("respond-to-user-input", respondToThreadUserInput),
+    ),
     dismissUserInput: threadCommand("dismiss-user-input", dismissThreadUserInput),
     revertCheckpoint: threadCommand("revert-checkpoint", revertThreadCheckpoint),
     stopSession: threadCommand("stop-session", stopThreadSession),

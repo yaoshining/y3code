@@ -52,6 +52,7 @@ import {
   type RemoveEmptyDirectoryError,
 } from "../vcs/removeEmptyDirectory.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
+import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
@@ -1678,6 +1679,17 @@ const make = Effect.gen(function* () {
     "TaskFolders.addRepository",
   )(function* (input) {
     const refuse = (detail: string) => new TaskFolderError({ operation: "add-repository", detail });
+    const bots = yield* BotExecutionBridge;
+    const authorize = (cwd?: string, targetPath = input.repositoryPath) =>
+      bots
+        .assertWorkspaceActionAllowed({
+          action: "task-folder",
+          threadId: input.threadId,
+          cwd,
+          targetPath,
+        })
+        .pipe(Effect.mapError((error) => refuse(error.detail ?? error.message)));
+    yield* authorize();
     const thread = yield* projections
       .getThreadShell(input.threadId)
       .pipe(Effect.mapError(fail("add-repository", "Could not read the thread")));
@@ -1692,6 +1704,18 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Read again under the lease: another add may have landed.
         const taskFolder = yield* requireTaskFolder("add-repository", found.root);
+        const current = yield* projections
+          .getThreadShell(input.threadId)
+          .pipe(Effect.mapError(fail("add-repository", "Could not read the thread")));
+        if (
+          current === null ||
+          current.projectId !== taskFolder.projectId ||
+          current.worktreePath !== thread.worktreePath ||
+          current.deletedAt !== null ||
+          current.archivedAt !== null
+        )
+          return yield* refuse("Task folder no longer belongs to this thread's workspace.");
+        yield* authorize(current.worktreePath!);
         // The thread's record lags a rename of its branch, so a checkout says which one it is.
         const checkedOut = taskFolder.projectIsWorktree
           ? taskFolder.projectPath
@@ -1719,6 +1743,7 @@ const make = Effect.gen(function* () {
             `${folder.name} lies outside the folders this thread's worktree was laid out for. Start a new worktree thread to include it.`,
           );
         const worktreePath = mapped(taskFolder, repositoryPath);
+        yield* authorize(thread.worktreePath!, worktreePath);
         const insideLinkedProject =
           !taskFolder.projectIsWorktree &&
           isWithinRoot(path, repositoryPath, taskFolder.projectRoot) &&
