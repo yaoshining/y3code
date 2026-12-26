@@ -4,6 +4,7 @@ import {
   scopedProjectKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   BOT_BACKING_PROJECT_PREFIX,
   BotChatId,
@@ -34,7 +35,7 @@ import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { LAST_USED_PROJECT_STORAGE_KEY, createNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { getRouter } from "~/router";
-import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { runMainWindowCommand } from "~/shortcuts/dispatcher";
 import { readProject, readProjects } from "~/state/entities";
 import { environmentProjects } from "~/state/projects";
@@ -53,8 +54,7 @@ import {
 import { act, render } from "../../test/render";
 import { closeCreateBot } from "./CreateBotDialog";
 import { DEFAULT_BOT_AVATAR } from "./botAvatar.logic";
-import { DeleteBotDialog } from "./DeleteBotDialog";
-import { canOpenNonBotProject, readNonBotProjects } from "./state";
+import { canOpenNonBotProject, readNonBotProjects, y3Bots } from "./state";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep the project shell, Bot index and shortcut routing real; substitute only the socket.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -185,24 +185,13 @@ it.each(["local", "peer"] as const)(
     }
     await openArchived();
     await expect.element(archivedRow).toBeVisible();
-    const input = { botId: bot.id, confirmName: bot.name };
     if (source === "local") {
-      const onClose = vi.fn();
-      // Keep the archive list mounted while the real confirmation form submits.
-      await using _confirmation = await render(
-        <AppAtomRegistryProvider>
-          <DeleteBotDialog environmentId={ENVIRONMENT_ID} bot={archived} onClose={onClose} />
-        </AppAtomRegistryProvider>,
+      const input = { botId: bot.id, confirmName: bot.name };
+      // Archived Bots has no delete form; run the same command without mounting a competing modal.
+      const result = await act(() =>
+        runAtomCommand(appAtomRegistry, y3Bots.delete, { environmentId: ENVIRONMENT_ID, input }),
       );
-      const confirm = page.getByRole("alertdialog", { name: `Delete ${bot.name} permanently?` });
-      const submit = confirm.getByRole("button", { name: "Permanently Delete" });
-      await expect.element(submit).toBeDisabled();
-      await userEvent.fill(
-        confirm.getByRole("textbox", { name: `Type ${bot.name} to confirm` }),
-        bot.name,
-      );
-      await userEvent.click(submit);
-      await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(result._tag).toBe("Success");
       expect(remove).toHaveBeenCalledExactlyOnceWith(input);
     } else {
       // Another client completed the delete. This client only receives the index delta.
