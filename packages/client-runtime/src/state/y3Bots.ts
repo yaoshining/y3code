@@ -5,6 +5,7 @@ import {
   isBotBackingProjectId,
   type BotAvatarProposal,
   type BotAvatarProposalId,
+  type BotChat,
   type BotId,
   type BotClientRequestId,
   type BotRecord,
@@ -57,6 +58,14 @@ export function isBotCreateOutcomeUnknown(result: AtomCommandResult<unknown, unk
     (isAtomCommandOutcomeUnknown(result) ||
       isEnvironmentRpcUnavailable(squashAtomCommandFailure(result)))
   );
+}
+
+export function canRegenerateBotChatTitle(
+  chat: Pick<BotChat, "kind" | "status">,
+  botStatus: BotRecord["status"],
+  connected: boolean,
+): boolean {
+  return chat.kind === "job" && chat.status === "active" && botStatus === "active" && connected;
 }
 
 const emptyInput = {};

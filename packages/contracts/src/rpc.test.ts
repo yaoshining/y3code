@@ -15,6 +15,8 @@ import {
   BotAvatar,
   BotAvatarProposal,
   BotAuthorizeProjectInput,
+  BotChat,
+  BotCreateChatInput,
   BotCreateInput,
   BotDeletionReport,
   BotCreateReceipt,
@@ -25,6 +27,7 @@ import {
 } from "./y3Bots.ts";
 
 const isDeletionReport = Schema.is(BotDeletionReport);
+const decodeBotChat = Schema.decodeUnknownExit(BotChat);
 
 describe("WebSocket RPC contracts", () => {
   it("only accepts asset and upload URLs on their own server routes", () => {
@@ -260,6 +263,34 @@ describe("WebSocket RPC contracts", () => {
     expect(isReceipt({ status: "deleted", botId: "bot" })).toBe(true);
     expect(isReceipt({ status: "deleted" })).toBe(false);
     expect(isReceipt({ status: "created" })).toBe(false);
+  });
+
+  it("allows an unnamed Bot Job Chat and preserves full native titles on the wire", () => {
+    const createChat = Schema.decodeUnknownExit(BotCreateChatInput);
+    const input = { botId: "bot" };
+    const title = "x".repeat(200);
+    expect(createChat(input)).toEqual(Exit.succeed(input));
+    expect(createChat({ ...input, title })).toEqual(Exit.succeed({ ...input, title }));
+    for (const invalid of ["   ", title + "x"]) {
+      expect(Exit.isFailure(createChat({ ...input, title: invalid }))).toBe(true);
+    }
+
+    const now = "2026-08-03T00:00:00.000Z";
+    const chat = {
+      ...input,
+      id: "chat",
+      kind: "job",
+      title: title + " retained",
+      threadId: "thread",
+      workspaceLabel: "Workspace",
+      frozenModelSelection: { providerInstanceId: "codex", model: "model" },
+      permissionCeiling: "read-only",
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    };
+    expect(decodeBotChat(chat)).toEqual(Exit.succeed(chat));
   });
 
   it("requires confirmation and settings authority before widening Bot project access", () => {

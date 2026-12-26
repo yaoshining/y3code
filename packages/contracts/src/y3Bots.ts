@@ -179,7 +179,7 @@ export const BotChat = Schema.Struct({
   kind: Schema.Literals(["home", "job", "assigned"]),
   detachedAt: Schema.optionalKey(IsoDateTime),
   authorityEpoch: Schema.optionalKey(NonNegativeInt),
-  title: BotTitle,
+  title: TrimmedNonEmptyString,
   threadId: ThreadId,
   projectId: Schema.optionalKey(ProjectId),
   workspaceLabel: Schema.String,
@@ -744,7 +744,7 @@ export const BotDeleteResult = Schema.Struct({
 });
 export const BotCreateChatInput = Schema.Struct({
   ...BotIdInput.fields,
-  title: BotTitle,
+  title: Schema.optionalKey(BotTitle),
   projectId: Schema.optionalKey(ProjectId),
   modelSelection: Schema.optionalKey(BotModelSelection),
   permissionCeiling: Schema.optionalKey(BotPermissionCeiling),

@@ -1,20 +1,29 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
+  isBotBackingProjectId,
+  type BotChat,
+  type BotDetail,
   type BotSummary,
   type EnvironmentId,
   type ProjectId,
   type ScopedProjectRef,
   type ScopedThreadRef,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   botBackingProjectIds,
+  canRegenerateBotChatTitle,
   createBotBackingProjectCache,
   isOrdinaryProject,
 } from "@t3tools/client-runtime/state/y3Bots";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { AsyncResult, Atom } from "effect/reactivity";
 
-import { readProjects, useProjects } from "../state/entities";
+import { readProject, readProjects, useProject, useProjects } from "../state/entities";
+import { useConnectedEnvironmentIds } from "../state/environments";
+import { botWorkspaceGrant } from "./botWorkspaceContext";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   hasBotExecutionAuthority,
@@ -101,6 +110,115 @@ const backingProjectKeysAtom = Atom.make((get) => {
 });
 export function useBotBackingProjectKeys() {
   return useAtomValue(backingProjectKeysAtom);
+}
+
+function botChatTitleProjectId(chat: BotChat, detail: BotDetail) {
+  return chat.projectId ?? detail.bot.backingProjectId;
+}
+
+function botChatTitleWorkspaceAvailable(
+  chat: BotChat,
+  detail: BotDetail,
+  summary: BotSummary | undefined,
+  project: ReturnType<typeof readProject>,
+) {
+  if (!project || project.archivedAt != null) return false;
+  if (project.id === (summary?.backingProjectId ?? detail.bot.backingProjectId)) return true;
+  return (
+    chat.projectId === project.id &&
+    !project.isScratch &&
+    !isBotBackingProjectId(project.id) &&
+    botWorkspaceGrant(project.id, summary, detail) === "active"
+  );
+}
+
+export function useCanRegenerateBotChatTitle(
+  environmentId: EnvironmentId,
+  chat: BotChat,
+  detail: BotDetail,
+  shellProjectId: ProjectId | undefined,
+) {
+  const connected = useConnectedEnvironmentIds().includes(environmentId);
+  const summary = useAtomValue(y3Bots.index(environmentId), (result) =>
+    AsyncResult.getOrElse(result, () => null)?.bots.find(({ id }) => id === detail.bot.id),
+  );
+  const projectId = botChatTitleProjectId(chat, detail);
+  const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
+  return (
+    canRegenerateBotChatTitle(chat, summary?.status ?? detail.bot.status, connected) &&
+    (shellProjectId === undefined || shellProjectId === projectId) &&
+    botChatTitleWorkspaceAvailable(chat, detail, summary, project)
+  );
+}
+
+type TitleThread = Pick<
+  EnvironmentThreadShell,
+  "id" | "environmentId" | "projectId" | "deletedAt" | "archivedAt"
+>;
+const idleTitleAccess = Atom.make(true);
+const threadTitleAccess = Atom.family((environmentId: EnvironmentId) =>
+  Atom.family((projectId: ProjectId) =>
+    Atom.family((threadId: ThreadId) =>
+      Atom.make((get) => {
+        if (
+          !isBotOriginatedThread(threadId) &&
+          !isBotBackingProjectId(projectId) &&
+          !get(backingProjectsAtom(environmentId)).includes(projectId)
+        )
+          return true;
+        if (get(y3Bots.threadAuthority(environmentId)(threadId))?.assignment) return true;
+        if (get(environmentPresentations.connectionPhaseAtom(environmentId)) !== "connected")
+          return false;
+        const index = get(y3Bots.index(environmentId));
+        if (!AsyncResult.isSuccess(index)) return false;
+        if (index.value.bots.some(({ homeChatId }) => `y3-bot-${homeChatId}` === threadId))
+          return false;
+        // Project Job Chats share ordinary projects. The live index narrows the candidates;
+        // only a matching chat in Bot detail establishes ownership.
+        for (const summary of index.value.bots) {
+          if (summary.status !== "active") continue;
+          if (isBotBackingProjectId(projectId) && summary.backingProjectId !== projectId) continue;
+          if (
+            summary.backingProjectId !== projectId &&
+            (summary.authorizedProjectIds || summary.projectAuthorizations) &&
+            botWorkspaceGrant(projectId, summary, undefined) !== "active"
+          )
+            continue;
+          const result = get(y3Bots.get({ environmentId, input: { botId: summary.id } }));
+          if (!AsyncResult.isSuccess(result)) continue;
+          const detail = result.value;
+          const chat = detail.chats.find((chat) => chat.threadId === threadId);
+          if (!chat || botChatTitleProjectId(chat, detail) !== projectId) continue;
+          if (!canRegenerateBotChatTitle(chat, summary.status, true)) return false;
+          return { chat, detail, summary };
+        }
+        return false;
+      }),
+    ),
+  ),
+);
+
+function titleAccessAtom(thread: TitleThread) {
+  return threadTitleAccess(thread.environmentId)(thread.projectId)(thread.id);
+}
+
+export function useMountThreadTitleAccess(thread: TitleThread | null) {
+  useAtomMount(thread ? titleAccessAtom(thread) : idleTitleAccess);
+}
+
+export function readCanRegenerateThreadTitle(thread: TitleThread) {
+  const access = appAtomRegistry.get(titleAccessAtom(thread));
+  if (typeof access === "boolean") return access;
+  return (
+    thread.deletedAt == null &&
+    thread.archivedAt == null &&
+    botChatTitleWorkspaceAvailable(
+      access.chat,
+      access.detail,
+      access.summary,
+      readProject(scopeProjectRef(thread.environmentId, thread.projectId)),
+    )
+  );
 }
 
 const writableHostsAtom = Atom.make(

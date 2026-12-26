@@ -146,6 +146,8 @@ interface ExecutionBridge {
   ) => Effect.Effect<boolean>;
   readonly skillPins: BotStore.BotStore["Service"]["skillPins"];
   readonly ownsThread: (threadId: ThreadId) => Check<boolean>;
+  readonly allowsAutomaticTitle: (threadId: ThreadId) => Check<boolean>;
+  readonly isHomeChat: (threadId: ThreadId) => Check<boolean>;
   readonly authorityEpoch: (threadId: ThreadId) => Check<number>;
   readonly withToolAuthority: <A, E, R>(
     threadId: ThreadId,
@@ -330,6 +332,8 @@ const disabled: ExecutionBridge = {
   authorizeApprovalSend: () => Effect.succeed(false),
   skillPins: () => Effect.succeed([]),
   ownsThread: () => Effect.succeed(false),
+  allowsAutomaticTitle: () => Effect.succeed(true),
+  isHomeChat: () => Effect.succeed(false),
   authorityEpoch: zeroEpoch,
   withToolAuthority: (threadId, epoch, effect) =>
     assertAuthorityEpoch(zeroEpoch, threadId, epoch).pipe(Effect.andThen(effect)),
@@ -502,6 +506,8 @@ const make = Effect.gen(function* () {
         detail: "This thread is read-only because its Bot was permanently deleted.",
       });
   });
+  const isHomeChat = (threadId: ThreadId) =>
+    store.findChatByThread(threadId).pipe(Effect.map((chat) => chat?.kind === "home"));
   const beforeCommand = Effect.fn("BotExecutionBridge.beforeCommand")(function* (
     command: BotCommand,
     cascadeIds: readonly ThreadId[] = [],
@@ -522,8 +528,17 @@ const make = Effect.gen(function* () {
           return yield* workspaceDenied("Bot-managed threads cannot change workspace.");
         yield* checkChat(worker.originThreadId);
       }
-      if (!protectedIds.includes(threadId)) continue;
+      const changesTitle =
+        command.type === "thread.metadata.update" &&
+        (command.title !== undefined || command.regenerateTitle === true);
+      if (!changesTitle && !protectedIds.includes(threadId)) continue;
       const chat = yield* store.findChatByThread(threadId);
+      if (changesTitle && chat?.kind === "home")
+        return yield* new Y3BotsError({
+          code: "forbidden",
+          botId: chat.botId,
+          detail: "The Bot Home chat title cannot be changed.",
+        });
       if (chat?.kind === "assigned" && (yield* store.isDeletingOrDeleted(chat.botId)))
         return yield* new Y3BotsError({ code: "deleted", botId: chat.botId });
     }
@@ -1308,6 +1323,8 @@ const make = Effect.gen(function* () {
     assertWorkspaceActionAllowed,
     assertChatScope,
     ownsThread,
+    allowsAutomaticTitle: (threadId) => isHomeChat(threadId).pipe(Effect.map((home) => !home)),
+    isHomeChat,
     authorityEpoch,
     withToolAuthority,
     hasActiveToolCall: (threadId) => activeToolCalls.has(threadId),
@@ -1820,6 +1837,14 @@ const makeDisabled = Effect.gen(function* () {
         Effect.andThen(assertUnownedPath(input)),
       ),
     ownsThread: owns,
+    allowsAutomaticTitle: (threadId) => owns(threadId).pipe(Effect.map((owned) => !owned)),
+    isHomeChat: hasChats
+      ? (threadId) =>
+          sql`SELECT 1 FROM y3_bot_chats WHERE thread_id = ${threadId} AND kind = 'home'`.pipe(
+            Effect.map((rows) => rows.length > 0),
+            Effect.mapError(() => disabledError),
+          )
+      : disabled.isHomeChat,
     authorityEpoch,
     withToolAuthority: (threadId, epoch, effect) =>
       assertAuthorityEpoch(authorityEpoch, threadId, epoch).pipe(Effect.andThen(effect)),
@@ -1830,7 +1855,10 @@ const makeDisabled = Effect.gen(function* () {
         discard: true,
       }).pipe(
         Effect.andThen(
-          command.type === "thread.metadata.update" && command.worktreePath !== undefined
+          command.type === "thread.metadata.update" &&
+            (command.worktreePath !== undefined ||
+              command.title !== undefined ||
+              command.regenerateTitle !== undefined)
             ? ensureUnowned(command.threadId)
             : Effect.void,
         ),
@@ -1845,6 +1873,12 @@ const makeDisabled = Effect.gen(function* () {
     reserveWorker: ({ threadId }) => ensureUnowned(threadId).pipe(Effect.as(undefined)),
     beforeDispatch: (command) =>
       Effect.forEach(mutationThreads(command), beforeThreadMutation, { discard: true }).pipe(
+        Effect.andThen(
+          command.type === "thread.metadata.update" &&
+            (command.title !== undefined || command.regenerateTitle !== undefined)
+            ? ensureUnowned(command.threadId)
+            : Effect.void,
+        ),
         Effect.andThen(Effect.forEach(protectedThreads(command), ensureUnowned, { discard: true })),
         Effect.andThen(admitAuthority(authorityEpoch, command)),
       ),

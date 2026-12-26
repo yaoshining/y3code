@@ -101,6 +101,7 @@ import { DeleteBotDialog } from "./DeleteBotDialog";
 import { botChatProjectId } from "./botProjectScope";
 import { botWorkspaceGrant, useBotWorkspaceContext } from "./botWorkspaceContext";
 import { BotChatScope } from "./BotChatScope";
+import { BotChatRegenerateTitleButton } from "./BotChatRegenerateTitleButton";
 import { useBotThreadAuthority, y3Bots } from "./state";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { BotThreadAssignmentActions } from "./BotThreadAssignmentDialog";
@@ -349,9 +350,16 @@ function BotHome({
             {bot.name}
           </Link>
           <span aria-hidden>/</span>
-          <span className="min-w-0 truncate font-semibold text-foreground">{title}</span>
+          <h1 className="min-w-0 truncate font-semibold text-foreground">{title}</h1>
         </div>
         <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+          {tab === "chat" && !worker && chat.kind === "job" && (
+            <BotChatRegenerateTitleButton
+              environmentId={environmentId}
+              chat={chat}
+              detail={detail}
+            />
+          )}
           <div
             className={
               status === "auth_pending" || status === "network_error"

@@ -57,6 +57,7 @@ import {
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { stableStringify } from "@t3tools/shared/relaySigning";
+import { truncate } from "@t3tools/shared/String";
 import { validateBotMemoryContent } from "@t3tools/y3-bots/memory";
 import { botTaskBucket } from "@t3tools/y3-bots/sidebar";
 import * as Context from "effect/Context";
@@ -624,9 +625,31 @@ const make = Effect.gen(function* () {
       input,
     );
   });
+  const hydrateChatTitles = Effect.fn("BotService.hydrateChatTitles")(function* (
+    chats: readonly BotStore.StoredBotChat[],
+  ) {
+    const threadIds = chats
+      .filter((chat) => chat.kind !== "home" && chat.detachedAt === undefined)
+      .map(({ threadId }) => threadId);
+    const titles = yield* threads.getThreadTitles(threadIds).pipe(
+      Effect.tapError((cause) => Effect.logWarning("Could not read Bot chat titles", { cause })),
+      Effect.mapError(() => new Y3BotsError({ code: "internal" })),
+    );
+    return chats.map((chat) =>
+      chat.kind !== "home" && chat.detachedAt === undefined && Object.hasOwn(titles, chat.threadId)
+        ? { ...chat, title: titles[chat.threadId]! }
+        : chat,
+    );
+  });
+  const chatWithTitle = Effect.fn("BotService.chatWithTitle")(function* (
+    chat: BotStore.StoredBotChat,
+  ) {
+    const [hydrated] = yield* hydrateChatTitles([chat]);
+    return hydrated!;
+  });
   const detail = Effect.fn("BotService.detail")(function* (bot: BotRecord) {
     const botId = bot.id;
-    const chats = yield* store.listChats(botId);
+    const chats = yield* hydrateChatTitles(yield* store.listChats(botId));
     const files = yield* memory.list(botId);
     const tasks = yield* collectTasks({ botId });
     const isActive = (item: BotTaskItem) =>
@@ -1391,7 +1414,7 @@ const make = Effect.gen(function* () {
       return yield* new Y3BotsError({ code: "unavailable", botId: bot.id });
     const chat = yield* sessions.launch({
       bot,
-      title: input.title,
+      ...(input.title === undefined ? {} : { title: input.title }),
       kind: "job",
       projectId,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
@@ -1409,7 +1432,7 @@ const make = Effect.gen(function* () {
   ) {
     const bot = yield* needBot(input.botId);
     const previous = yield* needChat(input);
-    if (previous.status === status) return previous;
+    if (previous.status === status) return yield* chatWithTitle(previous);
     if (previous.kind !== "job")
       return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
     const updatedAt = yield* now;
@@ -1436,7 +1459,7 @@ const make = Effect.gen(function* () {
       yield* workers.tick(bot);
     }
     yield* publish(bot);
-    return chat;
+    return yield* chatWithTitle(chat);
   }, serialized);
   const markChatRead = Effect.fn("BotService.markChatRead")(function* (
     input: BotMarkChatReadInput,
@@ -1623,7 +1646,7 @@ const make = Effect.gen(function* () {
     };
     yield* authorizationCommit(store.updateChat(updated));
     yield* publish(bot);
-    return updated;
+    return yield* chatWithTitle(updated);
   }, serialized);
   const sendChatMessage = Effect.fn("BotService.sendChatMessage")(function* (
     input: BotSendChatMessageInput,
@@ -1660,6 +1683,7 @@ const make = Effect.gen(function* () {
         modelSelection,
         attachments: [],
         text: input.text,
+        ...(chat.kind === "home" ? {} : { titleSeed: truncate(input.text.trim()) }),
         createdBy: "user",
         creationSource: "server",
         mode: "queue",
@@ -2095,6 +2119,7 @@ const make = Effect.gen(function* () {
           event.type === "run.updated" ||
           event.type === "provider-turn.updated" ||
           event.type === "subagent.updated" ||
+          event.type === "thread.metadata-updated" ||
           event.type === "thread.pull-request-link-updated",
       ),
       Stream.groupedWithin(128, "150 millis"),
@@ -2102,6 +2127,7 @@ const make = Effect.gen(function* () {
         serialized(
           Effect.gen(function* () {
             const botIds = new Set<BotId>();
+            const metadataBotIds = new Set<BotId>();
             const affectedWorkers = new Map<BotId, Map<string, StoredBotWorker>>();
             const addWorker = (worker: StoredBotWorker) => {
               botIds.add(worker.botId);
@@ -2157,12 +2183,22 @@ const make = Effect.gen(function* () {
             }
             for (const [threadId, threadEvents] of eventsByThread) {
               const chat = yield* store.findChatByThread(threadId);
+              if (
+                chat !== undefined &&
+                chat.kind !== "home" &&
+                threadEvents.some((event) => event.type === "thread.metadata-updated")
+              )
+                metadataBotIds.add(chat.botId);
+              const activity = threadEvents.filter(
+                (event) => event.type !== "thread.metadata-updated",
+              );
+              if (activity.length === 0) continue;
               if (chat === undefined) {
                 const worker = yield* workerStore.findByThread(threadId);
                 if (worker !== undefined) addWorker(worker);
                 continue;
               }
-              const scoped = yield* indexChatEvents(chat, threadEvents);
+              const scoped = yield* indexChatEvents(chat, activity);
               if (scoped.length === 0) continue;
               botIds.add(chat.botId);
               let latest: { text: string; at: string } | undefined;
@@ -2186,12 +2222,14 @@ const make = Effect.gen(function* () {
                   latestMessagePreview: latest.text.slice(0, 512),
                 });
             }
-            for (const id of botIds) {
+            for (const id of new Set([...botIds, ...metadataBotIds])) {
               const bot = yield* store.find(id);
               if (bot === undefined) continue;
-              for (const worker of affectedWorkers.get(id)?.values() ?? [])
-                yield* workers.sync(bot, worker);
-              yield* automation.reconcile(bot);
+              if (botIds.has(id)) {
+                for (const worker of affectedWorkers.get(id)?.values() ?? [])
+                  yield* workers.sync(bot, worker);
+                yield* automation.reconcile(bot);
+              }
               yield* publish(bot);
             }
           }),

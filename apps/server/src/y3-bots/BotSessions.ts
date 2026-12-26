@@ -40,12 +40,21 @@ export class BotSessions extends Context.Service<
     readonly launch: (
       input: {
         readonly bot: BotRecord;
-        readonly title: string;
         readonly modelSelection?: BotModelSelection;
         readonly permissionCeiling?: BotPermissionCeiling;
       } & (
-        | { readonly kind: "home"; readonly existingHome?: true; readonly projectId?: never }
-        | { readonly kind: "job"; readonly projectId: ProjectId; readonly existingHome?: never }
+        | {
+            readonly kind: "home";
+            readonly title: string;
+            readonly existingHome?: true;
+            readonly projectId?: never;
+          }
+        | {
+            readonly kind: "job";
+            readonly title?: string;
+            readonly projectId: ProjectId;
+            readonly existingHome?: never;
+          }
       ),
     ) => Effect.Effect<StoredBotChat, Y3BotsError>;
   }
@@ -109,13 +118,14 @@ const make = Effect.gen(function* () {
     }),
     launch: Effect.fn("BotSessions.launch")(function* ({
       bot,
-      title,
+      title: requestedTitle,
       kind,
       projectId: targetProjectId,
       modelSelection = bot.defaultModelSelection,
       permissionCeiling: ceiling = bot.permissionCeiling,
       existingHome,
     }) {
+      const title = requestedTitle ?? "New thread";
       const projectId = kind === "home" ? bot.backingProjectId : targetProjectId;
       if (projectId === undefined)
         return yield* new Y3BotsError({ code: "unavailable", botId: bot.id });
@@ -158,6 +168,7 @@ const make = Effect.gen(function* () {
         threadId,
         projectId,
         title,
+        titleRenamed: requestedTitle !== undefined,
         modelSelection: toModelSelection(modelSelection),
         runtimeMode: policy.runtimeMode,
         interactionMode: policy.readOnly ? "plan" : "default",

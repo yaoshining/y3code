@@ -16556,7 +16556,8 @@
   "b702fd0ce4c443b4": "Buscar nos chats do Bot",
   "61d59d61dd308aef": "Buscar chats…",
   "b824dc7196e552ef": ["Arquivar ", ["title"]],
-  "91476e5113922511": "Título do chat",
+  "216edff44ac4231a": "Título do chat (opcional)",
+  "d0de19297aaee7cc": "Gerado a partir da primeira mensagem",
   "71880c5901eec08f": "Título da tarefa do Worker",
   "e3202f9db28aaf1c": [
     "Peça a um administrador de ",

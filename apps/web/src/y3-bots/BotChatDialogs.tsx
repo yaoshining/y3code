@@ -6,6 +6,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { botChatProjectId, botProjectIds } from "./botProjectScope";
 import { BotChatScope, useBotProjectScope } from "./BotChatScope";
+import { BotChatRegenerateTitleButton } from "./BotChatRegenerateTitleButton";
 import {
   BotClientRequestId,
   isRuntimeModeAbove,
@@ -168,6 +169,14 @@ export function ChatHistoryDialog({
                       <T>Open chat</T>
                     </Button>
                     {chat.kind === "job" && (
+                      <BotChatRegenerateTitleButton
+                        environmentId={environmentId}
+                        chat={chat}
+                        detail={detail}
+                        compact
+                      />
+                    )}
+                    {chat.kind === "job" && (
                       <Button
                         size="icon-sm"
                         variant="ghost"
@@ -230,13 +239,14 @@ export function NewJobChatDialog({
       bot.enabledMcpServers,
       gatewayAvailable,
     );
+  const trimmedTitle = title.trim();
   const canSubmit =
     !pending &&
     bot.status === "active" &&
     canCreate &&
     scope.allows(projectId ?? undefined) &&
     capability === "supported" &&
-    title.trim() !== "";
+    trimmedTitle.length <= 200;
   return (
     <BotDialog
       title={<T>New Job Chat</T>}
@@ -267,7 +277,7 @@ export function NewJobChatDialog({
           environmentId,
           input: {
             botId: bot.id,
-            title: title.trim(),
+            ...(trimmedTitle ? { title: trimmedTitle } : {}),
             ...(projectId === null ? {} : { projectId }),
             ...(usesDefaultModel ? {} : { modelSelection: model }),
             ...(effectiveCeiling === bot.permissionCeiling
@@ -279,11 +289,11 @@ export function NewJobChatDialog({
         if (result._tag === "Success") onCreated(result.value);
       }}
     >
-      <BotField label={gt`Chat title`}>
+      <BotField label={gt`Chat title (optional)`}>
         <Input
           value={title}
+          placeholder={gt`Generated from the first message`}
           maxLength={200}
-          required
           disabled={pending}
           onChange={(event) => setTitle(event.target.value)}
         />

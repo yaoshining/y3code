@@ -163,7 +163,7 @@ async function renderCodeyRoute(stack: AsyncDisposableStack, start: "new" | "hom
     const job = {
       ...detail.chats[0]!,
       kind: "job" as const,
-      title: input.title,
+      title: input.title ?? "New thread",
       id: BotChatId.make("routed-job"),
       threadId: ThreadId.make("routed-job-thread"),
       frozenModelSelection: input.modelSelection ?? detail.bot.defaultModelSelection,
@@ -327,7 +327,10 @@ it("preserves the exact Codey route when creating a job chat", async () => {
   await userEvent.click(page.getByRole("button", { name: "New Job Chat" }));
   const job = page.getByRole("dialog", { name: "New Job Chat" });
   await expect.element(modelPicker(job)).toHaveTextContent(subLabel);
-  await userEvent.fill(job.getByRole("textbox", { name: "Chat title", exact: true }), "API job");
+  await userEvent.fill(
+    job.getByRole("textbox", { name: "Chat title (optional)", exact: true }),
+    "API job",
+  );
   await pickModel(job, apiOption);
   await userEvent.click(job.getByRole("button", { name: "Create job chat" }));
   await expect.element(job).not.toBeInTheDocument();

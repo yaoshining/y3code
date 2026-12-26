@@ -152,7 +152,11 @@ import {
   unassignFirstLabel,
 } from "../lib/chatThreadActions";
 import { botThreadMenuItems, openBotThreadAssignment } from "../y3-bots/BotThreadAssignmentDialog";
-import { readBotControlledThread, readBotThreadAuthority } from "../y3-bots/state";
+import {
+  readBotControlledThread,
+  readBotThreadAuthority,
+  readCanRegenerateThreadTitle,
+} from "../y3-bots/state";
 import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -3023,7 +3027,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         serverConfigs.has(thread.environmentId),
       );
       const regeneratableTitleThreads = titleRegenerationThreads.filter(
-        (thread) => thread.titleRegeneration == null,
+        (thread) => thread.titleRegeneration == null && readCanRegenerateThreadTitle(thread),
       );
       const titleRegenerationMenuItem = buildBulkTitleRegenerationContextMenuItem(
         {
@@ -3200,7 +3204,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         clearSelection();
         const toast = titleRegenerationToast(
           await Promise.all(
-            regeneratableTitleThreads.map((thread) =>
+            regeneratableTitleThreads.filter(readCanRegenerateThreadTitle).map((thread) =>
               regenerateThreadTitle({
                 environmentId: thread.environmentId,
                 input: { threadId: thread.id },
@@ -3426,7 +3430,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     settlement: configLoaded,
                     snooze: configLoaded,
                     pinning: configLoaded,
-                    titleRegeneration: configLoaded,
+                    titleRegeneration: configLoaded && readCanRegenerateThreadTitle(thread),
                   },
                   snoozePresets,
                   confirmsDelete: confirmThreadDelete,
@@ -3544,7 +3548,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             openThreadHandoffDialog(threadRef);
             return;
           case "regenerate-title": {
-            if (isRegeneratingTitle) return;
+            if (isRegeneratingTitle || !readCanRegenerateThreadTitle(thread)) return;
             const toast = titleRegenerationToast(
               [
                 await regenerateThreadTitle({

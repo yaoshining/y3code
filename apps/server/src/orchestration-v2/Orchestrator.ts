@@ -4044,7 +4044,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (prose.length > 0 && !isAttachmentOnlyBootstrapPrompt(prose)) ||
       // false: title generation settled the seed; a pending request: one is on its way.
       // Anything else was chosen by the user or a launch and stays.
-      !(thread.titleRenamed === false || thread.titleRegeneration != null)
+      !(thread.titleRenamed === false || thread.titleRegeneration != null) ||
+      !(yield* bots.allowsAutomaticTitle(threadId))
     )
       return;
     const now = yield* DateTime.now;
@@ -4746,7 +4747,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       id: command.threadId,
       projectId: command.projectId,
       title: command.title,
-      ...(command.titleRenamed === true ? { titleRenamed: true } : {}),
+      ...(command.titleRenamed === undefined ? {} : { titleRenamed: command.titleRenamed }),
       providerInstanceId: command.modelSelection.instanceId,
       modelSelection: command.modelSelection,
       runtimeMode: command.runtimeMode,
@@ -5883,6 +5884,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    const settlesHomeTitle =
+      command.type === "thread.title.regeneration.complete" &&
+      thread.titleRegeneration?.requestId === command.requestId &&
+      (yield* bots.isHomeChat(thread.id).pipe(mapDispatchError(command)));
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6472,28 +6477,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }),
             updatedAt: thread.updatedAt,
           };
-        case "thread.title.regeneration.complete":
-          return thread.titleRegeneration?.requestId === command.requestId
-            ? {
-                ...thread,
-                ...(command.title === undefined
-                  ? thread.titleRenamed === true
-                    ? {}
-                    : { titleRenamed: false }
-                  : { title: command.title, titleRenamed: false }),
-                ...(command.outcome === undefined
+        case "thread.title.regeneration.complete": {
+          if (thread.titleRegeneration?.requestId !== command.requestId) return thread;
+          const outcome = settlesHomeTitle ? ({ status: "unchanged" } as const) : command.outcome;
+          return {
+            ...thread,
+            ...(settlesHomeTitle
+              ? {}
+              : command.title !== undefined
+                ? { title: command.title, titleRenamed: false }
+                : thread.titleRenamed === true
                   ? {}
-                  : {
-                      lastTitleRegeneration: {
-                        ...command.outcome,
-                        requestId: command.requestId,
-                        completedAt: now,
-                      },
-                    }),
-                titleRegeneration: null,
-                updatedAt: now,
-              }
-            : thread;
+                  : { titleRenamed: false }),
+            ...(outcome === undefined
+              ? {}
+              : {
+                  lastTitleRegeneration: {
+                    ...outcome,
+                    requestId: command.requestId,
+                    completedAt: now,
+                  },
+                }),
+            titleRegeneration: null,
+            updatedAt: now,
+          };
+        }
         case "thread.runtime-mode.set":
           return { ...thread, runtimeMode: command.runtimeMode, updatedAt: now };
         case "thread.interaction-mode.set":
@@ -8745,7 +8753,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.createdBy === "user" &&
           // A draft opened by `/compact` is titled after it, so only a chosen title stays here.
           projection.thread.titleRenamed !== true &&
-          (yield* onlyMaintenanceHistory)))
+          (yield* onlyMaintenanceHistory))) &&
+      (yield* bots.allowsAutomaticTitle(command.threadId).pipe(mapDispatchError(command)))
     ) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {

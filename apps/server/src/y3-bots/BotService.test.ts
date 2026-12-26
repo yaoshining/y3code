@@ -306,6 +306,7 @@ const harness = (
     readonly active?: boolean;
     readonly fileSystem?: FileSystem.FileSystem;
     readonly beforeAvatarUuid?: Effect.Effect<void>;
+    readonly generateThreadTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
   },
 ) => {
   const sources = new Map<string, Effect.Effect<void>>();
@@ -425,11 +426,22 @@ const harness = (
     Layer.provide(WorkspaceFolders.layer),
     Layer.provide(AgentSourceControlEnvironment.layerNone),
   );
-  const text = TextGeneration.layer.pipe(
+  const textLive = TextGeneration.layer.pipe(
     Layer.provide(
       Layer.mergeAll(sourceControl, ProviderInstallationGate.layer, FetchHttpClient.layer),
     ),
   );
+  const generateThreadTitle = options?.generateThreadTitle;
+  const text =
+    generateThreadTitle === undefined
+      ? textLive
+      : Layer.effect(
+          TextGeneration.TextGeneration,
+          Effect.map(TextGeneration.TextGeneration, (service) => ({
+            ...service,
+            generateThreadTitle,
+          })),
+        ).pipe(Layer.provide(textLive));
   const project = RuntimeLayer.layerProjectService.pipe(Layer.provide(ThreadCommandExecutor.layer));
   const core = RuntimeLayer.layerCore.pipe(
     Layer.provideMerge(
@@ -709,7 +721,7 @@ const expectCode = <A, E, R>(effect: Effect.Effect<A, E, R>, code: string) =>
 const nativeMessage = (
   threadId: ThreadId,
   id: string,
-  text = id,
+  message: string | { readonly text: string; readonly titleSeed: string } = id,
   modelSelection?: ReturnType<typeof BotBridge.toModelSelection>,
   expectedAuthorityEpoch?: number,
   freshContext?: true,
@@ -720,7 +732,7 @@ const nativeMessage = (
       threadId,
       commandId: CommandId.make(id),
       messageId: MessageId.make(id),
-      text,
+      ...(typeof message === "string" ? { text: message } : message),
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
       createdBy: "user",
@@ -5231,19 +5243,42 @@ it.live("syncs isolated Bot creation, first send, and archived deletion over two
   }).pipe(Effect.provide(node)),
 );
 
-it.effect("keeps write guards for Bot tombstones after disabling Bots", () =>
+it.effect("keeps Bot title and tombstone write guards after disabling Bots", () =>
   Effect.gen(function* () {
     const config = yield* makeConfig;
-    const { deleted, ordinary } = yield* Effect.gen(function* () {
+    const regenerate = (threadId: ThreadId, suffix: string) =>
+      ({
+        type: "thread.metadata.update",
+        threadId,
+        commandId: CommandId.make(`regenerate:${threadId}:${suffix}`),
+        regenerateTitle: true,
+      }) as const;
+    const { deleted, ordinary, owned, late } = yield* Effect.gen(function* () {
       const bots = yield* getBots;
       const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
       const { threadId: ordinary } = yield* launchOrdinaryThread("ordinary-after-bots-disabled");
-      const {
-        bot,
-        chats: [home],
-      } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const host = yield* identity.getEnvironmentId;
+      const { bot } = yield* bots.create(botInput(host));
+      const { bot: live } = yield* bots.create(botInput(host, "Live Bot"));
+      const { threadId: deleted } = yield* bots.createChat({ botId: bot.id });
+      const { threadId: owned } = yield* bots.createChat({ botId: live.id });
+      const start = regenerate(deleted, "before-delete");
+      yield* orchestrator.dispatch(start);
+      const late = {
+        type: "thread.title.regeneration.complete",
+        commandId: CommandId.make(`${start.commandId}:title-complete`),
+        threadId: deleted,
+        requestId: start.commandId,
+        title: "Late title",
+      } as const;
       yield* bots.remove({ botId: bot.id, confirmName: bot.name });
-      return { deleted: home!.threadId, ordinary };
+      for (const command of [regenerate(deleted, "after-delete"), late]) {
+        expect(yield* Effect.flip(orchestrator.dispatch(command))).toMatchObject({
+          cause: { code: "deleted" },
+        });
+      }
+      return { deleted, ordinary, owned, late };
     }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
 
     yield* Effect.gen(function* () {
@@ -5267,9 +5302,31 @@ it.effect("keeps write guards for Bot tombstones after disabling Bots", () =>
         ordinaryCursor,
       );
       expect(Option.isSome(yield* receipts.getByCommandId(visit(ordinary).commandId))).toBe(true);
-      expect(yield* Effect.flip(orchestrator.dispatch(visit(deleted)))).toMatchObject({
-        cause: { code: "deleted" },
-      });
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      for (const command of [visit(deleted), regenerate(deleted, "after-disable"), late]) {
+        expect(yield* Effect.flip(orchestrator.dispatch(command))).toMatchObject({
+          cause: { code: "deleted" },
+        });
+      }
+      const rename = (threadId: ThreadId) =>
+        ({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`rename-after-disable:${threadId}`),
+          threadId,
+          title: "Renamed after disabling Bots",
+        }) as const;
+      for (const command of [rename(owned), regenerate(owned, "after-disable")]) {
+        expect(yield* Effect.flip(threads.dispatch(command))).toMatchObject({
+          cause: { code: "disabled" },
+        });
+        expect(yield* Effect.flip(orchestrator.dispatch(command))).toMatchObject({
+          cause: { code: "disabled" },
+        });
+      }
+      yield* threads.dispatch(rename(ordinary));
+      expect((yield* orchestrator.getThreadRecords(ordinary, [])).thread.title).toBe(
+        rename(ordinary).title,
+      );
 
       const event = {
         id: yield* allocator.allocate.event({ threadId: deleted }),
@@ -5527,14 +5584,11 @@ it.effect("rechecks a Bot tombstone inside the event transaction after command p
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const {
-        bot,
-        chats: [home],
-      } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
-      const threadId = home!.threadId;
+      const { bot } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const job = yield* bots.createChat({ botId: bot.id, title: "Original Job title" });
+      const threadId = job.threadId;
       yield* worker.drain();
       const cursor = yield* orchestrator.getThreadEventSequence(threadId);
-      expect(cursor).toBe(2);
       const commandId = CommandId.make("racing-bot-mutation");
       const receiptOnlyId = CommandId.make("racing-bot-receipt");
       const visitId = CommandId.make("deleted-bot-visit");
@@ -5567,7 +5621,7 @@ it.effect("rechecks a Bot tombstone inside the event transaction after command p
           Effect.andThen(Deferred.await(deleted)),
           Effect.andThen(
             eventSink.write({
-              events: [{ ...event, payload: { ...event.payload, title: home!.title } }],
+              events: [{ ...event, payload: { ...event.payload, title: job.title } }],
             }),
           ),
           Effect.result,
@@ -5997,6 +6051,234 @@ it.effect("keeps a paused Bot automation disabled when its prompt is edited", ()
       expect((yield* bots.get({ botId: bot.id })).automations).toMatchObject([legacyEdit]);
     }).pipe(Effect.provide(harness(config).layer));
   }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "titles unnamed Job Chats from native and Bot sends and syncs regeneration to peers",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const regenerated = "Full regenerated title: " + "detail ".repeat(35).trimEnd();
+      const runtime = harness(config, {
+        active: true,
+        generateThreadTitle: ({ message, previousTitle }) =>
+          Effect.succeed({
+            title: previousTitle === undefined ? `Generated: ${message}` : regenerated,
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const { bot } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+        const botId = bot.id;
+        const creator = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        const peer = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        const native = yield* creator[rpc.createChat]({ botId });
+        const direct = yield* creator[rpc.createChat]({ botId });
+        const named = yield* creator[rpc.createChat]({ botId, title: "Home" });
+        const automationChat = yield* creator[rpc.createChat]({ botId });
+        const definition = scheduled(botId);
+        const automation = yield* bots.upsertAutomation({
+          ...definition,
+          destination: { type: "job_chat", jobChatId: automationChat.id },
+        });
+        yield* bots.upsertAutomation({
+          ...definition,
+          name: "Named automation",
+          destination: { type: "job_chat", jobChatTitle: "Pinned automation title" },
+        });
+        const namedAutomationChat = (yield* bots.get({ botId })).chats.find(
+          ({ title }) => title === "Pinned automation title",
+        )!;
+        const readThread = (threadId: ThreadId) =>
+          orchestrator.getThreadRecords(threadId, []).pipe(Effect.map(({ thread }) => thread));
+        for (const chat of [native, direct]) {
+          expect(chat.title).toBe("New thread");
+          expect(yield* readThread(chat.threadId)).toMatchObject({
+            title: "New thread",
+            titleRenamed: false,
+          });
+        }
+        expect(yield* readThread(named.threadId)).toMatchObject({
+          title: "Home",
+          titleRenamed: true,
+        });
+
+        expect(yield* readThread(namedAutomationChat.threadId)).toMatchObject({
+          title: "Pinned automation title",
+          titleRenamed: true,
+        });
+
+        const indexes = yield* Effect.forEach([creator, peer], (client) =>
+          Effect.gen(function* () {
+            const queue = yield* Queue.unbounded<BotIndexEvent>();
+            yield* client[rpc.subscribeIndex]({}).pipe(
+              Stream.runForEach((item) => Queue.offer(queue, item)),
+              Effect.forkScoped,
+            );
+            expect(yield* Queue.take(queue)).toMatchObject({ type: "snapshot" });
+            return queue;
+          }),
+        );
+        const readDelta = Effect.gen(function* () {
+          const [first, second] = yield* Effect.forEach(indexes, Queue.take);
+          expect(first).toMatchObject({ type: "delta", upserted: [{ id: botId }] });
+          expect(second).toEqual(first);
+        });
+
+        yield* threads.dispatch(
+          nativeMessage(native.threadId, "bot-native-title", {
+            text: "Native request",
+            titleSeed: "Native request",
+          }),
+        );
+        yield* creator[rpc.sendChatMessage]({
+          botId,
+          chatId: direct.id,
+          text: "Bot RPC request",
+          clientRequestId: BotClientRequestId.make("direct-title"),
+        });
+        yield* readDelta;
+        yield* threads.dispatch(
+          nativeMessage(named.threadId, "bot-named-title", {
+            text: "Must not replace Home",
+            titleSeed: "Must not replace Home",
+          }),
+        );
+        yield* bots.runAutomationNow({
+          botId,
+          automationId: automation.id,
+          clientRequestId: BotClientRequestId.make("automation-title"),
+        });
+        yield* readDelta;
+        for (const _chat of [native, direct, automationChat]) {
+          expect(yield* worker.runOnce({ lane: "titles" })).toBe(true);
+        }
+        expect(yield* worker.runOnce({ lane: "titles" })).toBe(false);
+        yield* TestClock.adjust("150 millis");
+        yield* readDelta;
+        expect((yield* peer[rpc.get]({ botId })).chats).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: native.id, title: "Generated: Native request" }),
+            expect.objectContaining({ id: direct.id, title: "Generated: Bot RPC request" }),
+            expect.objectContaining({ id: named.id, title: "Home" }),
+            expect.objectContaining({
+              id: automationChat.id,
+              title: `Generated: ${definition.prompt}`,
+            }),
+          ]),
+        );
+
+        const priorRuns = yield* bots.listRuns({ botId });
+        expect(priorRuns.items).toMatchObject([{ status: "running" }]);
+        // Reconciliation would stop the active automation once its budget has expired.
+        yield* TestClock.adjust(definition.bounds.maxElapsedMs);
+        const priorDispatches = runtime.dispatches.length;
+        yield* threads.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("regenerate-bot-job"),
+          threadId: named.threadId,
+          regenerateTitle: true,
+        });
+        expect(yield* worker.runOnce({ lane: "titles" })).toBe(true);
+        yield* TestClock.adjust("150 millis");
+        yield* readDelta;
+        for (const client of [creator, peer]) {
+          const detail = yield* client[rpc.get]({ botId });
+          expect(detail.chats.find(({ id }) => id === named.id)?.title).toBe(regenerated);
+        }
+        expect(yield* bots.listRuns({ botId })).toEqual(priorRuns);
+        expect(runtime.dispatches).toHaveLength(priorDispatches);
+        const chatId = named.id;
+        expect((yield* bots.archiveChat({ botId, chatId })).title).toBe(regenerated);
+        expect((yield* bots.restoreChat({ botId, chatId })).title).toBe(regenerated);
+      }).pipe(Effect.provide(runtime.layer), Effect.scoped);
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect.each(["supplied", "omitted"] as const)(
+  "protects a legacy Bot Home from manual and generated titles with %s outcome",
+  (outcome) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const allocator = yield* IdAllocator.IdAllocatorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+        const threadId = home!.threadId;
+        const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
+        expect(thread).toMatchObject({ title: home!.title, titleRenamed: true });
+        const requestId = CommandId.make("pre-upgrade-home-title-request");
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              type: "thread.metadata-updated",
+              id: yield* allocator.allocate.event({ threadId }),
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...thread,
+                title: "New thread",
+                titleRenamed: false,
+                titleRegeneration: { requestId, startedAt: now },
+              },
+            },
+          ],
+        });
+
+        for (const fields of [{ title: "Renamed Home" }, { regenerateTitle: true }]) {
+          expect(
+            yield* Effect.flip(
+              threads.dispatch({
+                type: "thread.metadata.update",
+                commandId: CommandId.make(`home-title:${Object.keys(fields)[0]}`),
+                threadId,
+                ...fields,
+              }),
+            ),
+          ).toMatchObject({ cause: { code: "forbidden", botId: bot.id } });
+        }
+        yield* threads.dispatch(
+          nativeMessage(threadId, "legacy-home-first-message", {
+            text: "Protect the Home title",
+            titleSeed: "Protect the Home title",
+          }),
+        );
+        expect(yield* worker.runOnce({ lane: "titles" })).toBe(false);
+        expect(
+          (yield* orchestrator.getThreadRecords(threadId, [])).thread.titleRegeneration,
+        ).toMatchObject({
+          requestId,
+        });
+        yield* threads.dispatch({
+          type: "thread.title.regeneration.complete",
+          commandId: CommandId.make(`${requestId}:title-complete`),
+          threadId,
+          requestId,
+          title: "Generated from pre-upgrade request",
+          ...(outcome === "supplied" ? { outcome: { status: "renamed" } } : {}),
+        });
+        expect((yield* orchestrator.getThreadRecords(threadId, [])).thread).toMatchObject({
+          title: "New thread",
+          titleRenamed: false,
+          titleRegeneration: null,
+          lastTitleRegeneration: { requestId, status: "unchanged" },
+        });
+        expect((yield* bots.get({ botId: bot.id })).chats[0]?.title).toBe(home!.title);
+      }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+    }).pipe(Effect.provide(node)),
 );
 
 it.effect("creates a Bot job chat with its custom model and clamped permission or no thread", () =>

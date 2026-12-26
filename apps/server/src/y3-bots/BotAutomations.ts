@@ -17,6 +17,7 @@ import {
   type BotUpsertAutomationInput,
   type BotWaitingReason,
 } from "@t3tools/contracts";
+import { truncate } from "@t3tools/shared/String";
 import { admitBotTrigger, botOccurrenceId } from "@t3tools/y3-bots/admission";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -635,6 +636,9 @@ export const make = Effect.fn("BotAutomations.make")(function* (
         messageId: active.messageId,
         attachments: [],
         text: active.configSnapshot.prompt,
+        ...(chat.kind === "job"
+          ? { titleSeed: truncate(active.configSnapshot.prompt.trim()) }
+          : {}),
         modelSelection: toModelSelection(active.configSnapshot.modelSelection),
         mode: "queue",
         createdBy: "system",

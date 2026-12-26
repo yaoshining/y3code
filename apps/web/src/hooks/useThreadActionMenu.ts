@@ -33,7 +33,7 @@ import {
   type ThreadActionMenuId,
   type ThreadActionMenuState,
 } from "../components/threadActionMenu.logic";
-import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
+import { useThreadTitleRegeneration } from "../components/useThreadTitleRegeneration";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
@@ -43,8 +43,7 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
-import { threadEnvironment } from "../state/threads";
-import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+import { threadTriagePermitted } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
@@ -70,7 +69,11 @@ import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 import { botBlocksThreadAction, unassignFirstLabel } from "../lib/chatThreadActions";
 import { botThreadMenuItems, openBotThreadAssignment } from "../y3-bots/BotThreadAssignmentDialog";
-import { readBotControlledThread, readBotThreadAuthority } from "../y3-bots/state";
+import {
+  readBotControlledThread,
+  readBotThreadAuthority,
+  readCanRegenerateThreadTitle,
+} from "../y3-bots/state";
 
 function failureToast(title: string, error: unknown, m: M) {
   toastManager.add(
@@ -111,9 +114,7 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
-  const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
-    reportFailure: false,
-  });
+  const titleRegeneration = useThreadTitleRegeneration(threadRef);
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -146,9 +147,9 @@ export function useThreadActionMenu(input: {
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
       snooze: configLoaded,
       pinning: configLoaded,
-      titleRegeneration: configLoaded,
+      titleRegeneration: configLoaded && readCanRegenerateThreadTitle(thread),
     };
-    const isRegeneratingTitle = thread.titleRegeneration != null;
+    const isRegeneratingTitle = titleRegeneration.isPending || thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
     const groups = joinableGroups([thread]);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
@@ -349,17 +350,14 @@ export function useThreadActionMenu(input: {
           onStartRename?.();
           return;
         case "regenerate-title": {
-          if (isRegeneratingTitle) return;
-          const toast = titleRegenerationToast(
-            [
-              await regenerateThreadTitle({
-                environmentId: threadRef.environmentId,
-                input: { threadId: threadRef.threadId },
-              }),
-            ],
-            m,
-          );
-          if (toast) toastManager.add(toast);
+          const current = readThreadShell(threadRef);
+          if (
+            !current ||
+            current.titleRegeneration != null ||
+            !readCanRegenerateThreadTitle(current)
+          )
+            return;
+          await titleRegeneration.regenerate();
           return;
         }
         case "mark-unread":

@@ -16448,7 +16448,8 @@
   "b702fd0ce4c443b4": "Sök i Bot-chattar",
   "61d59d61dd308aef": "Sök bland chattar…",
   "b824dc7196e552ef": ["Arkivera ", ["title"]],
-  "91476e5113922511": "Chattens titel",
+  "216edff44ac4231a": "Chattens titel (valfri)",
+  "d0de19297aaee7cc": "Skapas utifrån det första meddelandet",
   "71880c5901eec08f": "Titel på Worker-uppgiften",
   "e3202f9db28aaf1c": [
     "Be en administratör på ",

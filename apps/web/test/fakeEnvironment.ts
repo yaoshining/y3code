@@ -261,6 +261,8 @@ export interface FakeThread {
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
+  readonly titleRegeneration?: OrchestrationV2ThreadShell["titleRegeneration"];
+  readonly lastTitleRegeneration?: OrchestrationV2ThreadShell["lastTitleRegeneration"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
   readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"];
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
@@ -344,6 +346,12 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.titleRegeneration === undefined
+      ? {}
+      : { titleRegeneration: thread.titleRegeneration }),
+    ...(thread.lastTitleRegeneration === undefined
+      ? {}
+      : { lastTitleRegeneration: thread.lastTitleRegeneration }),
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }

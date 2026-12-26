@@ -17933,7 +17933,8 @@
   "b702fd0ce4c443b4": "Szukaj w czatach Bota",
   "61d59d61dd308aef": "Szukaj czatów…",
   "b824dc7196e552ef": ["Archiwizuj ", ["title"]],
-  "91476e5113922511": "Tytuł czatu",
+  "216edff44ac4231a": "Tytuł czatu (opcjonalny)",
+  "d0de19297aaee7cc": "Tworzony na podstawie pierwszej wiadomości",
   "71880c5901eec08f": "Tytuł zadania Workera",
   "e3202f9db28aaf1c": [
     "Poproś administratora w ",
