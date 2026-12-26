@@ -135,7 +135,9 @@ it("keeps the Bot row menu clickable after the pointer leaves the row", async ()
   const menu = page.getByRole("menu");
 
   async function clickAction(name: string) {
-    await userEvent.hover(rowLink);
+    // Reveal the trigger via focus-within, independent of the browser's hover media query.
+    (rowLink.element() as HTMLElement).focus();
+    await expect.element(trigger).toBeVisible();
     const anchor = trigger.element();
     await userEvent.click(trigger);
     await expect.element(menu).toBeVisible();
@@ -143,7 +145,7 @@ it("keeps the Bot row menu clickable after the pointer leaves the row", async ()
 
     const item = menu.getByRole("menuitem", { name });
     await userEvent.hover(item);
-    expect(row.matches(":hover")).toBe(false);
+    expect(row.matches(":hover, :focus-within")).toBe(false);
     expect(anchor.getBoundingClientRect().width).toBeGreaterThan(0);
     expect(getComputedStyle(item.element()).pointerEvents).toBe("auto");
     await userEvent.click(item);
