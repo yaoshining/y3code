@@ -27,6 +27,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
+import { editorLabelForPlatform } from "~/editorLabels";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -376,7 +377,14 @@ it("offers only private directory actions in Home and non-project Job Chats", as
     await expect.element(menu.getByRole("heading", { name: "Host Resources" })).toBeVisible();
     await expect.element(menu.getByRole("button", { name: /^Open in / })).toBeVisible();
     await menu.getByRole("button", { name: "Choose editor" }).click();
-    await expect.element(page.getByRole("menuitem", { name: /File Manager|Finder/ })).toBeVisible();
+    await expect
+      .element(
+        page.getByRole("menuitem", {
+          name: editorLabelForPlatform("file-manager", navigator.platform),
+          exact: true,
+        }),
+      )
+      .toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expectNoProjectActions();
   }
