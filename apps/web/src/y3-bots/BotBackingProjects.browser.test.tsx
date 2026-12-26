@@ -169,24 +169,11 @@ it.each(["local", "peer"] as const)(
       router: false,
       locale: false,
     });
-    using observers = new DisposableStack();
-    function waitForDom(check: () => boolean): Promise<void> {
-      if (check()) return Promise.resolve();
-      return new Promise((resolve) => {
-        const observer = new MutationObserver(() => {
-          if (!check()) return;
-          observer.disconnect();
-          resolve();
-        });
-        observers.defer(() => observer.disconnect());
-        observer.observe(document.body, { childList: true, subtree: true });
-      });
-    }
     const active = page.getByRole("link", { name: /Archive fixture Bot/ });
     await userEvent.hover(active);
     await userEvent.click(page.getByRole("button", { name: "Bot actions" }));
     await userEvent.click(page.getByRole("menuitem", { name: "Archive Bot" }));
-    await waitForDom(() => active.query() === null);
+    await expect.element(active).not.toBeInTheDocument();
 
     const dialog = page.getByRole("dialog", { name: "Archived Bots" });
     const archivedRow = dialog.getByText(bot.name, { exact: true });
@@ -196,14 +183,14 @@ it.each(["local", "peer"] as const)(
       await userEvent.click(page.getByRole("menuitem", { name: "Archived Bots" }));
     }
     await openArchived();
-    await waitForDom(() => archivedRow.query() !== null);
+    await expect.element(archivedRow).toBeVisible();
     const input = { botId: bot.id, confirmName: bot.name };
     if (source === "local") {
-      const closed = Promise.withResolvers<void>();
+      const onClose = vi.fn();
       // Keep the archive list mounted while the real confirmation form submits.
       await using _confirmation = await render(
         <AppAtomRegistryProvider>
-          <DeleteBotDialog environmentId={ENVIRONMENT_ID} bot={archived} onClose={closed.resolve} />
+          <DeleteBotDialog environmentId={ENVIRONMENT_ID} bot={archived} onClose={onClose} />
         </AppAtomRegistryProvider>,
       );
       const confirm = page.getByRole("alertdialog", { name: `Delete ${bot.name} permanently?` });
@@ -214,19 +201,19 @@ it.each(["local", "peer"] as const)(
         bot.name,
       );
       await userEvent.click(submit);
-      await closed.promise;
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
       expect(remove).toHaveBeenCalledExactlyOnceWith(input);
     } else {
       // Another client completed the delete. This client only receives the index delta.
       await act(deleteOnServer);
       expect(remove).not.toHaveBeenCalled();
     }
-    await waitForDom(() => empty.query() !== null);
+    await expect.element(empty).toBeVisible();
     expect(archivedRow.query()).toBeNull();
     await userEvent.keyboard("{Escape}");
-    await waitForDom(() => dialog.query() === null);
+    await expect.element(dialog).not.toBeInTheDocument();
     await openArchived();
-    await waitForDom(() => empty.query() !== null);
+    await expect.element(empty).toBeVisible();
     expect(archivedRow.query()).toBeNull();
   },
 );
