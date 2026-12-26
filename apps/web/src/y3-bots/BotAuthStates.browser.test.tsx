@@ -36,6 +36,7 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { act, render } from "../../test/render";
+import { closeCreateBot } from "./CreateBotDialog";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Use the production dialogs, views and atoms with a deterministic socket.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -47,14 +48,16 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-it("blocks create and resume and distinguishes sign-in, network and isolation recovery", async () => {
+const at = "2026-01-01T00:00:00.000Z";
+const signedOutId = ProviderInstanceId.make("signed-out");
+
+async function renderBotAuthStates(
+  stack: AsyncDisposableStack,
+  rejection: BotProviderCapabilityReason = "provider_unauthenticated",
+) {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
+  stack.defer(() => page.viewport(viewport.width, viewport.height));
   await page.viewport(1250, 900);
-  const at = "2026-01-01T00:00:00.000Z";
-  const signedOutId = ProviderInstanceId.make("signed-out");
   const models = [{ slug: "fixture", name: "Fixture", isCustom: false, capabilities: null }];
   const verified = {
     readOnlySandbox: "supported",
@@ -112,11 +115,13 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
     },
   ];
   const thread = threadWithHistory("bot-auth-states", 0);
-  using _environment = installFakeEnvironment([thread], {
-    botsEnabled: true,
-    providers,
-    settings: { mcpGatewayEnabled: true },
-  });
+  stack.use(
+    installFakeEnvironment([thread], {
+      botsEnabled: true,
+      providers,
+      settings: { mcpGatewayEnabled: true },
+    }),
+  );
   const botId = BotId.make("signed-out-bot");
   const chatId = BotChatId.make("signed-out-home");
   const selection = { providerInstanceId: signedOutId, model: "fixture" };
@@ -178,8 +183,8 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
       },
     ],
   };
-  using _index = answerRpc(methods.subscribeIndex, () =>
-    Stream.make(index).pipe(Stream.concat(Stream.never)),
+  stack.use(
+    answerRpc(methods.subscribeIndex, () => Stream.make(index).pipe(Stream.concat(Stream.never))),
   );
   const archived = {
     ...index.bots[0]!,
@@ -192,22 +197,33 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
       model: "fixture",
     },
   };
-  using _list = answerRpc(methods.list, () =>
-    Effect.succeed({ revision: index.revision, bots: [...index.bots, archived] }),
+  stack.use(
+    answerRpc(methods.list, () =>
+      Effect.succeed({ revision: index.revision, bots: [...index.bots, archived] }),
+    ),
   );
-  let rejection: BotProviderCapabilityReason = "provider_unauthenticated";
   const createRejected = vi.fn(() =>
     Effect.fail(new Y3BotsError({ code: "unavailable", reason: rejection })),
   );
-  using _create = answerRpc(methods.create, createRejected);
-  using _get = answerRpc(methods.get, () => Effect.succeed(detail));
-  using _presets = answerRpc(methods.listRolePresets, () => Effect.succeed([]));
+  stack.use(answerRpc(methods.create, createRejected));
+  stack.use(answerRpc(methods.get, () => Effect.succeed(detail)));
+  stack.use(answerRpc(methods.listRolePresets, () => Effect.succeed([])));
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: at });
   const router = getRouter(
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
   );
   await router.load();
-  await using _screen = await render(<AppRoot router={router} />, { router: false });
+  stack.use(
+    await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    }),
+  );
+  stack.defer(closeCreateBot);
+  return { router, createRejected };
+}
+
+async function openNewBot(provider: string) {
   await userEvent.click(page.getByRole("button", { name: "New Bot", exact: true }));
   const dialog = page.getByRole("dialog", { name: "New Bot" });
   await userEvent.fill(dialog.getByRole("textbox", { name: "Name", exact: true }), "Auth test");
@@ -215,15 +231,20 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
   const login = dialog.getByRole("button", { name: "Open provider sign-in settings" });
   const connection = dialog.getByRole("button", { name: "Check connection" });
   const alert = dialog.getByRole("alert");
-  async function pickProvider(name: string) {
-    await userEvent.click(dialog.getByRole("combobox", { name: "Provider", exact: true }));
-    await userEvent.click(page.getByRole("option", { name, exact: true }));
-  }
+  await userEvent.click(dialog.getByRole("combobox", { name: "Provider", exact: true }));
+  await userEvent.click(page.getByRole("option", { name: provider, exact: true }));
   async function pickModel() {
     await userEvent.click(dialog.getByRole("combobox", { name: "Model", exact: true }));
     await userEvent.click(page.getByRole("option", { name: "Fixture · fixture", exact: true }));
   }
-  await pickProvider("Signed-out Claude");
+  return { dialog, create, login, connection, alert, pickModel };
+}
+
+it("blocks creation and offers sign-in for a signed-out provider", async () => {
+  await using stack = new AsyncDisposableStack();
+  await renderBotAuthStates(stack);
+  const { dialog, create, login, connection, alert, pickModel } =
+    await openNewBot("Signed-out Claude");
   await expect.element(alert.getByText("Sign-in required", { exact: false })).toBeVisible();
   await expect.element(alert.getByText("claude auth login", { exact: false })).toBeVisible();
   await expect.element(login).toBeVisible();
@@ -231,16 +252,24 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
   await pickModel();
   await expect.element(create).toBeDisabled();
   await expect.element(dialog.getByText("Ready", { exact: true })).not.toBeInTheDocument();
+});
 
-  await pickProvider("Unreachable Claude");
+it("blocks creation and offers a connection check for an unreachable provider", async () => {
+  await using stack = new AsyncDisposableStack();
+  await renderBotAuthStates(stack);
+  const { create, login, connection, alert, pickModel } = await openNewBot("Unreachable Claude");
   await pickModel();
   await expect.element(alert.getByText("Provider network error", { exact: false })).toBeVisible();
   await expect.element(alert.getByText("isolation", { exact: false })).not.toBeInTheDocument();
   await expect.element(connection).toBeVisible();
   await expect.element(login).not.toBeInTheDocument();
   await expect.element(create).toBeDisabled();
+});
 
-  await pickProvider("Older Claude");
+it("blocks creation without sign-in or network recovery when MCP isolation is unsupported", async () => {
+  await using stack = new AsyncDisposableStack();
+  await renderBotAuthStates(stack);
+  const { create, login, connection, alert, pickModel } = await openNewBot("Older Claude");
   await pickModel();
   await expect
     .element(alert.getByText("Bot MCP isolation is not supported", { exact: false }))
@@ -248,8 +277,12 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
   await expect.element(login).not.toBeInTheDocument();
   await expect.element(connection).not.toBeInTheDocument();
   await expect.element(create).toBeDisabled();
+});
 
-  await pickProvider("Verified Codey");
+it("re-enables creation after refreshing a provider that rejected creation for sign-in", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { createRejected } = await renderBotAuthStates(stack);
+  const { create, login, alert, pickModel } = await openNewBot("Verified Codey");
   await pickModel();
   await expect.element(login).not.toBeInTheDocument();
   await expect.element(alert).not.toBeInTheDocument();
@@ -258,15 +291,18 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
   await expect.element(login).toBeVisible();
   await expect.element(create).toBeDisabled();
   expect(createRejected).toHaveBeenCalledTimes(1);
-  await act(() =>
-    appAtomRegistry.set(providerManualRefreshStampAtom(ENVIRONMENT_ID), {
-      refreshedAt: at,
-      serverCheckedAt: null,
-    }),
-  );
+  const refreshStamp = providerManualRefreshStampAtom(ENVIRONMENT_ID);
+  const previousStamp = appAtomRegistry.get(refreshStamp);
+  stack.defer(() => appAtomRegistry.set(refreshStamp, previousStamp));
+  await act(() => appAtomRegistry.set(refreshStamp, { refreshedAt: at, serverCheckedAt: null }));
   await expect.element(create).toBeEnabled();
+});
 
-  rejection = "writable_sandbox_unavailable";
+it("blocks creation after writable sandbox verification fails until read-only is selected", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { createRejected } = await renderBotAuthStates(stack, "writable_sandbox_unavailable");
+  const { dialog, create, alert, pickModel } = await openNewBot("Verified Codey");
+  await pickModel();
   const ceiling = dialog.getByRole("combobox", { name: "Permission ceiling", exact: true });
   await userEvent.click(ceiling);
   await userEvent.click(page.getByRole("option", { name: "Approval required", exact: true }));
@@ -283,9 +319,12 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
   await userEvent.click(page.getByRole("option", { name: "Read-only", exact: true }));
   await expect.element(alert).not.toBeInTheDocument();
   await expect.element(create).toBeEnabled();
-  expect(createRejected).toHaveBeenCalledTimes(2);
+  expect(createRejected).toHaveBeenCalledTimes(1);
+});
 
-  await userEvent.click(dialog.getByRole("button", { name: "Cancel", exact: true }));
+it("blocks restoring an archived Bot when its provider lacks MCP isolation", async () => {
+  await using stack = new AsyncDisposableStack();
+  await renderBotAuthStates(stack);
   await userEvent.click(page.getByRole("button", { name: "Bots menu", exact: true }));
   await userEvent.click(page.getByRole("menuitem", { name: "Archived Bots", exact: true }));
   const archive = page.getByRole("dialog", { name: "Archived Bots" });
@@ -295,7 +334,11 @@ it("blocks create and resume and distinguishes sign-in, network and isolation re
   await expect
     .element(archive.getByText("Bot MCP isolation is not supported", { exact: false }))
     .toBeVisible();
-  await userEvent.keyboard("{Escape}");
+});
+
+it("blocks resuming a signed-out Bot and opens sign-in settings for its provider", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router } = await renderBotAuthStates(stack);
   const botRow = page.getByRole("link", { name: /Signed-out Bot/ });
   await expect.element(botRow.getByText("Sign-in required", { exact: true })).toBeVisible();
   await userEvent.click(botRow);

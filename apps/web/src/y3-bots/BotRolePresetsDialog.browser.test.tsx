@@ -29,6 +29,7 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
+import { closeCreateBot } from "./CreateBotDialog";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Substitute only the socket driver; both dialogs and all query atoms run unchanged.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -129,6 +130,7 @@ async function openNewBot(initialPresets: readonly BotRolePreset[] = []) {
       router: false,
     }),
   );
+  stack.defer(closeCreateBot);
   const newBot = page.getByRole("button", { name: "New Bot", exact: true });
   await userEvent.click(newBot);
   const create = page.getByRole("dialog", { name: "New Bot" });
@@ -147,7 +149,7 @@ async function openNewBot(initialPresets: readonly BotRolePreset[] = []) {
   });
 }
 
-it("applies a role preset saved from an already open New Bot dialog", async () => {
+it("refreshes an open New Bot picker after saving the first role preset", async () => {
   await using fixture = await openNewBot();
   const { create, manager, picker, presetRow, option } = fixture;
   const createName = create.getByRole("textbox", { name: "Name", exact: true });
@@ -173,6 +175,18 @@ it("applies a role preset saved from an already open New Bot dialog", async () =
   await expect.element(manager.getByText("No saved role presets.")).not.toBeInTheDocument();
   await userEvent.click(manager.getByRole("button", { name: "Cancel", exact: true }));
   await expect.element(picker).toBeEnabled();
+  await userEvent.click(picker);
+  await expect.element(option(name)).toBeVisible();
+});
+
+it("applies a saved role preset to the New Bot form after starting from scratch", async () => {
+  await using fixture = await openNewBot([preset]);
+  const { create, picker, option } = fixture;
+  const createName = create.getByRole("textbox", { name: "Name", exact: true });
+  const createRole = create.getByRole("textbox", { name: "Role", exact: true });
+  const createSoul = create.getByRole("textbox", { name: "Initial instructions (SOUL.md)" });
+  const { name, description: role, soul } = preset;
+  await userEvent.fill(createName, "Unsaved draft");
   await userEvent.click(create.getByRole("button", { name: "Start from scratch" }));
   await userEvent.click(picker);
   await userEvent.click(option(name));
@@ -182,7 +196,7 @@ it("applies a role preset saved from an already open New Bot dialog", async () =
   await userEvent.click(create.getByRole("button", { name: "Cancel", exact: true }));
 });
 
-it("updates an open New Bot picker after presets are changed or deleted", async () => {
+it("updates an open New Bot picker after a role preset is renamed", async () => {
   await using fixture = await openNewBot([preset]);
   const { create, manager, picker, presetRow, option } = fixture;
   const { name } = preset;
@@ -202,10 +216,16 @@ it("updates an open New Bot picker after presets are changed or deleted", async 
   await expect.element(option(name)).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   await expect.element(picker).toHaveAttribute("aria-expanded", "false");
+});
 
-  const copyName = `${renamed} (copy)`;
+it("updates an open New Bot picker when a role preset is duplicated and the copy is deleted", async () => {
+  await using fixture = await openNewBot([preset]);
+  const { create, manager, picker, presetRow, option } = fixture;
+  const close = manager.getByRole("button", { name: "Cancel", exact: true });
+  const manage = create.getByRole("button", { name: "Manage role presets" });
+  const copyName = `${preset.name} (copy)`;
   await userEvent.click(manage);
-  await userEvent.click(presetRow(renamed));
+  await userEvent.click(presetRow(preset.name));
   await userEvent.click(manager.getByRole("button", { name: "Duplicate", exact: true }));
   await expect.element(presetRow(copyName)).toHaveAttribute("aria-pressed", "true");
   await userEvent.click(close);
@@ -223,7 +243,7 @@ it("updates an open New Bot picker after presets are changed or deleted", async 
   await expect.element(presetRow(copyName)).not.toBeInTheDocument();
   await userEvent.click(close);
   await userEvent.click(picker);
-  await expect.element(option(renamed)).toBeVisible();
+  await expect.element(option(preset.name)).toBeVisible();
   await expect.element(option(copyName)).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   await expect.element(picker).toHaveAttribute("aria-expanded", "false");

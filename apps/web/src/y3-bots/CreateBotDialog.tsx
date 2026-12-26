@@ -57,7 +57,7 @@ const useCreateBotStore = create<{ open: boolean; environmentId: EnvironmentId |
 export function openCreateBot(environmentId: EnvironmentId | null = null) {
   useCreateBotStore.setState({ open: true, environmentId });
 }
-function closeCreateBot() {
+export function closeCreateBot() {
   useCreateBotStore.setState({ open: false });
 }
 

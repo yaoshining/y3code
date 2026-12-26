@@ -47,6 +47,7 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
+import { closeCreateBot } from "./CreateBotDialog";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- The real app runs against a deterministic socket driver.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -58,16 +59,15 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-it("preserves the exact Codey route through creation, presets, job chats, migration and settings", async () => {
+const providerId = ProviderInstanceId.make("codey");
+const subscription = "openai-codex/gpt-6.3-astra";
+const api = "openai/gpt-6.3-astra";
+
+async function renderCodeyRoute(stack: AsyncDisposableStack, start: "new" | "home" | "settings") {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
+  stack.defer(() => page.viewport(viewport.width, viewport.height));
   await page.viewport(1250, 900);
   const at = "2026-01-01T00:00:00.000Z";
-  const providerId = ProviderInstanceId.make("codey");
-  const subscription = "openai-codex/gpt-6.3-astra";
-  const api = "openai/gpt-6.3-astra";
   const thread = threadWithHistory("bot-runtime-flows", 0);
   const codey = {
     ...CODEX_PROVIDER,
@@ -86,17 +86,14 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
       capabilities: null,
     })),
   };
-  using _environment = installFakeEnvironment([thread], {
-    botsEnabled: true,
-    providers: [CODEX_PROVIDER, codey],
-  });
-  let detail: BotDetail | undefined;
-  const jobCreated = Promise.withResolvers<void>();
+  stack.use(
+    installFakeEnvironment([thread], { botsEnabled: true, providers: [CODEX_PROVIDER, codey] }),
+  );
   const botId = BotId.make("routed-bot");
   const chatId = BotChatId.make("routed-home");
   const route = `/bots/${ENVIRONMENT_ID}/${botId}`;
-  const create = vi.fn((input: BotCreateInput) => {
-    detail = {
+  function makeDetail(input: BotCreateInput): BotDetail {
+    return {
       bot: {
         ...input,
         id: botId,
@@ -132,8 +129,18 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
       memoryFiles: [],
       automations: [],
     };
-    return Effect.succeed(detail);
-  });
+  }
+  let detail =
+    start === "new"
+      ? undefined
+      : makeDetail({
+          name: "Route test Bot",
+          avatar: { kind: "emoji", emoji: "🤖" },
+          hostEnvironmentId: ENVIRONMENT_ID,
+          defaultModelSelection: { providerInstanceId: providerId, model: subscription },
+          workspaceMode: "isolated",
+        });
+  const create = vi.fn((input: BotCreateInput) => Effect.succeed((detail = makeDetail(input))));
   const presets = new Map<BotRolePresetId, BotRolePreset>();
   const savePreset = vi.fn((input: BotUpsertRolePresetInput) => {
     const preset: BotRolePreset = {
@@ -149,7 +156,7 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
     presets.set(preset.id, preset);
     return Effect.succeed(preset);
   });
-  const createJob = vi.fn((input: BotCreateChatInput) => {
+  function addJob(input: BotCreateChatInput) {
     if (!detail) throw new Error("Bot has not been created");
     const job = {
       ...detail.chats[0]!,
@@ -160,9 +167,16 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
       frozenModelSelection: input.modelSelection ?? detail.bot.defaultModelSelection,
     };
     detail = { ...detail, chats: [...detail.chats, job] };
-    jobCreated.resolve();
-    return Effect.succeed(job);
-  });
+    return job;
+  }
+  if (start === "settings") {
+    addJob({
+      botId,
+      title: "API job",
+      modelSelection: { providerInstanceId: providerId, model: api },
+    });
+  }
+  const createJob = vi.fn((input: BotCreateChatInput) => Effect.succeed(addJob(input)));
   const update = vi.fn((input: BotUpdateInput) => {
     if (!detail || !input.defaultModelSelection) throw new Error("Missing updated model");
     detail = {
@@ -179,51 +193,55 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
       frozenModelSelection: input.modelSelection ?? target.frozenModelSelection,
     });
   });
-  using _migrate = answerRpc(methods.migrateChatRuntime, migrateRuntime);
-  using _index = answerRpc(methods.subscribeIndex, () =>
-    Stream.make({ type: "snapshot" as const, revision: 0, bots: [] }).pipe(
-      Stream.concat(
-        Stream.fromEffect(
-          Effect.promise(() => jobCreated.promise).pipe(
-            Effect.map(() => ({
-              type: "delta" as const,
-              fromRevision: 0,
-              revision: 1,
-              removed: [],
-              upserted: [
-                {
-                  ...detail!.bot,
-                  latestMessagePreview: null,
-                  latestActivityAt: null,
-                  needsYouCount: 0,
-                  unreadCount: 0,
-                  activeRunCount: 0,
-                  runState: "idle" as const,
-                },
-              ],
-            })),
-          ),
-        ),
+  const bots = detail
+    ? [
+        {
+          ...detail.bot,
+          latestMessagePreview: null,
+          latestActivityAt: null,
+          needsYouCount: 0,
+          unreadCount: 0,
+          activeRunCount: 0,
+          runState: "idle" as const,
+        },
+      ]
+    : [];
+  stack.use(answerRpc(methods.migrateChatRuntime, migrateRuntime));
+  stack.use(
+    answerRpc(methods.subscribeIndex, () =>
+      Stream.make({ type: "snapshot" as const, revision: 0, bots }).pipe(
+        Stream.concat(Stream.never),
       ),
-      Stream.concat(Stream.never),
     ),
   );
-  using _list = answerRpc(methods.list, () => Effect.succeed({ revision: 0, bots: [] }));
-  using _setPreset = answerRpc(methods.upsertRolePreset, savePreset);
-  using _getPresets = answerRpc(methods.listRolePresets, () =>
-    Effect.succeed([...presets.values()]),
-  );
-  using _create = answerRpc(methods.create, create);
-  using _createJob = answerRpc(methods.createChat, createJob);
-  using _update = answerRpc(methods.update, update);
-  using _get = answerRpc(methods.get, () => Effect.succeed(detail));
-  using _runs = answerRpc(methods.listRuns, () => Effect.succeed({ items: [], nextCursor: null }));
+  stack.use(answerRpc(methods.list, () => Effect.succeed({ revision: 0, bots })));
+  stack.use(answerRpc(methods.upsertRolePreset, savePreset));
+  stack.use(answerRpc(methods.listRolePresets, () => Effect.succeed([...presets.values()])));
+  stack.use(answerRpc(methods.create, create));
+  stack.use(answerRpc(methods.createChat, createJob));
+  stack.use(answerRpc(methods.update, update));
+  stack.use(answerRpc(methods.get, () => Effect.succeed(detail)));
+  stack.use(answerRpc(methods.listRuns, () => Effect.succeed({ items: [], nextCursor: null })));
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: at });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
+  const entry =
+    start === "new"
+      ? `/${ENVIRONMENT_ID}/${thread.id}`
+      : start === "home"
+        ? route
+        : `${route}?tab=settings`;
+  const router = getRouter(createMemoryHistory({ initialEntries: [entry] }));
   await router.load();
-  await using _screen = await render(<AppRoot router={router} />, { router: false });
+  stack.use(
+    await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    }),
+  );
+  stack.defer(closeCreateBot);
+  return { create, savePreset, createJob, update, migrateRuntime };
+}
+
+function codeyModels() {
   const modelPicker = (scope: Pick<Locator, "getByRole">) =>
     scope.getByRole("combobox", { name: "Model", exact: true });
   const subLabel = `GPT-6.3 Astra · ${subscription}`;
@@ -244,6 +262,11 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
     await userEvent.click(option);
   }
 
+  return { modelPicker, pickModel, subLabel, apiLabel, subOption, apiOption };
+}
+
+async function openNewCodeyBot() {
+  const models = codeyModels();
   await userEvent.click(page.getByRole("button", { name: "New Bot", exact: true }));
   const createBot = page.getByRole("dialog", { name: "New Bot" });
   await userEvent.fill(
@@ -252,7 +275,15 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
   );
   await userEvent.click(createBot.getByRole("combobox", { name: "Provider", exact: true }));
   await userEvent.click(page.getByRole("option", { name: "Codey", exact: true }));
-  await pickModel(createBot, subOption);
+  await models.pickModel(createBot, models.subOption);
+  return { createBot, ...models };
+}
+
+it("preserves the exact Codey routes in role presets without changing the New Bot model", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { savePreset } = await renderCodeyRoute(stack, "new");
+  const { createBot, modelPicker, pickModel, subLabel, subOption, apiOption } =
+    await openNewCodeyBot();
   await userEvent.click(createBot.getByRole("button", { name: "Save as role preset" }));
   const roles = page.getByRole("dialog", { name: "Manage role presets" });
   await expect.element(modelPicker(roles)).toHaveTextContent(subLabel);
@@ -273,13 +304,24 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
   });
   await userEvent.click(roles.getByRole("button", { name: "Cancel", exact: true }));
   await expect.element(modelPicker(createBot)).toHaveTextContent(subLabel);
+});
+
+it("preserves the exact Codey route when creating a Bot", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { create } = await renderCodeyRoute(stack, "new");
+  const { createBot } = await openNewCodeyBot();
   await userEvent.click(createBot.getByRole("button", { name: "Create & Enable" }));
   await expect.element(page.getByRole("button", { name: "New Job Chat" })).toBeVisible();
   expect(create.mock.lastCall?.[0].defaultModelSelection).toEqual({
     providerInstanceId: providerId,
     model: subscription,
   });
+});
 
+it("preserves the exact Codey route when creating a job chat", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { createJob } = await renderCodeyRoute(stack, "home");
+  const { modelPicker, pickModel, subLabel, apiOption } = codeyModels();
   await userEvent.click(page.getByRole("button", { name: "New Job Chat" }));
   const job = page.getByRole("dialog", { name: "New Job Chat" });
   await expect.element(modelPicker(job)).toHaveTextContent(subLabel);
@@ -291,8 +333,12 @@ it("preserves the exact Codey route through creation, presets, job chats, migrat
     providerInstanceId: providerId,
     model: api,
   });
+});
 
-  await router.navigate({ to: `${route}?tab=settings` });
+it("preserves the exact Codey route in Bot settings and job runtime migration", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { update, migrateRuntime } = await renderCodeyRoute(stack, "settings");
+  const { modelPicker, pickModel, subLabel, apiLabel, subOption, apiOption } = codeyModels();
   const settings = page.getByRole("heading", { name: "Bot settings", exact: true });
   await expect.element(settings).toBeVisible();
   await expect.element(modelPicker(page)).toHaveTextContent(subLabel);
