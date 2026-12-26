@@ -1,6 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  BotAvatarProposalId,
   BotChatId,
   BotId,
   BotWorkerId,
@@ -167,7 +168,7 @@ const echo = makeBot("Echo");
 
 async function openApp(
   stack: AsyncDisposableStack,
-  options: { enabled?: boolean; home?: boolean; worker?: boolean } = {},
+  options: { enabled?: boolean; home?: boolean; worker?: boolean; avatarHistory?: boolean } = {},
 ) {
   const viewport = [window.innerWidth, window.innerHeight] as const;
   stack.defer(() => page.viewport(...viewport));
@@ -419,7 +420,26 @@ async function openApp(
   stack.use(answerRpc(methods.listCreateProposals, () => Effect.succeed([])));
   stack.use(
     answerRpc(methods.listAvatarProposals, () =>
-      Effect.succeed({ proposals: [], undoableProposalId: null }),
+      Effect.sync(() => ({
+        proposals:
+          options.avatarHistory && authority.assignment
+            ? [
+                {
+                  proposalId: BotAvatarProposalId.make("project-avatar"),
+                  botId: authority.assignment.botId,
+                  chatId: authority.assignment.chatId,
+                  sourceKind: "builtin_local" as const,
+                  sourceLabel: "Local",
+                  prompt: "Project avatar",
+                  candidates: [],
+                  status: "expired" as const,
+                  expiresAt: at,
+                  createdAt: at,
+                },
+              ]
+            : [],
+        undoableProposalId: null,
+      })),
     ),
   );
   stack.use(answerRpc(methods.listRuns, () => Effect.succeed({ items: [], nextCursor: null })));
@@ -527,7 +547,7 @@ it.each(["sidebar", "header"] as const)(
   "assigns from the %s without moving the project thread",
   async (entry) => {
     await using stack = new AsyncDisposableStack();
-    const app = await openApp(stack);
+    const app = await openApp(stack, { avatarHistory: entry === "header" });
     const dialog = await openAssignment(stack, entry);
     const candidate = dialog.getByRole("radio", { name: /Atlas/ });
     await click(stack, candidate);
@@ -546,6 +566,16 @@ it.each(["sidebar", "header"] as const)(
       }),
     );
     expect(app.router.state.location.pathname).toBe(path);
+    if (entry === "header") {
+      const proposal = page.getByText("Avatar suggestion expired");
+      await expect.element(proposal).toBeVisible();
+      expect(
+        proposal
+          .element()
+          .closest("[data-timeline-row-kind]")
+          ?.getAttribute("data-timeline-row-id"),
+      ).toBe("bot-avatar:project-avatar");
+    }
   },
 );
 

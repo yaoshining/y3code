@@ -428,6 +428,8 @@ import {
 import { useBotThreadAuthority, y3Bots } from "../y3-bots/state";
 import { MarkBotChatRead } from "../y3-bots/MarkBotChatRead";
 import { BotThreadAssignmentActions } from "../y3-bots/BotThreadAssignmentDialog";
+import { useAssignedBotAvatarTimelineItems } from "../y3-bots/useBotAvatarTimelineItems";
+import type { ExtraTimelineItem } from "./chat/MessagesTimeline.logic";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
@@ -529,6 +531,7 @@ const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 export interface ChatWorkspaceOptions {
   hideHeader: boolean;
   timelineAfter?: ReactNode;
+  extraTimelineItems?: ReadonlyArray<ExtraTimelineItem>;
   modelSelection?: ModelSelection;
   sendBlock?: string;
 }
@@ -4049,6 +4052,11 @@ export default function ChatView(props: ChatViewProps) {
     isServerThread && !backgroundThread ? activeThreadRef : null,
     activeActivityRun ? `${activeActivityRun.runId}:${activeActivityRun.status}` : null,
   );
+  const assignedExtraTimelineItems = useAssignedBotAvatarTimelineItems(
+    workspace?.extraTimelineItems === undefined && isServerThread ? activeThreadRef : null,
+    assignment ?? null,
+    activeActivityRun ? `${activeActivityRun.runId}:${activeActivityRun.status}` : null,
+  );
   const timelineFooter =
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -4412,6 +4420,7 @@ export default function ChatView(props: ChatViewProps) {
                   </div>
                 ) : null}
                 <ThreadTimeline
+                  extraTimelineItems={workspace?.extraTimelineItems ?? assignedExtraTimelineItems}
                   turnNavigationRef={turnNavigationRef}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}

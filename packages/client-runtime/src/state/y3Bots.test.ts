@@ -466,7 +466,7 @@ const mountBotClient = Effect.fnUntraced(function* (
 });
 
 effectIt.effect.each(BotAvatarGenerationFailureReason.literals)(
-  "forwards the avatar request ID and preserves the structured %s reason",
+  "forwards avatar request and chat IDs and preserves the structured %s reason",
   (avatarGenerationReason) =>
     Effect.gen(function* () {
       const environmentId = EnvironmentId.make("avatar-host");
@@ -474,6 +474,8 @@ effectIt.effect.each(BotAvatarGenerationFailureReason.literals)(
       const input = {
         prompt: "Robot",
         source: "harness",
+        botId: BotId.make("atlas"),
+        chatId: BotChatId.make("atlas-home"),
         requestId,
         expectedHarnessId: ProviderInstanceId.make("codex-work"),
         expectedModel: "image-model",

@@ -1,12 +1,15 @@
 import { RegistryContext } from "@effect/atom-react";
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   BotAvatarAssetId,
   BotAvatarCandidateId,
   BotAvatarProposalId,
   BotChatId,
   BotId,
+  MessageId,
   ProviderInstanceId,
+  ThreadId,
   WS_METHODS,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
@@ -14,6 +17,9 @@ import {
   type BotApplyAvatarProposalInput,
   type BotAvatarCapabilities,
   type BotAvatarProposal,
+  type BotChat,
+  type BotThreadAssignment,
+  type ScopedThreadRef,
   type BotCancelAvatarGenerationInput,
   type BotDiscardAvatarProposalInput,
   type BotGenerateAvatarCandidatesInput,
@@ -26,10 +32,11 @@ import type * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
+import { MessagesTimeline } from "~/components/chat/MessagesTimeline";
 import { ToastProvider, toastManager } from "~/components/ui/toast";
 import { useEnvironmentQuery } from "~/state/query";
 import {
@@ -38,11 +45,15 @@ import {
   installFakeEnvironment,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
-import { act, render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarDraftField } from "./BotAvatarPickerDialog";
 import { BotAvatarGenerator } from "./BotAvatarGenerator";
-import { BotAvatarGenerationAction, BotAvatarProposals } from "./BotAvatarProposalCard";
+import { BotAvatarGenerationAction, BotAvatarProposalCard } from "./BotAvatarProposalCard";
+import {
+  useAssignedBotAvatarTimelineItems,
+  useBotAvatarTimelineItems,
+} from "./useBotAvatarTimelineItems";
 import { BotImageGenSettingsDialog } from "./BotImageGenSettingsDialog";
 import { y3Bots } from "./state";
 import { useBotAvatarGeneration } from "./useBotAvatarGeneration";
@@ -101,6 +112,7 @@ const proposalFor = (
 ): BotAvatarProposal => ({
   proposalId: BotAvatarProposalId.make(`generated-${sequence}`),
   botId: input.botId ?? null,
+  ...(input.chatId === undefined ? {} : { chatId: input.chatId }),
   sourceKind: input.source,
   sourceLabel: harness.label,
   prompt: input.prompt,
@@ -173,23 +185,91 @@ function SavedAvatarPicker() {
   );
 }
 
-function BotAvatarWorkspace() {
+type TimelineProps = ComponentProps<typeof MessagesTimeline>;
+type NativeRows = TimelineProps["timelineEntries"];
+const NO_ENTRIES: NativeRows = [];
+const THREAD_KEY = "avatar:home";
+const messageAt = (index: number): NativeRows[number] => {
+  const createdAt = `2026-07-01T00:00:0${index}.000Z`;
+  return {
+    id: `entry-${index}`,
+    kind: "message",
+    createdAt,
+    message: {
+      id: MessageId.make(`message-${index}`),
+      role: "user",
+      text: `Message ${index}`,
+      runId: null,
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+    },
+  };
+};
+const message1 = messageAt(1);
+const message2 = messageAt(2);
+
+function AvatarTimeline({
+  timelineEntries = NO_ENTRIES,
+  extraTimelineItems,
+  routeThreadKey = THREAD_KEY,
+  footer,
+}: Pick<TimelineProps, "extraTimelineItems" | "footer"> & {
+  timelineEntries?: NativeRows;
+  routeThreadKey?: string;
+}) {
+  const listRef = useRef(null);
+  return (
+    <div className="flex h-[600px] w-[780px] flex-col">
+      <MessagesTimeline
+        timelineEntries={timelineEntries}
+        extraTimelineItems={extraTimelineItems}
+        routeThreadKey={routeThreadKey}
+        footer={footer}
+        isWorking={false}
+        listRef={listRef}
+        latestRun={null}
+        turnDiffSummaries={[]}
+        runs={[]}
+        onOpenThread={() => {}}
+        onForkFromRun={async () => {}}
+        supportsConversationRollback={false}
+        onRevertToTurnCount={() => {}}
+        isRevertingCheckpoint={false}
+        onImageExpand={() => {}}
+        activeThreadEnvironmentId={ENVIRONMENT_ID}
+        markdownCwd={undefined}
+        resolvedTheme="light"
+        timestampFormat="locale"
+        workspaceRoot={undefined}
+        anchorMessageId={null}
+        onAnchorReady={() => {}}
+        onAnchorSizeChanged={() => {}}
+        contentInsetEndAdjustment={0}
+        emptyPlaceholderInset={0}
+        liveFollowEnabled
+        onIsAtEndChange={() => {}}
+      />
+    </div>
+  );
+}
+
+function BotAvatarWorkspace({ entries = NO_ENTRIES }: { entries?: NativeRows }) {
   const { data } = useEnvironmentQuery(
     y3Bots.get({ environmentId: ENVIRONMENT_ID, input: { botId: original.id } }),
   );
   const bot = data?.bot ?? original;
+  const items = useBotAvatarTimelineItems(
+    { environmentId: ENVIRONMENT_ID, botId: bot.id, chatId: bot.homeChatId },
+    null,
+  );
   return (
     <>
       <section aria-label="Saved Bot avatar">
         <BotAvatar avatar={bot.avatar} environmentId={ENVIRONMENT_ID} botId={bot.id} />
       </section>
       <BotAvatarGenerationAction bot={bot} chatId={bot.homeChatId} environmentId={ENVIRONMENT_ID} />
-      <BotAvatarProposals
-        bot={bot}
-        chatId={bot.homeChatId}
-        environmentId={ENVIRONMENT_ID}
-        runRevision={null}
-      />
+      <AvatarTimeline timelineEntries={entries} extraTimelineItems={items} />
     </>
   );
 }
@@ -198,7 +278,7 @@ const button = (name: string) => page.getByRole("button", { name, exact: true })
 const imageSource = (name = "Image source") => page.getByRole("combobox", { name, exact: true });
 const option = (name: string) => page.getByRole("option", { name, exact: true });
 
-it("selects the verified Codex instance and applies a preview, while discarding leaves the original intact", async () => {
+it("applies and restores a verified avatar in place across messages and a remount", async () => {
   using fixture = setup({ configured: false });
   let bot = original;
   let proposals: BotAvatarProposal[] = [];
@@ -224,7 +304,9 @@ it("selects the verified Codex instance and applies a preview, while discarding 
       bot = { ...bot, avatar: { kind: "image", assetId }, updatedAt: "2026-07-01T00:00:01.000Z" };
       undoableProposalId = proposalId;
       proposals = proposals.map((entry) =>
-        entry.proposalId === proposalId ? { ...entry, status: "applied" } : entry,
+        entry.proposalId === proposalId
+          ? { ...entry, status: "applied", appliedAt: "2026-07-01T00:00:03.000Z" }
+          : entry,
       );
       return bot;
     }),
@@ -236,7 +318,9 @@ it("selects the verified Codex instance and applies a preview, while discarding 
     Effect.sync(() => {
       bot = { ...original, updatedAt: "2026-07-01T00:00:02.000Z" };
       undoableProposalId = null;
-      proposals = proposals.filter((entry) => entry.proposalId !== proposalId);
+      proposals = proposals.map((entry) =>
+        entry.proposalId === proposalId ? { ...entry, status: "undone" } : entry,
+      );
       return bot;
     }),
   );
@@ -285,7 +369,7 @@ it("selects the verified Codex instance and applies a preview, while discarding 
   };
   await generateNow();
   await userEvent.click(button("Keep original avatar"));
-  await expect.element(screen.getByText("Kept the original avatar")).toBeVisible();
+  await expect.element(screen.getByText("Avatar suggestion discarded")).toBeVisible();
   expect(bot.avatar).toEqual(original.avatar);
   await expect.element(saved).toHaveTextContent("🤖");
   expect(apply).not.toHaveBeenCalled();
@@ -304,6 +388,15 @@ it("selects the verified Codex instance and applies a preview, while discarding 
     await element.decode();
     expect(element.naturalWidth).toBe(size);
   }
+  await screen.rerender(fixture.wrap(<BotAvatarWorkspace entries={[message1]} />));
+  const proposalId = proposals[1]?.proposalId;
+  const row = () =>
+    screen.container.querySelector(`[data-timeline-row-id="bot-avatar:${proposalId}"]`);
+  const assertBefore = (earlier: Element | null, later: Element) => {
+    expect(earlier?.compareDocumentPosition(later)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  };
+  assertBefore(row(), screen.getByText("Message 1").element());
+  expect(row()?.querySelectorAll("img")).toHaveLength(2);
   await userEvent.click(page.getByRole("radio", { name: "Option 2" }));
   detail.mockClear();
   await userEvent.click(button("Replace with new avatar"));
@@ -319,15 +412,36 @@ it("selects the verified Codex instance and applies a preview, while discarding 
   });
   expect(bot.avatar).toEqual({ kind: "image", assetId: candidates[1]?.assetId });
   expect(detail).toHaveBeenCalledExactlyOnceWith({ botId: original.id });
+  await expect.element(screen.getByText("Avatar updated")).toBeVisible();
+  const assertCompactBeforeMessages = () => {
+    expect(row()?.querySelector("time")?.dateTime).toBe(at);
+    expect(row()?.querySelectorAll("img")).toHaveLength(0);
+    assertBefore(row(), screen.getByText("Message 1").element());
+  };
+  assertCompactBeforeMessages();
+  const entries = [message1, message2];
+  await screen.rerender(fixture.wrap(<BotAvatarWorkspace entries={entries} />));
+  await expect.element(screen.getByText("Message 2")).toBeVisible();
+  assertBefore(screen.getByText("Message 1").element(), screen.getByText("Message 2").element());
+  assertCompactBeforeMessages();
+  await screen.rerender(fixture.wrap(<BotAvatarWorkspace key="remounted" entries={entries} />));
+  await expect.element(screen.getByText("Avatar updated")).toBeVisible();
+  assertCompactBeforeMessages();
   detail.mockClear();
-  await userEvent.click(button("Restore original avatar"));
+  await userEvent.click(button("Restore previous avatar"));
   await expect.element(saved).toHaveTextContent("🤖");
+  await expect.element(screen.getByText("Avatar restored")).toBeVisible();
+  assertCompactBeforeMessages();
+  expect(
+    screen.container.querySelectorAll(`[data-timeline-row-id="bot-avatar:${proposalId}"]`),
+  ).toHaveLength(1);
   expect(detail).toHaveBeenCalledExactlyOnceWith({ botId: original.id });
   expect(undo).toHaveBeenCalledOnce();
   expect(discard).toHaveBeenCalledOnce();
   for (const [input] of generate.mock.calls) {
     expect(input).toMatchObject({
       source: "harness",
+      chatId: original.homeChatId,
       expectedHarnessId: selection.providerInstanceId,
       expectedModel: selection.model,
     });
@@ -335,6 +449,198 @@ it("selects the verified Codex instance and applies a preview, while discarding 
   const ids = generate.mock.calls.map(([input]) => input.requestId);
   expect(ids).not.toContain(undefined);
   expect(new Set(ids).size).toBe(2);
+});
+
+it("collapses a pending avatar proposal and revalidates when its deadline passes on an idle tab", async () => {
+  using fixture = setup();
+  using _timers = fakeTimers();
+  vi.setSystemTime(new Date(at));
+  const proposal = {
+    ...proposalFor(
+      { prompt: "Round robot", source: "harness", botId: original.id, chatId: original.homeChatId },
+      original,
+      0,
+    ),
+    expiresAt: message1.createdAt,
+  };
+  const revalidate = vi.fn();
+  await using screen = await render(
+    fixture.wrap(
+      <BotAvatarProposalCard
+        environmentId={ENVIRONMENT_ID}
+        bot={original}
+        chatId={original.homeChatId}
+        proposal={proposal}
+        undoableProposalId={null}
+        onConflict={revalidate}
+      />,
+    ),
+  );
+  const nextAvatar = screen.getByRole("button", { name: "Replace with new avatar" });
+  const expired = screen.getByText("Avatar suggestion expired");
+  await act(() => vi.advanceTimersByTimeAsync(999));
+  expect(nextAvatar.query()).not.toBeNull();
+  expect(expired.query()).toBeNull();
+  expect(revalidate).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(expired.query()).not.toBeNull();
+  expect(nextAvatar.query()).toBeNull();
+  expect(screen.getByRole("radiogroup", { name: "Avatar candidates" }).query()).toBeNull();
+  expect(screen.container.querySelectorAll("img")).toHaveLength(0);
+  expect(revalidate).toHaveBeenCalledOnce();
+});
+
+it("isolates compact avatar history to the owning Bot and chat, before the Worker footer", async () => {
+  using fixture = setup();
+  const other = { ...original, id: BotId.make("other") };
+  const jobId = BotChatId.make("job");
+  const assignedChatId = BotChatId.make("assigned");
+  const assignedThreadId = ThreadId.make("assigned-thread");
+  const assignedChat: BotChat = {
+    id: assignedChatId,
+    botId: original.id,
+    kind: "assigned",
+    title: "Assigned",
+    threadId: assignedThreadId,
+    workspaceLabel: "",
+    frozenModelSelection: selection,
+    permissionCeiling: original.permissionCeiling,
+    status: "active",
+    createdAt: at,
+    updatedAt: at,
+    archivedAt: null,
+  };
+  const assignment: BotThreadAssignment = {
+    environmentId: ENVIRONMENT_ID,
+    botId: original.id,
+    botName: original.name,
+    chatId: assignedChatId,
+    threadId: assignedThreadId,
+    authorityEpoch: 1,
+  };
+  const proposal = (
+    sequence: number,
+    status: BotAvatarProposal["status"],
+    attribution: Partial<BotAvatarProposal>,
+  ) => ({
+    ...proposalFor(
+      { prompt: "Round robot", source: "harness", botId: original.id },
+      original,
+      sequence,
+    ),
+    status,
+    ...attribution,
+  });
+  let history = [
+    proposal(0, "applied", { chatId: original.homeChatId, appliedAt: message2.createdAt }),
+    proposal(1, "expired", { chatId: original.homeChatId }),
+    proposal(2, "discarded", { chatId: original.homeChatId }),
+    proposal(3, "applied", { chatId: assignedChatId }),
+    proposal(4, "discarded", { botId: other.id, chatId: original.homeChatId }),
+    proposal(5, "expired", {}),
+    proposal(6, "undone", { chatId: original.homeChatId }),
+    proposal(8, "discarded", { botId: other.id, chatId: jobId }),
+  ];
+  using _list = answerRpc(methods.listAvatarProposals, () =>
+    Effect.succeed({ proposals: history, undoableProposalId: history[3]!.proposalId }),
+  );
+  using _get = answerRpc(methods.get, ({ botId }: { botId: BotRecord["id"] }) =>
+    Effect.succeed({ bot: botId === other.id ? other : original, chats: [assignedChat] }),
+  );
+  const requestAsset = vi.fn(() =>
+    Effect.succeed({ relativeUrl: "/unavailable-avatar.png", expiresAt: 0 }),
+  );
+  using _asset = answerRpc(WS_METHODS.assetsCreateUrl, requestAsset);
+  const entries = [message1, message2];
+
+  function Workspace({
+    chatId,
+    botId,
+    thread,
+    owner,
+  }: {
+    chatId?: BotChatId;
+    botId?: BotRecord["id"];
+    thread?: ScopedThreadRef;
+    owner?: BotThreadAssignment;
+  }) {
+    const chatItems = useBotAvatarTimelineItems(
+      botId && chatId ? { environmentId: ENVIRONMENT_ID, botId, chatId } : null,
+      null,
+    );
+    const assignedItems = useAssignedBotAvatarTimelineItems(thread ?? null, owner ?? null, null);
+    return (
+      <AvatarTimeline
+        routeThreadKey={thread?.threadId ?? `${botId}:${chatId}`}
+        timelineEntries={entries}
+        extraTimelineItems={thread ? assignedItems : chatItems}
+        footer={<p>Worker details</p>}
+      />
+    );
+  }
+
+  await using screen = await render(
+    fixture.wrap(<Workspace botId={original.id} chatId={original.homeChatId} />),
+  );
+  await expect.element(screen.getByText("Avatar updated")).toBeVisible();
+  const rows = () =>
+    Array.from(screen.container.querySelectorAll("[data-timeline-row-id]"), (row) =>
+      row.getAttribute("data-timeline-row-id"),
+    );
+  expect(rows()).toEqual([
+    "bot-avatar:generated-0",
+    "bot-avatar:generated-1",
+    "bot-avatar:generated-2",
+    "bot-avatar:generated-6",
+    "entry-1",
+    "entry-2",
+  ]);
+  await expect.element(screen.getByText("Avatar suggestion expired")).toBeVisible();
+  await expect.element(screen.getByText("Avatar suggestion discarded")).toBeVisible();
+  await expect.element(screen.getByText("Avatar restored")).toBeVisible();
+  expect(screen.container.querySelectorAll("[data-timeline-row-kind=extra] img")).toHaveLength(0);
+  expect(button("Restore previous avatar").query()).toBeNull();
+  const footer = screen.getByText("Worker details");
+  await expect.element(footer).toBeVisible();
+  expect(screen.getByText("Message 2").element().compareDocumentPosition(footer.element())).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+
+  // Simulate a tool creating a proposal on the host while Home Chat is idle.
+  history = [...history, proposal(7, "applied", { chatId: jobId })];
+  await screen.rerender(fixture.wrap(<Workspace botId={original.id} chatId={jobId} />));
+  await expect.element(screen.getByText("Avatar updated")).toBeVisible();
+  expect(rows()).toEqual(["bot-avatar:generated-7", "entry-1", "entry-2"]);
+  await screen.rerender(
+    fixture.wrap(<Workspace botId={original.id} chatId={original.homeChatId} />),
+  );
+  await expect.element(screen.getByText("Avatar restored")).toBeVisible();
+  expect(rows()).not.toContain("bot-avatar:generated-7");
+  await screen.rerender(fixture.wrap(<Workspace botId={other.id} chatId={jobId} />));
+  await expect.element(screen.getByText("Avatar suggestion discarded")).toBeVisible();
+  expect(rows()).toEqual(["bot-avatar:generated-8", "entry-1", "entry-2"]);
+  const assignedRef = scopeThreadRef(ENVIRONMENT_ID, assignedThreadId);
+  await screen.rerender(fixture.wrap(<Workspace thread={assignedRef} />));
+  expect(rows()).toEqual(["entry-1", "entry-2"]);
+  await screen.rerender(
+    fixture.wrap(
+      <Workspace thread={assignedRef} owner={{ ...assignment, chatId: original.homeChatId }} />,
+    ),
+  );
+  expect(rows()).toEqual(["entry-1", "entry-2"]);
+  await screen.rerender(fixture.wrap(<Workspace thread={assignedRef} owner={assignment} />));
+  await expect.element(button("Restore previous avatar")).toBeVisible();
+  expect(rows()).toEqual(["bot-avatar:generated-3", "entry-1", "entry-2"]);
+  await screen.rerender(
+    fixture.wrap(
+      <Workspace
+        thread={scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("unassigned"))}
+        owner={assignment}
+      />,
+    ),
+  );
+  expect(rows()).toEqual(["entry-1", "entry-2"]);
+  expect(requestAsset).not.toHaveBeenCalled();
 });
 
 it("blocks generation and saving when the host has no verified harness", async () => {

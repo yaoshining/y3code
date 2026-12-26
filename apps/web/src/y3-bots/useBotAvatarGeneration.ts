@@ -3,6 +3,7 @@ import { botAvatarGenerationFailureReason } from "@t3tools/client-runtime/state/
 import {
   type BotAvatarGenerationFailureReason,
   type BotAvatarProposal,
+  type BotChatId,
   type BotId,
   type BotImageGenConfig,
   type EnvironmentId,
@@ -30,6 +31,7 @@ export const avatarGenerationMessages = {
 export function useBotAvatarGeneration({
   environmentId,
   botId,
+  chatId,
   initialPrompt = "",
   previousProposal,
   targetId,
@@ -37,6 +39,7 @@ export function useBotAvatarGeneration({
 }: {
   environmentId: EnvironmentId;
   botId?: BotId;
+  chatId?: BotChatId;
   initialPrompt?: string;
   previousProposal?: BotAvatarProposal;
   targetId?: string;
@@ -49,7 +52,13 @@ export function useBotAvatarGeneration({
   const capabilities = capabilityQuery.data;
   const verifiedCapabilities =
     capabilityQuery.isSuccess && !capabilityQuery.isPending ? capabilities : null;
-  const target = JSON.stringify([environmentId, botId, targetId, previousProposal?.proposalId]);
+  const target = JSON.stringify([
+    environmentId,
+    botId,
+    chatId,
+    targetId,
+    previousProposal?.proposalId,
+  ]);
   const request = useBotAvatarRequest(environmentId, active, target);
   const [draftTarget, setDraftTarget] = useState(target);
   const [prompt, setPrompt] = useState(() => initialPrompt.slice(0, 2048));
@@ -119,6 +128,7 @@ export function useBotAvatarGeneration({
           : {}),
         ...localAvatarVariation(source, lastProposal?.proposalId),
         ...(botId === undefined ? {} : { botId }),
+        ...(chatId === undefined ? {} : { chatId }),
       },
     });
     const accepted = request.finish(requestId);

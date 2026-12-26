@@ -51,7 +51,7 @@ export const make = Effect.gen(function* () {
       ),
     listAvatars: (botId?: BotAvatarProposal["botId"]) =>
       avatars.read(
-        sql`SELECT record FROM y3_bot_avatar_proposals ${botId === undefined ? sql`` : sql`WHERE bot_id IS ${botId}`} ORDER BY rowid DESC LIMIT ${recentProposalLimit}`,
+        sql`SELECT record FROM y3_bot_avatar_proposals ${botId === undefined ? sql`` : sql`WHERE bot_id IS ${botId}`} ORDER BY rowid DESC ${botId == null ? sql`LIMIT ${recentProposalLimit}` : sql``}`,
       ),
     findPendingCreateAvatars: (ids: readonly BotAvatarProposal["proposalId"][], at: string) =>
       ids.length === 0

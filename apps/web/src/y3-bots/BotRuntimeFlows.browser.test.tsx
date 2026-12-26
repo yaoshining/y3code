@@ -1,6 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   BotAutomationId,
+  BotAvatarProposalId,
   BotChatId,
   BotId,
   BotOccurrenceId,
@@ -610,6 +611,25 @@ it("gates schedules and Worker sending by their saved targets, and re-authorizes
   );
   using _list = answerRpc(methods.list, () => Effect.succeed({ revision: 0, bots: [summary] }));
   using _get = answerRpc(methods.get, () => Effect.succeed(current));
+  using _avatars = answerRpc(methods.listAvatarProposals, () =>
+    Effect.succeed({
+      proposals: [
+        {
+          proposalId: BotAvatarProposalId.make("home-avatar"),
+          botId,
+          chatId: homeId,
+          sourceKind: "builtin_local" as const,
+          sourceLabel: "Local",
+          prompt: "Home avatar",
+          status: "undone" as const,
+          candidates: [],
+          expiresAt: at,
+          createdAt: at,
+        },
+      ],
+      undoableProposalId: null,
+    }),
+  );
   using _runs = answerRpc(methods.listRuns, () =>
     Effect.succeed({ items: [failed], nextCursor: null }),
   );
@@ -674,7 +694,13 @@ it("gates schedules and Worker sending by their saved targets, and re-authorizes
   });
   await expect.element(blockedSend).toBeDisabled();
   await userEvent.click(page.getByRole("button", { name: /Back to Target fixture/ }));
-  await expect.element(page.getByText("Fixture Worker", { exact: true }).last()).toBeVisible();
+  const workerFooter = page.getByText("Fixture Worker", { exact: true }).last();
+  await expect.element(workerFooter).toBeVisible();
+  const restoredAvatar = page.getByText("Avatar restored", { exact: true });
+  await expect.element(restoredAvatar).toBeVisible();
+  expect(restoredAvatar.element().compareDocumentPosition(workerFooter.element())).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
   current = {
     ...detail,
     workers: [

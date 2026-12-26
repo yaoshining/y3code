@@ -6,7 +6,8 @@ import {
   savedBotProviderReason,
 } from "./botCapability";
 import { BotAvatar } from "./BotAvatar";
-import { BotAvatarGenerationAction, BotAvatarProposals } from "./BotAvatarProposalCard";
+import { BotAvatarGenerationAction } from "./BotAvatarProposalCard";
+import { useBotAvatarTimelineItems } from "./useBotAvatarTimelineItems";
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -821,6 +822,10 @@ function BotChatView({
     (shell) => shell?.source.activityRunStatus ?? null,
   );
   const runningParent = activityStatus === "running";
+  const extraTimelineItems = useBotAvatarTimelineItems(
+    { environmentId, botId: bot.id, chatId: chat.id },
+    activityStatus,
+  );
   const managed = useManagedPolicy(environmentId);
   const ceiling = narrowCeiling(
     narrowCeiling(bot.permissionCeiling, chat.permissionCeiling),
@@ -1015,14 +1020,9 @@ function BotChatView({
                 hideHeader: true,
                 modelSelection: toThreadSelection(chat.frozenModelSelection),
                 ...(sendBlock ? { sendBlock } : {}),
+                extraTimelineItems,
                 timelineAfter: (
                   <>
-                    <BotAvatarProposals
-                      environmentId={environmentId}
-                      bot={bot}
-                      chatId={chat.id}
-                      runRevision={activityStatus}
-                    />
                     {selectedWorkers.length > 0 && (
                       <div className="grid gap-2 py-2">
                         {selectedWorkers.map((worker) => (

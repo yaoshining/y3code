@@ -113,8 +113,10 @@ import {
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
+  timelineHistoryLeadingItemId,
   liveAnswerPreview,
   type MessagesTimelineRow,
+  type MessagesTimelineRowsInput,
   type TimelineLatestRun,
 } from "./MessagesTimeline.logic";
 import { type ThreadFindMatch } from "./threadFind";
@@ -266,6 +268,7 @@ export interface MessagesTimelineHistoryControls {
 }
 
 interface MessagesTimelineProps {
+  extraTimelineItems?: MessagesTimelineRowsInput["extraTimelineItems"];
   pendingApprovals?: ReadonlyArray<PendingApproval>;
   heldApprovalRequestIds?: ReadonlySet<string> | undefined;
   respondingRequestIds?: TimelineRowSharedState["respondingRequestIds"];
@@ -446,6 +449,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingRequestId = null,
   listRef,
   timelineEntries,
+  extraTimelineItems,
   findOpen = false,
   findExpanded = false,
   findQuery = "",
@@ -775,6 +779,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
+    ...(extraTimelineItems?.length ? { extraTimelineItems } : {}),
     pendingApprovalRequestIds,
     latestRun,
     runningRunId,
@@ -1209,6 +1214,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       autoLoadSettleFrameRef.current = null;
     }
   };
+  const historyLeadingItemId = timelineHistoryLeadingItemId(rows);
   const dispatchHistoryAutoLoad = (type: "scroll" | "intent-up" | "sync" | "layout-settled") => {
     if (historyControls === undefined && historyAutoLoadRef.current.phase === "idle") return;
     const listState = listRef.current?.getState?.();
@@ -1237,18 +1243,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
         }
       }
     }
-    const firstRow = rows[0];
-    const leadingItemId =
-      firstRow === undefined
-        ? null
-        : firstRow.kind === "work" || firstRow.kind === "work-live"
-          ? (firstRow.groupedEntries[0]?.id ?? firstRow.id)
-          : firstRow.id;
     const boundary: ThreadHistoryAutoLoadBoundary = {
       hasMoreHistory: historyControls?.hasMoreHistory ?? false,
       loading: historyControls?.loading ?? false,
       error: historyControls?.error ?? null,
-      leadingItemId,
+      leadingItemId: historyLeadingItemId,
       gaps,
     };
     const next = transitionThreadHistoryAutoLoad(historyAutoLoadRef.current, {
@@ -1282,13 +1281,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const historyHasMore = historyControls?.hasMoreHistory ?? false;
   const historyLoading = historyControls?.loading ?? false;
   const historyError = historyControls?.error ?? null;
-  const firstHistoryRow = rows[0];
-  const historyLeadingItemId =
-    firstHistoryRow === undefined
-      ? null
-      : firstHistoryRow.kind === "work" || firstHistoryRow.kind === "work-live"
-        ? (firstHistoryRow.groupedEntries[0]?.id ?? firstHistoryRow.id)
-        : firstHistoryRow.id;
   const historyGapsSignature =
     historyControls?.gaps?.map((gap) => `${gap.seamItemId}:${gap.ordinal}`).join(",") ?? "";
   const syncHistoryAutoLoadStable = useStableCallback(
@@ -2214,6 +2206,7 @@ const TimelineRowContent = memo(function TimelineRowContent({
                     row.message.role === "assistant" &&
                     !row.showAssistantMeta) ||
                   row.kind === "worktree-setup" ||
+                  row.kind === "extra" ||
                   row.kind === "context-compaction" ||
                   row.kind === "event" ||
                   row.kind === "attempt-fold" ||
@@ -2262,6 +2255,7 @@ const TimelineRowContent = memo(function TimelineRowContent({
           {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
         </WorkLogBlock>
       ) : null}
+      {row.kind === "extra" ? row.content : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}

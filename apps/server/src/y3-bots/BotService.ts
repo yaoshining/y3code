@@ -1391,26 +1391,38 @@ const make = Effect.gen(function* () {
       });
       if (automation !== undefined) return yield* forbidden();
     }
-    return { bot, shell };
+    return { bot, chat, shell };
   });
   const generateAvatarFromChat = Effect.fn("BotService.generateAvatarFromChat")(function* (
     threadId: ThreadId,
     input: BotAvatarCreativeInput,
   ) {
-    const { bot, shell } = yield* interactiveCaller(threadId, true);
+    const { bot, chat, shell } = yield* interactiveCaller(threadId, true);
     const denied = new Y3BotsError({ code: "forbidden" });
-    if (!bot) return yield* denied;
+    if (!bot || !chat || chat.detachedAt !== undefined) return yield* denied;
     const result = yield* avatars.generate(input);
     return yield* serialized(
       Effect.gen(function* () {
-        const current = yield* interactiveCaller(threadId, true);
-        if (
-          current.bot?.id !== bot.id ||
-          current.bot.authVersion !== bot.authVersion ||
-          current.shell.activeRunId !== shell.activeRunId
-        )
-          return yield* denied;
-        return yield* avatars.persistProposal(input, result, current.bot);
+        const currentBot = yield* avatars.needActiveBot(bot.id);
+        return yield* avatars.persistProposalWith(
+          input,
+          result,
+          currentBot,
+          (proposal) =>
+            Effect.gen(function* () {
+              const current = yield* interactiveCaller(threadId, true);
+              if (
+                current.bot?.id !== bot.id ||
+                current.bot.authVersion !== bot.authVersion ||
+                current.chat?.id !== chat.id ||
+                current.chat.detachedAt !== undefined ||
+                current.shell.activeRunId !== shell.activeRunId
+              )
+                return yield* denied;
+              return proposal;
+            }),
+          chat.id,
+        );
       }),
     );
   });

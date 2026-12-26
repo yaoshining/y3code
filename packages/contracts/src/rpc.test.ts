@@ -13,6 +13,7 @@ import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import {
   BotAvatar,
+  BotAvatarProposal,
   BotCreateInput,
   BotCreateReceipt,
   BotDeleteInput,
@@ -83,6 +84,33 @@ describe("WebSocket RPC contracts", () => {
       isAsset({ _tag: "bot_avatar_candidate", assetId, botId: null, proposalId: "draft" }),
     ).toBe(true);
     expect(isAsset({ _tag: "bot_avatar_candidate", assetId, botId: null })).toBe(false);
+  });
+
+  it("round-trips chat-scoped and undone avatar proposals without requiring chat IDs on legacy records", () => {
+    const rpc = WsRpcGroup.requests.get(Y3_BOTS_WS_METHODS.generateAvatarCandidates);
+    if (!rpc) throw new Error("Avatar generation is not registered");
+    const decodeInput = Schema.decodeUnknownSync(rpc.payloadSchema);
+    const input = { botId: "bot-1", source: "builtin_local", prompt: "A compass" };
+    expect(decodeInput(input)).toEqual(input);
+    expect(decodeInput({ ...input, chatId: "chat-1" })).toEqual({ ...input, chatId: "chat-1" });
+
+    const codec = Schema.fromJsonString(BotAvatarProposal);
+    const decode = Schema.decodeUnknownSync(codec);
+    const legacy = {
+      proposalId: "proposal-1",
+      botId: input.botId,
+      sourceKind: input.source,
+      sourceLabel: "Built-in",
+      prompt: input.prompt,
+      candidates: [],
+      status: "applied",
+      createdAt: "2026-08-03T01:00:00.000Z",
+      appliedAt: "2026-08-03T01:01:00.000Z",
+      expiresAt: "2026-08-03T02:00:00.000Z",
+    };
+    expect(decode(JSON.stringify(legacy))).toEqual(legacy);
+    const undone = { ...legacy, chatId: "chat-1", status: "undone" };
+    expect(JSON.parse(Schema.encodeSync(codec)(decode(JSON.stringify(undone))))).toEqual(undone);
   });
 
   it("rejects server-internal commands sent to dispatchCommand", () => {

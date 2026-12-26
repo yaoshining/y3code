@@ -57,7 +57,7 @@ function hostConfig(environmentId: EnvironmentId): ServerConfig {
   };
 }
 
-it("keeps the Bot row menu clickable after the pointer leaves the row", async () => {
+it("opens the same Bot row actions by right-click, ContextMenu and Shift+F10", async () => {
   const environmentId = EnvironmentId.make("test-host");
   const bot = {
     id: BotId.make("fixture-bot"),
@@ -130,38 +130,34 @@ it("keeps the Bot row menu clickable after the pointer leaves the row", async ()
   const rowLink = screen.getByRole("link", { name: /Fixture Bot/ });
   await expect.element(rowLink.getByText("Sign-in required")).toBeVisible();
   await expect.element(rowLink.getByText("Ready", { exact: true })).not.toBeInTheDocument();
-  const row = screen.getByRole("listitem").element();
-  const trigger = screen.getByRole("button", { name: "Bot actions" });
+  expect(screen.getByRole("button", { name: "Bot actions" }).query()).toBeNull();
   const menu = page.getByRole("menu");
 
-  async function clickAction(name: string) {
-    // Reveal the trigger via focus-within, independent of the browser's hover media query.
-    (rowLink.element() as HTMLElement).focus();
-    await expect.element(trigger).toBeVisible();
-    const anchor = trigger.element();
-    await userEvent.click(trigger);
+  async function clickAction(name: string, trigger: "mouse" | "ContextMenu" | "Shift+F10") {
+    if (trigger === "mouse") {
+      await rowLink.click({ button: "right" });
+    } else {
+      (rowLink.element() as HTMLElement).focus();
+      await userEvent.keyboard(
+        trigger === "ContextMenu" ? "{ContextMenu}" : "{Shift>}{F10}{/Shift}",
+      );
+    }
     await expect.element(menu).toBeVisible();
     expect(getComputedStyle(menu.element()).getPropertyValue("-webkit-app-region")).toBe("no-drag");
-
-    const item = menu.getByRole("menuitem", { name });
-    await userEvent.hover(item);
-    expect(row.matches(":hover, :focus-within")).toBe(false);
-    expect(anchor.getBoundingClientRect().width).toBeGreaterThan(0);
-    expect(getComputedStyle(item.element()).pointerEvents).toBe("auto");
-    await userEvent.click(item);
+    await userEvent.click(menu.getByRole("menuitem", { name }));
     await expect.element(menu).not.toBeInTheDocument();
   }
 
   const input = { environmentId, input: { botId: bot.id } };
-  await clickAction("Pause Bot");
+  await clickAction("Pause Bot", "mouse");
   expect(pause).toHaveBeenCalledWith(registry, input);
-  await clickAction("Archive Bot");
+  await clickAction("Archive Bot", "ContextMenu");
   expect(archive).toHaveBeenCalledWith(registry, input);
-  await clickAction("Delete Bot");
+  await clickAction("Delete Bot", "Shift+F10");
   const dialog = page.getByRole("alertdialog");
   await expect.element(dialog).toBeVisible();
   await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
   await expect.element(dialog).not.toBeInTheDocument();
-  await clickAction("Bot settings");
+  await clickAction("Bot settings", "mouse");
   expect(screen.router?.state.location.href).toBe("/bots/test-host/fixture-bot?tab=settings");
 });

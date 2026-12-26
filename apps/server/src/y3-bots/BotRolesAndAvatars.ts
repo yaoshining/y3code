@@ -10,6 +10,7 @@ import {
   type BotAvatarCreativeInput,
   type BotAvatarProposal,
   type BotCancelAvatarGenerationInput,
+  type BotChatId,
   type AuthSessionId,
   type BotClientRequestId,
   type BotDiscardAvatarProposalInput,
@@ -32,6 +33,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ServerConfig from "../config.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Assets from "./BotAvatarAssets.ts";
 import * as Generation from "./BotAvatarGeneration.ts";
 import * as Proposals from "./BotProposalStore.ts";
@@ -66,6 +68,7 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
   const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig.ServerConfig;
   const store = yield* BotStore.BotStore;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
   const random = yield* SecureRandom.SecureRandom;
   const proposals = yield* Proposals.make;
   const generation = yield* Generation.make;
@@ -154,6 +157,19 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
     if (bot.status !== "active") return yield* conflict();
     return bot;
   });
+  const validateAvatarChat = Effect.fn("BotRolesAndAvatars.validateAvatarChat")(function* (
+    botId: BotId | undefined,
+    chatId: BotChatId,
+  ) {
+    if (botId === undefined) return yield* new Y3BotsError({ code: "invalid_input" });
+    const chat = yield* store.findChat(botId, chatId);
+    if (!chat) return yield* new Y3BotsError({ code: "not_found", botId });
+    if (chat.status !== "active" || chat.detachedAt !== undefined) return yield* conflict();
+    const shell = yield* threads
+      .getThreadShell(chat.threadId)
+      .pipe(Effect.mapError(Assets.avatarStorageError));
+    if (!shell || shell.archivedAt !== null) return yield* conflict();
+  });
   const removeFile = (assetId: BotAvatarAssetId, mimeType: Assets.AvatarMime) =>
     Assets.removeFile(assetId, mimeType).pipe(
       Effect.provideService(ServerConfig.ServerConfig, config),
@@ -188,6 +204,7 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
     result: Effect.Success<ReturnType<typeof generation.generate>>,
     bot: BotRecord | undefined,
     onPersisted: (proposal: BotAvatarProposal) => Effect.Effect<A, Y3BotsError>,
+    chatId?: BotChatId,
   ) {
     const createdAt = yield* now;
     yield* reapCandidates(createdAt);
@@ -215,6 +232,7 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
           const proposal = {
             proposalId: BotAvatarProposalId.make(yield* random.uuidV4()),
             botId,
+            ...(chatId === undefined ? {} : { chatId }),
             sourceKind: result.sourceKind,
             sourceLabel: result.sourceLabel,
             prompt: input.prompt,
@@ -240,12 +258,6 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
         ),
       );
   }, Effect.uninterruptible);
-  const persistProposal = (
-    input: BotAvatarCreativeInput,
-    result: Effect.Success<ReturnType<typeof generation.generate>>,
-    bot?: BotRecord,
-  ) => persistProposalWith(input, result, bot, Effect.succeed);
-
   type AvatarRequest = { controller: AbortController; committing: boolean };
   const inFlight = new Map<string, AvatarRequest>();
   const requestKey = (sessionId: AuthSessionId, requestId: BotClientRequestId) =>
@@ -299,21 +311,28 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
               ? Effect.fail(Generation.avatarGenerationError("cancelled"))
               : Effect.void,
           );
-          if (input.botId !== undefined) yield* needActiveBot(input.botId);
+          const { botId, chatId } = input;
+          if (botId !== undefined) yield* needActiveBot(botId);
+          if (chatId !== undefined) yield* validateAvatarChat(botId, chatId);
           yield* notCancelled;
           const result = yield* generation.generate(input, 2, signal);
           return yield* serialized(
             Effect.gen(function* () {
-              const bot = input.botId === undefined ? undefined : yield* needActiveBot(input.botId);
+              const bot = botId === undefined ? undefined : yield* needActiveBot(botId);
               yield* notCancelled;
-              return yield* persistProposalWith(input, result, bot, (proposal) =>
-                Effect.suspend(() => {
-                  // Linearize cancellation immediately before releasing the staged SQL transaction.
-                  if (signal.aborted)
-                    return Effect.fail(Generation.avatarGenerationError("cancelled"));
-                  request.committing = true;
-                  return Effect.succeed(proposal);
-                }),
+              return yield* persistProposalWith(
+                input,
+                result,
+                bot,
+                (proposal) =>
+                  Effect.gen(function* () {
+                    if (chatId !== undefined) yield* validateAvatarChat(botId, chatId);
+                    // Linearize cancellation immediately before releasing the staged SQL transaction.
+                    if (signal.aborted) return yield* Generation.avatarGenerationError("cancelled");
+                    request.committing = true;
+                    return proposal;
+                  }),
+                chatId,
               );
             }),
           );
@@ -353,7 +372,7 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
     botId,
   }: BotDiscardAvatarProposalInput) {
     const proposal = yield* needAvatar(proposalId, botId);
-    if (proposal.status === "applied") return yield* conflict();
+    if (proposal.status === "applied" || proposal.status === "undone") return yield* conflict();
     const discarded =
       proposal.status === "pending" ? ({ ...proposal, status: "discarded" } as const) : proposal;
     if (discarded !== proposal) yield* proposals.putAvatar(discarded);
@@ -428,6 +447,8 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
           current.avatar.assetId !== history.assetId
         )
           return yield* conflict();
+        const proposal = yield* needAvatar(proposalId, botId);
+        if (proposal.status !== "applied") return yield* conflict();
         const avatar = yield* decodeAvatar(history.previousAvatar).pipe(
           Effect.mapError(Assets.avatarStorageError),
         );
@@ -440,6 +461,7 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
           expectedAuthVersion: current.authVersion,
           expectedUpdatedAt: current.updatedAt,
         });
+        yield* proposals.putAvatar({ ...proposal, status: "undone" });
         yield* sql`DELETE FROM y3_bot_avatar_history WHERE bot_id = ${botId}`.pipe(
           Effect.mapError(Assets.avatarStorageError),
         );
@@ -475,7 +497,6 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
     needRole,
     needActiveBot,
     validateReference,
-    persistProposal,
     persistProposalWith,
     reapCandidates,
     claim,

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import type { BotRecord, BotSummary, EnvironmentId } from "@t3tools/contracts";
+import type { BotRecord, BotSummary, ContextMenuItem, EnvironmentId } from "@t3tools/contracts";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useSidebarMobile } from "../components/ui/sidebar";
@@ -20,7 +21,10 @@ import { useState } from "react";
 import { Button } from "../components/ui/button";
 import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../components/ui/menu";
+import { contextMenuSourceOf } from "../contextMenuSource";
+import { attachSidebarTree } from "../lib/sidebarTree";
 import { cn } from "../lib/utils";
+import { readLocalApi } from "../localApi";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -38,7 +42,18 @@ import { CreateBotDialogHost, openCreateBot } from "./CreateBotDialog";
 import { DeleteBotDialog } from "./DeleteBotDialog";
 import { useBotsIndex, useBotWritableHosts, y3Bots } from "./state";
 
-export function BotMenu({
+const botActionIcons = {
+  settings: Settings2Icon,
+  pause: PauseIcon,
+  resume: PlayIcon,
+  archive: ArchiveIcon,
+  restore: RotateCcwIcon,
+  delete: Trash2Icon,
+};
+
+type BotActionId = keyof typeof botActionIcons;
+
+function useBotActions({
   environmentId,
   bot,
   capabilityReason,
@@ -76,55 +91,92 @@ export function BotMenu({
   const canRestore = useAtomValue(y3Bots.restore.permissionAtom(environmentId));
   const canDelete = useAtomValue(y3Bots.delete.permissionAtom(environmentId));
   const target = { environmentId, input: { botId: bot.id } };
+  const items: ContextMenuItem<BotActionId>[] = [{ id: "settings", label: gt`Bot settings` }];
+  if (bot.status === "active") {
+    items.push({ id: "pause", label: gt`Pause Bot`, disabled: !canPause });
+  } else if (bot.status === "paused") {
+    items.push({
+      id: "resume",
+      label: gt`Resume Bot`,
+      disabled: !canResume || blocked !== undefined,
+    });
+  }
+  if (bot.status === "archived") {
+    items.push({
+      id: "restore",
+      label: gt`Restore Bot`,
+      disabled: !canRestore || blocked !== undefined,
+    });
+  } else {
+    items.push({ id: "archive", label: gt`Archive Bot`, disabled: !canArchive });
+  }
+  items.push({
+    id: "delete",
+    label: gt`Delete Bot`,
+    destructive: true,
+    separatorBefore: true,
+    disabled: !canDelete,
+  });
+
+  function run(id: BotActionId) {
+    const item = items.find((item) => item.id === id);
+    if (!item || item.disabled) return;
+    switch (id) {
+      case "settings":
+        return onSettings();
+      case "pause":
+        return void pause(target);
+      case "resume":
+        return void resume(target);
+      case "archive":
+        return void archive(target);
+      case "restore":
+        return void restore(target);
+      case "delete":
+        return onDelete();
+    }
+  }
+  return { items, run, blocked };
+}
+
+export function BotMenu(props: Parameters<typeof useBotActions>[0]) {
+  const gt = useGT();
+  const { items, run, blocked } = useBotActions(props);
+  const deleteItem = items.at(-1);
   return (
     <Menu>
       <MenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={gt`Bot actions`} />}>
         <EllipsisIcon />
       </MenuTrigger>
       <MenuPopup align="end">
-        <MenuItem onClick={onSettings}>
-          <Settings2Icon />
-          <T>Bot settings</T>
-        </MenuItem>
-        {bot.status === "active" && (
-          <MenuItem disabled={!canPause} onClick={() => void pause(target)}>
-            <PauseIcon />
-            <T>Pause Bot</T>
-          </MenuItem>
-        )}
-        {bot.status === "paused" && (
-          <MenuItem
-            disabled={!canResume || blocked !== undefined}
-            title={blocked}
-            onClick={() => void resume(target)}
-          >
-            <PlayIcon />
-            <T>Resume Bot</T>
-          </MenuItem>
-        )}
-        {bot.status === "archived" ? (
-          <MenuItem
-            disabled={!canRestore || blocked !== undefined}
-            title={blocked}
-            onClick={() => void restore(target)}
-          >
-            <RotateCcwIcon />
-            <T>Restore Bot</T>
-          </MenuItem>
-        ) : (
-          <MenuItem disabled={!canArchive} onClick={() => void archive(target)}>
-            <ArchiveIcon />
-            <T>Archive Bot</T>
-          </MenuItem>
-        )}
-        {bot.status !== "active" && blocked && (
+        {items.slice(0, -1).map(({ id, label, disabled }) => {
+          const Icon = botActionIcons[id];
+          return (
+            <MenuItem
+              key={id}
+              disabled={disabled ?? false}
+              title={id === "resume" || id === "restore" ? blocked : undefined}
+              onClick={() => run(id)}
+            >
+              <Icon />
+              {label}
+            </MenuItem>
+          );
+        })}
+        {props.bot.status !== "active" && blocked && (
           <div className="max-w-64 px-2 py-1 text-xs text-muted-foreground">{blocked}</div>
         )}
         <MenuSeparator />
-        <MenuItem variant="destructive" disabled={!canDelete} onClick={onDelete}>
-          <Trash2Icon />
-          <T>Delete Bot</T>
-        </MenuItem>
+        {deleteItem && (
+          <MenuItem
+            variant="destructive"
+            disabled={deleteItem.disabled ?? false}
+            onClick={() => run("delete")}
+          >
+            <Trash2Icon />
+            {deleteItem.label}
+          </MenuItem>
+        )}
       </MenuPopup>
     </Menu>
   );
@@ -193,7 +245,7 @@ export function BotsSidebarSection({
             </Button>
           </div>
           {expanded && (
-            <ul className="grid gap-1">
+            <ul ref={attachSidebarTree} className="grid gap-1">
               {visibleBots.map(({ environmentId, bot }) => (
                 <BotRow
                   key={`${environmentId}:${bot.id}`}
@@ -291,10 +343,20 @@ function BotRow({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const params = { botId: bot.id, environmentId };
   const status = botDisplayStatus(offline ? "offline" : bot.runState, bot.capabilityReason);
+  const { items, run } = useBotActions({
+    environmentId,
+    bot,
+    capabilityReason: bot.capabilityReason,
+    onSettings: () => {
+      if (isMobile) setOpenMobile(false);
+      void navigate({ to: "/bots/$environmentId/$botId", params, search: { tab: "settings" } });
+    },
+    onDelete: () => setDeleteOpen(true),
+  });
   return (
     <li
       className={cn(
-        "group/bot relative min-w-0 rounded-lg border border-transparent",
+        "relative min-w-0 rounded-lg border border-transparent",
         selected
           ? "border-sidebar-border bg-sidebar-row-selected before:absolute before:inset-y-2 before:start-0 before:w-0.5 before:rounded-full before:bg-primary"
           : "hover:bg-sidebar-row-hover",
@@ -305,6 +367,16 @@ function BotRow({
         params={params}
         search={{}}
         aria-current={selected ? "page" : undefined}
+        data-sidebar-row={`bot:${environmentId}:${bot.id}`}
+        onContextMenu={async (event) => {
+          event.preventDefault();
+          const api = readLocalApi();
+          if (!api) return;
+          const position = { x: event.clientX, y: event.clientY };
+          const source = contextMenuSourceOf(event);
+          const clicked = await settlePromise(() => api.contextMenu.show(items, position, source));
+          if (clicked._tag === "Success" && clicked.value) run(clicked.value);
+        }}
         onClick={() => {
           if (isMobile) setOpenMobile(false);
         }}
@@ -329,27 +401,11 @@ function BotRow({
               )}
             </div>
           </div>
-          <p className="truncate pe-5 text-xs text-sidebar-muted-foreground">
+          <p className="truncate text-xs text-sidebar-muted-foreground">
             {bot.latestMessagePreview ?? bot.role}
           </p>
         </div>
       </Link>
-      <div className="absolute -bottom-0.5 end-0 hidden group-focus-within/bot:block group-hover/bot:block has-data-popup-open:block pointer-coarse:block">
-        <BotMenu
-          environmentId={environmentId}
-          bot={bot}
-          capabilityReason={bot.capabilityReason}
-          onSettings={() => {
-            if (isMobile) setOpenMobile(false);
-            void navigate({
-              to: "/bots/$environmentId/$botId",
-              params,
-              search: { tab: "settings" },
-            });
-          }}
-          onDelete={() => setDeleteOpen(true)}
-        />
-      </div>
       {deleteOpen && (
         <DeleteBotDialog
           environmentId={environmentId}
