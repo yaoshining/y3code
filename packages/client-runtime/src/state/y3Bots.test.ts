@@ -1,4 +1,5 @@
 import {
+  BOT_BACKING_PROJECT_PREFIX,
   BotAvatarProposalId,
   BotChatId,
   Y3_BOTS_WS_METHODS as methods,
@@ -7,6 +8,7 @@ import {
   ProviderInstanceId,
   ProjectId,
   Y3BotsError,
+  type BotIndexEvent,
   type BotSummary,
   type ServerConfig,
 } from "@t3tools/contracts";
@@ -15,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -28,6 +31,7 @@ import {
 } from "../connection/model.ts";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
+import type { EnvironmentRpcInput, EnvironmentRpcSuccess } from "../rpc/client.ts";
 import { layerRemoteHttpClient } from "../rpc/http.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import {
@@ -67,6 +71,16 @@ function bot(name: string): BotSummary {
     runState: "idle",
   };
 }
+
+it("rejects an isolated workspace as an ordinary target before its Bot index arrives", () => {
+  const host = EnvironmentId.make("host");
+  const keys = new Set<string>();
+  const pendingHosts = new Set<EnvironmentId>();
+  expect(
+    isOrdinaryProject(host, ProjectId.make(`${BOT_BACKING_PROJECT_PREFIX}new`), keys, pendingHosts),
+  ).toBe(false);
+  expect(isOrdinaryProject(host, ProjectId.make("ordinary"), keys, pendingHosts)).toBe(true);
+});
 
 it("keeps cached ordinary projects visible during an offline cold start", () => {
   const host = EnvironmentId.make("host");
@@ -236,6 +250,9 @@ effectIt.effect(
       const [initial, botUpdated, presetsChanged, reconnected] = results;
       expect(results.map(({ snapshot }) => snapshot.revision)).toEqual([10, 11, 12, 12]);
       expect(botUpdated?.rolePresetsVersion).toBe(initial?.rolePresetsVersion);
+      expect(botUpdated?.listVersion).toBe(initial?.listVersion);
+      expect(presetsChanged?.listVersion).toBe(initial?.listVersion);
+      expect(reconnected?.listVersion).not.toBe(initial?.listVersion);
       expect(presetsChanged?.snapshot.bots).toBe(botUpdated?.snapshot.bots);
       expect(presetsChanged?.rolePresetsVersion).not.toBe(botUpdated?.rolePresetsVersion);
       expect(reconnected?.rolePresetsVersion).not.toBe(presetsChanged?.rolePresetsVersion);
@@ -276,91 +293,172 @@ effectIt.effect("does not retry a Bot index authorization error", () =>
   }),
 );
 
+type TestBotRpc = typeof methods.list | typeof methods.delete | typeof methods.listAvatarProposals;
+type TestBotClient = {
+  [Tag in TestBotRpc]?: (
+    input: EnvironmentRpcInput<Tag>,
+  ) => Effect.Effect<EnvironmentRpcSuccess<Tag>>;
+} & { [methods.subscribeIndex]: () => Stream.Stream<BotIndexEvent> };
+
+const mountBotClient = Effect.fnUntraced(function* (
+  environmentId: EnvironmentId,
+  client: TestBotClient,
+) {
+  const target = new PrimaryConnectionTarget({
+    environmentId,
+    label: "Test",
+    httpBaseUrl: "https://test.example",
+    wsBaseUrl: "wss://test.example",
+  });
+  const session = { client } as unknown as RpcSession;
+  const supervisor = EnvironmentSupervisor.of({
+    target,
+    state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+      ...AVAILABLE_CONNECTION_STATE,
+      phase: "connected",
+    }),
+    session: yield* SubscriptionRef.make(Option.some(session)),
+    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+      Option.some({
+        target,
+        environmentId,
+        label: target.label,
+        httpBaseUrl: target.httpBaseUrl,
+        socketUrl: "wss://test.example/ws",
+        httpAuthorization: { _tag: "Bearer", token: "test" } as const,
+      }),
+    ),
+    connect: Effect.void,
+    disconnect: Effect.void,
+    retryNow: Effect.void,
+    checkHttpOrigin: Effect.void,
+  });
+  const run: EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+    Effect.provideService(effect, EnvironmentSupervisor, supervisor);
+  const followStream: EnvironmentRegistry["Service"]["followStream"] = (_id, stream) =>
+    Stream.provideService(stream, EnvironmentSupervisor, supervisor);
+  const transport = EnvironmentRegistry.of({
+    run,
+    followStream,
+  } as unknown as EnvironmentRegistry["Service"]);
+  const runtime = Atom.runtime(
+    Layer.merge(
+      Layer.succeed(EnvironmentRegistry, transport),
+      layerRemoteHttpClient(() =>
+        Promise.resolve(
+          Response.json({
+            authenticated: true,
+            auth: {
+              policy: "remote-reachable",
+              bootstrapMethods: [],
+              sessionMethods: [],
+              sessionCookieName: "t3_session",
+            },
+            scopes: ["orchestration:read", "orchestration:operate", "settings:write"],
+          }),
+        ),
+      ),
+    ),
+  );
+  const config = Atom.make({ botsEnabled: true } as ServerConfig);
+  const bots = createY3BotsEnvironmentAtoms(runtime, () => config);
+  const registry = AtomRegistry.make();
+  yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+  yield* AtomRegistry.getResult(
+    registry,
+    bots
+      .canReadAtom(environmentId)
+      .pipe(
+        Atom.map((enabled) => (enabled ? AsyncResult.success(true) : AsyncResult.initial(true))),
+      ),
+    { suspendOnWaiting: true },
+  );
+  return { bots, registry, supervisor, session };
+});
+
 effectIt.effect("exposes the host's authoritative avatar undo target unchanged", () =>
   Effect.gen(function* () {
     const atlas = bot("Atlas");
     const environmentId = atlas.hostEnvironmentId;
-    const target = new PrimaryConnectionTarget({
-      environmentId,
-      label: "Test",
-      httpBaseUrl: "https://test.example",
-      wsBaseUrl: "wss://test.example",
-    });
     const undoableProposalId = BotAvatarProposalId.make("undoable");
     const avatarProposals = vi.fn(() => Effect.succeed({ proposals: [], undoableProposalId }));
-    const session = {
-      client: {
-        [methods.listAvatarProposals]: avatarProposals,
-        [methods.subscribeIndex]: () => Stream.never,
-      },
-    } as unknown as RpcSession;
-    const supervisor = EnvironmentSupervisor.of({
-      target,
-      state: yield* SubscriptionRef.make<SupervisorConnectionState>({
-        ...AVAILABLE_CONNECTION_STATE,
-        phase: "connected",
-      }),
-      session: yield* SubscriptionRef.make(Option.some(session)),
-      prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
-        Option.some({
-          target,
-          environmentId,
-          label: target.label,
-          httpBaseUrl: target.httpBaseUrl,
-          socketUrl: "wss://test.example/ws",
-          httpAuthorization: { _tag: "Bearer", token: "test" } as const,
-        }),
-      ),
-      connect: Effect.void,
-      disconnect: Effect.void,
-      retryNow: Effect.void,
-      checkHttpOrigin: Effect.void,
+    const { bots, registry } = yield* mountBotClient(environmentId, {
+      [methods.listAvatarProposals]: avatarProposals,
+      [methods.subscribeIndex]: () => Stream.never,
     });
-    const run: EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
-      Effect.provideService(effect, EnvironmentSupervisor, supervisor);
-    const followStream: EnvironmentRegistry["Service"]["followStream"] = (_id, stream) =>
-      Stream.provideService(stream, EnvironmentSupervisor, supervisor);
-    const transport = EnvironmentRegistry.of({
-      run,
-      followStream,
-    } as unknown as EnvironmentRegistry["Service"]);
-    const runtime = Atom.runtime(
-      Layer.merge(
-        Layer.succeed(EnvironmentRegistry, transport),
-        layerRemoteHttpClient(() =>
-          Promise.resolve(
-            Response.json({
-              authenticated: true,
-              auth: {
-                policy: "remote-reachable",
-                bootstrapMethods: [],
-                sessionMethods: [],
-                sessionCookieName: "t3_session",
-              },
-              scopes: ["orchestration:read"],
-            }),
-          ),
-        ),
-      ),
-    );
-    const config = Atom.make({ botsEnabled: true } as ServerConfig);
-    const bots = createY3BotsEnvironmentAtoms(runtime, () => config);
-    const registry = AtomRegistry.make();
-    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
     const atom = bots.listAvatarProposals({ environmentId, input: { botId: atlas.id } });
-    yield* AtomRegistry.getResult(
-      registry,
-      bots
-        .canReadAtom(environmentId)
-        .pipe(
-          Atom.map((enabled) => (enabled ? AsyncResult.success(true) : AsyncResult.initial(true))),
-        ),
-      { suspendOnWaiting: true },
-    );
     const result = yield* AtomRegistry.getResult(registry, atom, { suspendOnWaiting: true });
     expect(result).toEqual({ proposals: [], undoableProposalId });
     expect(avatarProposals).toHaveBeenCalledExactlyOnceWith({ botId: atlas.id });
   }),
+);
+
+effectIt.effect.each(["local", "removed", "tombstone", "snapshot", "reconnect"] as const)(
+  "refreshes the archived list with unchanged active membership (%s)",
+  (source) =>
+    Effect.gen(function* () {
+      const atlas = { ...bot("Atlas"), status: "archived" as const };
+      const echo = bot("Echo");
+      const environmentId = atlas.hostEnvironmentId;
+      const projectId = ProjectId.make("deleted-atlas");
+      const events = yield* Queue.unbounded<BotIndexEvent>();
+      const done = { revision: 2, bots: [echo], deletedBackingProjectIds: [projectId] };
+      let listing = {
+        revision: 1,
+        bots: [atlas, echo],
+        deletedBackingProjectIds: [] as ProjectId[],
+      };
+      const { bots, registry, supervisor, session } = yield* mountBotClient(environmentId, {
+        [methods.list]: () => Effect.sync(() => listing),
+        [methods.delete]: () =>
+          Effect.sync(() => {
+            listing = done;
+            return { botId: atlas.id };
+          }),
+        [methods.subscribeIndex]: () => Stream.fromQueue(events),
+      });
+      const index = bots.index(environmentId);
+      const list = bots.list({ environmentId, input: {} });
+      registry.mount(index);
+      registry.mount(list);
+      yield* Queue.offer(events, { type: "snapshot", revision: 1, bots: [echo] });
+      const before = yield* AtomRegistry.getResult(registry, index);
+      expect(yield* AtomRegistry.getResult(registry, list, { suspendOnWaiting: true })).toEqual(
+        listing,
+      );
+
+      if (source === "local") {
+        yield* bots.delete.run(registry, {
+          environmentId,
+          input: { botId: atlas.id, confirmName: atlas.name },
+        });
+      } else if (source === "snapshot" || source === "reconnect") {
+        if (source === "reconnect") {
+          yield* SubscriptionRef.set(supervisor.session, Option.none());
+        }
+        listing = done;
+        yield* Queue.offer(events, { ...done, type: "snapshot" });
+        if (source === "reconnect") {
+          yield* SubscriptionRef.set(supervisor.session, Option.some({ ...session }));
+        }
+      } else {
+        listing = done;
+        yield* Queue.offer(events, {
+          type: "delta",
+          fromRevision: 1,
+          revision: 2,
+          upserted: [],
+          removed: source === "removed" ? [atlas.id] : [],
+          ...(source === "tombstone" ? { deletedBackingProjectIds: [projectId] } : {}),
+        });
+      }
+      const after = yield* AtomRegistry.toStreamResult(registry, list).pipe(
+        Stream.filter((value) => value.revision === 2),
+        Stream.runHead,
+      );
+      expect(after).toEqual(Option.some(done));
+      expect((yield* AtomRegistry.getResult(registry, index)).bots).toEqual(before.bots);
+    }),
 );
 
 effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
@@ -393,6 +491,13 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
     ];
     for (const atom of extensionQueries) registry.mount(atom);
     bots.retryIndex(environmentId, registry);
+    const denied = yield* Effect.flip(
+      bots.delete.run(registry, {
+        environmentId,
+        input: { botId: BotId.make("Atlas"), confirmName: "Atlas" },
+      }),
+    );
+    expect(denied._tag).toBe("EnvironmentRpcUnavailableError");
     yield* TestClock.adjust(0);
     expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
     expect(registry.get(bots.create.permissionAtom(environmentId))).toBe(false);

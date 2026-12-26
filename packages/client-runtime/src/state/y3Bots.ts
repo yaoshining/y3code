@@ -2,6 +2,7 @@ import {
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
   ProjectId,
+  isBotBackingProjectId,
   type BotId,
   type BotIndexEvent,
   type BotIndexSnapshot,
@@ -87,7 +88,11 @@ export function isOrdinaryProject(
   botBackingKeys: ReadonlySet<string>,
   pendingHosts: ReadonlySet<EnvironmentId>,
 ) {
-  return !pendingHosts.has(environmentId) && !botBackingKeys.has(`${environmentId}:${projectId}`);
+  return (
+    !isBotBackingProjectId(projectId) &&
+    !pendingHosts.has(environmentId) &&
+    !botBackingKeys.has(`${environmentId}:${projectId}`)
+  );
 }
 
 export function applyBotIndexEvent(
@@ -124,7 +129,9 @@ interface RecoveredBotIndex {
   readonly snapshot: BotIndexSnapshot;
   readonly rolePresetsVersion: object;
   readonly availabilityVersion: object;
+  readonly listVersion: object;
   readonly botChanges: ReadonlyMap<BotId, number>;
+  readonly botRemovals: ReadonlyMap<BotId, object>;
   readonly snapshotVersion: object;
 }
 
@@ -153,6 +160,14 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
             : {};
         const prior = event.type === "delta" ? previous : null;
         const snapshotVersion = prior?.snapshotVersion ?? {};
+        // Removals can affect the full list even when the active membership stays the same.
+        const listVersion =
+          prior !== null &&
+          event.type === "delta" &&
+          event.removed.length === 0 &&
+          !event.deletedBackingProjectIds?.length
+            ? prior.listVersion
+            : {};
         let botChanges = prior?.botChanges ?? new Map<BotId, number>();
         if (event.type === "delta" && (event.removed.length > 0 || event.upserted.length > 0)) {
           const changes = new Map(botChanges);
@@ -161,11 +176,19 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
           }
           botChanges = changes;
         }
+        let botRemovals = prior?.botRemovals ?? new Map<BotId, object>();
+        if (event.type === "delta" && event.removed.length > 0) {
+          const removals = new Map(botRemovals);
+          for (const id of event.removed) removals.set(id, {});
+          botRemovals = removals;
+        }
         const recovered = {
           snapshot,
           rolePresetsVersion,
           availabilityVersion,
+          listVersion,
           botChanges,
+          botRemovals,
           snapshotVersion,
         };
         return Effect.succeed([recovered, [recovered]] as const);
@@ -247,6 +270,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
   const invalidation = Atom.family((_environmentId: EnvironmentId) =>
     Atom.family((_botId: BotId | null) => Atom.make<number>(0)),
   );
+  const deletionInvalidation = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.family((_botId: BotId) => Atom.make<number>(0)),
+  );
   const visibleBot = Atom.family((environmentId: EnvironmentId) =>
     Atom.family((botId: BotId) =>
       Atom.make((get) =>
@@ -264,11 +290,24 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       }),
     ),
   );
+  const botRemovalVersion = Atom.family((environmentId: EnvironmentId) =>
+    Atom.family((botId: BotId) =>
+      Atom.make((get) => {
+        const data = AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null);
+        return data?.botRemovals.get(botId) ?? data?.snapshotVersion;
+      }),
+    ),
+  );
   const liveIds = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const data = AsyncResult.getOrElse(get(index(environmentId)), () => null);
       return data === null ? null : JSON.stringify(data.bots.map(({ id }) => id).sort());
     }),
+  );
+  const listVersion = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) => AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null)?.listVersion,
+    ),
   );
   const rolePresetsVersion = Atom.family((environmentId: EnvironmentId) =>
     Atom.make(
@@ -305,21 +344,36 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
-        if (tag === methods.listRolePresets || tag === methods.getMemoryRevision) return undefined;
+        if (tag === methods.listRolePresets) return undefined;
         if (
           (tag === methods.listMemoryFiles ||
             tag === methods.readMemoryFile ||
-            tag === methods.listMemoryRevisions) &&
+            tag === methods.listMemoryRevisions ||
+            tag === methods.getMemoryRevision) &&
           "botId" in input &&
           input.botId != null
         ) {
-          return botChangeVersion(environmentId)(input.botId);
+          const botId = input.botId;
+          return Atom.make((get) => [
+            get(deletionInvalidation(environmentId)(botId)),
+            get(
+              (tag === methods.getMemoryRevision ? botRemovalVersion : botChangeVersion)(
+                environmentId,
+              )(botId),
+            ),
+          ]);
         }
         if (tag === methods.listAvatarProposals && "botId" in input && input.botId != null) {
           const botId = input.botId;
           return Atom.make((get) => {
             const bot = get(visibleBot(environmentId)(botId));
-            return [get(featureInvalidation(environmentId)(tag)), bot?.status, bot?.avatar];
+            return [
+              get(featureInvalidation(environmentId)(tag)),
+              get(deletionInvalidation(environmentId)(botId)),
+              get(botRemovalVersion(environmentId)(botId)),
+              bot?.status,
+              bot?.avatar,
+            ];
           });
         }
         if (featureQuery) return featureInvalidation(environmentId)(tag);
@@ -332,6 +386,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           tag === methods.list || tag === methods.get
             ? get(availabilityVersion(environmentId))
             : undefined,
+          tag === methods.list ? get(listVersion(environmentId)) : undefined,
         ]);
       },
     });
@@ -424,11 +479,22 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           }
           if ("botId" in input) {
             registry.update(invalidation(environmentId)(input.botId ?? null), (value) => value + 1);
+            if (tag === methods.delete && input.botId != null) {
+              registry.update(
+                deletionInvalidation(environmentId)(input.botId),
+                (value) => value + 1,
+              );
+            }
           }
         }),
     });
     return {
       ...rpc,
+      run: (registry: AtomRegistry.AtomRegistry, target: Parameters<typeof rpc.run>[1]) =>
+        Effect.suspend(() => {
+          const blocked = unavailable(target.environmentId, registry);
+          return blocked === null ? rpc.run(registry, target) : Effect.fail(blocked);
+        }),
       permissionAtom: Atom.family((environmentId: EnvironmentId | null) =>
         Atom.make(
           (get) =>

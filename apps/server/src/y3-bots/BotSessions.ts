@@ -1,4 +1,5 @@
 import {
+  BOT_BACKING_PROJECT_PREFIX,
   BotChatId,
   CommandId,
   ProjectId,
@@ -78,7 +79,7 @@ const make = Effect.gen(function* () {
       }
       const project = yield* projects
         .create({
-          projectId: ProjectId.make(yield* random.uuidV4()),
+          projectId: ProjectId.make(`${BOT_BACKING_PROJECT_PREFIX}${yield* random.uuidV4()}`),
           commandId: CommandId.make(yield* random.uuidV4()),
           title: input.name,
           workspaceRoot: input.workspace,

@@ -7,6 +7,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as Schema from "effect/Schema";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
 import * as AssetAccess from "../assets/AssetAccess.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as NativeAppIconResolver from "../assets/NativeAppIconResolver.ts";
@@ -18,6 +19,12 @@ import { VerifiedAvatarHarnesses } from "./BotAvatarGeneration.ts";
 import {
   BotClientRequestId,
   BotAutomationId,
+  isBotBackingProjectId,
+  ORCHESTRATION_V2_WS_METHODS,
+  WsOrchestrationV2SubscribeShellRpc,
+  AuthOrchestrationOperateScope,
+  type BotIndexEvent,
+  type OrchestrationV2ShellStreamItem,
   BotChatId,
   BotRolePresetId,
   BotAvatarProposalId,
@@ -53,6 +60,8 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -65,15 +74,17 @@ import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as PubSub from "effect/PubSub";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
-import { RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
+import { RpcClient, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -115,6 +126,9 @@ import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecuto
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
+import { OrchestrationDispatchWsRpcGroup, subscribeOrchestrationV2Shell } from "../ws.ts";
+import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import * as RpcInstrumentation from "../observability/RpcInstrumentation.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -226,15 +240,21 @@ const noMetadata = Effect.succeed({
   faviconPath: null,
   repositoryIdentityResolved: false,
 });
-const enrichment = Layer.succeed(ProjectEnrichment.ProjectEnrichmentService, {
-  peek: () => noMetadata,
-  request: () => Effect.void,
-  readRepositoryIdentity: () => Effect.succeed(null),
-  getAvailable: () => noMetadata,
-  invalidate: () => Effect.void,
-  refreshRepositoryIdentity: () => Effect.void,
-  subscribeChanges: Effect.never,
-});
+const enrichment = Layer.effect(
+  ProjectEnrichment.ProjectEnrichmentService,
+  Effect.gen(function* () {
+    const changes = yield* PubSub.unbounded<never>();
+    return {
+      peek: () => noMetadata,
+      request: () => Effect.void,
+      readRepositoryIdentity: () => Effect.succeed(null),
+      getAvailable: () => noMetadata,
+      invalidate: () => Effect.void,
+      refreshRepositoryIdentity: () => Effect.void,
+      subscribeChanges: PubSub.subscribe(changes),
+    };
+  }),
+);
 
 const makeConfig = Effect.gen(function* () {
   const config = yield* ProviderReplayHarness.makeReplayServerConfig("y3-bots");
@@ -431,6 +451,7 @@ const harness = (
       Layer.mergeAll(BotBridge.layer, ServerEnvironment.layerIdentity, ServerSecretStore.layer),
     ),
     Layer.provideMerge(stores),
+    Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
     Layer.provideMerge(db),
     Layer.provideMerge(platform),
   );
@@ -2250,6 +2271,232 @@ const launchOrdinaryThread = Effect.fnUntraced(function* (name: string) {
     creationSource: "web",
   });
 });
+
+it.effect("publishes a deletion delta for an already archived Bot", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId } = yield* launchOrdinaryThread("ordinary-alongside-archived-bot");
+      const ordinaryBefore = yield* orchestrator.getThreadShell(threadId);
+      expect(ordinaryBefore).not.toBeNull();
+      const { bot } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      yield* bots.archive({ botId: bot.id });
+      const clients = yield* Effect.forEach(["local", "peer"], () =>
+        Effect.gen(function* () {
+          const events = yield* Queue.unbounded<Stream.Success<typeof bots.subscribeIndex>>();
+          yield* bots.subscribeIndex.pipe(
+            Stream.runForEach((event) => Queue.offer(events, event)),
+            Effect.forkScoped,
+          );
+          const snapshot = yield* Queue.take(events);
+          expect(snapshot).toMatchObject({ type: "snapshot", bots: [] });
+          return { events, revision: snapshot.revision };
+        }),
+      );
+      const before = yield* bots.list();
+      expect(before.bots).toMatchObject([{ id: bot.id, status: "archived" }]);
+
+      yield* bots.remove({ botId: bot.id, confirmName: bot.name });
+
+      for (const { events, revision } of clients) {
+        expect(yield* Queue.take(events)).toEqual({
+          type: "delta",
+          fromRevision: revision,
+          revision: revision + 1,
+          upserted: [],
+          removed: [bot.id],
+          deletedBackingProjectIds: [bot.backingProjectId],
+        });
+      }
+      const after = {
+        revision: before.revision + 1,
+        bots: [],
+        deletedBackingProjectIds: [bot.backingProjectId],
+      };
+      expect(yield* bots.list()).toEqual(after);
+      expect(Option.getOrThrow(yield* Stream.runHead(bots.subscribeIndex))).toEqual({
+        type: "snapshot",
+        ...after,
+      });
+      yield* expectCode(bots.restore({ botId: bot.id }), "not_found");
+      expect(yield* orchestrator.getThreadShell(threadId)).toEqual(ordinaryBefore);
+    }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
+
+it.live("syncs isolated Bot creation, first send, and archived deletion over two WebSockets", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const captured = yield* Ref.make<readonly CapturingCodex.CapturedTurn[]>([]);
+    const adapter = CapturingCodex.makeCapturingCodexAdapter(captured, {
+      modelSelection: BotBridge.toModelSelection(models[0]),
+      response: "First Bot reply",
+    });
+    const runtime = harness(config, {
+      adapters: [{ ...adapter, botCapabilities: verifiedBotCapabilities }],
+    });
+    yield* Effect.gen(function* () {
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { threadId: ordinary } = yield* launchOrdinaryThread("ordinary-before-bot");
+      const ordinaryProject = ProjectId.make("ordinary-before-bot");
+      const { subscribeShell, dispatchCommand } = ORCHESTRATION_V2_WS_METHODS;
+      const shellGroup = RpcGroup.make(WsOrchestrationV2SubscribeShellRpc);
+      const group = shellGroup.merge(OrchestrationDispatchWsRpcGroup, Y3BotsRpcGroup);
+      const routes = RpcServer.layerHttp({ group, path: "/ws" }).pipe(
+        Layer.provide(RpcSerialization.layerJson),
+        Layer.provide(RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+        Layer.provide(
+          RpcInstrumentation.makeRpcInstrumentationLayer({ userAgent: undefined, surface: "web" }),
+        ),
+        Layer.provide(
+          shellGroup.toLayer({
+            [subscribeShell]: (input) => Stream.unwrap(subscribeOrchestrationV2Shell(input)),
+          }),
+        ),
+        Layer.provide(
+          OrchestrationDispatchWsRpcGroup.toLayer({
+            [dispatchCommand]: (command) =>
+              threads
+                .dispatch(
+                  ThreadManagementService.withCreationProvenance(command, {
+                    createdBy: "user",
+                    creationSource: "web",
+                  }),
+                )
+                .pipe(
+                  Effect.orDie,
+                  Effect.map(({ sequence }) => ({ sequence })),
+                ),
+          }),
+        ),
+      );
+      const context = yield* Layer.build(
+        HttpRouter.serve(routes, { disableListenLog: true }).pipe(
+          Layer.provideMerge(
+            NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
+          ),
+        ),
+      );
+      const origin = HttpServer.formatAddress(Context.get(context, HttpServer.HttpServer).address);
+      const connect = Effect.fnUntraced(function* () {
+        const protocol = yield* Layer.build(
+          RpcClient.layerProtocolSocket().pipe(
+            Layer.provide(NodeSocket.layerWebSocket(`${origin.replace(/^http/, "ws")}/ws`)),
+            Layer.provide(RpcSerialization.layerJson),
+          ),
+        );
+        return yield* RpcClient.make(group).pipe(Effect.provideContext(protocol));
+      });
+      const shellInput = { requestCompletionMarker: true, acceptShellDeltas: true };
+      const clients = yield* Effect.forEach(["creator", "peer"] as const, () =>
+        Effect.gen(function* () {
+          const client = yield* connect();
+          const shell = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+          const index = yield* Queue.unbounded<BotIndexEvent>();
+          yield* client[subscribeShell](shellInput).pipe(
+            Stream.runForEach((item) => Queue.offer(shell, item)),
+            Effect.forkScoped,
+          );
+          yield* client[rpc.subscribeIndex]({}).pipe(
+            Stream.runForEach((item) => Queue.offer(index, item)),
+            Effect.forkScoped,
+          );
+          expect(yield* Queue.take(shell)).toMatchObject({
+            kind: "snapshot",
+            snapshot: { projects: [{ id: ordinaryProject }], threads: [{ id: ordinary }] },
+          });
+          expect(yield* Queue.take(shell)).toMatchObject({ kind: "synchronized" });
+          expect(yield* Queue.take(index)).toMatchObject({ type: "snapshot", bots: [] });
+          return { client, shell, index };
+        }),
+      );
+      const [{ client: creator }] = clients;
+      const detail = yield* creator[rpc.create](botInput(yield* identity.getEnvironmentId));
+      const projectId = detail.bot.backingProjectId!;
+      const home = detail.chats[0]!;
+      expect(isBotBackingProjectId(projectId)).toBe(true);
+      expect(home.projectId).toBe(projectId);
+      expect(detail.items).toHaveLength(0);
+
+      for (const { client, shell, index } of clients) {
+        const project = yield* Queue.take(shell);
+        const thread = yield* Queue.take(shell);
+        expect(project).toMatchObject({ kind: "project.updated", project: { id: projectId } });
+        expect(thread).toMatchObject({
+          kind: "thread.updated",
+          thread: { id: home.threadId, projectId },
+        });
+        expect(
+          "sequence" in project && "sequence" in thread && project.sequence < thread.sequence,
+        ).toBe(true);
+        if (client === creator) {
+          expect(
+            yield* client[dispatchCommand](
+              nativeMessage(home.threadId, "first-bot-turn", "Bot first turn"),
+            ),
+          ).toMatchObject({ sequence: expect.any(Number) });
+        }
+        expect(yield* Queue.take(index)).toMatchObject({
+          type: "delta",
+          upserted: [{ id: detail.bot.id }],
+        });
+      }
+      const coldClient = yield* connect();
+      const cold = Option.getOrThrow(yield* Stream.runHead(coldClient[subscribeShell](shellInput)));
+      expect(cold).toMatchObject({
+        kind: "snapshot",
+        snapshot: {
+          projects: expect.arrayContaining([
+            expect.objectContaining({ id: projectId }),
+            expect.objectContaining({ id: ordinaryProject }),
+          ]),
+          threads: expect.arrayContaining([
+            expect.objectContaining({ id: home.threadId, projectId }),
+            expect.objectContaining({ id: ordinary, projectId: ordinaryProject }),
+          ]),
+        },
+      });
+      yield* worker.drain();
+      yield* waitFor(
+        home.threadId,
+        0,
+        (event) => event.type === "run.updated" && event.payload.completedAt !== null,
+      );
+      yield* worker.drain();
+      expect(yield* Ref.get(captured)).toHaveLength(1);
+      const botId = detail.bot.id;
+      yield* creator[rpc.archive]({ botId });
+      const archiveRevisions = yield* Effect.forEach(clients, ({ index }) =>
+        Effect.gen(function* () {
+          const archived = Option.getOrThrow(
+            yield* Stream.fromQueue(index).pipe(
+              Stream.filter((event) => event.type === "delta" && event.removed.includes(botId)),
+              Stream.runHead,
+            ),
+          );
+          return archived.revision;
+        }),
+      );
+      yield* creator[rpc.delete]({ botId, confirmName: detail.bot.name });
+      for (const [i, { index }] of clients.entries()) {
+        const revision = archiveRevisions[i]!;
+        expect(yield* Queue.take(index)).toEqual({
+          type: "delta",
+          fromRevision: revision,
+          revision: revision + 1,
+          upserted: [],
+          removed: [botId],
+          deletedBackingProjectIds: [projectId],
+        });
+      }
+    }).pipe(Effect.provide(runtime.layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
 
 it.effect("keeps write guards for Bot tombstones after disabling Bots", () =>
   Effect.gen(function* () {

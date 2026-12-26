@@ -24,6 +24,9 @@ import { ProviderInstanceId } from "./providerInstance.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { MIN_SCHEDULED_TASK_INTERVAL_MS, ScheduledTaskUpsertSchedule } from "./scheduledTask.ts";
 
+export const BOT_BACKING_PROJECT_PREFIX = "y3-bot-project-";
+export const isBotBackingProjectId = (id: ProjectId) => id.startsWith(BOT_BACKING_PROJECT_PREFIX);
+
 const botIdBrand = <Brand extends string>(brand: Parameters<typeof Schema.brand<Brand>>[0]) =>
   TrimmedNonEmptyString.pipe(Schema.brand<Brand>(brand));
 

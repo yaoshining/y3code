@@ -19,7 +19,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { narrowerBotCeiling as narrowCeiling } from "@t3tools/y3-bots/permissions";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
@@ -56,7 +56,7 @@ import { useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useOwnerWindow } from "../lib/ownerWindow";
 import type { BotHomeTab } from "../routes/_chat.bots.$environmentId.$botId";
-import { useProjects, useQuietThreadShell, useQuietThreadShellSelector } from "../state/entities";
+import { useProject, useQuietThreadShell, useQuietThreadShellSelector } from "../state/entities";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
 import { useManagedPolicy } from "../state/managedPolicy";
 import { useEnvironmentQuery } from "../state/query";
@@ -531,9 +531,7 @@ function BotSummaryPanel({
 }) {
   const { bot } = detail;
   const host = useEnvironmentIdentities().find((item) => item.environmentId === environmentId);
-  const project = useProjects().find(
-    (item) => item.environmentId === environmentId && item.id === bot.projectId,
-  );
+  const project = useProject(bot.projectId ? scopeProjectRef(environmentId, bot.projectId) : null);
   const managed = useManagedPolicy(environmentId);
   const ceiling = narrowCeiling(
     bot.permissionCeiling,
@@ -1130,10 +1128,8 @@ function WorkerView({
   const host = useEnvironmentIdentities().find((item) => item.environmentId === environmentId);
   const ref = worker.workerThreadId ? scopeThreadRef(environmentId, worker.workerThreadId) : null;
   const shell = useQuietThreadShell(ref);
-  const project = useProjects().find(
-    (item) =>
-      item.environmentId === environmentId && item.id === (shell?.projectId ?? chat.projectId),
-  );
+  const projectId = shell?.projectId ?? chat.projectId;
+  const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
   const resolve = useMessages();
   const { capability, provider, ceiling } = useBotTargetCapabilities(environmentId, detail).session(
     chat,

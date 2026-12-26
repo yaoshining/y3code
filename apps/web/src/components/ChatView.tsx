@@ -4634,6 +4634,7 @@ export default function ChatView(props: ChatViewProps) {
                                   !canOperateThread
                                     ? gt`This connection cannot change threads.`
                                     : (workspace?.sendBlock ??
+                                      (botOwned && activeProject === null ? gt`Loading…` : null) ??
                                       (missingWorkspace && !queuedRunEdit.isEditing
                                         ? gt`Workspace folder missing`
                                         : null) ??
