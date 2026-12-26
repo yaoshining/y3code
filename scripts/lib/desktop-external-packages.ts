@@ -6,11 +6,6 @@ const DESKTOP_RUNTIME_EXTERNAL_PREFIXES = [
   "electron-webauthn",
   "ffi-rs",
   "koffi",
-  "sharp",
-  "@img/sharp",
-  "@img/colour",
-  "detect-libc",
-  "semver",
   "@koromix/",
   "@yuuang/",
   // Playwright reads its runtime bundle/driver from disk; inlining cannot replace those files.
