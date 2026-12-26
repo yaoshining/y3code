@@ -11,6 +11,8 @@ import {
   type BotCreateProposalIdInput,
   type BotListCreateProposalsInput,
   type BotAvatar,
+  type BotAuthorizeProjectInput,
+  type BotProjectAuthorizationInput,
   type ProjectId,
   BotRunId,
   CommandId,
@@ -36,6 +38,7 @@ import {
   type BotCreateMemoryTopicInput,
   type BotGetCreateReceiptInput,
   type BotDeleteInput,
+  type BotDeletionReport,
   type BotGetMemoryRevisionInput,
   type BotIdInput,
   type BotIndexDelta,
@@ -57,6 +60,7 @@ import { stableStringify } from "@t3tools/shared/relaySigning";
 import { validateBotMemoryContent } from "@t3tools/y3-bots/memory";
 import { botTaskBucket } from "@t3tools/y3-bots/sidebar";
 import * as Context from "effect/Context";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -73,7 +77,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { isInteractiveLocalMcpThread } from "../mcp/McpInvocationContext.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { makeRunStore } from "./BotRunStore.ts";
@@ -87,6 +95,7 @@ import { forkParked } from "../serverActivation.ts";
 import { makeWorkerStore, type StoredBotWorker } from "./BotWorkerStore.ts";
 import * as BotAutomations from "./BotAutomations.ts";
 import * as BotAssignedThreads from "./BotAssignedThreads.ts";
+import * as BotDeletionReclaimer from "./BotDeletionReclaimer.ts";
 import { BotDispatch, BotExecutionBridge, toModelSelection } from "./BotExecutionBridge.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotSessions from "./BotSessions.ts";
@@ -100,11 +109,16 @@ const decodeBotMessage = Schema.decodeEffect(
 
 const fingerprintCreateRequest = Effect.fn("BotService.fingerprintCreateRequest")(function* ({
   clientRequestId: _clientRequestId,
+  authorizedProjectIds,
   ...input
 }: BotCreateInput) {
   const { defaultModelSelection } = input;
   const normalized = stableStringify({
     ...input,
+    workspaceMode: input.workspaceMode ?? "isolated",
+    ...(authorizedProjectIds?.length
+      ? { authorizedProjectIds: [...new Set(authorizedProjectIds)].sort() }
+      : {}),
     role: input.role ?? "",
     permissionCeiling: input.permissionCeiling ?? "read-only",
     soul: input.soul ?? "",
@@ -139,6 +153,10 @@ const make = Effect.gen(function* () {
   const scheduler = yield* Scheduler.Scheduler;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const terminals = yield* TerminalManager.TerminalManager;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const bridge = yield* BotExecutionBridge;
   const pinSkills = yield* makeSkillAuthorizer;
@@ -240,6 +258,62 @@ const make = Effect.gen(function* () {
       ORDER BY message.created_at DESC, message.message_id DESC LIMIT 1`;
     return row === undefined ? undefined : yield* decodeBotMessage(row.payload_json);
   });
+  // Client revisions include scoped revocations; provider snapshots use only the global policy epoch.
+  const publicBot = Effect.fn("BotService.publicBot")(function* (bot: BotRecord) {
+    return {
+      ...bot,
+      authVersion: bot.authVersion + (yield* store.projectRevocationVersion(bot.id)),
+    };
+  });
+  const projectAuthorizationFields = Effect.fn("BotService.projectAuthorizationFields")(function* (
+    botId: BotId,
+  ) {
+    const projectAuthorizations = yield* store.projectAuthorizations(botId);
+    return {
+      projectAuthorizations,
+      authorizedProjectIds: projectAuthorizations.map(({ projectId }) => projectId),
+    };
+  });
+  const ensurePrivateHome = Effect.fn("BotService.ensurePrivateHome")(function* (bot: BotRecord) {
+    if (bot.backingProjectId !== undefined || bot.workspaceMode !== "project") return bot;
+    const oldHome = yield* needChat({ botId: bot.id, chatId: bot.homeChatId });
+    const workspace = yield* memory.initialize(bot.id, true);
+    const backingProjectId = yield* sessions.resolveProject({
+      botId: bot.id,
+      name: bot.name,
+      workspace,
+    });
+    const updated = {
+      ...bot,
+      backingProjectId,
+      homeChatId: BotChatId.make(`private-${bot.homeChatId}`),
+    };
+    const home = yield* sessions.launch({
+      bot: updated,
+      kind: "home",
+      title: "Home",
+      existingHome: true,
+    });
+    yield* store.transaction(
+      Effect.gen(function* () {
+        yield* store.updateChat({ ...oldHome, kind: "job" });
+        yield* store.insertChat(home);
+        for (const automation of yield* runStore.listAutomations(bot.id)) {
+          if (automation.destination.type === "home")
+            yield* runStore.saveAutomation({
+              ...automation,
+              destination: {
+                type: "job_chat",
+                jobChatId: oldHome.id,
+                ...(oldHome.projectId === undefined ? {} : { projectId: oldHome.projectId }),
+              },
+            });
+        }
+        yield* store.update(updated);
+      }),
+    );
+    return updated;
+  }, Effect.uninterruptible);
   const summarize = Effect.fn("BotService.summarize")(function* (bot: BotRecord) {
     const reason = yield* bridge.capability(capabilityInput(bot));
     const { shells, requests } = yield* liveTasks(bot.id);
@@ -301,7 +375,8 @@ const make = Effect.gen(function* () {
         shell?.activityRunStatus === "starting" || shell?.activityRunStatus === "running",
     );
     return {
-      ...bot,
+      ...(yield* publicBot(bot)),
+      ...(yield* projectAuthorizationFields(bot.id)),
       latestMessagePreview: latest?.text?.slice(0, 512) ?? null,
       latestActivityAt: latest?.at ?? null,
       unreadCount: chatMessages.filter(
@@ -360,7 +435,7 @@ const make = Effect.gen(function* () {
   const listAtRevision = Effect.fn("BotService.listAtRevision")(function* (
     includeArchived: boolean,
   ) {
-    const bots = yield* store.list(includeArchived);
+    const bots = yield* Effect.forEach(yield* store.list(includeArchived), ensurePrivateHome);
     const activeAssignments = yield* store.listAssignments(hostEnvironmentId);
     return {
       revision: yield* Ref.get(revision),
@@ -566,7 +641,8 @@ const make = Effect.gen(function* () {
     const automations = yield* automation.listAutomations(botId);
     const reason = yield* bridge.capability(capabilityInput(bot));
     return {
-      bot,
+      bot: yield* publicBot(bot),
+      ...(yield* projectAuthorizationFields(botId)),
       ...(reason === "supported" ? {} : { capabilityReason: reason }),
       chats,
       workers: yield* workers.list(botId),
@@ -576,8 +652,8 @@ const make = Effect.gen(function* () {
     };
   });
   const get = Effect.fn("BotService.get")(function* ({ botId }: BotIdInput) {
-    return yield* detail(yield* needBot(botId));
-  });
+    return yield* detail(yield* ensurePrivateHome(yield* needBot(botId)));
+  }, serialized);
   const getCreateReceipt = Effect.fn("BotService.getCreateReceipt")(function* ({
     clientRequestId,
   }: BotGetCreateReceiptInput): Effect.fn.Return<BotCreateReceipt, Y3BotsError> {
@@ -585,16 +661,23 @@ const make = Effect.gen(function* () {
     if (receipt === undefined) return { status: "missing" };
     const bot = yield* store.find(receipt.botId);
     if (bot === undefined) return { status: "deleted", botId: receipt.botId };
-    return { status: "created", bot: yield* detail(bot) };
+    return { status: "created", bot: yield* detail(yield* ensurePrivateHome(bot)) };
   }, serialized);
-  const avatars = yield* RolesAndAvatars.make({ now, serialized, needBot, publish });
+  const avatars = yield* RolesAndAvatars.make({ now, serialized, needBot, publish, publicBot });
   const resolveSkillPins = Effect.fn("BotService.resolveSkillPins")(function* (
     bot: BotRecord,
     allowed: readonly string[],
     existing: boolean,
+    authorizedProjects?: readonly ProjectId[],
   ) {
     if (allowed.length === 0) return [];
-    const targets: Array<{ instanceId: ProviderInstanceId; cwd: string }> = [];
+    const targets: Array<{ instanceId: ProviderInstanceId; cwd: string; projectId: ProjectId }> =
+      [];
+    const authorized = new Set(
+      authorizedProjects ??
+        (yield* store.projectAuthorizations(bot.id)).map(({ projectId }) => projectId),
+    );
+    if (bot.backingProjectId !== undefined) authorized.add(bot.backingProjectId);
     const readFailed = Effect.tapError((cause) =>
       Effect.logWarning("Could not resolve a Bot skill authorization target", {
         botId: bot.id,
@@ -607,29 +690,38 @@ const make = Effect.gen(function* () {
       projectId: ProjectId | undefined,
       worktreePath?: string | null,
     ) {
-      if (worktreePath != null) targets.push({ instanceId, cwd: worktreePath });
-      else if (projectId !== undefined) {
+      if (projectId === undefined || !authorized.has(projectId)) return;
+      if (worktreePath != null) targets.push({ instanceId, cwd: worktreePath, projectId });
+      else {
         const project = yield* projects
           .getById(projectId)
           .pipe(readFailed, Effect.mapError(internal));
-        if (Option.isSome(project)) targets.push({ instanceId, cwd: project.value.workspaceRoot });
+        if (Option.isSome(project))
+          targets.push({ instanceId, cwd: project.value.workspaceRoot, projectId });
       }
     });
-    yield* add(bot.defaultModelSelection.providerInstanceId, bot.projectId ?? bot.backingProjectId);
+    for (const id of authorized) yield* add(bot.defaultModelSelection.providerInstanceId, id);
     if (existing) {
-      for (const chat of yield* store.listChats(bot.id)) {
+      const chats = (yield* store.listChats(bot.id)).filter(
+        ({ detachedAt }) => detachedAt === undefined,
+      );
+      for (const chat of chats) {
         const shell = yield* threads
           .getThreadShell(chat.threadId)
           .pipe(readFailed, Effect.mapError(internal));
         yield* add(
           chat.frozenModelSelection.providerInstanceId,
-          shell?.projectId ?? chat.projectId,
+          shell?.projectId === chat.projectId ? chat.projectId : undefined,
           shell?.worktreePath,
         );
       }
       for (const worker of yield* workerStore.list(bot.id, true)) {
         if (worker.worktreePath !== null)
-          yield* add(worker.providerInstanceId, undefined, worker.worktreePath);
+          yield* add(
+            worker.providerInstanceId,
+            chats.find(({ id }) => id === worker.chatId)?.projectId,
+            worker.worktreePath,
+          );
       }
     }
     return yield* pinSkills(targets, allowed);
@@ -659,15 +751,23 @@ const make = Effect.gen(function* () {
       let backingProjectId: ProjectId | undefined;
       let homeThreadId: ThreadId | undefined;
       const provision = Effect.gen(function* () {
-        const isolated = input.workspaceMode === "isolated";
         const projectId = input.workspaceMode === "project" ? input.projectId : undefined;
-        const workspace = yield* memory.initialize(id, isolated);
+        const authorizedProjectIds = [
+          ...new Set([
+            ...(input.authorizedProjectIds ?? []),
+            ...(projectId === undefined ? [] : [projectId]),
+          ]),
+        ];
+        yield* Effect.forEach(authorizedProjectIds, sessions.requireExternalProject, {
+          discard: true,
+        });
+        const workspace = yield* memory.initialize(id, true);
         const workspaceProject = yield* sessions.resolveProject({
+          botId: id,
           name: input.name,
           workspace,
-          ...(projectId === undefined ? {} : { projectId }),
         });
-        if (isolated) backingProjectId = workspaceProject;
+        backingProjectId = workspaceProject;
         const createdAt = yield* now;
         const bot: BotRecord = {
           id,
@@ -680,20 +780,23 @@ const make = Effect.gen(function* () {
           enabledMcpServers: input.enabledMcpServers ?? [],
           status: "active",
           hostEnvironmentId,
-          workspaceMode: input.workspaceMode,
-          ...(isolated ? { backingProjectId: workspaceProject } : { projectId: workspaceProject }),
+          workspaceMode: input.workspaceMode ?? "isolated",
+          backingProjectId: workspaceProject,
+          ...(projectId === undefined ? {} : { projectId }),
           homeChatId: BotChatId.make(yield* random.uuidV4()),
           authVersion: 0,
           createdAt,
           updatedAt: createdAt,
         };
-        const pins = yield* resolveSkillPins(bot, bot.enabledSkills, false);
+        const pins = yield* resolveSkillPins(bot, bot.enabledSkills, false, authorizedProjectIds);
         // Project and thread creation publish their own commits and must not inherit our transaction.
         const home = yield* sessions.launch({ bot, kind: "home", title: "Home" });
         homeThreadId = home.threadId;
         yield* store.transaction(
           Effect.gen(function* () {
             yield* store.insert(bot);
+            for (const projectId of authorizedProjectIds)
+              yield* store.authorizeProject(id, projectId, createdAt);
             if (pins.length > 0) yield* store.saveSkillPins(bot.id, pins);
             yield* write({
               botId: id,
@@ -755,14 +858,14 @@ const make = Effect.gen(function* () {
         const bot = yield* store.find(receipt.botId);
         if (bot === undefined)
           return yield* new Y3BotsError({ code: "deleted", botId: receipt.botId });
-        return yield* detail(bot);
+        return yield* detail(yield* ensurePrivateHome(bot));
       }
       onCommit = ({ id: botId, createdAt }) =>
         store.insertCreateReceipt({ clientRequestId, requestFingerprint, botId, createdAt });
     }
     const bot = yield* provisionBot(input, onCommit === undefined ? {} : { onCommit });
     yield* publish(bot);
-    return yield* get({ botId: bot.id });
+    return yield* detail(bot);
   }, serialized);
   const update = Effect.fn("BotService.update")(function* ({
     botId,
@@ -775,7 +878,8 @@ const make = Effect.gen(function* () {
       left.every((entry) => right.includes(entry)) && right.every((entry) => left.includes(entry));
     const current = yield* needBot(botId);
     if (
-      (expectedAuthVersion !== undefined && current.authVersion !== expectedAuthVersion) ||
+      (expectedAuthVersion !== undefined &&
+        (yield* publicBot(current)).authVersion !== expectedAuthVersion) ||
       (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt)
     )
       return yield* new Y3BotsError({ code: "conflict", botId });
@@ -826,7 +930,9 @@ const make = Effect.gen(function* () {
             authVersion: changedAuthority ? current.authVersion + 1 : current.authVersion,
           };
           yield* store.update(bot, {
-            ...(expectedAuthVersion === undefined ? {} : { expectedAuthVersion }),
+            ...(expectedAuthVersion === undefined
+              ? {}
+              : { expectedAuthVersion: current.authVersion }),
             ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
           });
           if (reauthorizeSkills || changedSkills) {
@@ -848,7 +954,7 @@ const make = Effect.gen(function* () {
       yield* automation.reconcile(bot);
     }
     yield* publish(bot);
-    return bot;
+    return yield* publicBot(bot);
   }, serialized);
   const setStatus = Effect.fn("BotService.setStatus")(function* (
     { botId }: BotIdInput,
@@ -860,7 +966,7 @@ const make = Effect.gen(function* () {
       return yield* new Y3BotsError({ code: "invalid_transition", botId });
     if (status === "active")
       yield* bridge.requireCapability({ ...capabilityInput(previous), botId });
-    if (status === previous.status) return previous;
+    if (status === previous.status) return yield* publicBot(previous);
     const bot = {
       ...previous,
       status,
@@ -886,13 +992,16 @@ const make = Effect.gen(function* () {
       yield* automation.reconcile(bot);
     }
     yield* publish(bot);
-    return bot;
+    return yield* publicBot(bot);
   }, serialized);
   const stopOwnedThread = Effect.fn("BotService.stopOwnedThread")(function* (
     botId: BotId,
     threadId: ThreadId,
+    reason = "Bot deleted",
+    stopDelegatedTasks = true,
   ) {
-    const failure = () => new Y3BotsError({ code: "conflict", botId });
+    const failure = (cause: unknown) =>
+      new Y3BotsError({ code: "conflict", botId, detail: String(cause) });
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failure));
     if (shell === null || shell.deletedAt !== null) return;
     const stopCommandId = CommandId.make(`y3-bot-delete-stop:${yield* random.uuidV4()}`);
@@ -902,7 +1011,8 @@ const make = Effect.gen(function* () {
         type: "thread.stop",
         threadId,
         commandId: stopCommandId,
-        reason: "Bot deleted",
+        reason,
+        stopDelegatedTasks,
       })
       .pipe(Effect.mapError(failure));
     const requested = new Set(
@@ -939,7 +1049,7 @@ const make = Effect.gen(function* () {
           threadId,
           runId: run.id,
           commandId,
-          reason: "Bot deleted",
+          reason,
           holdQueue: true,
           allowAlreadySettled: true,
         })
@@ -949,7 +1059,7 @@ const make = Effect.gen(function* () {
       const result = yield* threads
         .waitForThread({ projectId: shell.projectId, threadId, runId: run.id, timeoutMs: 15_000 })
         .pipe(Effect.mapError(failure));
-      if (result.timedOut) return yield* failure();
+      if (result.timedOut) return yield* failure("Timed out interrupting the Bot run");
     }
     // The terminal event cancels the approval, but the Stop follow-up and checkpoint still write.
     const effects = yield* Effect.forEach(interruptCommands, outbox.listByCommandId).pipe(
@@ -961,94 +1071,329 @@ const make = Effect.gen(function* () {
     for (const runId of new Set([...requested, ...active.map(({ id }) => id)])) {
       if (runId !== null) settling.push(`effect:checkpoint.capture:${runId}`);
     }
-    yield* Effect.forEach(settling, outbox.awaitSettled, { discard: true }).pipe(
+    const drained = yield* Effect.forEach(settling, outbox.awaitSettled, { discard: true }).pipe(
       Effect.timeoutOption(15_000),
       Effect.mapError(failure),
     );
+    if (Option.isNone(drained)) return yield* failure("Timed out settling the Bot interruption");
   });
-  const remove = Effect.fn("BotService.delete")(function* (input: BotDeleteInput) {
-    const bot = yield* needBot(input.botId);
-    if (bot.name !== input.confirmName)
-      return yield* new Y3BotsError({ code: "confirmation_mismatch", botId: bot.id });
-    const revoked = {
-      ...bot,
-      status: "archived",
-      authVersion: bot.authVersion + 1,
-      updatedAt: BotStore.nextBotUpdatedAt(bot.updatedAt, yield* now),
-    } as const;
-    const authorityChanges = yield* assignments.detachForDelete(bot.id, store.update(revoked)).pipe(
-      Effect.tap((changes) =>
-        changes.length === 0
-          ? Effect.void
-          : publishIndexDelta([], [bot.id], { authorityChanges: changes }),
-      ),
-      Effect.uninterruptible,
-    );
-    if (gateway !== undefined)
-      yield* Effect.forEach(authorityChanges, ({ threadId }) => gateway.forgetThread(threadId), {
-        discard: true,
-      });
-    yield* invalidateThreadAuthority(revoked);
-    yield* workers.abortWorkers(revoked);
-    const ownedThreads = new Set([
-      ...(yield* store.listChats(bot.id))
-        .filter(({ kind }) => kind !== "assigned")
-        .map(({ threadId }) => threadId),
-      ...(yield* workerStore.list(bot.id)).flatMap(({ workerThreadId }) =>
-        workerThreadId === null ? [] : [workerThreadId],
-      ),
-    ]);
-    yield* Effect.forEach(ownedThreads, (id) => stopOwnedThread(bot.id, id), {
-      concurrency: 4,
-      discard: true,
-    });
-    yield* automation.abortRuns(revoked);
-    const backingProjectId = yield* memory.withMutations(({ remove }) =>
+  const authorizeProject = Effect.fn("BotService.authorizeProject")(function* ({
+    botId,
+    projectId,
+    confirmed,
+  }: BotAuthorizeProjectInput) {
+    if (confirmed !== true) return yield* new Y3BotsError({ code: "forbidden", botId });
+    const bot = yield* ensurePrivateHome(yield* needBot(botId));
+    if (bot.status === "archived")
+      return yield* new Y3BotsError({ code: "invalid_transition", botId });
+    yield* sessions.requireExternalProject(projectId);
+    const at = yield* now;
+    const newPins = (yield* store.isProjectAuthorized(bot.id, projectId))
+      ? []
+      : (yield* resolveSkillPins(bot, bot.enabledSkills, false, [projectId])).filter(
+          (pin) => pin.projectId === projectId,
+        );
+    const authorization = yield* authorizationCommit(
       store.transaction(
         Effect.gen(function* () {
-          const projectId = yield* store.permanentlyDelete(bot, revoked.updatedAt);
-          yield* remove(bot.id);
-          return projectId;
+          const authorization = yield* store.authorizeProject(botId, projectId, at);
+          if (newPins.length > 0)
+            yield* store.saveSkillPins(bot.id, [
+              ...(yield* store.skillPins(bot.id)).filter((pin) => pin.projectId !== projectId),
+              ...newPins,
+            ]);
+          return authorization;
         }),
       ),
     );
-    if (authorityChanges.length === 0 || backingProjectId !== undefined) {
+    yield* publish(bot);
+    return authorization;
+  }, serialized);
+  const completeProjectRevocation = Effect.fn("BotService.completeProjectRevocation")(function* ({
+    botId,
+    projectId,
+  }: BotProjectAuthorizationInput) {
+    const current = yield* needBot(botId);
+    const chats = (yield* store.listChats(botId)).filter(
+      (chat) => chat.projectId === projectId && chat.detachedAt === undefined,
+    );
+    const chatIds = new Set(chats.map(({ id }) => id));
+    yield* authorizationCommit(
+      store.transaction(
+        Effect.gen(function* () {
+          for (const id of chatIds) {
+            yield* store.revokeNativeMessages(id);
+            yield* workerStore.revokeChatWorkers(id);
+          }
+          const pins = yield* store.skillPins(botId);
+          if (pins.some((pin) => pin.projectId === projectId))
+            yield* store.saveSkillPins(
+              botId,
+              pins.filter((pin) => pin.projectId !== projectId),
+            );
+        }),
+      ),
+    );
+    yield* automation.revokeProject(botId, chatIds);
+    yield* workers.abortWorkers(current, chatIds);
+    const affected = new Set([
+      ...chats.map(({ threadId }) => threadId),
+      ...(yield* workerStore.list(botId)).flatMap(({ chatId, workerThreadId }) =>
+        chatIds.has(chatId) && workerThreadId !== null ? [workerThreadId] : [],
+      ),
+    ]);
+    for (const id of affected) {
+      if (gateway !== undefined) yield* gateway.forgetThread(id);
+      const reason = "Bot project authorization revoked";
+      yield* stopOwnedThread(botId, id, reason, false);
+      yield* awaitDeletionEffects(botId, id);
+      if (!chats.some((chat) => chat.threadId === id && chat.kind === "assigned"))
+        yield* forgetProviderSessions(botId, id, true, reason);
+    }
+    const authorityChanges = yield* assignments.detachForDelete(
+      botId,
+      store.finishProjectRevocation(botId, projectId),
+      projectId,
+    );
+    if (authorityChanges.length > 0) yield* publishIndexDelta([], [], { authorityChanges });
+    yield* publish(current);
+  });
+  const revokeProjectAuthorization = Effect.fn("BotService.revokeProjectAuthorization")(function* (
+    input: BotProjectAuthorizationInput,
+  ) {
+    const bot = yield* ensurePrivateHome(yield* needBot(input.botId));
+    const at = BotStore.nextBotUpdatedAt(bot.updatedAt, yield* now);
+    const revoked = yield* authorizationCommit(
+      store.revokeProject(input.botId, input.projectId, at),
+    );
+    yield* publish(yield* needBot(input.botId));
+    yield* completeProjectRevocation(input);
+    return revoked;
+  }, serialized);
+  const getDeletionReport = Effect.fn("BotService.getDeletionReport")(function* ({
+    jobId,
+  }: {
+    jobId: string;
+  }) {
+    const [report] = yield* store.listDeletionReports({ jobId });
+    if (report === undefined) return yield* new Y3BotsError({ code: "not_found" });
+    return report;
+  });
+  const deletion = yield* BotDeletionReclaimer.make;
+  const deletionFailure = (botId: BotId, detail: string) =>
+    new Y3BotsError({ code: "conflict", botId, detail });
+  const awaitDeletionEffects = Effect.fn("BotService.awaitDeletionEffects")(function* (
+    botId: BotId,
+    threadId: ThreadId,
+  ) {
+    const pending = yield* sql<{ id: string }>`SELECT effect_id AS id
+      FROM orchestration_v2_effect_outbox WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+        AND effect_type NOT IN ('scheduled-tasks.cleanup', 'terminal.cleanup', 'preview.cleanup',
+          'attachment.cleanup', 'thread-content.purge', 'provider-session.detach', 'thread-title.generate')`.pipe(
+      Effect.mapError(() => deletionFailure(botId, "Could not read queued thread effects")),
+    );
+    const drained = yield* Effect.forEach(pending, ({ id }) => outbox.awaitSettled(id), {
+      discard: true,
+    }).pipe(
+      Effect.timeoutOption(15_000),
+      Effect.mapError(() => deletionFailure(botId, "Could not settle queued thread effects")),
+    );
+    if (Option.isNone(drained))
+      return yield* deletionFailure(botId, "Timed out draining thread effects");
+  });
+  const deleteOwnedThread = Effect.fn("BotService.deleteOwnedThread")(function* (
+    botId: BotId,
+    threadId: ThreadId,
+  ) {
+    yield* orchestrator
+      .withThreadAuthorityLocks(
+        [threadId],
+        Effect.gen(function* () {
+          const shell = yield* threads.getThreadShell(threadId);
+          if (shell === null || shell.deletedAt !== null) return;
+          const command = {
+            type: "thread.delete",
+            threadId,
+            commandId: CommandId.make(`y3-bot-delete-thread:${threadId}`),
+          } as const;
+          const thread = yield* projection.getThreadRecords(
+            threadId,
+            [
+              "runs",
+              "attempts",
+              "nodes",
+              "providerTurns",
+              "runtimeRequests",
+              "subagents",
+              "providerSessions",
+            ],
+            { recentCommandRuns: { keepRunIds: [] }, runtimeRequestStatuses: ["pending"] },
+          );
+          const at = yield* DateTime.now;
+          const plan = yield* planThreadDeletion({
+            command,
+            projection: thread,
+            now: at,
+            idAllocator,
+            attachmentIds: yield* projection.getThreadAttachmentIds(threadId),
+          });
+          const committed = yield* eventSink.commitCommand({
+            commandId: command.commandId,
+            commandType: command.type,
+            threadId,
+            acceptedAt: at,
+            events: plan.events,
+            effects: plan.effects,
+          });
+          if (committed.receipt.status !== "accepted")
+            return yield* Effect.fail("Thread deletion was rejected");
+        }),
+      )
+      .pipe(Effect.mapError((cause) => deletionFailure(botId, String(cause))));
+  });
+  const forgetProviderSessions = Effect.fn("BotService.forgetProviderSessions")(function* (
+    botId: BotId,
+    threadId: ThreadId,
+    owned: boolean,
+    reason = "Bot deleted",
+  ) {
+    const failure = (cause: unknown) => deletionFailure(botId, String(cause));
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failure));
+    if (shell === null || shell.deletedAt !== null) return;
+    const records = yield* projection
+      .getThreadRecords(threadId, ["providerSessions"])
+      .pipe(Effect.mapError(failure));
+    for (const session of records.providerSessions) {
+      if (session.status === "stopped") continue;
+      yield* providerSessions
+        .detach({ threadId, providerSessionId: session.id, revokeMcpCredential: true })
+        .pipe(Effect.mapError(failure));
+      if (!owned) continue;
+      yield* orchestrator
+        .dispatch({
+          type: "provider-session.detach",
+          threadId,
+          providerSessionId: session.id,
+          commandId: CommandId.make(`y3-bot-detach:${yield* random.uuidV4()}`),
+          reason,
+        })
+        .pipe(Effect.mapError(failure));
+    }
+  });
+  const stopDeletionExecution = Effect.fn("BotService.stopDeletionExecution")(function* (
+    snapshot: BotStore.DeletionSnapshot,
+    didDetach: (changes: NonNullable<BotIndexDelta["authorityChanges"]>) => void,
+  ) {
+    const { bot, ownedThreads, assignedThreads } = snapshot;
+    yield* avatars.abortBotGeneration(bot.id);
+    const at = yield* now;
+    yield* authorizationCommit(
+      store.transaction(
+        Effect.gen(function* () {
+          for (const { projectId } of yield* store.projectAuthorizations(bot.id)) {
+            yield* store.revokeProject(bot.id, projectId, at);
+          }
+          for (const chat of yield* store.listChats(bot.id)) {
+            yield* store.revokeNativeMessages(chat.id);
+            yield* workerStore.revokeChatWorkers(chat.id);
+          }
+          for (const entry of yield* runStore.listAutomations(bot.id)) {
+            if (entry.enabled || entry.nextRunAt !== null)
+              yield* runStore.saveAutomation({
+                ...entry,
+                enabled: false,
+                nextRunAt: null,
+                updatedAt: at,
+              });
+          }
+        }),
+      ),
+    );
+    yield* automation.clearQueued(bot.id, "bot_archived");
+    yield* workers.abortWorkers(bot);
+    const attached = new Set(
+      (yield* store.listChats(bot.id))
+        .filter(({ kind, detachedAt }) => kind === "assigned" && detachedAt === undefined)
+        .map(({ threadId }) => threadId),
+    );
+    for (const threadId of [...ownedThreads, ...assignedThreads.filter((id) => attached.has(id))]) {
+      if (gateway !== undefined) yield* gateway.forgetThread(threadId);
+      yield* stopOwnedThread(bot.id, threadId, "Bot deleted", false);
+      yield* awaitDeletionEffects(bot.id, threadId);
+      yield* forgetProviderSessions(bot.id, threadId, !attached.has(threadId));
+    }
+    didDetach(yield* assignments.detachForDelete(bot.id, Effect.void));
+    for (const threadId of ownedThreads) {
+      yield* terminals
+        .close({ threadId, deleteHistory: true })
+        .pipe(Effect.mapError((cause) => deletionFailure(bot.id, String(cause))));
+    }
+  });
+  const reclaimDeletedThreads = Effect.fn("BotService.reclaimDeletedThreads")(function* ({
+    bot,
+    ownedThreads,
+  }: BotStore.DeletionSnapshot) {
+    for (const threadId of ownedThreads) yield* deleteOwnedThread(bot.id, threadId);
+    yield* store.sealDeletionThreads(bot.id);
+  });
+  const resumeDeletion = Effect.fn("BotService.resumeDeletion")(function* (
+    report: BotDeletionReport,
+  ) {
+    let authorityChanges: BotIndexDelta["authorityChanges"];
+    const result = yield* deletion.resume(
+      report,
+      (snapshot) =>
+        stopDeletionExecution(snapshot, (changes) => {
+          if (changes.length > 0) authorityChanges = changes;
+        }),
+      reclaimDeletedThreads,
+      (id, backingProjectId) =>
+        publishIndexDelta([], [id], {
+          ...(authorityChanges === undefined ? {} : { authorityChanges }),
+          ...(backingProjectId === undefined
+            ? {}
+            : { deletedBackingProjectIds: [backingProjectId] }),
+        }),
+    );
+    if (result.status === "failed")
       yield* publishIndexDelta(
         [],
-        authorityChanges.length === 0 ? [bot.id] : [],
-        backingProjectId === undefined
-          ? undefined
-          : { deletedBackingProjectIds: [backingProjectId] },
+        [report.botId],
+        authorityChanges === undefined ? undefined : { authorityChanges },
       );
-    }
-    if (backingProjectId !== undefined) {
-      // Archiving is metadata-only; deleting a project would also delete its thread history.
-      yield* projects
-        .update({
-          projectId: backingProjectId,
-          commandId: CommandId.make(yield* random.uuidV4()),
-          archived: true,
-        })
-        .pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Could not archive a deleted Bot's backing project", {
-              botId: bot.id,
-              cause,
-            }),
-          ),
-        );
-    }
-    return { botId: bot.id };
-  }, serialized);
-  const createChat = Effect.fn("BotService.createChat")(function* (input: BotCreateChatInput) {
+    return result;
+  });
+  const remove = Effect.fn("BotService.delete")(function* (input: BotDeleteInput) {
+    const [existing] = yield* store.listDeletionReports({ botId: input.botId });
+    if (existing !== undefined)
+      return { botId: input.botId, report: yield* resumeDeletion(existing) };
     const bot = yield* needBot(input.botId);
+    if (bot.name !== input.confirmName)
+      return yield* new Y3BotsError({ code: "confirmation_mismatch", botId: bot.id });
+    const report = yield* memory.withMutations(() => authorizationCommit(deletion.start(bot)));
+    return { botId: bot.id, report: yield* resumeDeletion(report) };
+  }, serialized);
+  yield* forkParked(
+    serialized(
+      Effect.gen(function* () {
+        for (const report of yield* store.pendingDeletionReports) yield* resumeDeletion(report);
+      }).pipe(
+        Effect.catch((cause) => Effect.logWarning("Could not resume Bot deletion jobs", { cause })),
+      ),
+    ),
+  );
+  const createChat = Effect.fn("BotService.createChat")(function* (input: BotCreateChatInput) {
+    const bot = yield* ensurePrivateHome(yield* needBot(input.botId));
     if (bot.status !== "active")
       return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
+    const projectId = input.projectId ?? bot.backingProjectId;
+    if (projectId === undefined)
+      return yield* new Y3BotsError({ code: "unavailable", botId: bot.id });
     const chat = yield* sessions.launch({
       bot,
       title: input.title,
       kind: "job",
-      ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+      projectId,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.permissionCeiling === undefined
         ? {}
@@ -1143,6 +1488,15 @@ const make = Effect.gen(function* () {
     slug,
     ...input
   }: BotCreateMemoryTopicInput) {
+    if (input.projectId !== undefined) {
+      yield* sessions.requireExternalProject(input.projectId);
+      if (!(yield* store.isProjectAuthorized(input.botId, input.projectId)))
+        return yield* new Y3BotsError({
+          code: "forbidden",
+          botId: input.botId,
+          authorizationReason: "project_not_authorized",
+        });
+    }
     return yield* commitMemory({ ...input, path: `topics/${slug}.md`, expectedRevision: null });
   }, serialized);
   const getMemoryRevision = Effect.fn("BotService.getMemoryRevision")(function* (
@@ -1400,7 +1754,7 @@ const make = Effect.gen(function* () {
     const { bot, chat, shell } = yield* interactiveCaller(threadId, true);
     const denied = new Y3BotsError({ code: "forbidden" });
     if (!bot || !chat || chat.detachedAt !== undefined) return yield* denied;
-    const result = yield* avatars.generate(input);
+    const result = yield* avatars.generateForBot(bot.id, input);
     return yield* serialized(
       Effect.gen(function* () {
         const currentBot = yield* avatars.needActiveBot(bot.id);
@@ -1429,19 +1783,12 @@ const make = Effect.gen(function* () {
   const validateProject = Effect.fn("BotService.validateProposalProject")(function* (
     mode: BotCreateInput["workspaceMode"],
     projectId: ProjectId | undefined,
+    authorizedProjectIds: readonly ProjectId[] = [],
   ) {
     if ((mode === "project") !== (projectId !== undefined))
       return yield* new Y3BotsError({ code: "invalid_input" });
-    if (
-      projectId !== undefined &&
-      Option.isNone(
-        yield* projects
-          .getById(projectId)
-          .pipe(Effect.mapError(RolesAndAvatars.projectUnavailable)),
-      )
-    ) {
-      return yield* new Y3BotsError({ code: "not_found" });
-    }
+    if (projectId !== undefined) yield* sessions.requireExternalProject(projectId);
+    yield* Effect.forEach(authorizedProjectIds, sessions.requireExternalProject, { discard: true });
   });
   const resolveCreateRolePreset = Effect.fn("BotService.resolveCreateRolePreset")(function* ({
     rolePresetId,
@@ -1483,7 +1830,7 @@ const make = Effect.gen(function* () {
       ceiling: permissionCeiling,
       mcpServers: enabledMcpServers,
     });
-    yield* validateProject(input.workspaceMode, input.projectId);
+    yield* validateProject(input.workspaceMode, input.projectId, input.authorizedProjectIds);
     const soul = input.soul ?? preset?.soul ?? RolesAndAvatars.defaultSoul;
     if (!validateBotMemoryContent(soul).ok)
       return yield* new Y3BotsError({ code: "unsafe_memory" });
@@ -1530,7 +1877,10 @@ const make = Effect.gen(function* () {
                   avatarProposalId: avatarProposal.proposalId,
                   avatarCandidateId: candidate.candidateId,
                 }),
-            workspaceMode: input.workspaceMode,
+            workspaceMode: input.workspaceMode ?? "isolated",
+            ...(input.authorizedProjectIds === undefined
+              ? {}
+              : { authorizedProjectIds: input.authorizedProjectIds }),
             ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
             defaultModelSelection,
             soul,
@@ -1620,7 +1970,8 @@ const make = Effect.gen(function* () {
     const workspaceMode = input.workspaceMode ?? proposal.workspaceMode;
     const projectId =
       input.projectId ?? (workspaceMode === "project" ? proposal.projectId : undefined);
-    yield* validateProject(workspaceMode, projectId);
+    const authorizedProjectIds = input.authorizedProjectIds ?? proposal.authorizedProjectIds ?? [];
+    yield* validateProject(workspaceMode, projectId, authorizedProjectIds);
     const draft = {
       name: input.name ?? proposal.name,
       role: input.role ?? proposal.role,
@@ -1661,6 +2012,7 @@ const make = Effect.gen(function* () {
         hostEnvironmentId,
         ...draft,
         avatar,
+        authorizedProjectIds,
         ...(projectId === undefined
           ? { workspaceMode: "isolated" }
           : { workspaceMode: "project", projectId }),
@@ -1696,6 +2048,7 @@ const make = Effect.gen(function* () {
             ...previous,
             ...draft,
             workspaceMode,
+            authorizedProjectIds,
             ...(projectId === undefined ? {} : { projectId }),
             status: "confirmed",
             createdBotId: bot.id,
@@ -1712,7 +2065,7 @@ const make = Effect.gen(function* () {
       },
     );
     yield* publish(bot);
-    return yield* get({ botId: bot.id });
+    return yield* detail(bot);
   }, serialized);
   const changeAutomation = <A, I extends BotIdInput>(
     input: I,
@@ -1880,6 +2233,17 @@ const make = Effect.gen(function* () {
     "y3-bots",
     serialized(
       Effect.gen(function* () {
+        for (const revocation of yield* store.pendingProjectRevocations) {
+          yield* completeProjectRevocation(revocation).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not finish Bot project revocation", {
+                botId: revocation.botId,
+                projectId: revocation.projectId,
+                cause,
+              }),
+            ),
+          );
+        }
         for (const bot of yield* store.list(true)) {
           const workersChanged = yield* workers.tick(bot);
           if ((yield* automation.tick(bot)) || workersChanged) yield* publish(bot);
@@ -1891,6 +2255,11 @@ const make = Effect.gen(function* () {
     list,
     subscribeIndex,
     listEligibleBotsForProject: assignments.listEligibleBotsForProject,
+    previewThreadAssignment: assignments.previewThreadAssignment,
+    authorizeProject,
+    revokeProjectAuthorization,
+    listDeletionReports: store.listDeletionReports,
+    getDeletionReport,
     assignThread: (input: import("@t3tools/contracts").BotAssignThreadInput) =>
       changeThreadAuthority(input),
     unassignThread: (input: import("@t3tools/contracts").BotUnassignThreadInput) =>
@@ -1921,7 +2290,7 @@ const make = Effect.gen(function* () {
       return worker;
     }, serialized),
     stopWorker: (input: BotWorkerIdInput) => changeAutomation(input, workers.stopWorker),
-    get: (input: BotIdInput) => serialized(get(input)),
+    get,
     create,
     getCreateReceipt,
     update,

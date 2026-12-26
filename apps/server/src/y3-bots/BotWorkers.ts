@@ -17,7 +17,7 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { BotWorkerProject, BotExecutionBridge } from "./BotExecutionBridge.ts";
+import { BotExecutionBridge } from "./BotExecutionBridge.ts";
 import { resolveNativeBotRun } from "./BotRunAttribution.ts";
 import { makeRunStore, type StoredBotRun } from "./BotRunStore.ts";
 import * as BotSessions from "./BotSessions.ts";
@@ -481,8 +481,12 @@ export const make = Effect.gen(function* () {
       for (const row of yield* workers.list(bot.id, true))
         if (row.autonomousRunId === runId) yield* cancelOriginal(row);
     }),
-    abortWorkers: Effect.fn("BotWorkers.abortWorkers")(function* (bot: BotRecord) {
+    abortWorkers: Effect.fn("BotWorkers.abortWorkers")(function* (
+      bot: BotRecord,
+      chatIds?: ReadonlySet<StoredBotWorker["chatId"]>,
+    ) {
       for (const row of yield* workers.list(bot.id)) {
+        if (chatIds !== undefined && !chatIds.has(row.chatId)) continue;
         if (!(yield* cancelFollowups(row, true)))
           yield* cancelOriginal(yield* recoverReservation(row));
       }
@@ -503,12 +507,22 @@ export const make = Effect.gen(function* () {
       if (!chat) return yield* new Y3BotsError({ code: "not_found", botId: bot.id });
       if (bot.status !== "active" || chat.status !== "active")
         return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
+      if (
+        chat.projectId === undefined ||
+        (input.projectId !== undefined && input.projectId !== chat.projectId)
+      )
+        return yield* new Y3BotsError({
+          code: "forbidden",
+          botId: bot.id,
+          detail: "A Bot worker must stay in its parent project.",
+        });
+      yield* execution.assertChatScope(bot, chat);
       const existing = yield* workers.findByRequest(bot.id, input.clientRequestId);
       if (existing !== undefined && existing.chatId !== input.chatId)
         return yield* new Y3BotsError({ code: "invalid_input", botId: bot.id });
       if (existing?.taskId != null) return existing;
-      const projectId = input.projectId ?? chat.projectId;
-      if (projectId === undefined || (yield* launch.isNonGitProject(projectId))) {
+      const projectId = chat.projectId;
+      if (yield* launch.isNonGitProject(projectId)) {
         return yield* new Y3BotsError({
           code: "invalid_input",
           botId: bot.id,
@@ -575,7 +589,6 @@ export const make = Effect.gen(function* () {
           },
         })
         .pipe(
-          Effect.provideService(BotWorkerProject, projectId),
           Effect.mapError(
             (error) =>
               new Y3BotsError({

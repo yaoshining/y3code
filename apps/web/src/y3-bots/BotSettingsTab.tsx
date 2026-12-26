@@ -42,6 +42,8 @@ import { MigrateChatDialog, toThreadSelection } from "./BotChatDialogs";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { BotPageBody, BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { y3Bots } from "./state";
+import { BotProjectAuthorizations } from "./BotProjectAuthorizations";
+import { BotDeletionReportsButton } from "./BotDeletionReports";
 
 export function BotPauseButton({
   environmentId,
@@ -392,6 +394,8 @@ export function BotSettingsTab({
                 />
               )}
             </header>
+            <BotProjectAuthorizations environmentId={environmentId} detail={detail} />
+            <BotDeletionReportsButton environmentId={environmentId} />
             <form
               className="grid gap-4"
               onSubmit={async (event) => {

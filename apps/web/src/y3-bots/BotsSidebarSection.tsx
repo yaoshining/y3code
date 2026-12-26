@@ -40,6 +40,7 @@ import {
 } from "./botCapability";
 import { CreateBotDialogHost, openCreateBot } from "./CreateBotDialog";
 import { DeleteBotDialog } from "./DeleteBotDialog";
+import { BotDeletionReportsButton } from "./BotDeletionReports";
 import { useBotsIndex, useBotWritableHosts, y3Bots } from "./state";
 
 const botActionIcons = {
@@ -282,7 +283,10 @@ export function BotsSidebarSection({
           onClose={() => setArchivedOpen(false)}
         >
           {visibleHosts.map((id) => (
-            <ArchivedHost key={id} environmentId={id} onOpen={() => setArchivedOpen(false)} />
+            <div key={id} className="grid gap-2">
+              <ArchivedHost environmentId={id} onOpen={() => setArchivedOpen(false)} />
+              <BotDeletionReportsButton environmentId={id} onOpen={() => setArchivedOpen(false)} />
+            </div>
           ))}
         </BotDialog>
       )}

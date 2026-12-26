@@ -13,6 +13,8 @@ import {
   type BotThreadBlockingReason,
   type BotPermissionCeiling,
   type BotRecord,
+  type BotPreviewThreadAssignmentResult,
+  type ProjectId,
   type BotTransferThreadInput,
   type BotUnassignThreadInput,
   type EnvironmentId,
@@ -59,6 +61,9 @@ const changeInput = (
     target: "botId" in input ? input.botId : "targetBotId" in input ? input.targetBotId : null,
     version: "expectedConfirmationVersion" in input ? input.expectedConfirmationVersion : null,
     ceiling: "ceiling" in input ? input.ceiling : null,
+    ...("authorizeProject" in input && input.authorizeProject === true
+      ? { authorizeProject: true }
+      : {}),
   });
 
 export const make = Effect.fn("BotAssignedThreads.make")(function* (
@@ -128,6 +133,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
   const busyReason = Effect.fn("BotAssignedThreads.busyReason")(function* (
     state: State,
     probeRuntime: boolean,
+    deleting = false,
   ) {
     const {
       records: { thread, runs, runtimeRequests, contextTransfers, subagents, providerThreads },
@@ -136,7 +142,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
       return "runtime_request_pending" as const;
     if (runs.length > 0) return "turn_active" as const;
     if (bridge.hasActiveToolCall(thread.id)) return "tool_call_active" as const;
-    if (thread.worktreePath === null) {
+    if (!deleting && thread.worktreePath === null) {
       const unresolved = yield* sql`SELECT 1 FROM orchestration_v2_projection_runs
         WHERE thread_id = ${thread.id} AND ordinal >= ${thread.authorityProviderBoundary ?? 0}
           AND status IN ('failed', 'interrupted')
@@ -144,16 +150,17 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
           AND json_extract(payload_json, '$.workspacePreparation.type') = 'worktree' LIMIT 1`;
       if (unresolved.length > 0) return "workspace_preparation_pending" as const;
     }
-    if (state.assignment !== null) {
+    if (state.chat?.kind === "assigned") {
       const busyWorker = yield* sql`SELECT 1 FROM y3_bot_workers AS worker
-        WHERE worker.chat_id = ${state.assignment.chatId} AND (
+        WHERE worker.chat_id = ${state.chat.id} AND (
           EXISTS (SELECT 1 FROM orchestration_v2_projection_runs AS run
             WHERE run.thread_id = worker.worker_thread_id
               AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')) OR
           EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests AS request
             WHERE request.thread_id = worker.worker_thread_id AND request.status = 'pending') OR
           EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox AS effect
-            WHERE effect.thread_id = worker.worker_thread_id AND effect.status IN ('pending', 'running'))
+            WHERE effect.thread_id = worker.worker_thread_id AND effect.status IN ('pending', 'running')
+              AND (${deleting ? 1 : 0} = 0 OR effect.effect_type NOT IN ('provider-session.detach', 'thread-title.generate')))
         ) LIMIT 1`;
       if (busyWorker.length > 0) return "worker_active" as const;
     }
@@ -170,7 +177,8 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
     if (contextTransfers.some(({ status }) => status === "pending") || thread.handoff !== undefined)
       return "handoff_pending" as const;
     const unsettled = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
-      WHERE thread_id = ${thread.id} AND status IN ('pending', 'running') LIMIT 1`;
+      WHERE thread_id = ${thread.id} AND status IN ('pending', 'running')
+        AND (${deleting ? 1 : 0} = 0 OR effect_type NOT IN ('provider-session.detach', 'thread-title.generate')) LIMIT 1`;
     if (unsettled.length > 0) return "effect_settling" as const;
     if (probeRuntime && (yield* orchestrator.threadAuthorityBackgroundBusy(thread.id)))
       return "provider_work_active" as const;
@@ -213,8 +221,6 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
     if (
       bot.id === state.bot?.id ||
       bot.status !== "active" ||
-      bot.workspaceMode !== "project" ||
-      bot.projectId !== thread.projectId ||
       bot.hostEnvironmentId !== hostEnvironmentId
     )
       return;
@@ -231,15 +237,16 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
       ({ instanceId }) => instanceId === model.providerInstanceId,
     );
     if (provider === undefined) return;
-    const cap = narrowerBotCeiling(
-      thread.runtimeMode,
-      state.chat?.permissionCeiling ?? thread.runtimeMode,
-    );
+    const cap =
+      state.authority.restore === null
+        ? thread.runtimeMode
+        : (yield* decodeRestore(state.authority.restore).pipe(Effect.mapError(fault))).runtimeMode;
     const policy = yield* bridge.permissions({
       bot,
       projectId: thread.projectId,
       ceiling: cap,
-      runtimeMode: thread.runtimeMode,
+      runtimeMode: cap,
+      threadOverrides: thread.toolOverrides,
     });
     const narrowed =
       requested === undefined ? policy.ceiling : narrowerBotCeiling(requested, policy.ceiling);
@@ -250,7 +257,8 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
             bot,
             projectId: thread.projectId,
             ceiling: narrowed,
-            runtimeMode: thread.runtimeMode,
+            runtimeMode: cap,
+            threadOverrides: thread.toolOverrides,
           });
     const supported = yield* bridge.capability({
       model: toModelSelection(model),
@@ -294,7 +302,11 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
           if (busyReasonCode === null && eligibilityReasonCode === null)
             for (const bot of yield* store.list()) {
               const result = yield* candidate(state, bot);
-              if (result !== undefined) eligibleBots.push(result.preview);
+              if (
+                result !== undefined &&
+                (yield* store.isProjectAuthorized(bot.id, state.records.thread.projectId))
+              )
+                eligibleBots.push(result.preview);
             }
           return {
             environmentId: hostEnvironmentId,
@@ -305,6 +317,84 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
             busyReasonCode,
             eligibilityReasonCode,
             eligibleBots,
+          };
+        }),
+      );
+    },
+  );
+
+  const previewThreadAssignment = Effect.fn("BotAssignedThreads.previewThreadAssignment")(
+    function* ({
+      threadId,
+    }: {
+      threadId: ThreadId;
+    }): Effect.fn.Return<BotPreviewThreadAssignmentResult, Y3BotsError> {
+      return yield* orchestrator.withThreadAuthorityLocks(
+        [threadId],
+        Effect.gen(function* () {
+          const state = yield* readState(threadId);
+          const projectId = state.records.thread.projectId;
+          const busyReasonCode = yield* busyReason(state, true);
+          const eligibilityReasonCode = ineligibleReason(state, yield* DateTime.now);
+          const candidates = yield* Effect.forEach(
+            yield* store.list(),
+            Effect.fnUntraced(function* (bot) {
+              const identity = { botId: bot.id, botName: bot.name, role: bot.role };
+              const blocked =
+                eligibilityReasonCode ?? (busyReasonCode === null ? null : "thread_busy");
+              if (blocked !== null)
+                return {
+                  ...identity,
+                  ineligibleReason: blocked,
+                  canAuthorizeProject: false,
+                } as const;
+              if (bot.status === "paused")
+                return {
+                  ...identity,
+                  ineligibleReason: "paused",
+                  canAuthorizeProject: false,
+                } as const;
+              if (bot.id === state.bot?.id)
+                return {
+                  ...identity,
+                  ineligibleReason: "already_assigned",
+                  canAuthorizeProject: false,
+                } as const;
+              const result = yield* candidate(state, bot);
+              const authorized = yield* store.isProjectAuthorized(bot.id, projectId);
+              if (!authorized)
+                return {
+                  ...identity,
+                  ineligibleReason: "project_not_authorized",
+                  canAuthorizeProject: true,
+                  ...(result === undefined ? {} : { preview: result.preview }),
+                } as const;
+              if (result === undefined)
+                return {
+                  ...identity,
+                  ineligibleReason: "provider_incompatible",
+                  canAuthorizeProject: false,
+                } as const;
+              return {
+                ...identity,
+                ineligibleReason: null,
+                canAuthorizeProject: false,
+                preview: result.preview,
+              } as const;
+            }),
+          );
+          return {
+            environmentId: hostEnvironmentId,
+            threadId,
+            authorityEpoch: state.authority.epoch,
+            assignment: state.assignment,
+            projectId,
+            busyReasonCode,
+            eligibilityReasonCode,
+            candidates,
+            eligibleBots: candidates.flatMap((row) =>
+              row.ineligibleReason === null ? [row.preview] : [],
+            ),
           };
         }),
       );
@@ -442,6 +532,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
     commandId: CommandId,
     at: DateTime.Utc,
     persist: Effect.Effect<void, Y3BotsError>,
+    deleting = false,
   ) {
     const first = plans[0];
     if (first === undefined) return yield* persist;
@@ -458,7 +549,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
           ({ result }) =>
             Effect.gen(function* () {
               const state = yield* readState(result.threadId);
-              const busy = yield* busyReason(state, false);
+              const busy = yield* busyReason(state, false, deleting);
               if (busy !== null) return yield* blocked("conflict", busy);
               if (state.authority.epoch + 1 !== result.authorityEpoch)
                 return yield* conflict("Thread authority changed.");
@@ -507,10 +598,29 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
           const busy = yield* busyReason(state, true);
           if (busy !== null) return yield* blocked("conflict", busy);
           let target: Effect.Success<ReturnType<typeof candidate>> = undefined;
+          let authorize = Effect.void as Effect.Effect<void, Y3BotsError>;
           if ("expectedConfirmationVersion" in input) {
             const reason = ineligibleReason(state, at);
             if (reason !== null) return yield* blocked("forbidden", reason);
             const bot = yield* store.find("botId" in input ? input.botId : input.targetBotId);
+            const { thread } = state.records;
+            const projectId = thread.projectId;
+            yield* bridge.assertWorkspaceActionAllowed({
+              action: "scripts",
+              projectId,
+              cwd: thread.worktreePath ?? state.project?.workspaceRoot,
+            });
+            if (bot !== undefined && !(yield* store.isProjectAuthorized(bot.id, projectId))) {
+              if (!("authorizeProject" in input) || input.authorizeProject !== true)
+                return yield* new Y3BotsError({
+                  code: "forbidden",
+                  botId: bot.id,
+                  authorizationReason: "project_not_authorized",
+                });
+              authorize = store
+                .authorizeProject(bot.id, projectId, DateTime.formatIso(at))
+                .pipe(Effect.asVoid);
+            }
             target = bot === undefined ? undefined : yield* candidate(state, bot, input.ceiling);
             if (target === undefined)
               return yield* new Y3BotsError({
@@ -526,11 +636,15 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
             [plan],
             commandId,
             at,
-            store.insertAuthorityReceipt(
-              threadId,
-              clientRequestId,
-              fingerprint,
-              yield* encodeReceipt(plan.result).pipe(Effect.mapError(fault)),
+            authorize.pipe(
+              Effect.andThen(
+                store.insertAuthorityReceipt(
+                  threadId,
+                  clientRequestId,
+                  fingerprint,
+                  yield* encodeReceipt(plan.result).pipe(Effect.mapError(fault)),
+                ),
+              ),
             ),
           );
           return { result: plan.result, previousBotId: state.chat?.botId, replayed: false };
@@ -542,9 +656,15 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
   const detachForDelete = Effect.fn("BotAssignedThreads.detachForDelete")(function* (
     botId: BotId,
     persistDeletionGuard: Effect.Effect<void, Y3BotsError>,
+    projectId?: ProjectId,
   ) {
     const ids = (yield* store.listChats(botId))
-      .filter(({ kind, detachedAt }) => kind === "assigned" && detachedAt === undefined)
+      .filter(
+        (chat) =>
+          chat.kind === "assigned" &&
+          chat.detachedAt === undefined &&
+          (projectId === undefined || chat.projectId === projectId),
+      )
       .map(({ threadId }) => threadId);
     return yield* orchestrator.withThreadAuthorityLocks(
       ids,
@@ -555,13 +675,17 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
           const plans: Plan[] = [];
           for (const id of ids) {
             const state = yield* readState(id);
-            if (state.assignment?.botId !== botId)
+            if (
+              state.chat?.kind !== "assigned" ||
+              state.chat.botId !== botId ||
+              state.authority.restore === null
+            )
               return yield* conflict("Thread authority changed.");
-            const reason = yield* busyReason(state, true);
+            const reason = yield* busyReason(state, true, true);
             if (reason !== null) return yield* blocked("conflict", reason);
             plans.push(yield* planChange(state, undefined, commandId, at));
           }
-          yield* commit(plans, commandId, at, persistDeletionGuard);
+          yield* commit(plans, commandId, at, persistDeletionGuard, true);
           return plans.map(({ result }) => result) satisfies NonNullable<
             BotIndexDelta["authorityChanges"]
           >;
@@ -570,5 +694,5 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
     );
   });
 
-  return { listEligibleBotsForProject, change, detachForDelete };
+  return { listEligibleBotsForProject, previewThreadAssignment, change, detachForDelete };
 });

@@ -3,6 +3,7 @@ import {
   BotOccurrenceId,
   BotRunId,
   BotWorkerId,
+  BOT_BACKING_PROJECT_PREFIX,
   type BotProviderAuthState,
   type BotProviderCapabilityReason,
   type ProviderInstanceId,
@@ -11,6 +12,7 @@ import {
   type CommandId,
   Y3BotsError,
   isRuntimeModeAbove,
+  isBotBackingProjectId,
   type BotChat,
   type BotModelSelection,
   type BotProviderCapabilities,
@@ -45,6 +47,8 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -59,6 +63,7 @@ import { resolveNativeBotRun } from "./BotRunAttribution.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { makeRunStore } from "./BotRunStore.ts";
 import * as BotStore from "./BotStore.ts";
+import { directoryIdentity } from "./BotDeletionPaths.ts";
 import { makeWorkerStore, type StoredBotWorker } from "./BotWorkerStore.ts";
 
 export const BOT_THREAD_PREFIX = "y3-bot-";
@@ -97,10 +102,17 @@ export const BotDispatch = Context.Reference<boolean>("t3/y3-bots/BotDispatch", 
 
 // Stamped at the authorized client entry point; the wire cannot supply this key.
 export const NativeBotDispatch = Symbol("NativeBotDispatch");
+const PreparedBotWorkspace = Symbol("PreparedBotWorkspace");
+export const bindPreparedBotWorkspace = <
+  C extends Extract<OrchestrationV2ServerCommand, { type: "thread.metadata.update" }>,
+>(
+  command: C,
+) => ({ ...command, [PreparedBotWorkspace]: true as const });
 const BotMessageAdmission = Symbol("BotMessageAdmission");
 const ThreadAuthorityAdmission = Symbol("ThreadAuthorityAdmission");
 type BotCommand = OrchestrationV2ServerCommand & {
   readonly [NativeBotDispatch]?: true;
+  readonly [PreparedBotWorkspace]?: true;
   readonly [ThreadAuthorityAdmission]?: ReadonlyMap<ThreadId, number>;
   readonly [BotMessageAdmission]?: {
     readonly chatId: BotChat["id"];
@@ -118,13 +130,6 @@ const isOwnerWorkerMessage = (
 type WorkerReportControls = ProjectionStore.ProjectionRecords<
   "runs" | "messages" | "subagents" | "providerThreads" | "turnItems"
 >;
-
-export const BotWorkerProject = Context.Reference<ProjectId | undefined>(
-  "t3/y3-bots/BotWorkerProject",
-  {
-    defaultValue: () => undefined,
-  },
-);
 
 const workerIsActive = (worker: StoredBotWorker) =>
   worker.status === "running" || worker.status === "needs_you" || worker.status === "queued";
@@ -150,6 +155,8 @@ interface ExecutionBridge {
   readonly hasActiveToolCall: (threadId: ThreadId) => boolean;
   readonly isThreadDeleted: (threadId: ThreadId) => Check<boolean>;
   readonly assertThreadWritable: (threadId: ThreadId) => Check<void>;
+  readonly assertWorkspaceActionAllowed: (input: WorkspaceAction) => Check<void>;
+  readonly assertChatScope: (bot: BotRecord, chat: BotChat) => Check<void>;
   readonly permissions: PermissionResolver;
   readonly beforeThreadMutation: (
     command: OrchestrationV2ServerCommand,
@@ -183,9 +190,18 @@ interface ExecutionBridge {
     threadId: ThreadId,
     runtimeMode: RuntimeMode,
   ) => Check<
-    (Policy & { readonly authVersion: number; readonly botId: BotRecord["id"] }) | undefined
+    | (Policy & {
+        readonly authVersion: number;
+        readonly projectAuthorizationRevision: string | null;
+        readonly botId: BotRecord["id"];
+      })
+    | undefined
   >;
   readonly beforeDispatch: (command: BotCommand) => Check<OrchestrationV2ServerCommand>;
+  readonly onWorkspacePrepared: (
+    threadId: ThreadId,
+    events: readonly OrchestrationV2DomainEvent[],
+  ) => Check<void>;
   readonly onMessageAccepted: (
     command: Extract<BotCommand, { type: "message.dispatch" }>,
     events: readonly OrchestrationV2DomainEvent[],
@@ -240,11 +256,11 @@ const protectedThreads = (command: BotCommand): readonly ThreadId[] => {
   if (command.type === "thread.fork" || command.type === "thread.merge_back")
     return [command.sourceThreadId, command.targetThreadId];
   if (command.type === "thread.metadata.update")
-    return command[NativeBotDispatch] === true &&
-      (command.branch !== undefined ||
-        command.worktreePath !== undefined ||
-        command.continuation !== undefined ||
-        command.limitRecovery !== undefined)
+    return command.worktreePath !== undefined ||
+      (command[NativeBotDispatch] === true &&
+        (command.branch !== undefined ||
+          command.continuation !== undefined ||
+          command.limitRecovery !== undefined))
       ? [command.threadId]
       : [];
   if (command.type === "runtime-request.respond")
@@ -320,6 +336,8 @@ const disabled: ExecutionBridge = {
   hasActiveToolCall: () => false,
   isThreadDeleted: () => Effect.succeed(false),
   assertThreadWritable: () => Effect.void,
+  assertWorkspaceActionAllowed: () => Effect.void,
+  assertChatScope: () => Effect.fail(disabledError),
   permissions: () => Effect.fail(disabledError),
   beforeThreadMutation: (command) => checkAuthorityCommit(zeroEpoch, command, () => Effect.void),
   authStateChanges: Stream.empty,
@@ -327,6 +345,7 @@ const disabled: ExecutionBridge = {
   requireCapability: () => Effect.fail(disabledError),
   beforeTurn: () => Effect.undefined,
   onMessageAccepted: () => Effect.void,
+  onWorkspacePrepared: () => Effect.void,
   context: () => Effect.succeed(""),
   tools: () => Effect.undefined,
   beforeDispatch: (command) => admitAuthority(zeroEpoch, command),
@@ -341,6 +360,67 @@ export const BotExecutionBridge = Context.Reference<ExecutionBridge>(
   { defaultValue: () => disabled },
 );
 
+type WorkspaceAction = {
+  readonly action: "editor" | "git" | "scripts" | "terminal" | "move" | "task-folder";
+  readonly threadId?: ThreadId | undefined;
+  readonly projectId?: ProjectId | undefined;
+  readonly cwd?: string | null | undefined;
+  readonly targetPath?: string | null | undefined;
+};
+const workspaceDenied = (detail: string) => new Y3BotsError({ code: "forbidden", detail });
+const makeWorkspacePathGuard = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const canonical = Effect.fn("BotExecutionBridge.canonicalWorkspacePath")(function* (cwd: string) {
+    let current = path.resolve(cwd);
+    const missing: string[] = [];
+    for (;;) {
+      const resolved = yield* fs
+        .realPath(current)
+        .pipe(
+          Effect.catch((error) =>
+            error.reason._tag === "NotFound"
+              ? Effect.undefined
+              : Effect.fail(workspaceDenied("Workspace path could not be verified.")),
+          ),
+        );
+      if (resolved !== undefined) return path.join(resolved, ...missing.toReversed());
+      const parent = path.dirname(current);
+      if (parent === current)
+        return yield* workspaceDenied("Workspace path could not be verified.");
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  });
+  const inside = (root: string, candidate: string) => {
+    const relative = path.relative(root, candidate);
+    return (
+      relative === "" ||
+      (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`))
+    );
+  };
+  const privateRoots = [
+    path.resolve(baseDir, "bots"),
+    path.resolve(baseDir, ".bot-deletion-quarantine"),
+  ];
+  const isPrivate = Effect.fn("BotExecutionBridge.isPrivateWorkspacePath")(function* (cwd: string) {
+    if (privateRoots.some((root) => inside(root, path.resolve(cwd)))) return true;
+    const target = yield* canonical(cwd);
+    for (const root of privateRoots) if (inside(yield* canonical(root), target)) return true;
+    return false;
+  });
+  const samePath = Effect.fn("BotExecutionBridge.sameWorkspacePath")(function* (
+    a: string,
+    b: string,
+  ) {
+    const [left, right] = yield* Effect.all([fs.realPath(a), fs.realPath(b)]).pipe(
+      Effect.mapError(() => workspaceDenied("Bot workspace checkout is unavailable.")),
+    );
+    return left === right;
+  });
+  return { canonical, inside, isPrivate, samePath };
+});
 const make = Effect.gen(function* () {
   const store = yield* BotStore.BotStore;
   const runs = yield* makeRunStore;
@@ -350,6 +430,22 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const projection = yield* ProjectionStore.ProjectionStoreV2;
   const permissions = yield* makePermissionResolver;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const { canonical, inside, isPrivate, samePath } = yield* makeWorkspacePathGuard;
+  const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem;
+  const checkoutIdentity = Effect.fnUntraced(
+    function* (checkout: string) {
+      const info = yield* fs.lstat(checkout);
+      if (info.type !== "Directory") return null;
+      const real = yield* fs.realPath(checkout);
+      return yield* Effect.try({
+        try: () => directoryIdentity(real, real),
+        catch: () => workspaceDenied("Bot worker checkout could not be verified."),
+      });
+    },
+    Effect.mapError(() => workspaceDenied("Bot worker checkout could not be verified.")),
+  );
   const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const gateway = yield* Effect.serviceOption(McpGateway.McpGateway);
@@ -388,19 +484,96 @@ const make = Effect.gen(function* () {
   const lastAuth = new Map<ProviderInstanceId, BotProviderAuthState>();
   const beforeThreadMutation = Effect.fn("BotExecutionBridge.beforeThreadMutation")(function* (
     threadId: ThreadId,
+    drainingCommand?: BotCommand["type"],
   ) {
     const tombstone = yield* store.deletedThreadOwner(threadId);
-    if (tombstone !== undefined)
+    const drainsExecution =
+      drainingCommand === "thread.stop" ||
+      drainingCommand === "run.interrupt" ||
+      drainingCommand === "queued-run.cancel" ||
+      drainingCommand === "thread.background-work.settle" ||
+      drainingCommand === "subagent.stop" ||
+      drainingCommand === "provider-session.detach" ||
+      drainingCommand === "delegated_task.completion-delivery.dispose";
+    if (tombstone !== undefined && (tombstone.draining === 0 || !drainsExecution))
       return yield* new Y3BotsError({
         code: "deleted",
         ...(tombstone.botId === null ? {} : { botId: tombstone.botId }),
         detail: "This thread is read-only because its Bot was permanently deleted.",
       });
   });
+  const beforeCommand = Effect.fn("BotExecutionBridge.beforeCommand")(function* (
+    command: BotCommand,
+    cascadeIds: readonly ThreadId[] = [],
+  ) {
+    const protectedIds = protectedThreads(command);
+    for (const threadId of new Set([...mutationThreads(command), ...cascadeIds])) {
+      yield* beforeThreadMutation(threadId, command.type);
+      if (
+        command.type === "thread.metadata.update" &&
+        command.worktreePath !== undefined &&
+        (yield* ownsThread(threadId))
+      ) {
+        const worker =
+          command[PreparedBotWorkspace] === true
+            ? yield* workers.findByThread(threadId)
+            : undefined;
+        if (worker === undefined || worker.authorityRevoked)
+          return yield* workspaceDenied("Bot-managed threads cannot change workspace.");
+        yield* checkChat(worker.originThreadId);
+      }
+      if (!protectedIds.includes(threadId)) continue;
+      const chat = yield* store.findChatByThread(threadId);
+      if (chat?.kind === "assigned" && (yield* store.isDeletingOrDeleted(chat.botId)))
+        return yield* new Y3BotsError({ code: "deleted", botId: chat.botId });
+    }
+  });
   const projectionError = (cause: ProjectionStore.ProjectionStoreV2Error) =>
     Effect.logWarning("Could not read Bot thread state", { cause }).pipe(
       Effect.andThen(Effect.fail(new Y3BotsError({ code: "internal" }))),
     );
+  const projectReadFailure = (cause: ProjectStore.ProjectStoreV2Error) =>
+    Effect.logWarning("Could not read Bot project scope", { cause }).pipe(
+      Effect.andThen(Effect.fail(new Y3BotsError({ code: "internal" }))),
+    );
+  const liveProject = Effect.fn("BotExecutionBridge.liveProject")(function* (id: ProjectId) {
+    const result = yield* projects.get(id).pipe(Effect.catch(projectReadFailure));
+    if (Option.isNone(result) || result.value.archivedAt !== null)
+      return yield* workspaceDenied("Bot project is unavailable.");
+    return result.value;
+  });
+  const assertChatScope = Effect.fn("BotExecutionBridge.assertChatScope")(function* (
+    bot: BotRecord,
+    chat: BotChat,
+  ) {
+    const shell = yield* projection
+      .getThreadShell(chat.threadId)
+      .pipe(Effect.catch(projectionError));
+    if (
+      chat.projectId === undefined ||
+      shell === null ||
+      shell.projectId !== chat.projectId ||
+      shell.deletedAt !== null ||
+      shell.archivedAt !== null
+    )
+      return yield* workspaceDenied("Bot thread workspace no longer matches its scope.");
+    const project = yield* liveProject(chat.projectId);
+    const checkout = shell.worktreePath ?? project.workspaceRoot;
+    if (chat.kind === "assigned" && chat.workspaceLabel !== checkout)
+      return yield* workspaceDenied("Bot thread workspace changed after assignment.");
+    if (bot.backingProjectId === chat.projectId) return;
+    if (yield* isPrivate(checkout))
+      return yield* workspaceDenied("An external Bot project cannot use a private Bot directory.");
+    if (
+      isBotBackingProjectId(chat.projectId) ||
+      !(yield* store.isProjectAuthorized(bot.id, chat.projectId))
+    )
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        botId: bot.id,
+        authorizationReason: "project_not_authorized",
+      });
+  });
   const checkChat = Effect.fn("BotExecutionBridge.checkChat")(function* (threadId: ThreadId) {
     yield* beforeThreadMutation(threadId);
     const chat = yield* store.findChatByThread(threadId);
@@ -409,6 +582,7 @@ const make = Effect.gen(function* () {
     if (!bot || bot.status !== "active" || chat.status !== "active") {
       return yield* new Y3BotsError({ code: "invalid_transition", botId: chat.botId });
     }
+    yield* assertChatScope(bot, chat);
     return { bot, chat };
   });
   const checkOwnedThread = Effect.fn("BotExecutionBridge.checkOwnedThread")(function* (
@@ -432,12 +606,135 @@ const make = Effect.gen(function* () {
       (!allowStaleWorker && worker.authVersion !== owned.bot.authVersion)
     )
       return yield* new Y3BotsError({ code: "forbidden", botId: owned.bot.id });
+    const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
+    if (shell !== null) {
+      const parent = yield* projection
+        .getThreadShell(worker.originThreadId)
+        .pipe(Effect.catch(projectionError));
+      if (
+        parent === null ||
+        shell.projectId !== parent.projectId ||
+        shell.deletedAt !== null ||
+        shell.archivedAt !== null
+      )
+        return yield* workspaceDenied("Bot worker workspace no longer matches its parent project.");
+      if (shell.worktreePath !== parent.worktreePath) {
+        if (shell.worktreePath === null)
+          return yield* workspaceDenied("Bot worker cannot fall back to the project checkout.");
+        // A worker may use its own checkout only when workspace preparation recorded it.
+        const [checkout] = yield* sql<{
+          identity: string | null;
+        }>`SELECT directory_identity AS identity
+          FROM y3_bot_owned_worktrees WHERE worktree_path = ${shell.worktreePath}
+            AND thread_id = ${threadId} AND chat_id = ${owned.chat.id}
+            AND bot_id = ${owned.bot.id} AND project_id = ${parent.projectId}`.pipe(
+          Effect.mapError(() => workspaceDenied("Bot worker checkout could not be verified.")),
+        );
+        if (
+          checkout === undefined ||
+          checkout.identity === null ||
+          checkout.identity !== (yield* checkoutIdentity(shell.worktreePath))
+        )
+          return yield* workspaceDenied(
+            "Bot worker checkout does not belong to its parent thread.",
+          );
+      }
+    }
     return { ...owned, worker };
   });
+  const assertWorkspaceActionAllowed = Effect.fn("BotExecutionBridge.assertWorkspaceActionAllowed")(
+    function* (input: WorkspaceAction) {
+      const { threadId, projectId, cwd, targetPath, action } = input;
+      const requestedPrivate =
+        (cwd != null && (yield* isPrivate(cwd))) ||
+        (targetPath != null && (yield* isPrivate(targetPath)));
+      const shell =
+        threadId === undefined
+          ? null
+          : yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
+      const backing = [projectId, shell?.projectId].some(
+        (id) => id !== undefined && isBotBackingProjectId(id),
+      );
+      if (action !== "editor" && (requestedPrivate || backing))
+        return yield* workspaceDenied("This action is not available in a Bot's private workspace.");
+      if (action === "editor" && (requestedPrivate || backing)) {
+        if (cwd == null || (threadId !== undefined && (shell === null || shell.deletedAt !== null)))
+          return yield* workspaceDenied("Bot workspace could not be verified.");
+        if (threadId !== undefined) yield* checkOwnedThread(threadId, true);
+        const roots = yield* projects.list().pipe(Effect.catch(projectReadFailure));
+        for (const project of roots) {
+          if (
+            project.archivedAt === null &&
+            isBotBackingProjectId(project.projectId) &&
+            (projectId === undefined || project.projectId === projectId) &&
+            (shell === null || shell.projectId === project.projectId) &&
+            inside(yield* canonical(project.workspaceRoot), yield* canonical(cwd)) &&
+            (targetPath == null ||
+              inside(yield* canonical(project.workspaceRoot), yield* canonical(targetPath)))
+          )
+            return;
+        }
+        return yield* workspaceDenied("Bot workspace could not be verified.");
+      }
+      const owned =
+        threadId !== undefined &&
+        (isBotThread(threadId) ||
+          (yield* ownsThread(threadId)) ||
+          (yield* store.deletedThreadOwner(threadId)) !== undefined);
+      if (owned && threadId !== undefined) {
+        if (action === "move")
+          return yield* workspaceDenied("Bot-managed threads cannot change workspace.");
+        yield* checkOwnedThread(threadId, true);
+        if (shell === null || (projectId !== undefined && shell.projectId !== projectId))
+          return yield* workspaceDenied("Bot thread workspace could not be verified.");
+        const project = yield* liveProject(shell.projectId);
+        const checkout = shell.worktreePath ?? project.workspaceRoot;
+        if (
+          (cwd != null && !(yield* samePath(cwd, checkout))) ||
+          (action === "terminal" && targetPath != null && !(yield* samePath(targetPath, checkout)))
+        )
+          return yield* workspaceDenied(
+            "Requested workspace does not match the Bot thread's checkout.",
+          );
+      }
+      const requested = [...new Set([cwd, targetPath])].filter((value) => value != null);
+      if (requested.length === 0) return;
+      const paths = yield* Effect.forEach(requested, canonical);
+      const protectedRoots = yield* sql<{ path: string; threadId: ThreadId | null }>`
+        SELECT workspace_root AS path, NULL AS threadId FROM projection_projects
+          WHERE project_id LIKE ${`${BOT_BACKING_PROJECT_PREFIX}%`}
+        UNION SELECT worktree_path, thread_id FROM y3_bot_owned_worktrees
+        UNION SELECT json_extract(t.payload_json, '$.worktreePath'), t.thread_id
+          FROM orchestration_v2_projection_threads t
+          WHERE json_extract(t.payload_json, '$.worktreePath') IS NOT NULL AND (
+            EXISTS (SELECT 1 FROM y3_bot_owned_threads o WHERE o.thread_id = t.thread_id)
+            OR EXISTS (SELECT 1 FROM y3_bot_chats c WHERE c.thread_id = t.thread_id
+              AND c.kind = 'assigned' AND c.detached_at IS NULL))`.pipe(
+        Effect.mapError(() => workspaceDenied("Bot workspace could not be verified.")),
+      );
+      for (const root of protectedRoots) {
+        const resolved = yield* canonical(root.path);
+        if (
+          !paths.some(
+            (candidate, index) =>
+              inside(resolved, candidate) || inside(root.path, requested[index]!),
+          )
+        )
+          continue;
+        if (root.threadId === null || (action === "task-folder" && root.threadId !== threadId))
+          return yield* workspaceDenied(
+            "This action is not available in a Bot's private workspace.",
+          );
+        yield* checkOwnedThread(root.threadId, true).pipe(
+          Effect.mapError(() => workspaceDenied("Bot thread workspace could not be verified.")),
+        );
+      }
+    },
+  );
   const ownedPermissions = Effect.fn("BotExecutionBridge.ownedPermissions")(function* (
     threadId: ThreadId,
     bot: BotRecord,
-    chat: Pick<BotChat, "projectId" | "permissionCeiling">,
+    chat: Pick<BotChat, "kind" | "projectId" | "permissionCeiling" | "threadId">,
     worker: StoredBotWorker | undefined,
     runtimeMode: RuntimeMode,
     snapshot: Parameters<PermissionResolver>[0]["snapshot"],
@@ -447,6 +744,11 @@ const make = Effect.gen(function* () {
       projectId: chat.projectId,
       ceiling: chat.permissionCeiling,
       runtimeMode,
+      threadOverrides:
+        chat.kind === "assigned"
+          ? (yield* projection.getThread(chat.threadId).pipe(Effect.catch(projectionError)))
+              .toolOverrides
+          : undefined,
       ...(snapshot === undefined ? {} : { snapshot }),
     });
     if (worker === undefined) return parent;
@@ -824,6 +1126,8 @@ const make = Effect.gen(function* () {
     input: Parameters<ExecutionBridge["reserveWorker"]>[0],
   ) {
     const { bot, chat } = yield* checkChat(input.threadId);
+    if (input.projectId !== chat.projectId)
+      return yield* workspaceDenied("A Bot worker must stay in its parent project.");
     const key = BotClientRequestId.make(input.clientRequestId);
     const existing = yield* workers.findByRequest(bot.id, key);
     if (
@@ -860,6 +1164,11 @@ const make = Effect.gen(function* () {
       projectId: chat.projectId,
       ceiling: chat.permissionCeiling,
       runtimeMode: input.parentRuntimeMode,
+      threadOverrides:
+        chat.kind === "assigned"
+          ? (yield* projection.getThread(chat.threadId).pipe(Effect.catch(projectionError)))
+              .toolOverrides
+          : undefined,
       ...(snapshot === undefined ? {} : { snapshot }),
     });
     const child = yield* permissions({
@@ -996,23 +1305,21 @@ const make = Effect.gen(function* () {
       ),
     ),
     skillPins: store.skillPins,
+    assertWorkspaceActionAllowed,
+    assertChatScope,
     ownsThread,
     authorityEpoch,
     withToolAuthority,
     hasActiveToolCall: (threadId) => activeToolCalls.has(threadId),
     isThreadDeleted: (threadId) =>
-      store.deletedThreadOwner(threadId).pipe(Effect.map((owner) => owner !== undefined)),
+      store.deletedThreadOwner(threadId).pipe(Effect.map((owner) => owner?.draining === 0)),
     permissions,
     assertThreadWritable: beforeThreadMutation,
     beforeThreadMutation: Effect.fn("BotExecutionBridge.checkAuthorityCommit")(function* (
       command: BotCommand,
       cascadeIds = [],
     ) {
-      yield* Effect.forEach(
-        new Set([...mutationThreads(command), ...cascadeIds]),
-        beforeThreadMutation,
-        { discard: true },
-      );
+      yield* beforeCommand(command, cascadeIds);
       yield* checkAuthorityCommit(authorityEpoch, command, (threadId) =>
         Effect.gen(function* () {
           if ((yield* store.findChatByThread(threadId))?.kind === "assigned")
@@ -1037,6 +1344,38 @@ const make = Effect.gen(function* () {
     authStateChanges: Stream.fromPubSub(authChanges),
     capability,
     requireCapability,
+    onWorkspacePrepared: Effect.fn("BotExecutionBridge.onWorkspacePrepared")(
+      function* (threadId, events) {
+        const run = events.find(
+          (event) => event.type === "run.updated" && event.threadId === threadId,
+        );
+        if (run?.type !== "run.updated" || run.payload.workspacePreparation?.type !== "worktree")
+          return;
+        const worker = yield* workers.findByThread(threadId);
+        if (worker === undefined) return;
+        const chat = yield* store.findChat(worker.botId, worker.chatId);
+        const shell = yield* projection
+          .getThreadShell(threadId)
+          .pipe(Effect.catch(projectionError));
+        if (
+          chat?.threadId !== worker.originThreadId ||
+          shell?.worktreePath == null ||
+          shell.projectId !== chat.projectId
+        )
+          return;
+        yield* store.recordOwnedWorktree({
+          botId: worker.botId,
+          chatId: worker.chatId,
+          threadId,
+          projectId: shell.projectId,
+          path: shell.worktreePath,
+          identity: yield* checkoutIdentity(shell.worktreePath).pipe(
+            Effect.orElseSucceed(() => null),
+          ),
+          createdAt: DateTime.formatIso(run.occurredAt),
+        });
+      },
+    ),
     onMessageAccepted: Effect.fn("BotExecutionBridge.onMessageAccepted")(
       function* (command, events) {
         const admitted = command[BotMessageAdmission];
@@ -1175,7 +1514,7 @@ const make = Effect.gen(function* () {
       });
     }, store.transaction),
     context: Effect.fn("BotExecutionBridge.context")(function* (threadId: ThreadId, text: string) {
-      const { bot, worker } = yield* checkOwnedThread(threadId, true, true);
+      const { bot, chat, worker } = yield* checkOwnedThread(threadId, true, true);
       if (worker !== undefined && worker.authVersion !== bot.authVersion) {
         const shell = yield* projection
           .getThreadShell(threadId)
@@ -1189,7 +1528,7 @@ const make = Effect.gen(function* () {
         if (followup?.configSnapshot.authVersion !== bot.authVersion)
           return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
       }
-      const context = yield* memory.loadBoundedContext(bot.id, text);
+      const context = yield* memory.loadBoundedContext(bot.id, text, chat.projectId);
       return context.content;
     }),
     tools: Effect.fn("BotExecutionBridge.tools")(function* (
@@ -1198,9 +1537,16 @@ const make = Effect.gen(function* () {
     ) {
       if (!(yield* ownsThread(threadId))) return undefined;
       const { bot, chat, worker } = yield* checkOwnedThread(threadId, true, true);
+      const projectAuthorizationRevision =
+        chat.projectId === undefined || chat.projectId === bot.backingProjectId
+          ? null
+          : yield* store.activeProjectAuthorizationRevision(bot.id, chat.projectId);
+      if (chat.projectId !== bot.backingProjectId && projectAuthorizationRevision === null)
+        return yield* workspaceDenied("Bot project authorization is no longer current.");
       const withRevision = (policy: Policy) => ({
         ...policy,
         authVersion: bot.authVersion,
+        projectAuthorizationRevision,
         botId: bot.id,
       });
       const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
@@ -1265,10 +1611,14 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.map(withRevision));
     }),
     beforeDispatch: Effect.fn("BotExecutionBridge.beforeDispatch")(function* (input: BotCommand) {
-      yield* Effect.forEach(mutationThreads(input), beforeThreadMutation, { discard: true });
+      yield* beforeCommand(input);
       const targets = protectedThreads(input);
       const command = yield* admitAuthority(authorityEpoch, input);
-      if (targets.length === 0 || !(yield* Effect.forEach(targets, ownsThread)).some(Boolean))
+      if (
+        targets.length === 0 ||
+        !(yield* Effect.forEach(targets, ownsThread)).some(Boolean) ||
+        (command.type === "thread.metadata.update" && command[PreparedBotWorkspace] === true)
+      )
         return command;
       if (
         command[NativeBotDispatch] === true &&
@@ -1345,22 +1695,55 @@ const make = Effect.gen(function* () {
 });
 
 const makeDisabled = Effect.gen(function* () {
+  const { canonical, inside, isPrivate } = yield* makeWorkspacePathGuard;
+  const assertWorkspaceActionAllowed = Effect.fn("BotExecutionBridge.disabledWorkspaceAction")(
+    function* ({ action, projectId, cwd, targetPath }: WorkspaceAction) {
+      if (
+        action !== "editor" &&
+        ((projectId !== undefined && isBotBackingProjectId(projectId)) ||
+          (cwd != null && (yield* isPrivate(cwd))) ||
+          (targetPath != null && (yield* isPrivate(targetPath))))
+      )
+        return yield* workspaceDenied("This action is not available in a Bot's private workspace.");
+    },
+  );
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql<{
     name: string;
-  }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('y3_bot_owned_threads', 'y3_bot_chats', 'y3_bot_workers', 'y3_bot_deleted_threads')`.pipe(
+  }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('y3_bot_owned_threads', 'y3_bot_chats', 'y3_bot_workers', 'y3_bot_deleted_threads', 'y3_bot_owned_worktrees')`.pipe(
     Effect.orDie,
   );
-  if (tables.length === 0) return disabled;
+  if (tables.length === 0) return { ...disabled, assertWorkspaceActionAllowed };
   const hasOwnership = tables.some(({ name }) => name === "y3_bot_owned_threads");
   const hasChats = tables.some(({ name }) => name === "y3_bot_chats");
   const hasWorkers = tables.some(({ name }) => name === "y3_bot_workers");
   const hasTombstones = tables.some(({ name }) => name === "y3_bot_deleted_threads");
-  if (hasTombstones) yield* BotStore.migrate().pipe(Effect.orDie);
   const columns = hasChats
     ? yield* sql<{ name: string }>`PRAGMA table_info(y3_bot_chats)`.pipe(Effect.orDie)
     : [];
   const hasAssignments = columns.some(({ name }) => name === "detached_at");
+  const hasWorktrees = tables.some(({ name }) => name === "y3_bot_owned_worktrees");
+  const assertUnownedPath = Effect.fnUntraced(function* ({ cwd, targetPath }: WorkspaceAction) {
+    const requested = [...new Set([cwd, targetPath])].filter((value) => value != null);
+    if (requested.length === 0 || !hasWorktrees) return;
+    const roots = yield* sql<{
+      path: string;
+    }>`SELECT worktree_path AS path FROM y3_bot_owned_worktrees
+      UNION SELECT workspace_root AS path FROM projection_projects WHERE project_id LIKE ${`${BOT_BACKING_PROJECT_PREFIX}%`}
+      UNION SELECT json_extract(t.payload_json, '$.worktreePath') FROM orchestration_v2_projection_threads t
+        JOIN y3_bot_chats c ON c.thread_id = t.thread_id WHERE c.kind = 'assigned' AND c.detached_at IS NULL
+        AND json_extract(t.payload_json, '$.worktreePath') IS NOT NULL`.pipe(
+      Effect.mapError(() => disabledError),
+    );
+    const paths = yield* Effect.forEach(requested, canonical);
+    for (const { path } of roots) {
+      const root = yield* canonical(path);
+      if (
+        paths.some((candidate, index) => inside(root, candidate) || inside(path, requested[index]!))
+      )
+        return yield* disabledError;
+    }
+  });
   const authorityEpoch = (threadId: ThreadId) =>
     hasAssignments
       ? sql<{
@@ -1405,6 +1788,7 @@ const makeDisabled = Effect.gen(function* () {
   );
   const owns = Effect.fn("BotExecutionBridge.disabledOwnership")(
     function* (threadId: ThreadId) {
+      if (yield* isThreadDeleted(threadId)) return true;
       if (hasOwnership)
         return (
           (yield* sql`SELECT 1 FROM y3_bot_owned_threads WHERE thread_id = ${threadId}`).length >
@@ -1430,6 +1814,11 @@ const makeDisabled = Effect.gen(function* () {
     );
   return {
     ...disabled,
+    assertWorkspaceActionAllowed: (input) =>
+      assertWorkspaceActionAllowed(input).pipe(
+        Effect.andThen(input.threadId === undefined ? Effect.void : ensureUnowned(input.threadId)),
+        Effect.andThen(assertUnownedPath(input)),
+      ),
     ownsThread: owns,
     authorityEpoch,
     withToolAuthority: (threadId, epoch, effect) =>
@@ -1439,7 +1828,14 @@ const makeDisabled = Effect.gen(function* () {
     beforeThreadMutation: (command, cascadeIds = []) =>
       Effect.forEach(new Set([...mutationThreads(command), ...cascadeIds]), beforeThreadMutation, {
         discard: true,
-      }).pipe(Effect.andThen(checkAuthorityCommit(authorityEpoch, command, ensureNotAssigned))),
+      }).pipe(
+        Effect.andThen(
+          command.type === "thread.metadata.update" && command.worktreePath !== undefined
+            ? ensureUnowned(command.threadId)
+            : Effect.void,
+        ),
+        Effect.andThen(checkAuthorityCommit(authorityEpoch, command, ensureNotAssigned)),
+      ),
     beforeTurn: ({ threadId }) =>
       beforeThreadMutation(threadId).pipe(
         Effect.andThen(ensureUnowned(threadId)),

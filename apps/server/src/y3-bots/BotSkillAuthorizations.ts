@@ -2,7 +2,12 @@
 import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- use those flags on the file descriptor read below.
 import * as NodeFSP from "node:fs/promises";
-import { type ProviderInstanceId, type ServerProvider, Y3BotsError } from "@t3tools/contracts";
+import {
+  ProjectId,
+  type ProviderInstanceId,
+  type ServerProvider,
+  Y3BotsError,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Digest from "effect/crypto/Digest";
@@ -11,6 +16,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 
 const SkillPin = Schema.Struct({
   workspace: Schema.String,
+  projectId: Schema.optionalKey(ProjectId),
   name: Schema.String,
   path: Schema.String,
   sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
@@ -23,10 +29,24 @@ export function selectBotSkills(
   cwd: string | null,
   allowed: readonly string[],
 ) {
-  const workspace = provider?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+  const workspace = provider?.workspaceSnapshots?.find(
+    (snapshot) => snapshot.cwd === cwd && snapshot.fallbackCwd === undefined,
+  );
+  const isProjectSkill = (scope: string | undefined) =>
+    scope !== undefined && ["project", "repo", "workspace", "local"].includes(scope.toLowerCase());
+  const foreignPaths = new Set(
+    (provider?.workspaceSnapshots ?? [])
+      .filter((snapshot) => snapshot !== workspace)
+      .flatMap(({ skills }) =>
+        skills.filter(({ scope }) => isProjectSkill(scope)).map(({ path }) => path),
+      ),
+  );
+  const global = (provider?.skills ?? []).filter(
+    ({ scope, path }) => !isProjectSkill(scope) && !foreignPaths.has(path),
+  );
   return [
     ...new Map(
-      [...(provider?.skills ?? []), ...(workspace?.skills ?? [])]
+      [...global, ...(workspace?.skills ?? [])]
         .filter(
           ({ name, enabled, path, userInvocationOnly }) =>
             enabled && !userInvocationOnly && allowed.includes(name) && path.startsWith("/"),
@@ -63,14 +83,22 @@ export const makeSkillAuthorizer = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(Digest.layerWebCrypto));
   return Effect.fn("BotSkillAuthorizations.pin")(function* (
-    targets: Iterable<{ readonly instanceId: ProviderInstanceId; readonly cwd: string }>,
+    targets: Iterable<{
+      readonly instanceId: ProviderInstanceId;
+      readonly cwd: string;
+      readonly projectId: ProjectId;
+    }>,
     allowed: readonly string[],
   ) {
     if (allowed.length === 0) return [];
     const catalog = yield* providers.getProviders;
     const codeyTargets = new Map<
       string,
-      { readonly instanceId: ProviderInstanceId; readonly cwd: string }
+      {
+        readonly instanceId: ProviderInstanceId;
+        readonly cwd: string;
+        readonly projectId: ProjectId;
+      }
     >();
     for (const target of targets) {
       if (
@@ -78,11 +106,15 @@ export const makeSkillAuthorizer = Effect.gen(function* () {
           (provider) => provider.instanceId === target.instanceId && provider.driver === "codey",
         )
       )
-        codeyTargets.set(`${target.instanceId}\0${target.cwd}`, target);
+        codeyTargets.set(`${target.projectId}\0${target.instanceId}\0${target.cwd}`, target);
     }
     const pins = new Map<string, SkillPin>();
     for (const target of codeyTargets.values()) {
-      const refreshed = yield* providers.refreshWorkspaceSnapshot({ ...target, fresh: true });
+      const refreshed = yield* providers.refreshWorkspaceSnapshot({
+        instanceId: target.instanceId,
+        cwd: target.cwd,
+        fresh: true,
+      });
       const provider = [...refreshed, ...catalog].find(
         ({ instanceId }) => instanceId === target.instanceId,
       );
@@ -97,14 +129,14 @@ export const makeSkillAuthorizer = Effect.gen(function* () {
       const workspace = yield* fs.realPath(target.cwd).pipe(Effect.mapError(invalidSkill));
       for (const { name, path: selectedPath } of skills) {
         const path = yield* fs.realPath(selectedPath).pipe(Effect.mapError(invalidSkill));
-        const key = `${workspace}\0${name}\0${path}`;
+        const key = `${target.projectId}\0${workspace}\0${name}\0${path}`;
         if (pins.has(key)) continue;
         const bytes = yield* Effect.tryPromise({
           try: () => readSkillBytes(path),
           catch: invalidSkill,
         });
         const sha256 = yield* digest.digestHex(Digest.sha256, bytes);
-        pins.set(key, { workspace, name, path, sha256 });
+        pins.set(key, { projectId: target.projectId, workspace, name, path, sha256 });
       }
     }
     return [...pins.entries()]

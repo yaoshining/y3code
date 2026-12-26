@@ -475,4 +475,7 @@ const layerProductionCore = Layer.mergeAll(
   ),
 );
 
-export const layerProduction = BotService.layer.pipe(Layer.provideMerge(layerProductionCore));
+export const layerProduction = BotService.layer.pipe(
+  Layer.provide(Layer.merge(layerEventSink, IdAllocator.layer)),
+  Layer.provideMerge(layerProductionCore),
+);

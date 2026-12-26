@@ -42,6 +42,7 @@ import {
   CreateBotDialog,
 } from "./CreateBotDialog";
 import { y3Bots } from "./state";
+import { proposalProjectIds } from "./botProjectScope";
 import { useBotAvatarGeneration } from "./useBotAvatarGeneration";
 import { useRefreshBotProposals } from "./useRefreshBotProposals";
 
@@ -136,8 +137,11 @@ function BotCreateProposalCard({
   );
   const provider = providers.find(({ instanceId }) => selection.providerInstanceId === instanceId);
   const host = environments.find((entry) => entry.environmentId === environmentId);
-  const project = projects.find(
-    (entry) => entry.environmentId === environmentId && entry.id === proposal.projectId,
+  const projectIds = proposalProjectIds(proposal);
+  const projectNames = projectIds.map(
+    (id) =>
+      projects.find((project) => project.environmentId === environmentId && project.id === id)
+        ?.title ?? id,
   );
   const candidates =
     generation.proposal ??
@@ -177,6 +181,8 @@ function BotCreateProposalCard({
           environmentId,
           input: {
             proposalId: proposal.proposalId,
+            workspaceMode: "isolated",
+            authorizedProjectIds: projectIds,
             ...(elevated ? { confirmElevatedPermissions: true } : {}),
             ...createProposalAvatarInput(proposal, candidate),
           },
@@ -273,10 +279,15 @@ function BotCreateProposalCard({
                 <T>Workspace</T>
               </dt>
               <dd className="wrap-anywhere">
-                {proposal.workspaceMode === "isolated" ? (
-                  <T>Isolated Bot workspace</T>
+                <T>Independent Bot Home</T>
+                {projectNames.length === 0 ? (
+                  <span className="block text-muted-foreground">
+                    <T>No authorized projects.</T>
+                  </span>
                 ) : (
-                  (project?.title ?? proposal.projectId ?? <T>Existing project</T>)
+                  <span className="block text-muted-foreground">
+                    <T>Project authorizations</T>: {projectNames.join(", ")}
+                  </span>
                 )}
               </dd>
             </div>

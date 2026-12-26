@@ -14,13 +14,17 @@ import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import {
   BotAvatar,
   BotAvatarProposal,
+  BotAuthorizeProjectInput,
   BotCreateInput,
+  BotDeletionReport,
   BotCreateReceipt,
   BotDeleteInput,
   BotGetCreateReceiptInput,
   BotUpsertAutomationInput,
   Y3_BOTS_WS_METHODS,
 } from "./y3Bots.ts";
+
+const isDeletionReport = Schema.is(BotDeletionReport);
 
 describe("WebSocket RPC contracts", () => {
   it("only accepts asset and upload URLs on their own server routes", () => {
@@ -164,6 +168,7 @@ describe("WebSocket RPC contracts", () => {
       ],
       operate: [
         methods.listEligibleBotsForProject,
+        methods.previewThreadAssignment,
         methods.assignThread,
         methods.unassignThread,
         methods.transferThread,
@@ -177,6 +182,8 @@ describe("WebSocket RPC contracts", () => {
         methods.stopWorker,
       ],
       settings: [
+        methods.getDeletionReport,
+        methods.listDeletionReports,
         methods.writeMemoryFile,
         methods.createMemoryTopic,
         methods.rollbackMemoryFile,
@@ -202,6 +209,8 @@ describe("WebSocket RPC contracts", () => {
         methods.archive,
         methods.restore,
         methods.delete,
+        methods.authorizeProject,
+        methods.revokeProjectAuthorization,
         methods.migrateChatRuntime,
         methods.upsertAutomation,
         methods.deleteAutomation,
@@ -251,6 +260,42 @@ describe("WebSocket RPC contracts", () => {
     expect(isReceipt({ status: "deleted", botId: "bot" })).toBe(true);
     expect(isReceipt({ status: "deleted" })).toBe(false);
     expect(isReceipt({ status: "created" })).toBe(false);
+  });
+
+  it("requires confirmation and settings authority before widening Bot project access", () => {
+    const authorization = { botId: "bot", projectId: "project" };
+    const confirm = Schema.is(BotAuthorizeProjectInput);
+    expect(confirm(authorization)).toBe(false);
+    expect(confirm({ ...authorization, confirmed: false })).toBe(false);
+    expect(confirm({ ...authorization, confirmed: true })).toBe(true);
+    const assignment = {
+      botId: "bot",
+      threadId: "thread",
+      clientRequestId: "assign",
+      expectedAuthorityEpoch: 0,
+      expectedConfirmationVersion: "preview",
+    };
+    expect(clientRpcRequiredScopes(Y3_BOTS_WS_METHODS.assignThread, assignment)).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
+    expect(
+      clientRpcRequiredScopes(Y3_BOTS_WS_METHODS.assignThread, {
+        ...assignment,
+        authorizeProject: true,
+      }),
+    ).toEqual([AuthSettingsWriteScope, AuthOrchestrationOperateScope]);
+    expect(
+      isDeletionReport({
+        jobId: "job",
+        botId: "bot",
+        status: "completed",
+        preservedWorktrees: [
+          { path: "/tmp/fixture", reasons: ["open_pr"], branch: "feature", prUrl: null },
+        ],
+        completedSteps: ["bot_deleted"],
+        updatedAt: "2026-08-03T01:00:00.000Z",
+      }),
+    ).toBe(true);
   });
 
   it("requires an explicit Bot delete confirmation and only accepts supported schedule definitions", () => {

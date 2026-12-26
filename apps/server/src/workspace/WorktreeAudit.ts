@@ -843,7 +843,8 @@ const make = Effect.gen(function* () {
           },
         })
         .pipe(Effect.option);
-      if (removed._tag === "None") return result("failed", ["inspection_incomplete"]);
+      if (removed._tag === "None" || removed.value === "dirty")
+        return result("failed", ["inspection_incomplete"]);
       return removed.value === "stale" ? stale : result("removed", [], checked.row.sizeBytes);
     });
     return yield* withWorktreeAuditRemovalReservation(

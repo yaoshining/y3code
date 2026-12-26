@@ -1,7 +1,7 @@
 import {
   BOT_WORKER_THREAD_PREFIX,
-  BotDispatch,
   BotExecutionBridge,
+  isBotThread,
 } from "../y3-bots/BotExecutionBridge.ts";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
@@ -2093,30 +2093,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
-  const providerSessionIdFor = (input: {
+  const providerSessionIdFor = Effect.fnUntraced(function* (input: {
     readonly adapter?: ProviderAdapter.ProviderAdapter["Service"];
     readonly providerInstanceId: ProviderInstanceId;
     readonly thread: Pick<OrchestrationV2AppThread, "id" | "authorityProviderBoundary">;
-  }) =>
-    input.thread.authorityProviderBoundary !== undefined || input.adapter === undefined
-      ? idAllocator.allocate.providerSession({
-          providerInstanceId: input.providerInstanceId,
-          threadId: input.thread.id,
-        })
-      : input.adapter.getCapabilities().pipe(
-          Effect.flatMap((capabilities) =>
-            capabilities.sessions.supportsMultipleProviderThreadsPerSession
-              ? Effect.succeed(
-                  idAllocator.derive.providerSession({
-                    providerInstanceId: input.providerInstanceId,
-                  }),
-                )
-              : idAllocator.allocate.providerSession({
-                  providerInstanceId: input.providerInstanceId,
-                  threadId: input.thread.id,
-                }),
-          ),
-        );
+    readonly existing?: ProviderSessionId | null | undefined;
+  }) {
+    const shared = idAllocator.derive.providerSession({
+      providerInstanceId: input.providerInstanceId,
+    });
+    const dedicated =
+      input.thread.authorityProviderBoundary !== undefined ||
+      (isBotThread(input.thread.id) && (yield* bots.ownsThread(input.thread.id)));
+    if (input.existing != null && (!dedicated || input.existing !== shared)) return input.existing;
+    if (
+      !dedicated &&
+      input.adapter !== undefined &&
+      (yield* input.adapter.getCapabilities()).sessions.supportsMultipleProviderThreadsPerSession
+    )
+      return shared;
+    return yield* idAllocator.allocate.providerSession({
+      providerInstanceId: input.providerInstanceId,
+      threadId: input.thread.id,
+    });
+  });
 
   const makeEvent =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -3490,26 +3490,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             createdAt: now,
           })
           .pipe(mapQueuedStartError));
-      const providerSessionId =
-        (!canResumeAcrossInstances &&
-        queuedProviderThread.providerSessionId !== null &&
-        !switchPlan?.releaseProviderSessionIds.includes(queuedProviderThread.providerSessionId)
-          ? queuedProviderThread.providerSessionId
-          : null) ??
-        (yield* providerSessionIdFor({
-          adapter: targetAdapter,
-          providerInstanceId: queuedRun.providerInstanceId,
-          thread: projection.thread,
-        }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorDispatchError({
-                commandId,
-                commandType: "message.dispatch",
-                cause,
-              }),
-          ),
-        ));
+      const providerSessionId = yield* providerSessionIdFor({
+        adapter: targetAdapter,
+        providerInstanceId: queuedRun.providerInstanceId,
+        thread: projection.thread,
+        existing:
+          !canResumeAcrossInstances &&
+          queuedProviderThread.providerSessionId !== null &&
+          !switchPlan?.releaseProviderSessionIds.includes(queuedProviderThread.providerSessionId)
+            ? queuedProviderThread.providerSessionId
+            : null,
+      }).pipe(mapQueuedStartError);
       const providerThread: OrchestrationV2ProviderThread = {
         ...deliveryProviderThread,
         providerSessionId,
@@ -5528,6 +5519,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     let workspaceChanged = false;
     if (command.type === "thread.workspace.move") {
+      yield* bots
+        .assertWorkspaceActionAllowed({
+          action: "move",
+          threadId: thread.id,
+          projectId: thread.projectId,
+          cwd: thread.worktreePath,
+        })
+        .pipe(mapDispatchError(command));
+      yield* bots
+        .assertWorkspaceActionAllowed({
+          action: "move",
+          projectId: command.projectId,
+          targetPath: command.worktreePath,
+        })
+        .pipe(mapDispatchError(command));
       yield* refuseMovedThread(command, thread.handoff);
       const reject = (cause: string) =>
         new OrchestratorDispatchError({
@@ -6979,6 +6985,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     const thread = projection.thread;
     if (thread.deletedAt !== null) return yield* reject("is deleted.");
+    yield* bots
+      .assertWorkspaceActionAllowed({
+        action: "move",
+        threadId: thread.id,
+        projectId: thread.projectId,
+        cwd: thread.worktreePath,
+      })
+      .pipe(mapDispatchError(command));
+    yield* bots
+      .assertWorkspaceActionAllowed({ action: "move", projectId: command.projectId })
+      .pipe(mapDispatchError(command));
     if (threadHasUnfinishedWork(projection)) {
       return yield* reject("still has work in progress. Finish or stop it first.");
     }
@@ -9838,15 +9855,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
-      const providerSessionId =
-        reusableProviderThread?.providerSessionId ??
-        (yield* mapDispatchError(command)(
-          providerSessionIdFor({
-            adapter,
-            providerInstanceId: modelSelection.instanceId,
-            thread: projection.thread,
-          }),
-        ));
+      const providerSessionId = yield* mapDispatchError(command)(
+        providerSessionIdFor({
+          adapter,
+          providerInstanceId: modelSelection.instanceId,
+          thread: projection.thread,
+          existing: reusableProviderThread?.providerSessionId,
+        }),
+      );
       const providerThreadId =
         reusableProviderThread?.id ??
         idAllocator.derive.pendingProviderThread({ driver: adapter.driver, attemptId });
@@ -10280,15 +10296,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             yield* readProviderThreadsRetiredByCompaction(projection),
           )[0]
         : activeProviderThread;
-    const providerSessionId =
-      (canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId) ??
-      (yield* mapDispatchError(command)(
-        providerSessionIdFor({
-          adapter,
-          providerInstanceId: modelSelection.instanceId,
-          thread: projection.thread,
-        }),
-      ));
+    const providerSessionId = yield* mapDispatchError(command)(
+      providerSessionIdFor({
+        adapter,
+        providerInstanceId: modelSelection.instanceId,
+        thread: projection.thread,
+        existing: canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId,
+      }),
+    );
     const existingProviderSession = projection.providerSessions.find(
       (candidate) => candidate.id === providerSessionId,
     );
@@ -11359,14 +11374,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const botParent = yield* bots
         .ownsThread(command.parentThreadId)
         .pipe(mapDispatchError(command));
-      if (
-        command.botWorkerProjectId !== undefined &&
-        (!botParent || command.workspaceStrategy?.type !== "worktree" || !(yield* BotDispatch))
-      ) {
+      if (command.botWorkerProjectId !== undefined) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "Only Bot worktrees may target another local project.",
+          cause: "A local worker must stay in its parent project.",
         });
       }
       const parentProjection = yield* projectionStore
@@ -11464,9 +11476,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
-        ...(command.botWorkerProjectId === undefined
-          ? {}
-          : { projectId: command.botWorkerProjectId }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -19375,7 +19384,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {
               onAccepted: (events) => bots.onMessageAccepted(command, events),
             }
-          : {}),
+          : command.type === "prepared-run.release"
+            ? { onAccepted: (events) => bots.onWorkspacePrepared(command.threadId, events) }
+            : {}),
         beforeCommit: bots.beforeThreadMutation(command, [
           ...cascadeIds,
           ...plan.events.map(({ threadId }) => threadId),

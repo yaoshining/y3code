@@ -1,5 +1,5 @@
 import { Y3BotsError } from "@t3tools/contracts";
-import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
+import { BotExecutionBridge, isBotThread } from "../y3-bots/BotExecutionBridge.ts";
 import { selectBotSkills } from "../y3-bots/BotSkillAuthorizations.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { StrictBotMcp } from "../mcp/AgentMcpServers.ts";
@@ -644,7 +644,7 @@ export const layerWithOptions = (
               const policy = yield* bots.tools(threadId, thread.runtimeMode);
               if (policy === undefined || Option.isNone(botCatalog))
                 return yield* Effect.fail(denied());
-              const base = resolveAgentTools(settings, thread.projectId);
+              const base = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
               const allowed = policy.tools;
               const configured = base.servers.filter(({ name }) =>
                 allowed.mcpServers.includes(name),
@@ -1018,9 +1018,9 @@ export const layerWithOptions = (
           };
           const fingerprint = McpProviderSessions.hashToolInput({
             lane: writableCodey ? "strict-bot-v2" : "strict-bot-v1",
-            ...(writableCodey
-              ? { runtimeMode: policy.runtimeMode, authVersion: policy.authVersion }
-              : {}),
+            authVersion: policy.authVersion,
+            projectAuthorizationRevision: policy.projectAuthorizationRevision,
+            ...(writableCodey ? { runtimeMode: policy.runtimeMode } : {}),
             threadId: input.threadId,
             instanceId: input.modelSelection.instanceId,
             cwd: input.cwd,
@@ -1387,6 +1387,7 @@ export const layerWithOptions = (
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
+        readonly detachedThreadId?: ThreadId;
       }) {
         const now = yield* DateTime.now;
         const {
@@ -1411,7 +1412,7 @@ export const layerWithOptions = (
         );
         yield* writeProviderSessionEvents({
           runtime: input.entry.runtime,
-          threadIds: input.entry.attachedThreadIds,
+          threadIds: releasedThreadIds(input),
           type: "provider-session.updated",
           payload,
           onlyIf: isLatestOpen,
@@ -2015,6 +2016,7 @@ export const layerWithOptions = (
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
           readonly onlyIfIdleFiber?: Fiber.Fiber<unknown, unknown>;
+          readonly onlyIfUnattachedGeneration?: number;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
         }): Effect.fn.Return<
@@ -2036,6 +2038,12 @@ export const layerWithOptions = (
                 if (existing !== candidate) {
                   return [existing === undefined ? "gone" : "changed", current] as const;
                 }
+                if (
+                  input.onlyIfUnattachedGeneration !== undefined &&
+                  (existing.openGeneration !== input.onlyIfUnattachedGeneration ||
+                    existing.attachedThreadIds.size > 0)
+                )
+                  return ["kept", current] as const;
                 if (
                   input.onlyIfIdleFiber !== undefined &&
                   (existing.busyTurns.size > 0 || existing.idleFiber !== input.onlyIfIdleFiber)
@@ -2122,6 +2130,7 @@ export const layerWithOptions = (
         readonly detachedThreadId?: ThreadId;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleFiber?: Fiber.Fiber<unknown, unknown>;
+        readonly onlyIfUnattachedGeneration?: number;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
         readonly keepIf?: Effect.Effect<boolean>;
         readonly gracefulSubscribers?: boolean;
@@ -4067,6 +4076,17 @@ export const layerWithOptions = (
                 ),
               );
               if (
+                botAccess !== undefined &&
+                input.providerSessionId ===
+                  idAllocator.derive.providerSession({
+                    providerInstanceId: input.modelSelection.instanceId,
+                  })
+              )
+                return yield* new ProviderSessionOpenError({
+                  ...target,
+                  cause: "Bot execution requires a dedicated provider session.",
+                });
+              if (
                 existing !== undefined &&
                 existing.botPolicyFingerprint !== botAccess?.fingerprint
               ) {
@@ -4208,7 +4228,9 @@ export const layerWithOptions = (
                         }),
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
-                    ...(input.resumeFromSession === undefined
+                    ...(input.resumeFromSession === undefined ||
+                    (botAccess !== undefined &&
+                      input.resumeFromSession.botPolicyFingerprint !== botAccess.fingerprint)
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),
                     ...(input.initialNativeThreadId === undefined
@@ -4648,12 +4670,19 @@ export const layerWithOptions = (
             const detached = detachResult.value.entry;
             if (
               detached.attachedThreadIds.size === 0 &&
-              !detached.supportsMultipleProviderThreads
+              (!detached.supportsMultipleProviderThreads ||
+                detached.botPolicyFingerprint !== undefined ||
+                (isBotThread(input.threadId) &&
+                  input.providerSessionId !==
+                    idAllocator.derive.providerSession({
+                      providerInstanceId: detached.runtime.instanceId,
+                    })))
             ) {
               yield* releaseEntry({
                 providerSessionId: input.providerSessionId,
                 reason: "manual_shutdown",
                 ...(input.detail === undefined ? {} : { detail: input.detail }),
+                onlyIfUnattachedGeneration: detached.openGeneration,
                 detachedThreadId: input.threadId,
               });
               return;

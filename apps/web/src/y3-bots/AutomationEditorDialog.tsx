@@ -16,7 +16,9 @@ import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
 import { useAtomCommand } from "../state/use-atom-command";
-import { BotDialog, BotField, BotSelect } from "./BotControls";
+import { BotDialog, BotField, BotProjectSelect, BotSelect } from "./BotControls";
+import { useBotProjectScope } from "./BotChatScope";
+import { botChatProjectId, botProjectIds } from "./botProjectScope";
 import { BotCapabilityAlert } from "./BotStatusAlerts";
 import { useBotTargetCapabilities } from "./useBotTargetCapabilities";
 import { y3Bots } from "./state";
@@ -81,6 +83,9 @@ export function AutomationEditorDialog({
       ? (automation.destination.jobChatId ?? "new")
       : "home",
   );
+  const [projectId, setProjectId] = useState(
+    automation?.destination.type === "job_chat" ? (automation.destination.projectId ?? null) : null,
+  );
   const [jobTitle, setJobTitle] = useState(
     automation?.destination.type === "job_chat" ? (automation.destination.jobChatTitle ?? "") : "",
   );
@@ -98,8 +103,12 @@ export function AutomationEditorDialog({
   const pausedRemotely = automation?.enabled === true && liveAutomation?.enabled === false;
   const tz = timezone.trim();
   const runAt = type === "once" && isBotTimezone(tz) ? botOnceAt(once, tz) : null;
+  const scope = useBotProjectScope(environmentId, detail);
   const jobs = detail.chats.filter((chat) => chat.kind === "job" && chat.status === "active");
   const targetChat = jobs.find((chat) => chat.id === destination);
+  const targetAllowed = targetChat
+    ? scope.allows(botChatProjectId(detail, targetChat))
+    : destination !== "new" || scope.allows(projectId ?? undefined);
   const base = {
     botId: detail.bot.id,
     ...(automation ? { id: automation.id } : {}),
@@ -120,6 +129,7 @@ export function AutomationEditorDialog({
             type: "job_chat" as const,
             ...(targetChat ? { jobChatId: targetChat.id } : {}),
             ...(destination === "new" && jobTitle.trim() ? { jobChatTitle: jobTitle.trim() } : {}),
+            ...(destination === "new" && projectId ? { projectId } : {}),
           },
   };
   const input: BotUpsertAutomationInput =
@@ -138,6 +148,7 @@ export function AutomationEditorDialog({
           };
   const target = useBotTargetCapabilities(environmentId, detail).automation(input.destination);
   const valid =
+    targetAllowed &&
     isInput(input) &&
     [turns, elapsed, workers, queue].every((value) => value !== "") &&
     (type !== "interval" || (Number.isInteger(Number(interval)) && Number(interval) <= 525_600)) &&
@@ -314,7 +325,11 @@ export function AutomationEditorDialog({
           value={destination}
           choices={[
             { value: "home", label: gt`Home Chat` },
-            ...jobs.map((chat) => ({ value: chat.id, label: chat.title })),
+            ...jobs.map((chat) => ({
+              value: chat.id,
+              label: `${chat.title} · ${scope.chatLabel(chat)}`,
+              disabled: !scope.allows(botChatProjectId(detail, chat)),
+            })),
             {
               value: "new",
               label: gt`Create a job chat`,
@@ -326,13 +341,22 @@ export function AutomationEditorDialog({
         />
       </div>
       {destination === "new" && (
-        <BotField label={gt`New job chat title (optional)`}>
-          <Input
-            value={jobTitle}
-            maxLength={200}
-            onChange={(event) => setJobTitle(event.target.value)}
+        <>
+          <BotField label={gt`New job chat title (optional)`}>
+            <Input
+              value={jobTitle}
+              maxLength={200}
+              onChange={(event) => setJobTitle(event.target.value)}
+            />
+          </BotField>
+          <BotProjectSelect
+            environmentId={environmentId}
+            value={projectId}
+            onChange={setProjectId}
+            authorizedProjectIds={botProjectIds(detail)}
+            allowDefault
           />
-        </BotField>
+        </>
       )}
       <fieldset className="grid grid-cols-2 gap-3 rounded-lg border p-3">
         <legend className="px-1 text-sm font-medium">

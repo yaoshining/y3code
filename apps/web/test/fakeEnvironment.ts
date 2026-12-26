@@ -251,6 +251,7 @@ export interface FakeThread {
   readonly deleted?: true;
   readonly id: ThreadId;
   readonly projectId?: ProjectId;
+  readonly worktreePath?: string;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
@@ -311,7 +312,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     runtimeMode: thread.runtimeMode ?? "full-access",
     interactionMode: thread.interactionMode ?? "default",
     branch: "main",
-    worktreePath: null,
+    worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
@@ -636,7 +637,11 @@ export function installFakeEnvironment(
     readonly rejectCommand?: typeof rejectCommand;
     readonly botsEnabled?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
-    readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
+    readonly extraProjects?: ReadonlyArray<
+      Pick<OrchestrationProjectShell, "id" | "title"> &
+        Partial<Pick<OrchestrationProjectShell, "workspaceRoot" | "scripts">>
+    >;
+    readonly availableEditors?: ServerConfig["availableEditors"];
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
@@ -655,6 +660,7 @@ export function installFakeEnvironment(
       options?.providerInstances,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    availableEditors: options?.availableEditors ?? [],
     ...(options?.botsEnabled === undefined ? {} : { botsEnabled: options.botsEnabled }),
   };
   dispatched = [];
@@ -665,7 +671,7 @@ export function installFakeEnvironment(
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,
-      workspaceRoot: `/workspace/${extra.title}`,
+      workspaceRoot: extra.workspaceRoot ?? `/workspace/${extra.title}`,
     })),
   ];
   publishSnapshots();
@@ -736,10 +742,17 @@ export function stageFakeThread(thread: FakeThread): void {
   threads = [...threads, thread];
 }
 
-export function publishFakeProject(input: Pick<OrchestrationProjectShell, "id" | "title">): void {
+export function publishFakeProject(
+  input: Pick<OrchestrationProjectShell, "id" | "title"> &
+    Partial<Pick<OrchestrationProjectShell, "archivedAt">>,
+): void {
   if (shellSubscriber === null) throw new Error("No connected shell subscriber");
-  const created = { ...project, ...input, workspaceRoot: `/workspace/${input.id}` };
-  projects = [...projects, created];
+  const existing = projects.find(({ id }) => id === input.id);
+  const created = {
+    ...(existing ?? { ...project, workspaceRoot: `/workspace/${input.id}` }),
+    ...input,
+  };
+  projects = [...projects.filter(({ id }) => id !== input.id), created];
   Effect.runSync(
     Queue.offer(shellSubscriber, {
       kind: "project.updated",

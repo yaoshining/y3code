@@ -5,6 +5,7 @@ import {
   type BotId,
   type BotMemoryFile,
   type BotMemoryPath,
+  type ProjectId,
   type BotMemoryRevision,
 } from "@t3tools/contracts";
 import {
@@ -30,6 +31,7 @@ interface WriteInput {
   readonly botId: BotId;
   readonly path: BotMemoryPath;
   readonly expectedRevision: BotMemoryRevisionId | null;
+  readonly projectId?: ProjectId;
   readonly content: string;
   readonly summary?: string;
   readonly rollbackVersion?: number;
@@ -62,6 +64,7 @@ export class BotMemory extends Context.Service<
     readonly loadBoundedContext: (
       botId: BotId,
       query?: string,
+      projectId?: ProjectId,
     ) => Effect.Effect<ReturnType<typeof buildBotMemoryContext>, Y3BotsError>;
   }
 >()("t3/y3-bots/BotMemory") {}
@@ -72,6 +75,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const memoryFile = (revision: BotMemoryRevision): BotMemoryFile => ({
   path: revision.path,
   kind: botMemoryKind(revision.path),
+  ...(revision.projectId === undefined ? {} : { projectId: revision.projectId }),
   currentRevision: revision.revisionId,
   updatedAt: revision.createdAt,
   sizeBytes: encoder.encode(revision.content).byteLength,
@@ -123,7 +127,8 @@ const make = Effect.gen(function* () {
     if ((yield* entry(parent))?.type !== "Directory" || (yield* fs.realPath(parent)) !== parent)
       return yield* unsafe;
     const botRoot = path.join(parent, botId);
-    if (create) yield* fs.makeDirectory(botRoot, { mode: 0o700 });
+    if (create && (yield* entry(botRoot)) === undefined)
+      yield* fs.makeDirectory(botRoot, { mode: 0o700 });
     if ((yield* entry(botRoot))?.type !== "Directory" || (yield* fs.realPath(botRoot)) !== botRoot)
       return yield* unsafe;
     return botRoot;
@@ -217,11 +222,18 @@ const make = Effect.gen(function* () {
       const [latest] = yield* store.memoryRevisions(botId, input.path, 1);
       if ((latest?.revisionId ?? null) !== expectedRevision)
         return yield* new Y3BotsError({ code: "revision_conflict", botId });
+      if (
+        input.projectId !== undefined &&
+        (latest !== undefined || !input.path.startsWith("topics/"))
+      )
+        return yield* unsafe;
+      const projectId = latest?.projectId ?? input.projectId;
       const { file, info } = yield* locate(botId, input.path);
       if (latest === undefined && info !== undefined) return yield* unsafe;
       if (latest !== undefined) yield* readRevisionFile(botId, latest);
       const revision = {
         path: input.path,
+        ...(projectId === undefined ? {} : { projectId }),
         revisionId: BotMemoryRevisionId.make(yield* random.uuidV4()),
         content,
         version: (latest?.version ?? 0) + 1,
@@ -247,9 +259,13 @@ const make = Effect.gen(function* () {
   return BotMemory.of({
     initialize: Effect.fn("BotMemory.initialize")(function* (botId, isolated) {
       const botRoot = yield* root(botId, true);
-      yield* fs.makeDirectory(path.join(botRoot, "topics"), { mode: 0o700 });
+      yield* fs.makeDirectory(path.join(botRoot, "topics"), { mode: 0o700, recursive: true });
+      yield* checkDirectory(path.join(botRoot, "topics"));
       const workspace = path.join(botRoot, "workspace");
-      if (isolated) yield* fs.makeDirectory(workspace, { mode: 0o700 });
+      if (isolated) {
+        yield* fs.makeDirectory(workspace, { mode: 0o700, recursive: true });
+        yield* checkDirectory(workspace);
+      }
       return workspace;
     }, memoryFailure),
     // Keep the memory lock outside any SQLite transaction that will touch memory.
@@ -269,8 +285,10 @@ const make = Effect.gen(function* () {
       writeLock.withPermits(1),
     ),
     loadBoundedContext: Effect.fn("BotMemory.loadBoundedContext")(
-      function* (botId, query) {
-        const latest = yield* store.latestMemoryFiles(botId);
+      function* (botId, query, projectId) {
+        const latest = (yield* store.latestMemoryFiles(botId)).filter(
+          (file) => file.projectId === undefined || file.projectId === projectId,
+        );
         const { sources } = buildBotMemoryContext({
           botId,
           files: latest.map(({ path, currentRevision }) => ({

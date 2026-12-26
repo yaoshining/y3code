@@ -1,8 +1,4 @@
-import {
-  BotDispatch,
-  BotExecutionBridge,
-  BotWorkerProject,
-} from "../y3-bots/BotExecutionBridge.ts";
+import { BotDispatch, BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
@@ -3453,19 +3449,7 @@ const make = Effect.fn("OrchestratorMcpService.make")(function* (
           : readTask(scope, taskId, false, true);
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
-      const workerProject = botThread ? yield* BotWorkerProject : undefined;
-      const crossProject = workerProject !== undefined && workerProject !== parent.thread.projectId;
-      const workspaceParent = crossProject
-        ? {
-            ...parent,
-            thread: {
-              ...parent.thread,
-              projectId: workerProject,
-              worktreePath: null,
-              branch: null,
-            },
-          }
-        : parent;
+      const workspaceParent = parent;
       if (
         botThread &&
         (input.isolation !== "worktree" ||
@@ -3611,7 +3595,7 @@ const make = Effect.fn("OrchestratorMcpService.make")(function* (
         .reserveWorker({
           threadId: parent.thread.id,
           parentRun,
-          projectId: workerProject ?? parent.thread.projectId,
+          projectId: parent.thread.projectId,
           clientRequestId: key,
           commandId,
           title: title ?? "Worker",
@@ -3643,7 +3627,6 @@ const make = Effect.fn("OrchestratorMcpService.make")(function* (
               runtimeMode: worker?.runtimeMode ?? runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-              ...(crossProject ? { botWorkerProjectId: workerProject } : {}),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.

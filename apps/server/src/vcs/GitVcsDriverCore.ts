@@ -77,6 +77,7 @@ import {
   walkStrictWorktree,
 } from "./strictWorktreeFiles.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
+import { hasNestedMount, removeBotPath } from "../y3-bots/BotDeletionPaths.ts";
 import {
   parseRemoteNames,
   parseRemoteNamesInGitOrder,
@@ -11355,8 +11356,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const result = yield* executeGit(
           operation,
           target,
-          ["rev-parse", "--absolute-git-dir", "--git-common-dir", "--show-toplevel"],
-          { timeoutMs: 5_000 },
+          [
+            ...strictWorktreeGitArgs,
+            "rev-parse",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "--show-toplevel",
+          ],
+          { timeoutMs: 5_000, env: strictWorktreeGitEnv },
         );
         const [gitDir, common, top, ...rest] = result.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
         if (result.stdoutTruncated || !gitDir || !common || !top || rest.length > 0)
@@ -11371,9 +11378,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           path.relative(target, yield* fileSystem.realPath(top)) !== ""
         )
           return yield* unsafe;
+        const gitdirFile = path.join(adminDir, "gitdir");
+        if ((yield* fileSystem.lstat(gitdirFile)).type !== "File") return yield* unsafe;
         const backlink = path.resolve(
           adminDir,
-          (yield* fileSystem.readFileString(path.join(adminDir, "gitdir"))).replace(/\r?\n$/, ""),
+          (yield* fileSystem.readFileString(gitdirFile)).replace(/\r?\n$/, ""),
         );
         if (path.relative(dotGit, backlink) !== "") return yield* unsafe;
         const fingerprint = yield* Effect.forEach([commonDir, adminDir, target, dotGit], (entry) =>
@@ -11413,7 +11422,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const refuse = (detail: string, cause?: unknown) =>
         new GitCommandError({
           operation,
-          command: "git worktree remove",
+          command: "git worktree move / targeted removal",
           cwd: input.cwd,
           detail,
           ...(cause === undefined ? {} : { cause }),
@@ -11458,12 +11467,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         identity: yield* readWorktreeRegistrationIdentity(identityInput),
       };
       const gitDirArgs = ["--git-dir", registrations.commonDir];
-      const walkResult = yield* walkStrictWorktree(target).pipe(
-        Effect.timeout("15 seconds"),
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.result,
-      );
       const verifyRegistration = Effect.gen(function* () {
         if (confirmation !== undefined && !(yield* confirmation.baseStillMatches)) return false;
         const latest = yield* listWorktreeRegistrations(commandCwd);
@@ -11493,98 +11496,214 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (confirmation) return "stale";
         return yield* refuse("The worktree registration changed before Git removal.");
       }
-      if (walkResult._tag === "Failure")
-        return yield* refuse(
-          "The worktree files could not be fully inspected.",
-          walkResult.failure,
-        );
-      if (walkResult.success.nestedRepository)
-        return yield* refuse("The worktree contains files that strict removal must preserve.");
-      const finalCheck = yield* Effect.gen(function* () {
-        const commandFilters = yield* readStrictWorktreeFilterOverrides(
-          execute,
-          commandCwd,
-          gitDirArgs,
-        );
-        const files = yield* inspectStrictWorktreeFiles(execute, target);
-        return { commandFilters, files };
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.result,
+      const scan = Effect.fnUntraced(
+        function* (cwd: string) {
+          const walk = yield* walkStrictWorktree(cwd).pipe(Effect.timeout("15 seconds"));
+          const files = yield* inspectStrictWorktreeFiles(execute, cwd);
+          return {
+            dirty: walk.nestedRepository || files.blockers.length > 0,
+            filters: files.overrides,
+          };
+        },
+        (effect) =>
+          effect.pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.catchIf(
+              (cause) => cause._tag !== "GitCommandError",
+              (cause) =>
+                Effect.fail(refuse("The worktree files could not be fully inspected.", cause)),
+            ),
+          ),
       );
-      if (finalCheck._tag === "Failure")
-        return yield* refuse(
-          "The worktree files could not be fully inspected.",
-          finalCheck.failure,
-        );
-      const { files, commandFilters } = finalCheck.success;
-      if (files.blockers.length > 0)
-        return yield* refuse("The worktree contains files that strict removal must preserve.");
-      if (!(yield* verifyRegistration)) {
-        if (confirmation) return "stale";
-        return yield* refuse("The worktree registration changed before Git removal.");
-      }
-
-      // Git can remove only one of the directory and registration even if the command fails.
-      const { removed, remaining, exists } = yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const removed = yield* Effect.exit(
-            restore(
-              executeGit(
-                operation,
-                commandCwd,
-                [
-                  ...strictWorktreeGitArgs,
-                  ...commandFilters,
-                  ...files.overrides,
-                  "-c",
-                  "status.showUntrackedFiles=normal",
-                  ...gitDirArgs,
-                  "worktree",
-                  "remove",
-                  "--",
-                  target,
-                ],
-                { timeoutMs: 60_000, env: strictWorktreeGitEnv },
-              ),
+      const stamp = (entry: string) =>
+        fileSystem
+          .lstat(entry)
+          .pipe(
+            Effect.mapError((cause) =>
+              refuse("The worktree directory could not be verified.", cause),
             ),
           );
-          const [remaining, exists] = yield* Effect.all(
-            [
-              Effect.exit(listWorktreeRegistrations(commandCwd)),
-              Effect.exit(
-                fileSystem.lstat(target).pipe(
-                  Effect.as(true),
-                  Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
-                ),
-              ),
-            ],
-            { concurrency: 2 },
+      const original = yield* stamp(target);
+      const ino = Option.getOrNull(original.ino);
+      if (original.type !== "Directory" || ino === null || ino === 0n)
+        return yield* refuse("The worktree directory could not be verified.");
+      const sameDirectory = (entry: FileSystem.File.Info) =>
+        entry.type === "Directory" &&
+        entry.dev === original.dev &&
+        Option.getOrNull(entry.ino) === ino;
+      const gitWorktree = (args: readonly string[], filters: readonly string[]) =>
+        executeGit(
+          operation,
+          commandCwd,
+          [
+            ...strictWorktreeGitArgs,
+            ...filters,
+            "-c",
+            "status.showUntrackedFiles=normal",
+            ...gitDirArgs,
+            "worktree",
+            ...args,
+          ],
+          { timeoutMs: 15_000, env: { ...strictWorktreeGitEnv, LC_ALL: "C" } },
+        );
+      const dirty = refuse("The worktree contains files that strict removal must preserve.");
+      const initial = yield* scan(target);
+      if (initial.dirty) {
+        if (confirmation) return "dirty";
+        return yield* dirty;
+      }
+      const filters = [
+        ...(yield* readStrictWorktreeFilterOverrides(execute, commandCwd, gitDirArgs)),
+        ...initial.filters,
+      ];
+      // Keep the checkout in private quarantine from the final checks through unlink.
+      return yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const quarantine = yield* fileSystem
+            .makeTempDirectory({
+              directory: path.dirname(target),
+              prefix: ".y3-worktree-removal-",
+            })
+            .pipe(Effect.mapError((cause) => refuse("Could not quarantine the worktree.", cause)));
+          const moved = path.join(quarantine, path.basename(target));
+          const exists = (entry: string) =>
+            fileSystem.lstat(entry).pipe(
+              Effect.as(true),
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+              Effect.mapError((cause) => refuse("Could not verify the quarantine path.", cause)),
+            );
+          // Verification can restore the intact checkout; destructive work is outside that boundary.
+          return yield* Effect.gen(function* () {
+            const slot = yield* stamp(quarantine);
+            if (
+              slot.type !== "Directory" ||
+              slot.dev !== original.dev ||
+              (slot.mode & 0o777) !== 0o700
+            )
+              return yield* refuse("Worktree quarantine is not private and on the same device.");
+            if (!(yield* verifyRegistration)) {
+              if (confirmation) return "stale" as const;
+              return yield* refuse("The worktree registration changed before quarantine.");
+            }
+            yield* gitWorktree(["move", "--", target, moved], filters);
+            if (!sameDirectory(yield* stamp(moved)))
+              return yield* refuse("The worktree changed during quarantine.");
+            const checkMount = Effect.try({
+              try: () => hasNestedMount(moved),
+              catch: (cause) => refuse("Could not check mounts in worktree quarantine.", cause),
+            });
+            if (yield* checkMount)
+              return yield* refuse("The quarantined worktree contains a mount.");
+            const movedInput = { commonDir: expected.commonDir, path: moved };
+            const movedIdentity = yield* readWorktreeRegistrationIdentity(movedInput);
+            const [adminDir] = movedIdentity.split("\0", 1);
+            if (!adminDir || adminDir !== expected.identity.split("\0", 1)[0])
+              return yield* refuse(
+                "The worktree administration directory changed during quarantine.",
+              );
+            const admin = yield* stamp(adminDir);
+            const adminIno = Option.getOrNull(admin.ino);
+            if (admin.type !== "Directory" || adminIno === null || adminIno === 0n)
+              return yield* refuse("Could not verify the worktree administration directory.");
+            const inspected = yield* scan(moved);
+            const stillMatches =
+              confirmation === undefined || (yield* confirmation.baseStillMatches);
+            if (inspected.dirty) {
+              if (confirmation) return "dirty" as const;
+              return yield* dirty;
+            }
+            if (!stillMatches) return "stale" as const;
+            const latest = yield* listWorktreeRegistrations(commandCwd);
+            const exact = latest?.entries.find(({ path: entry }) => entry === moved);
+            if (
+              !latest?.nulDelimited ||
+              latest.commonDir !== expected.commonDir ||
+              latest.entries.some((entry) => entry.path === target) ||
+              !exact ||
+              exact.main ||
+              exact.bare ||
+              exact.locked ||
+              exact.prunable ||
+              exact.headSha !== expected.headSha ||
+              exact.branch !== expected.branch ||
+              exact.detached !== expected.detached ||
+              (confirmation !== undefined &&
+                confirmation.expiresAtMs <= (yield* Clock.currentTimeMillis)) ||
+              (yield* readWorktreeRegistrationIdentity(movedInput)) !== movedIdentity ||
+              (yield* exists(target))
+            )
+              return yield* refuse("The worktree changed during quarantine.");
+            return { adminDir, adminIdentity: `${admin.dev}:${adminIno}` };
+          }).pipe(
+            Effect.exit,
+            Effect.flatMap(
+              Effect.fnUntraced(function* (outcome) {
+                if (Exit.isSuccess(outcome) && typeof outcome.value === "object")
+                  return outcome.value;
+                if (yield* exists(moved)) {
+                  if (!sameDirectory(yield* stamp(moved)))
+                    return yield* refuse(
+                      "The quarantined directory was replaced before restoration.",
+                    );
+                  if (yield* exists(target))
+                    return yield* refuse(
+                      `Original path is occupied; worktree preserved at ${moved}.`,
+                    );
+                  yield* gitWorktree(["move", "--", moved, target], filters).pipe(
+                    Effect.mapError((cause) =>
+                      refuse(`Could not restore worktree; preserved at ${moved}.`, cause),
+                    ),
+                  );
+                }
+                return Exit.isSuccess(outcome)
+                  ? outcome.value
+                  : yield* Effect.failCause(outcome.cause);
+              }),
+            ),
+            // Once unlink starts, a partial checkout must never return to the public path.
+            Effect.flatMap(
+              Effect.fnUntraced(function* (verified) {
+                if (typeof verified !== "object") return verified;
+                yield* Effect.try({
+                  try: () =>
+                    removeBotPath({
+                      base: quarantine,
+                      kind: "quarantinedWorktree",
+                      path: moved,
+                      expectedIdentity: `${original.dev}:${ino}`,
+                    }),
+                  catch: (cause) =>
+                    refuse(`Could not remove the quarantined worktree at ${moved}.`, cause),
+                });
+                yield* Effect.try({
+                  try: () =>
+                    removeBotPath({
+                      base: expected.commonDir,
+                      kind: "worktreeRegistration",
+                      path: verified.adminDir,
+                      expectedIdentity: verified.adminIdentity,
+                    }),
+                  catch: (cause) => refuse("Could not remove the worktree registration.", cause),
+                });
+                const remaining = yield* listWorktreeRegistrations(commandCwd);
+                if (
+                  (yield* exists(moved)) ||
+                  (yield* exists(verified.adminDir)) ||
+                  !remaining?.nulDelimited ||
+                  remaining.commonDir !== registrations.commonDir ||
+                  remaining.entries.some((entry) => entry.path === moved || entry.path === target)
+                )
+                  return yield* refuse(
+                    "The worktree directory or registration remains after Git removal.",
+                  );
+                return "removed" as const;
+              }),
+            ),
+            Effect.ensuring(removeEmptyDirectory(quarantine).pipe(Effect.ignore)),
           );
-          return { removed, remaining, exists };
         }),
       );
-      if (removed._tag === "Failure")
-        return yield* refuse("Git could not remove the worktree.", removed.cause);
-      if (remaining._tag === "Failure")
-        return yield* refuse(
-          "The Git registration could not be checked after removal.",
-          remaining.cause,
-        );
-      if (exists._tag === "Failure")
-        return yield* refuse(
-          "The worktree directory could not be checked after removal.",
-          exists.cause,
-        );
-      if (
-        exists.value ||
-        !remaining.value?.nulDelimited ||
-        remaining.value.commonDir !== registrations.commonDir ||
-        remaining.value.entries.some((entry) => path.relative(entry.path, target) === "")
-      )
-        return yield* refuse("The worktree directory or registration remains after Git removal.");
-      return "removed";
     });
 
   const withListRefsInvalidation = <A, E>(

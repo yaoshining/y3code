@@ -81,6 +81,7 @@ function detail(input: BotCreateInput): BotDetail {
   return {
     bot: {
       ...input,
+      workspaceMode: input.workspaceMode ?? "isolated",
       id: botId,
       status: "active",
       role: input.role ?? "",
@@ -217,8 +218,8 @@ async function expectPreserved() {
   await expect.element(dialog.getByText(draft.avatar.emoji, { exact: true }).first()).toBeVisible();
   await expect.element(modelPicker).toHaveTextContent("GPT-5.4");
   await expect
-    .element(dialog.getByRole("combobox", { name: "Workspace" }))
-    .toHaveTextContent("Isolated Bot workspace");
+    .element(dialog.getByText("Every Bot has an independent Home.", { exact: false }))
+    .toBeVisible();
   await expect
     .element(dialog.getByRole("combobox", { name: "Permission ceiling" }))
     .toHaveTextContent("Approval required");
@@ -439,6 +440,8 @@ it("reconciles a proposal without confirming again and opens the existing Bot", 
   ]);
   expect(confirm).toHaveBeenCalledExactlyOnceWith({
     proposalId: proposal.proposalId,
+    workspaceMode: "isolated",
+    authorizedProjectIds: [],
     confirmElevatedPermissions: true,
   });
   await open.click();

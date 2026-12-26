@@ -55,6 +55,8 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useOwnerWindow } from "../lib/ownerWindow";
 import { BotPageBody, BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { y3Bots } from "./state";
+import { BotChatScope, useBotProjectScope } from "./BotChatScope";
+import { botChatProjectId } from "./botProjectScope";
 
 const isBotError = Schema.is(Y3BotsError);
 const minute = 60_000;
@@ -170,6 +172,12 @@ export function BotAutomationsTab({
   } | null>(null);
   const connected = useConnectedEnvironmentIds().includes(environmentId);
   const { automation: targetCapability } = useBotTargetCapabilities(environmentId, detail);
+  const scope = useBotProjectScope(environmentId, detail);
+  const targetProject = (destination: BotAutomation["destination"]) => {
+    if (destination.type === "home") return undefined;
+    const chat = detail.chats.find((chat) => chat.id === destination.jobChatId);
+    return chat ? botChatProjectId(detail, chat) : destination.projectId;
+  };
   const canRun = useAtomValue(y3Bots.runAutomationNow.permissionAtom(environmentId));
   const canToggle = useAtomValue(y3Bots.setAutomationEnabled.permissionAtom(environmentId));
   const canEdit = useAtomValue(y3Bots.upsertAutomation.permissionAtom(environmentId));
@@ -202,6 +210,7 @@ export function BotAutomationsTab({
     connected &&
     canRun &&
     pending === null &&
+    scope.allows(targetProject(schedule.destination)) &&
     targetCapability(schedule.destination)?.capability === "supported";
   async function run(schedule: BotAutomation | undefined) {
     if (!schedule || !runnable(schedule)) return;
@@ -346,6 +355,7 @@ export function BotAutomationsTab({
                     )
                   : null;
                 const target = targetCapability(schedule.destination);
+                const targetAllowed = scope.allows(targetProject(schedule.destination));
                 const live = detail.items.flatMap((item) =>
                   item.kind === "run" && item.run.automationId === schedule.id ? [item.run] : [],
                 );
@@ -366,6 +376,8 @@ export function BotAutomationsTab({
                       <p className="text-xs text-muted-foreground">
                         <BotCadence automation={schedule} /> · {schedule.timezone} ·{" "}
                         {chat?.title ?? (destination ? <T>Job chat</T> : <T>Home Chat</T>)}
+                        {" · "}
+                        {scope.projectLabel(targetProject(schedule.destination))}
                       </p>
                     </div>
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -393,10 +405,12 @@ export function BotAutomationsTab({
                         disabled={
                           !canToggle ||
                           bot.status === "archived" ||
-                          (!schedule.enabled && target?.capability !== "supported")
+                          (!schedule.enabled &&
+                            (!targetAllowed || target?.capability !== "supported"))
                         }
                         onCheckedChange={(enabled) => {
-                          if (enabled && target?.capability !== "supported") return;
+                          if (enabled && (!targetAllowed || target?.capability !== "supported"))
+                            return;
                           void toggle({
                             environmentId,
                             input: { botId: bot.id, automationId: schedule.id, enabled },
@@ -658,6 +672,15 @@ function AutomationRunDetails({
           },
           { id: "timezone", label: <T>Timezone</T>, value: config.timezone },
           { id: "destination", label: <T>Destination</T>, value: chat?.title ?? run.chatId },
+          {
+            id: "workspace",
+            label: <T>Workspace</T>,
+            value: chat ? (
+              <BotChatScope environmentId={environmentId} detail={detail} chat={chat} />
+            ) : (
+              <T>Unknown</T>
+            ),
+          },
           {
             id: "model",
             label: <T>Model</T>,

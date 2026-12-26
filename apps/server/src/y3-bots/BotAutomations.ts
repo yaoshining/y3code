@@ -162,13 +162,21 @@ export const make = Effect.fn("BotAutomations.make")(function* (
       if (jobChatId === undefined) {
         if (bot.status !== "active")
           return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
+        const projectId = destination.projectId ?? bot.backingProjectId;
+        if (projectId === undefined)
+          return yield* new Y3BotsError({ code: "unavailable", botId: bot.id });
         const chat = yield* sessions.launch({
           bot,
           kind: "job",
           title: destination.jobChatTitle ?? input.name,
+          projectId,
         });
         yield* store.insertChat(chat);
-        destination = { ...destination, jobChatId: chat.id };
+        destination = {
+          ...destination,
+          jobChatId: chat.id,
+          ...(chat.projectId === undefined ? {} : { projectId: chat.projectId }),
+        };
       } else {
         const chat = yield* store.findChat(bot.id, jobChatId);
         if (chat?.kind !== "job" || chat.status !== "active")
@@ -177,7 +185,14 @@ export const make = Effect.fn("BotAutomations.make")(function* (
             botId: bot.id,
             detail: "Choose an active job chat.",
           });
-        destination = { ...destination, jobChatId };
+        if (destination.projectId !== undefined && destination.projectId !== chat.projectId)
+          return yield* new Y3BotsError({ code: "invalid_input", botId: bot.id });
+        yield* execution.assertChatScope(bot, chat);
+        destination = {
+          ...destination,
+          jobChatId,
+          ...(chat.projectId === undefined ? {} : { projectId: chat.projectId }),
+        };
       }
     }
     const id = input.id ?? BotAutomationId.make(yield* random.uuidV4());
@@ -229,6 +244,14 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     const bot = yield* needBot(input.botId);
     const previous = yield* needAutomation(input);
     if (input.enabled === previous.enabled) return previous;
+    if (input.enabled) {
+      const chatId =
+        previous.destination.type === "home" ? bot.homeChatId : previous.destination.jobChatId;
+      const chat = chatId === undefined ? undefined : yield* store.findChat(bot.id, chatId);
+      if (chat?.status !== "active")
+        return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
+      yield* execution.assertChatScope(bot, chat);
+    }
     const now = yield* timestamp;
     const updated = {
       ...previous,
@@ -266,6 +289,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
       automation.destination.type === "home" ? bot.homeChatId : automation.destination.jobChatId;
     const chat = chatId === undefined ? undefined : yield* store.findChat(bot.id, chatId);
     if (chat === undefined) return yield* new Y3BotsError({ code: "not_found", botId: bot.id });
+    yield* execution.assertChatScope(bot, chat);
     const modelAvailable = yield* sessions.isModelAvailable(chat.frozenModelSelection);
     const existing = (yield* runs.listRuns(bot.id, true)).filter(
       ({ workerId, automationId }) => workerId === undefined && automationId !== undefined,
@@ -460,7 +484,11 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     if (
       bot.status !== "active" ||
       chat?.status !== "active" ||
-      bot.authVersion !== run.configSnapshot.authVersion
+      bot.authVersion !== run.configSnapshot.authVersion ||
+      !(yield* execution.assertChatScope(bot, chat).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      ))
     ) {
       if (isActiveBotRun(run)) yield* interrupt(run);
       const reason =
@@ -682,6 +710,41 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     setEnabled,
     clearQueued,
     listAutomations: runs.listAutomations,
+    revokeProject: Effect.fn("BotAutomations.revokeProject")(function* (
+      botId: BotId,
+      chatIds: ReadonlySet<BotChatId>,
+    ) {
+      const at = yield* timestamp;
+      for (const automation of yield* runs.listAutomations(botId)) {
+        if (
+          automation.destination.type !== "job_chat" ||
+          automation.destination.jobChatId === undefined ||
+          !chatIds.has(automation.destination.jobChatId)
+        )
+          continue;
+        yield* runs.saveAutomation({
+          ...automation,
+          enabled: false,
+          nextRunAt: null,
+          updatedAt: at,
+        });
+      }
+      for (const row of yield* runs.listRuns(botId, true)) {
+        if (
+          !chatIds.has(row.chatId) ||
+          row.workerId !== undefined ||
+          row.automationId === undefined
+        )
+          continue;
+        if (isActiveBotRun(row)) yield* interrupt(row);
+        if (row.status === "queued" || isActiveBotRun(row))
+          yield* patchRun(row, {
+            status: row.status === "queued" ? "skipped" : "stopped",
+            waitingReason: "authorization_revoked",
+            finishedAt: at,
+          });
+      }
+    }),
     abortRuns: Effect.fn("BotAutomations.abortRuns")(function* (bot: BotRecord) {
       for (const row of yield* runs.listRuns(bot.id, true))
         if (row.workerId === undefined && row.automationId !== undefined && isActiveBotRun(row))

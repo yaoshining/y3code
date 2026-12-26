@@ -17,6 +17,7 @@ import { Input } from "../components/ui/input";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotField } from "./BotControls";
 import { y3Bots } from "./state";
+import { openBotDeletionReport } from "./BotDeletionReports";
 
 export function DeleteBotDialog({
   environmentId,
@@ -54,9 +55,10 @@ export function DeleteBotDialog({
           </AlertDialogTitle>
           <AlertDialogDescription>
             <T>
-              This permanently deletes the Bot’s identity, private memory, and automations. Linked
-              project threads, worktrees, and pull requests are preserved. Archive the Bot instead
-              if you might want to restore it later.
+              This permanently removes the Bot’s Home, SOUL and MEMORY, private chats and skills,
+              avatars, automations, and clean Bot-owned worktrees. External projects, ordinary
+              threads, shared worktrees, and worktrees with uncommitted, unpushed, or unmerged work
+              are preserved. Archive the Bot if you might want to restore it later.
             </T>
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -71,6 +73,13 @@ export function DeleteBotDialog({
             });
             setPending(false);
             if (result._tag === "Success") {
+              const report = result.value.report;
+              if (
+                report &&
+                (report.preservedWorktrees.length > 0 || report.status !== "completed")
+              ) {
+                openBotDeletionReport(environmentId, report);
+              }
               onClose();
               onDeleted?.();
             }

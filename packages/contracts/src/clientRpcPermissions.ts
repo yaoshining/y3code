@@ -17,7 +17,7 @@ import {
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
-import { Y3_BOTS_WS_METHODS } from "./y3Bots.ts";
+import { BotAssignThreadInput, Y3_BOTS_WS_METHODS } from "./y3Bots.ts";
 
 const Y3_BOTS_AUTHORIZING_METHODS: ReadonlySet<string> = new Set([
   Y3_BOTS_WS_METHODS.create,
@@ -28,6 +28,8 @@ const Y3_BOTS_AUTHORIZING_METHODS: ReadonlySet<string> = new Set([
   Y3_BOTS_WS_METHODS.archive,
   Y3_BOTS_WS_METHODS.restore,
   Y3_BOTS_WS_METHODS.delete,
+  Y3_BOTS_WS_METHODS.authorizeProject,
+  Y3_BOTS_WS_METHODS.revokeProjectAuthorization,
   Y3_BOTS_WS_METHODS.migrateChatRuntime,
   Y3_BOTS_WS_METHODS.upsertAutomation,
   Y3_BOTS_WS_METHODS.deleteAutomation,
@@ -152,6 +154,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [Y3_BOTS_WS_METHODS.getMemoryRevision]: AuthOrchestrationReadScope,
   [Y3_BOTS_WS_METHODS.listRuns]: AuthOrchestrationReadScope,
   [Y3_BOTS_WS_METHODS.listEligibleBotsForProject]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.previewThreadAssignment]: AuthOrchestrationOperateScope,
+  [Y3_BOTS_WS_METHODS.authorizeProject]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.revokeProjectAuthorization]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.getDeletionReport]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.listDeletionReports]: AuthSettingsWriteScope,
   [Y3_BOTS_WS_METHODS.assignThread]: AuthOrchestrationOperateScope,
   [Y3_BOTS_WS_METHODS.unassignThread]: AuthOrchestrationOperateScope,
   [Y3_BOTS_WS_METHODS.transferThread]: AuthOrchestrationOperateScope,
@@ -204,6 +211,7 @@ export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
+const decodeAssignBot = Schema.decodeUnknownSync(BotAssignThreadInput);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -234,7 +242,12 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
-  if (Y3_BOTS_AUTHORIZING_METHODS.has(method)) {
+  if (
+    Y3_BOTS_AUTHORIZING_METHODS.has(method) ||
+    (method === Y3_BOTS_WS_METHODS.assignThread &&
+      input !== undefined &&
+      decodeAssignBot(input).authorizeProject === true)
+  ) {
     return [AuthSettingsWriteScope, AuthOrchestrationOperateScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)

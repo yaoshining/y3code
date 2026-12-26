@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isBotBackingProjectId,
   isListedThreadLineage,
   type OrchestrationProjectShell,
   PROJECT_TRACKED_FOLDERS_MAX,
@@ -687,6 +688,15 @@ export const make = Effect.gen(function* () {
         return yield* new ProjectNotFoundError({ projectId: input.projectId });
       }
       const previousRoot = existing.value.workspaceRoot;
+      if (
+        isBotBackingProjectId(input.projectId) &&
+        (input.scripts !== undefined ||
+          (input.workspaceRoot !== undefined && input.workspaceRoot !== previousRoot))
+      )
+        return yield* new ProjectInvalidError({
+          projectId: input.projectId,
+          detail: "Bot backing project workspaces and scripts cannot be changed.",
+        });
       if (input.workspaceRoot !== undefined && input.workspaceRoot !== previousRoot) {
         yield* rejectWslSharePath(input.projectId, input.workspaceRoot);
       }

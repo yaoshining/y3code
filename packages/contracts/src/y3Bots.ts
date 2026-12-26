@@ -121,7 +121,9 @@ export const BotRecord = Schema.Struct({
   ...BotIdentityFields,
   status: BotStatus,
   hostEnvironmentId: EnvironmentId,
+  /** Legacy presentation hint; it no longer determines Home or execution scope. */
   workspaceMode: BotWorkspaceMode,
+  /** Legacy single-project hint. Check authorizedProjectIds for current grants. */
   projectId: Schema.optionalKey(ProjectId),
   backingProjectId: Schema.optionalKey(ProjectId),
   homeChatId: BotChatId,
@@ -145,8 +147,21 @@ export type BotRunState = typeof BotRunState.Type;
 const BotAvailabilityFields = {
   capabilityReason: Schema.optionalKey(BotProviderCapabilityReason),
 };
+export const BotProjectAuthorization = Schema.Struct({
+  botId: BotId,
+  projectId: ProjectId,
+  authorizedAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  revokedAt: Schema.optionalKey(IsoDateTime),
+});
+export type BotProjectAuthorization = typeof BotProjectAuthorization.Type;
+const BotProjectAuthorizationFields = {
+  authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+  projectAuthorizations: Schema.optionalKey(Schema.Array(BotProjectAuthorization)),
+};
 export const BotSummary = Schema.Struct({
   ...BotAvailabilityFields,
+  ...BotProjectAuthorizationFields,
   ...BotRecord.fields,
   latestMessagePreview: Schema.NullOr(BotPreview),
   latestActivityAt: Schema.NullOr(IsoDateTime),
@@ -254,6 +269,7 @@ const BotMemorySummary = Schema.String.check(Schema.isMaxLength(512));
 export const BotMemoryFile = Schema.Struct({
   path: BotMemoryPath,
   kind: BotMemoryKind,
+  projectId: Schema.optionalKey(ProjectId),
   currentRevision: BotMemoryRevisionId,
   updatedAt: IsoDateTime,
   sizeBytes: NonNegativeInt,
@@ -264,6 +280,7 @@ export const BotMemoryRevisionSummary = Schema.Struct({
   version: PositiveInt,
   path: BotMemoryPath,
   author: Schema.Literals(["owner", "bot", "rollback"]),
+  projectId: Schema.optionalKey(ProjectId),
   summary: Schema.optionalKey(BotMemorySummary),
   createdAt: IsoDateTime,
   rolledBackFromVersion: Schema.optionalKey(PositiveInt),
@@ -336,6 +353,7 @@ export const BotAutomationDestination = Schema.Union([
     type: Schema.Literal("job_chat"),
     jobChatId: Schema.optionalKey(BotChatId),
     jobChatTitle: Schema.optionalKey(BotTitle),
+    projectId: Schema.optionalKey(ProjectId),
   }),
 ]);
 export type BotAutomationDestination = typeof BotAutomationDestination.Type;
@@ -442,6 +460,7 @@ export const BotTaskItem = Schema.Union([
 export type BotTaskItem = typeof BotTaskItem.Type;
 export const BotDetail = Schema.Struct({
   ...BotAvailabilityFields,
+  ...BotProjectAuthorizationFields,
   bot: BotRecord,
   chats: Schema.Array(BotChat),
   workers: Schema.Array(BotWorker),
@@ -509,6 +528,31 @@ export const BotListEligibleBotsResult = Schema.Struct({
   eligibleBots: Schema.Array(BotEligiblePreview),
 });
 export type BotEligiblePreview = typeof BotEligiblePreview.Type;
+const BotAssignmentIneligibleReason = Schema.Literals([
+  "project_not_authorized",
+  "paused",
+  "provider_incompatible",
+  "thread_busy",
+  "inactive_project",
+  "other_authority",
+  "guest_link_open",
+  "already_assigned",
+]);
+export const BotPreviewThreadAssignmentResult = Schema.Struct({
+  ...BotListEligibleBotsResult.fields,
+  candidates: Schema.Array(
+    Schema.Struct({
+      botId: BotId,
+      botName: BotRecord.fields.name,
+      role: BotRecord.fields.role,
+      ineligibleReason: Schema.NullOr(BotAssignmentIneligibleReason),
+      canAuthorizeProject: Schema.Boolean,
+      preview: Schema.optionalKey(BotEligiblePreview),
+    }),
+  ),
+});
+
+export type BotPreviewThreadAssignmentResult = typeof BotPreviewThreadAssignmentResult.Type;
 
 const authorityChangeFields = {
   threadId: ThreadId,
@@ -523,6 +567,7 @@ export const BotAssignThreadInput = Schema.Struct({
   ...authorityChangeFields,
   ...authorityTargetFields,
   botId: BotId,
+  authorizeProject: Schema.optionalKey(Schema.Boolean),
 });
 export type BotAssignThreadInput = typeof BotAssignThreadInput.Type;
 export const BotUnassignThreadInput = Schema.Struct({
@@ -571,6 +616,7 @@ export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError"
   reason: Schema.optionalKey(BotProviderCapabilityReason),
   avatarGenerationReason: Schema.optionalKey(BotAvatarGenerationFailureReason),
   blockingReasonCode: Schema.optionalKey(BotThreadBlockingReason),
+  authorizationReason: Schema.optionalKey(Schema.Literal("project_not_authorized")),
   code: Schema.Literals([
     "disabled",
     "not_found",
@@ -628,11 +674,17 @@ const BotCreateFields = {
   soul: Schema.optionalKey(BotMemoryContent),
 };
 export const BotCreateInput = Schema.Union([
-  Schema.Struct({ ...BotCreateFields, workspaceMode: Schema.Literal("isolated") }),
+  Schema.Struct({
+    ...BotCreateFields,
+    authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+    workspaceMode: Schema.optionalKey(Schema.Literal("isolated")),
+    projectId: Schema.optionalKey(Schema.Never),
+  }),
   Schema.Struct({
     ...BotCreateFields,
     workspaceMode: Schema.Literal("project"),
     projectId: ProjectId,
+    authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   }),
 ]);
 export const BotGetCreateReceiptInput = Schema.Struct({ clientRequestId: BotCreateRequestId });
@@ -659,6 +711,36 @@ export const BotUpdateInput = Schema.Struct({
 export const BotDeleteInput = Schema.Struct({
   botId: BotId,
   confirmName: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
+});
+export const BotProjectAuthorizationInput = Schema.Struct({ botId: BotId, projectId: ProjectId });
+export type BotProjectAuthorizationInput = typeof BotProjectAuthorizationInput.Type;
+export const BotAuthorizeProjectInput = Schema.Struct({
+  ...BotProjectAuthorizationInput.fields,
+  confirmed: Schema.Literal(true),
+});
+export type BotAuthorizeProjectInput = typeof BotAuthorizeProjectInput.Type;
+export const BotPreservedWorktree = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  reasons: Schema.Array(Schema.String),
+  branch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  prUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type BotPreservedWorktree = typeof BotPreservedWorktree.Type;
+export const BotDeletionReport = Schema.Struct({
+  jobId: TrimmedNonEmptyString,
+  botId: BotId,
+  status: Schema.Literals(["running", "completed", "failed"]),
+  preservedWorktrees: Schema.Array(BotPreservedWorktree),
+  completedSteps: Schema.Array(Schema.String),
+  lastError: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  updatedAt: IsoDateTime,
+});
+export type BotDeletionReport = typeof BotDeletionReport.Type;
+export const BotGetDeletionReportInput = Schema.Struct({ jobId: BotDeletionReport.fields.jobId });
+export const BotListDeletionReportsInput = Schema.Struct({ botId: Schema.optionalKey(BotId) });
+export const BotDeleteResult = Schema.Struct({
+  ...BotIdInput.fields,
+  report: Schema.optionalKey(BotDeletionReport),
 });
 export const BotCreateChatInput = Schema.Struct({
   ...BotIdInput.fields,
@@ -706,6 +788,7 @@ export const BotWriteMemoryFileInput = Schema.Struct({
 export const BotCreateMemoryTopicInput = Schema.Struct({
   ...BotIdInput.fields,
   slug: BotMemoryTopicSlug,
+  projectId: Schema.optionalKey(ProjectId),
   content: BotMemoryContent,
   summary: Schema.optionalKey(BotMemorySummary),
 });
@@ -955,8 +1038,9 @@ export const BotProposeCreateInput = Schema.Struct({
   role: Schema.optionalKey(BotRole),
   avatar: Schema.optionalKey(BotAvatar),
   avatarPrompt: Schema.optionalKey(BotAvatarCreativeInput.fields.prompt),
-  workspaceMode: BotWorkspaceMode,
+  workspaceMode: Schema.optionalKey(BotWorkspaceMode),
   projectId: Schema.optionalKey(ProjectId),
+  authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   defaultModelSelection: Schema.optionalKey(BotModelSelection),
   soul: Schema.optionalKey(BotMemoryContent),
   enabledSkills: Schema.optionalKey(ToolIds),
@@ -978,6 +1062,7 @@ export const BotCreateProposal = Schema.Struct({
   avatarCandidates: Schema.optionalKey(BotAvatarCandidates),
   workspaceMode: BotWorkspaceMode,
   projectId: Schema.optionalKey(ProjectId),
+  authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   defaultModelSelection: BotModelSelection,
   soul: BotMemoryContent,
   enabledSkills: ToolIds,
@@ -1000,6 +1085,7 @@ export const BotConfirmCreateProposalInput = Schema.Struct({
   avatarCandidateId: Schema.optionalKey(BotAvatarCandidateId),
   workspaceMode: Schema.optionalKey(BotWorkspaceMode),
   projectId: Schema.optionalKey(ProjectId),
+  authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   defaultModelSelection: Schema.optionalKey(BotModelSelection),
   soul: Schema.optionalKey(BotMemoryContent),
   enabledSkills: Schema.optionalKey(ToolIds),
@@ -1043,6 +1129,11 @@ export const Y3_BOTS_WS_METHODS = {
   archive: "y3Bots.archive",
   restore: "y3Bots.restore",
   delete: "y3Bots.delete",
+  getDeletionReport: "y3Bots.getDeletionReport",
+  listDeletionReports: "y3Bots.listDeletionReports",
+  authorizeProject: "y3Bots.authorizeProject",
+  revokeProjectAuthorization: "y3Bots.revokeProjectAuthorization",
+  previewThreadAssignment: "y3Bots.previewThreadAssignment",
   listEligibleBotsForProject: "y3Bots.listEligibleBotsForProject",
   assignThread: "y3Bots.assignThread",
   unassignThread: "y3Bots.unassignThread",
@@ -1115,7 +1206,16 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.resume, BotIdInput, BotRecord),
   botRpc(methods.archive, BotIdInput, BotRecord),
   botRpc(methods.restore, BotIdInput, BotRecord),
-  botRpc(methods.delete, BotDeleteInput, BotIdInput),
+  botRpc(methods.delete, BotDeleteInput, BotDeleteResult),
+  botRpc(methods.getDeletionReport, BotGetDeletionReportInput, BotDeletionReport),
+  botRpc(methods.listDeletionReports, BotListDeletionReportsInput, Schema.Array(BotDeletionReport)),
+  botRpc(methods.authorizeProject, BotAuthorizeProjectInput, BotProjectAuthorization),
+  botRpc(methods.revokeProjectAuthorization, BotProjectAuthorizationInput, BotProjectAuthorization),
+  botRpc(
+    methods.previewThreadAssignment,
+    BotListEligibleBotsInput,
+    BotPreviewThreadAssignmentResult,
+  ),
   botRpc(methods.listEligibleBotsForProject, BotListEligibleBotsInput, BotListEligibleBotsResult),
   botRpc(methods.assignThread, BotAssignThreadInput, BotThreadAuthority),
   botRpc(methods.unassignThread, BotUnassignThreadInput, BotThreadAuthority),

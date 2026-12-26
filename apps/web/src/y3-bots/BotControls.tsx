@@ -170,31 +170,43 @@ export function BotProjectSelect({
   environmentId,
   value,
   onChange,
-  backingProjectId,
+  authorizedProjectIds,
   allowDefault = false,
 }: {
   environmentId: EnvironmentId;
   value: ProjectId | null;
   onChange: (value: ProjectId | null) => void;
-  backingProjectId?: ProjectId;
+  authorizedProjectIds: readonly ProjectId[];
   allowDefault?: boolean;
 }) {
   const gt = useGT();
   const projects = useNonBotProjects().filter(
     (project) =>
       project.environmentId === environmentId &&
-      project.archivedAt === null &&
-      project.id !== backingProjectId,
+      !project.archivedAt &&
+      !project.isScratch &&
+      authorizedProjectIds.includes(project.id),
   );
-  const choices = projects.map((project) => ({
+  const choices: Choice<string>[] = projects.map((project) => ({
     value: project.id as string,
     label: project.title,
   }));
+  const unavailable = value !== null && !choices.some((choice) => choice.value === value);
+  if (unavailable) {
+    const name = value;
+    choices.push({
+      value,
+      disabled: true,
+      label: authorizedProjectIds.includes(value)
+        ? gt`${{ name }} (unavailable)`
+        : gt`${{ name }} (authorization revoked)`,
+    });
+  }
   return (
     <BotSelect
       label={gt`Workspace project`}
       value={value ?? (allowDefault ? "" : null)}
-      choices={allowDefault ? [{ value: "", label: gt`Bot workspace` }, ...choices] : choices}
+      choices={allowDefault ? [{ value: "", label: gt`Bot Home` }, ...choices] : choices}
       onChange={(next) => onChange(projects.find((project) => project.id === next)?.id ?? null)}
     />
   );

@@ -1,5 +1,9 @@
 import {
+  BOT_BACKING_PROJECT_PREFIX,
+  BotAvatarAssetId,
   BotChat,
+  BotDeletionReport,
+  type BotProjectAuthorization,
   BotThreadAssignment,
   type BotChatId,
   type BotClientRequestId,
@@ -10,9 +14,9 @@ import {
   BotMemoryRevision,
   type BotMemoryPath,
   BotRecord,
-  type ThreadId,
+  ThreadId,
   type MessageId,
-  type ProjectId,
+  ProjectId,
   Y3BotsError,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -33,6 +37,8 @@ import skillAuthorizationsMigration from "./migrations/008_SkillAuthorizations.t
 import workerFollowupRunsMigration from "./migrations/009_WorkerFollowupRuns.ts";
 import assignedProjectThreadsMigration from "./migrations/010_AssignedProjectThreads.ts";
 import botCreateReceiptsMigration from "./migrations/011_BotCreateReceipts.ts";
+import multiProjectMigration from "./migrations/012_MultiProjectAuthorizationsAndDeletion.ts";
+import deletionFenceMigration from "./migrations/013_DeletionFence.ts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -63,6 +69,34 @@ type Query<A> = Effect.Effect<A, Y3BotsError>;
 type CreateReceipt = { readonly botId: BotId; readonly requestFingerprint: string };
 type UpdateExpectation = Pick<BotUpdateInput, "expectedAuthVersion" | "expectedUpdatedAt">;
 
+const OwnedWorktree = Schema.Struct({
+  path: Schema.String,
+  threadId: Schema.NullOr(ThreadId),
+  projectId: ProjectId,
+  identity: Schema.NullOr(Schema.String),
+});
+const OwnedAvatarAsset = Schema.Struct({
+  assetId: BotAvatarAssetId,
+  mimeType: Schema.Literals(["image/png", "image/webp"]),
+});
+const DeletionSnapshot = Schema.Struct({
+  bot: BotRecord,
+  home: Schema.Struct({
+    path: Schema.String,
+    identity: Schema.NullOr(Schema.String),
+  }),
+  ownedThreads: Schema.Array(ThreadId),
+  assignedThreads: Schema.Array(ThreadId),
+  avatarAssets: Schema.Array(OwnedAvatarAsset),
+  avatarDirectoryIdentity: Schema.NullOr(Schema.String),
+  privateSkillPaths: Schema.Array(Schema.String),
+  ownedWorktrees: Schema.Array(OwnedWorktree),
+});
+export type DeletionSnapshot = typeof DeletionSnapshot.Type;
+export type OwnedWorktree = typeof OwnedWorktree.Type;
+export type OwnedAvatarAsset = typeof OwnedAvatarAsset.Type;
+const decodeDeletionSnapshot = Schema.decodeEffect(Schema.fromJsonString(DeletionSnapshot));
+
 // A same-millisecond edit still needs a new optimistic concurrency token.
 export const nextBotUpdatedAt = (previous: string, now: string) =>
   DateTime.formatIso(DateTime.makeUnsafe(Math.max(Date.parse(previous) + 1, Date.parse(now))));
@@ -76,6 +110,54 @@ export class BotStore extends Context.Service<
     readonly list: (includeArchived?: boolean) => Query<ReadonlyArray<BotRecord>>;
     readonly find: (id: BotId) => Query<BotRecord | undefined>;
     readonly insert: (bot: BotRecord) => Query<void>;
+    readonly projectAuthorizations: (botId: BotId) => Query<readonly BotProjectAuthorization[]>;
+    readonly isProjectAuthorized: (botId: BotId, projectId: ProjectId) => Query<boolean>;
+    readonly activeProjectAuthorizationRevision: (
+      botId: BotId,
+      projectId: ProjectId,
+    ) => Query<string | null>;
+    readonly authorizeProject: (
+      botId: BotId,
+      projectId: ProjectId,
+      at: string,
+    ) => Query<BotProjectAuthorization>;
+    readonly revokeProject: (
+      botId: BotId,
+      projectId: ProjectId,
+      at: string,
+    ) => Query<BotProjectAuthorization>;
+    readonly finishProjectRevocation: (botId: BotId, projectId: ProjectId) => Query<void>;
+    readonly projectRevocationVersion: (botId: BotId) => Query<number>;
+    readonly pendingProjectRevocations: Query<readonly BotProjectAuthorization[]>;
+    readonly recordOwnedWorktree: (input: {
+      path: string;
+      identity?: string | null;
+      botId: BotId;
+      projectId: ProjectId;
+      chatId: BotChatId;
+      threadId: ThreadId;
+      createdAt: string;
+    }) => Query<void>;
+    readonly createDeletionReport: (
+      report: BotDeletionReport,
+      snapshot: DeletionSnapshot,
+    ) => Query<void>;
+    readonly updateDeletionReport: (report: BotDeletionReport) => Query<void>;
+    readonly deletionSnapshot: (jobId: string) => Query<DeletionSnapshot>;
+    readonly pendingDeletionReports: Query<readonly BotDeletionReport[]>;
+    readonly deletionWorktrees: (botId: BotId) => Query<readonly OwnedWorktree[]>;
+    readonly deletionThreads: (botId: BotId) => Query<readonly ThreadId[]>;
+    readonly deletionAvatars: (botId: BotId) => Query<readonly OwnedAvatarAsset[]>;
+    readonly reclaimAvatarRows: (botId: BotId) => Query<void>;
+    readonly hasAvatar: (assetId: OwnedAvatarAsset["assetId"]) => Query<boolean>;
+    readonly forgetOwnedWorktree: (botId: BotId, path: string) => Query<void>;
+    readonly fenceDeletion: (bot: BotRecord) => Query<void>;
+    readonly sealDeletionThreads: (botId: BotId) => Query<void>;
+    readonly isDeletingOrDeleted: (botId: BotId) => Query<boolean>;
+    readonly listDeletionReports: (filter: {
+      botId?: BotId;
+      jobId?: string;
+    }) => Query<readonly BotDeletionReport[]>;
     readonly findCreateReceipt: (
       clientRequestId: BotClientRequestId,
     ) => Query<CreateReceipt | undefined>;
@@ -91,7 +173,9 @@ export class BotStore extends Context.Service<
     readonly saveSkillPins: (id: BotId, pins: readonly SkillPin[]) => Query<void>;
     readonly permanentlyDelete: (bot: BotRecord, deletedAt: string) => Query<ProjectId | undefined>;
     readonly listDeletedBackingProjects: Query<ReadonlyArray<ProjectId>>;
-    readonly deletedThreadOwner: (threadId: ThreadId) => Query<{ botId: BotId | null } | undefined>;
+    readonly deletedThreadOwner: (
+      threadId: ThreadId,
+    ) => Query<{ botId: BotId | null; draining: number } | undefined>;
     readonly listChats: (botId: BotId) => Query<ReadonlyArray<StoredBotChat>>;
     readonly findChat: (botId: BotId, chatId: BotChatId) => Query<StoredBotChat | undefined>;
     readonly listAssignments: (
@@ -162,6 +246,8 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [9, workerFollowupRunsMigration],
         [10, assignedProjectThreadsMigration],
         [11, botCreateReceiptsMigration],
+        [12, multiProjectMigration],
+        [13, deletionFenceMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -196,7 +282,7 @@ const make = Effect.gen(function* () {
   `;
   const selectRevisions = sql`
     SELECT revision_id AS revisionId, path, version, author, summary, content,
-      rolled_back_from_version AS rolledBackFromVersion, created_at AS createdAt
+      scope_project_id AS projectId, rolled_back_from_version AS rolledBackFromVersion, created_at AS createdAt
     FROM y3_bot_memory_revisions
   `;
   const decodeBots = Schema.decodeUnknownEffect(Schema.Array(BotRow));
@@ -233,7 +319,8 @@ const make = Effect.gen(function* () {
     statement.pipe(
       Effect.flatMap((rows) =>
         decodeRevisions(
-          rows.map(({ summary, rolledBackFromVersion, ...row }) => ({
+          rows.map(({ summary, rolledBackFromVersion, projectId, ...row }) => ({
+            ...(projectId === null ? {} : { projectId }),
             ...row,
             ...(summary === null ? {} : { summary }),
             ...(rolledBackFromVersion === null ? {} : { rolledBackFromVersion }),
@@ -281,7 +368,267 @@ const make = Effect.gen(function* () {
     authority_epoch: chat.authorityEpoch ?? null,
   });
 
+  const authorizationColumns = sql`bot_id AS botId, project_id AS projectId,
+    authorized_at AS authorizedAt, updated_at AS updatedAt, revoked_at AS revokedAt`;
+  type AuthorizationRow = Omit<BotProjectAuthorization, "revokedAt"> & { revokedAt: string | null };
+  const authorization = ({ revokedAt, ...row }: AuthorizationRow): BotProjectAuthorization =>
+    revokedAt === null ? row : { ...row, revokedAt };
+  const decodeReports = Schema.decodeUnknownEffect(
+    Schema.Array(
+      Schema.Struct({
+        ...BotDeletionReport.fields,
+        preservedWorktrees: Schema.fromJsonString(BotDeletionReport.fields.preservedWorktrees),
+        completedSteps: Schema.fromJsonString(BotDeletionReport.fields.completedSteps),
+      }),
+    ),
+  );
+
+  const deletionReportColumns = sql`job_id AS jobId, bot_id AS botId, status,
+    preserved_worktrees_json AS preservedWorktrees, completed_steps_json AS completedSteps,
+    last_error AS lastError, updated_at AS updatedAt`;
+  const ownedThreads = (id: BotId) => sql`
+    SELECT chat.thread_id AS threadId, chat.id AS chatId FROM y3_bot_chats chat
+      JOIN y3_bot_owned_threads owned ON owned.thread_id = chat.thread_id
+      WHERE chat.bot_id = ${id} AND chat.kind <> 'assigned'
+    UNION
+    SELECT worker.worker_thread_id, worker.chat_id FROM y3_bot_workers worker
+      JOIN y3_bot_owned_threads owned ON owned.thread_id = worker.worker_thread_id
+      WHERE worker.bot_id = ${id}`;
+  const tombstoneThreads = (id: BotId, at: string, draining: boolean) => sql`
+    INSERT OR IGNORE INTO y3_bot_deleted_threads (threadId, botId, chatId, deletedAt, draining)
+    SELECT threadId, ${id}, chatId, ${at}, ${draining ? 1 : 0} FROM (${ownedThreads(id)})`;
+
   return BotStore.of({
+    pendingProjectRevocations: sql<AuthorizationRow>`SELECT ${authorizationColumns}
+      FROM y3_bot_project_authorizations a WHERE cleanup_pending = 1
+        AND NOT EXISTS (SELECT 1 FROM y3_deleted_bots WHERE bot_id = a.bot_id)
+      ORDER BY bot_id, project_id`.pipe(
+      Effect.map((rows) => rows.map(authorization)),
+      mapStorageError,
+    ),
+    recordOwnedWorktree: Effect.fn("BotStore.recordOwnedWorktree")(
+      (input: Parameters<BotStore["Service"]["recordOwnedWorktree"]>[0]) =>
+        sql`INSERT OR IGNORE INTO y3_bot_owned_worktrees (worktree_path, bot_id, project_id, chat_id, thread_id, created_at, directory_identity)
+        VALUES (${input.path}, ${input.botId}, ${input.projectId}, ${input.chatId}, ${input.threadId}, ${input.createdAt}, ${input.identity ?? null})`.pipe(
+          Effect.asVoid,
+        ),
+      mapStorageError,
+    ),
+    projectAuthorizations: Effect.fn("BotStore.projectAuthorizations")(function* (botId: BotId) {
+      const rows = yield* sql<AuthorizationRow>`SELECT ${authorizationColumns}
+        FROM y3_bot_project_authorizations WHERE bot_id = ${botId} AND revoked_at IS NULL ORDER BY project_id`;
+      return rows.map(authorization);
+    }, mapStorageError),
+    isProjectAuthorized: Effect.fn("BotStore.isProjectAuthorized")(function* (
+      botId: BotId,
+      projectId: ProjectId,
+    ) {
+      const [row] = yield* sql`SELECT 1 FROM y3_bot_project_authorizations
+        WHERE bot_id = ${botId} AND project_id = ${projectId} AND revoked_at IS NULL`;
+      return row !== undefined;
+    }, mapStorageError),
+    activeProjectAuthorizationRevision: Effect.fn("BotStore.activeProjectAuthorizationRevision")(
+      function* (botId: BotId, projectId: ProjectId) {
+        const [row] = yield* sql<{ authorizedAt: string }>`SELECT authorized_at AS authorizedAt
+        FROM y3_bot_project_authorizations WHERE bot_id = ${botId} AND project_id = ${projectId} AND revoked_at IS NULL`;
+        return row?.authorizedAt ?? null;
+      },
+      mapStorageError,
+    ),
+    authorizeProject: Effect.fn("BotStore.authorizeProject")(function* (
+      botId: BotId,
+      projectId: ProjectId,
+      at: string,
+    ) {
+      const [previous] = yield* sql<AuthorizationRow>`SELECT ${authorizationColumns}
+        FROM y3_bot_project_authorizations WHERE bot_id = ${botId} AND project_id = ${projectId}`.pipe(
+        mapStorageError,
+      );
+      const revision =
+        previous?.revokedAt == null
+          ? at
+          : nextBotUpdatedAt(
+              previous.authorizedAt > previous.revokedAt
+                ? previous.authorizedAt
+                : previous.revokedAt,
+              at,
+            );
+      const [row] = yield* sql<AuthorizationRow>`INSERT INTO y3_bot_project_authorizations
+        (bot_id, project_id, authorized_at, updated_at) VALUES (${botId}, ${projectId}, ${revision}, ${revision})
+        ON CONFLICT (bot_id, project_id) DO UPDATE SET
+          authorized_at = CASE WHEN revoked_at IS NULL THEN authorized_at ELSE excluded.authorized_at END,
+          updated_at = CASE WHEN revoked_at IS NULL THEN updated_at ELSE excluded.updated_at END,
+          revoked_at = NULL WHERE cleanup_pending = 0 RETURNING ${authorizationColumns}`.pipe(
+        mapStorageError,
+      );
+      if (row === undefined)
+        return yield* new Y3BotsError({
+          code: "conflict",
+          botId,
+          detail: "Finish revoking the project before authorizing it again.",
+        });
+      return authorization(row);
+    }),
+    revokeProject: Effect.fn("BotStore.revokeProject")(
+      function* (botId: BotId, projectId: ProjectId, at: string) {
+        const [revoked] = yield* sql<AuthorizationRow>`UPDATE y3_bot_project_authorizations
+        SET revoked_at = ${at}, updated_at = ${at}, cleanup_pending = 1
+        WHERE bot_id = ${botId} AND project_id = ${projectId} AND revoked_at IS NULL RETURNING ${authorizationColumns}`;
+        if (revoked !== undefined) {
+          yield* sql`UPDATE y3_bot_bots SET project_revocation_version = project_revocation_version + 1,
+          updated_at = ${at} WHERE id = ${botId}`;
+          return authorization(revoked);
+        }
+        const [existing] =
+          yield* sql<AuthorizationRow>`SELECT ${authorizationColumns} FROM y3_bot_project_authorizations
+        WHERE bot_id = ${botId} AND project_id = ${projectId}`;
+        if (existing === undefined) return yield* new Y3BotsError({ code: "not_found", botId });
+        return authorization(existing);
+      },
+      (effect) =>
+        effect.pipe(
+          sql.withTransaction,
+          Effect.mapError((error) =>
+            SqlError.isSqlError(error) ? new Y3BotsError({ code: "internal" }) : error,
+          ),
+        ),
+    ),
+    finishProjectRevocation: Effect.fn("BotStore.finishProjectRevocation")(
+      (botId: BotId, projectId: ProjectId) =>
+        sql`UPDATE y3_bot_project_authorizations SET cleanup_pending = 0 WHERE bot_id = ${botId} AND project_id = ${projectId}`.pipe(
+          Effect.asVoid,
+        ),
+      mapStorageError,
+    ),
+    projectRevocationVersion: Effect.fn("BotStore.projectRevocationVersion")(function* (
+      botId: BotId,
+    ) {
+      const [row] = yield* sql<{
+        version: number;
+      }>`SELECT project_revocation_version AS version FROM y3_bot_bots WHERE id = ${botId}`;
+      return row?.version ?? 0;
+    }, mapStorageError),
+    createDeletionReport: Effect.fn("BotStore.createDeletionReport")(
+      (report: BotDeletionReport, snapshot: DeletionSnapshot) =>
+        sql`INSERT INTO y3_bot_deletion_jobs (job_id, bot_id, status, snapshot_json, preserved_worktrees_json,
+        completed_steps_json, last_error, created_at, updated_at)
+      VALUES (${report.jobId}, ${report.botId}, ${report.status}, ${JSON.stringify(snapshot)}, ${JSON.stringify(report.preservedWorktrees)},
+        ${JSON.stringify(report.completedSteps)}, ${report.lastError ?? null}, ${report.updatedAt}, ${report.updatedAt})`.pipe(
+          Effect.asVoid,
+        ),
+      mapStorageError,
+    ),
+    updateDeletionReport: Effect.fn("BotStore.updateDeletionReport")(
+      (report: BotDeletionReport) =>
+        sql`UPDATE y3_bot_deletion_jobs SET status = ${report.status}, preserved_worktrees_json = ${JSON.stringify(report.preservedWorktrees)},
+        completed_steps_json = ${JSON.stringify(report.completedSteps)}, last_error = ${report.lastError ?? null}, updated_at = ${report.updatedAt}
+        WHERE job_id = ${report.jobId} AND bot_id = ${report.botId}`.pipe(Effect.asVoid),
+      mapStorageError,
+    ),
+    deletionSnapshot: Effect.fn("BotStore.deletionSnapshot")(function* (jobId: string) {
+      const [row] = yield* sql<{ snapshot: string }>`SELECT snapshot_json AS snapshot
+        FROM y3_bot_deletion_jobs WHERE job_id = ${jobId}`;
+      if (row === undefined) return yield* new Y3BotsError({ code: "not_found" });
+      return yield* decodeDeletionSnapshot(row.snapshot);
+    }, mapStorageError),
+    pendingDeletionReports: sql`SELECT ${deletionReportColumns} FROM y3_bot_deletion_jobs
+      WHERE status <> 'completed' ORDER BY created_at, job_id`.pipe(
+      Effect.flatMap(decodeReports),
+      mapStorageError,
+    ),
+    deletionWorktrees: Effect.fn("BotStore.deletionWorktrees")(
+      (botId: BotId) => sql<OwnedWorktree>`SELECT worktree_path AS path, thread_id AS threadId,
+        project_id AS projectId, directory_identity AS identity FROM y3_bot_owned_worktrees
+        WHERE bot_id = ${botId} ORDER BY worktree_path`,
+      mapStorageError,
+    ),
+    deletionThreads: Effect.fn("BotStore.deletionThreads")(
+      (botId: BotId) =>
+        sql<{ threadId: ThreadId }>`SELECT DISTINCT threadId FROM (${ownedThreads(botId)})
+        ORDER BY threadId`.pipe(Effect.map((rows) => rows.map(({ threadId }) => threadId))),
+      mapStorageError,
+    ),
+    deletionAvatars: Effect.fn("BotStore.deletionAvatars")(
+      (botId: BotId) => sql<OwnedAvatarAsset>`SELECT asset_id AS assetId, mime_type AS mimeType
+        FROM y3_bot_avatar_assets WHERE bot_id = ${botId} ORDER BY asset_id`,
+      mapStorageError,
+    ),
+    reclaimAvatarRows: Effect.fn("BotStore.reclaimAvatarRows")(
+      function* (botId: BotId) {
+        yield* sql`DELETE FROM y3_bot_avatar_history WHERE bot_id = ${botId}`;
+        yield* sql`DELETE FROM y3_bot_avatar_proposals WHERE bot_id = ${botId}`;
+        yield* sql`DELETE FROM y3_bot_create_proposals WHERE source_thread_id IN (
+        SELECT threadId FROM y3_bot_deleted_threads WHERE botId = ${botId}
+      )`;
+        yield* sql`UPDATE y3_bot_avatar_assets AS asset SET bot_id = NULL
+        WHERE bot_id = ${botId} AND (
+          EXISTS (SELECT 1 FROM y3_bot_bots b WHERE b.id <> ${botId}
+            AND json_extract(b.avatar, '$.assetId') = asset.asset_id)
+          OR EXISTS (SELECT 1 FROM y3_bot_role_presets r
+            WHERE json_extract(r.record, '$.avatar.assetId') = asset.asset_id)
+          OR EXISTS (SELECT 1 FROM y3_bot_avatar_history h
+            WHERE h.next_asset_id = asset.asset_id
+              OR json_extract(h.previous_avatar, '$.assetId') = asset.asset_id)
+          OR EXISTS (SELECT 1 FROM y3_bot_avatar_proposals p, json_tree(p.record) j
+            WHERE j.key = 'assetId' AND j.value = asset.asset_id)
+          OR EXISTS (SELECT 1 FROM y3_bot_create_proposals p, json_tree(p.record) j
+            WHERE j.key = 'assetId' AND j.value = asset.asset_id)
+        )`;
+        yield* sql`DELETE FROM y3_bot_avatar_assets WHERE bot_id = ${botId}`;
+      },
+      sql.withTransaction,
+      mapStorageError,
+    ),
+    hasAvatar: Effect.fn("BotStore.hasAvatar")(
+      (assetId: OwnedAvatarAsset["assetId"]) =>
+        sql`SELECT 1 FROM y3_bot_avatar_assets WHERE asset_id = ${assetId}`.pipe(
+          Effect.map((rows) => rows.length > 0),
+        ),
+      mapStorageError,
+    ),
+    forgetOwnedWorktree: Effect.fn("BotStore.forgetOwnedWorktree")(
+      (botId: BotId, path: string) =>
+        sql`DELETE FROM y3_bot_owned_worktrees
+        WHERE bot_id = ${botId} AND worktree_path = ${path}`.pipe(Effect.asVoid),
+      mapStorageError,
+    ),
+    fenceDeletion: Effect.fn("BotStore.fenceDeletion")(
+      function* (bot: BotRecord) {
+        yield* sql`INSERT OR IGNORE INTO y3_deleted_bots (bot_id, deleted_at) VALUES (${bot.id}, ${bot.updatedAt})`;
+        yield* tombstoneThreads(bot.id, bot.updatedAt, true);
+        yield* sql`UPDATE y3_bot_bots SET status = 'archived', auth_version = ${bot.authVersion},
+        updated_at = ${bot.updatedAt} WHERE id = ${bot.id}`;
+      },
+      sql.withTransaction,
+      mapStorageError,
+    ),
+    sealDeletionThreads: Effect.fn("BotStore.sealDeletionThreads")(
+      (botId: BotId) =>
+        sql`UPDATE y3_bot_deleted_threads SET draining = 0 WHERE botId = ${botId}`.pipe(
+          Effect.asVoid,
+        ),
+      mapStorageError,
+    ),
+    isDeletingOrDeleted: Effect.fn("BotStore.isDeletingOrDeleted")(
+      (botId: BotId) =>
+        sql`SELECT 1 FROM y3_deleted_bots WHERE bot_id = ${botId}`.pipe(
+          Effect.map((rows) => rows.length > 0),
+        ),
+      mapStorageError,
+    ),
+    listDeletionReports: Effect.fn("BotStore.listDeletionReports")(function* ({
+      botId,
+      jobId,
+    }: {
+      botId?: BotId;
+      jobId?: string;
+    }) {
+      const rows = yield* sql`SELECT ${deletionReportColumns} FROM y3_bot_deletion_jobs
+        WHERE (${botId ?? null} IS NULL OR bot_id = ${botId ?? null})
+          AND (${jobId ?? null} IS NULL OR job_id = ${jobId ?? null})
+        ORDER BY updated_at DESC, job_id`;
+      return yield* decodeReports(rows);
+    }, mapStorageError),
     transaction: Effect.fn("BotStore.transaction")(<A, E, R>(effect: Effect.Effect<A, E, R>) =>
       sql
         .withTransaction(effect)
@@ -294,13 +641,18 @@ const make = Effect.gen(function* () {
     list: Effect.fn("BotStore.list")(
       (includeArchived = false) =>
         botRows(
-          sql`${selectBots} WHERE ${includeArchived ? 1 : 0} OR status != 'archived' ORDER BY created_at, id`,
+          sql`${selectBots} WHERE (${includeArchived ? 1 : 0} OR status != 'archived')
+          AND NOT EXISTS (SELECT 1 FROM y3_deleted_bots WHERE bot_id = y3_bot_bots.id)
+          ORDER BY created_at, id`,
         ),
       mapStorageError,
     ),
     find: Effect.fn("BotStore.find")(
       (id: BotId) =>
-        botRows(sql`${selectBots} WHERE id = ${id}`).pipe(Effect.map((rows) => rows[0])),
+        botRows(sql`${selectBots} WHERE id = ${id}
+          AND NOT EXISTS (SELECT 1 FROM y3_deleted_bots WHERE bot_id = ${id})`).pipe(
+          Effect.map((rows) => rows[0]),
+        ),
       mapStorageError,
     ),
     insert: Effect.fn("BotStore.insert")(
@@ -367,7 +719,6 @@ const make = Effect.gen(function* () {
         const assigned = yield* sql`SELECT 1 FROM y3_bot_chats
           WHERE bot_id = ${id} AND kind = 'assigned' AND detached_at IS NULL LIMIT 1`;
         if (assigned.length > 0) return yield* new Y3BotsError({ code: "conflict", botId: id });
-        // A turn that won the race with Stop must settle before the tombstone blocks interrupts.
         const live = yield* sql`
           SELECT 1 FROM orchestration_v2_projection_runs run
           WHERE run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
@@ -381,12 +732,11 @@ const make = Effect.gen(function* () {
         if (live.length > 0) return yield* new Y3BotsError({ code: "conflict", botId: id });
         let deletedBackingProjectId: ProjectId | undefined;
         if (
-          bot.workspaceMode === "isolated" &&
-          bot.backingProjectId !== undefined &&
+          bot.backingProjectId === `${BOT_BACKING_PROJECT_PREFIX}${id}` &&
           bot.backingProjectId !== bot.projectId
         ) {
           const [row] = yield* sql<{ projectId: ProjectId }>`
-            INSERT INTO y3_bot_deleted_backing_projects (projectId, botId, botName, deletedAt)
+            INSERT OR IGNORE INTO y3_bot_deleted_backing_projects (projectId, botId, botName, deletedAt)
             SELECT ${bot.backingProjectId}, ${id}, ${bot.name}, ${deletedAt}
             WHERE NOT EXISTS (
               SELECT 1 FROM y3_bot_bots WHERE project_id = ${bot.backingProjectId}
@@ -395,22 +745,13 @@ const make = Effect.gen(function* () {
           `;
           deletedBackingProjectId = row?.projectId;
         }
-        yield* sql`
-          INSERT OR IGNORE INTO y3_bot_deleted_threads (threadId, botId, chatId, deletedAt)
-          SELECT chat.thread_id, chat.bot_id, chat.id, ${deletedAt} FROM y3_bot_chats chat
-            JOIN y3_bot_owned_threads owned ON owned.thread_id = chat.thread_id
-            WHERE chat.bot_id = ${id} AND chat.kind <> 'assigned'
-          UNION ALL
-          SELECT worker.worker_thread_id, worker.bot_id, worker.chat_id, ${deletedAt}
-            FROM y3_bot_workers worker
-            JOIN y3_bot_owned_threads owned ON owned.thread_id = worker.worker_thread_id
-            WHERE worker.bot_id = ${id}
-          UNION ALL
-          SELECT worker.origin_thread_id, worker.bot_id, worker.chat_id, ${deletedAt}
-            FROM y3_bot_workers worker
-            JOIN y3_bot_owned_threads owned ON owned.thread_id = worker.origin_thread_id
-            WHERE worker.bot_id = ${id}
-        `;
+        yield* sql`INSERT OR IGNORE INTO y3_deleted_bots (bot_id, deleted_at) VALUES (${id}, ${deletedAt})`;
+        yield* tombstoneThreads(id, deletedAt, false);
+        yield* sql`UPDATE y3_bot_deleted_threads SET draining = 0 WHERE botId = ${id}`;
+        yield* sql`DELETE FROM y3_bot_owned_threads WHERE thread_id IN (
+          SELECT threadId FROM y3_bot_deleted_threads WHERE botId = ${id}
+        )`;
+        yield* sql`DELETE FROM y3_bot_project_authorizations WHERE bot_id = ${id}`;
         yield* sql`DELETE FROM y3_bot_bots WHERE id = ${id}`;
         return deletedBackingProjectId;
       },
@@ -428,7 +769,8 @@ const make = Effect.gen(function* () {
       (threadId: ThreadId) =>
         sql<{
           botId: BotId | null;
-        }>`SELECT botId FROM y3_bot_deleted_threads WHERE threadId = ${threadId}`.pipe(
+          draining: number;
+        }>`SELECT botId, draining FROM y3_bot_deleted_threads WHERE threadId = ${threadId}`.pipe(
           Effect.map((rows) => rows[0]),
         ),
       mapStorageError,
@@ -497,7 +839,8 @@ const make = Effect.gen(function* () {
     ),
     ownsThread: Effect.fn("BotStore.ownsThread")(
       (threadId: ThreadId) =>
-        sql`SELECT 1 FROM y3_bot_owned_threads WHERE thread_id = ${threadId}`.pipe(
+        sql`SELECT 1 FROM y3_bot_owned_threads WHERE thread_id = ${threadId}
+          UNION ALL SELECT 1 FROM y3_bot_deleted_threads WHERE threadId = ${threadId}`.pipe(
           Effect.map((rows) => rows.length > 0),
         ),
       mapStorageError,
@@ -555,11 +898,20 @@ const make = Effect.gen(function* () {
       (botId: BotId) =>
         sql`
         SELECT path, CASE path WHEN 'SOUL.md' THEN 'soul' WHEN 'MEMORY.md' THEN 'memory' ELSE 'topic' END AS kind,
-          revision_id AS currentRevision, created_at AS updatedAt, length(CAST(content AS BLOB)) AS sizeBytes
+          scope_project_id AS projectId, revision_id AS currentRevision, created_at AS updatedAt, length(CAST(content AS BLOB)) AS sizeBytes
         FROM y3_bot_memory_revisions AS r WHERE bot_id = ${botId}
           AND version = (SELECT MAX(version) FROM y3_bot_memory_revisions WHERE bot_id = r.bot_id AND path = r.path)
         ORDER BY path
-      `.pipe(Effect.flatMap(decodeMemoryFiles)),
+      `.pipe(
+          Effect.flatMap((rows) =>
+            decodeMemoryFiles(
+              rows.map(({ projectId, ...row }) => ({
+                ...row,
+                ...(projectId === null ? {} : { projectId }),
+              })),
+            ),
+          ),
+        ),
       mapStorageError,
     ),
     insertMemoryRevision: Effect.fn("BotStore.insertMemoryRevision")(
@@ -572,6 +924,7 @@ const make = Effect.gen(function* () {
           author: revision.author,
           summary: revision.summary ?? null,
           content: revision.content,
+          scope_project_id: revision.projectId ?? null,
           rolled_back_from_version: revision.rolledBackFromVersion ?? null,
           created_at: revision.createdAt,
         })}`.pipe(Effect.asVoid),

@@ -11,6 +11,7 @@ import {
   createBotBackingProjectCache,
   isOrdinaryProject,
 } from "@t3tools/client-runtime/state/y3Bots";
+import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { readProjects, useProjects } from "../state/entities";
@@ -23,7 +24,6 @@ import { y3Bots } from "./rpc";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "../state/presentation";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
-import { environmentSession } from "../state/session";
 
 export { y3Bots };
 
@@ -114,30 +114,34 @@ export function useBotsEnabledHosts() {
   return useAtomValue(enabledHostsAtom);
 }
 
-// The shell can arrive before permissions resolve. Don’t treat an unconfirmed Bot host as empty.
-const pendingBotProjectHostsAtom = Atom.make(
-  (get) =>
-    new Set(
-      get(enabledHostsAtom).filter(
-        (environmentId) =>
-          get(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected" &&
-          (AsyncResult.isInitial(get(environmentSession.sessionStateAtom(environmentId))) ||
-            (get(y3Bots.canReadAtom(environmentId)) &&
-              AsyncResult.isInitial(get(y3Bots.list({ environmentId, input: {} }))))),
-      ),
-    ),
-);
+// The index covers live grants and deletions; the full list also names archived backing projects.
+const pendingBotProjectHostsAtom = Atom.make((get) => {
+  const configs = get(environmentServerConfigsAtom);
+  const { readyHosts } = get(botsIndexAtom);
+  const pendingHosts = new Set<EnvironmentId>();
+  for (const environmentId of enabledEnvironmentIds(get(environmentCatalog.catalogValueAtom))) {
+    const config = configs.get(environmentId);
+    if (
+      config === undefined ||
+      (config.botsEnabled === true &&
+        (!readyHosts.has(environmentId) ||
+          !AsyncResult.isSuccess(get(y3Bots.list({ environmentId, input: {} })))))
+    ) {
+      pendingHosts.add(environmentId);
+    }
+  }
+  return pendingHosts;
+});
 
 function visibleProjects(
   projects: ReturnType<typeof readProjects>,
   keys: ReadonlySet<string>,
   pendingHosts: ReadonlySet<EnvironmentId>,
 ) {
-  return keys.size === 0 && pendingHosts.size === 0
-    ? projects
-    : projects.filter((project) =>
-        isOrdinaryProject(project.environmentId, project.id, keys, pendingHosts),
-      );
+  const visible = projects.filter((project) =>
+    isOrdinaryProject(project.environmentId, project.id, keys, pendingHosts),
+  );
+  return visible.length === projects.length ? projects : visible;
 }
 
 export function canOpenNonBotProject({ environmentId, projectId }: ScopedProjectRef) {

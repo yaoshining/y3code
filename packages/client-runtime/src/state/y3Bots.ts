@@ -283,7 +283,10 @@ type ReadMethod = (typeof methods)[
   | "getAvatarCapabilities"
   | "listAvatarProposals"
   | "listCreateProposals"
-  | "listEligibleBotsForProject"];
+  | "listEligibleBotsForProject"
+  | "previewThreadAssignment"
+  | "getDeletionReport"
+  | "listDeletionReports"];
 type WriteMethod = Exclude<
   (typeof methods)[keyof typeof methods],
   ReadMethod | typeof methods.subscribeIndex
@@ -468,6 +471,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         if (
           tag === methods.listRolePresets ||
           tag === methods.listEligibleBotsForProject ||
+          tag === methods.previewThreadAssignment ||
           tag === methods.getAvatarCapabilities
         )
           return undefined;
@@ -501,6 +505,12 @@ export function createY3BotsEnvironmentAtoms<R, E>(
               bot?.avatar,
             ];
           });
+        }
+        if (tag === methods.getDeletionReport || tag === methods.listDeletionReports) {
+          return Atom.make((get) => [
+            get(featureInvalidation(environmentId)(methods.listDeletionReports)),
+            get(listVersion(environmentId)),
+          ]);
         }
         if (featureQuery) return featureInvalidation(environmentId)(tag);
         const botId = "botId" in input ? (input.botId ?? null) : null;
@@ -730,6 +740,12 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           ) {
             registry.update(invalidation(environmentId)(null), (value) => value + 1);
           }
+          if (tag === methods.delete) {
+            registry.update(
+              featureInvalidation(environmentId)(methods.listDeletionReports),
+              (value) => value + 1,
+            );
+          }
           if ("botId" in input) {
             registry.update(invalidation(environmentId)(input.botId ?? null), (value) => value + 1);
             if (tag === methods.delete && input.botId != null) {
@@ -768,10 +784,15 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     index,
     threadAuthority,
     listEligibleBotsPermissionAtom: Atom.family((id: EnvironmentId) => {
-      const permission = createCommandPermissions(runtime, methods.listEligibleBotsForProject);
+      const permission = createCommandPermissions(runtime, methods.previewThreadAssignment);
       return Atom.make((get) => get(canReadAtom(id)) && get(permission.permissionAtom(id)));
     }),
     listEligibleBotsForProject: query(methods.listEligibleBotsForProject),
+    previewThreadAssignment: query(methods.previewThreadAssignment),
+    getDeletionReport: query(methods.getDeletionReport),
+    listDeletionReports: query(methods.listDeletionReports),
+    authorizeProject: command(methods.authorizeProject),
+    revokeProjectAuthorization: command(methods.revokeProjectAuthorization),
     assignThread: command(methods.assignThread),
     unassignThread: command(methods.unassignThread),
     transferThread: command(methods.transferThread),

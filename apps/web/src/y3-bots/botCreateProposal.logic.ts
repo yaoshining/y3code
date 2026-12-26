@@ -4,11 +4,11 @@ import type {
   BotConfirmCreateProposalInput,
   BotModelSelection,
   BotPermissionCeiling,
-  BotWorkspaceMode,
   ProjectId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
+import { proposalProjectIds } from "./botProjectScope";
 import { DEFAULT_BOT_AVATAR } from "./botAvatar.logic";
 import type { BotAvatarCandidateSelection } from "./BotAvatarPickerDialog";
 
@@ -16,8 +16,7 @@ export interface BotCreateDraft {
   name: string;
   role: string;
   avatar: BotAvatar;
-  workspaceMode: BotWorkspaceMode;
-  projectId: ProjectId | null;
+  authorizedProjectIds: readonly ProjectId[];
   selection: BotModelSelection | null;
   soul: string;
   skills: readonly string[];
@@ -31,8 +30,7 @@ export function botCreateDraft(proposal?: BotCreateProposal): BotCreateDraft {
     name: proposal?.name ?? "",
     role: proposal?.role ?? "",
     avatar: proposal?.avatar ?? DEFAULT_BOT_AVATAR,
-    workspaceMode: proposal?.workspaceMode ?? "isolated",
-    projectId: proposal?.projectId ?? null,
+    authorizedProjectIds: proposalProjectIds(proposal),
     selection: proposal?.defaultModelSelection ?? null,
     soul: proposal?.soul ?? "",
     skills: proposal?.enabledSkills ?? [],

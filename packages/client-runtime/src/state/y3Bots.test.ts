@@ -154,11 +154,10 @@ effectIt.effect(
 it("rejects an isolated workspace as an ordinary target before its Bot index arrives", () => {
   const host = EnvironmentId.make("host");
   const keys = new Set<string>();
-  const pendingHosts = new Set<EnvironmentId>();
   expect(
-    isOrdinaryProject(host, ProjectId.make(`${BOT_BACKING_PROJECT_PREFIX}new`), keys, pendingHosts),
+    isOrdinaryProject(host, ProjectId.make(`${BOT_BACKING_PROJECT_PREFIX}new`), keys, new Set()),
   ).toBe(false);
-  expect(isOrdinaryProject(host, ProjectId.make("ordinary"), keys, pendingHosts)).toBe(true);
+  expect(isOrdinaryProject(host, ProjectId.make("ordinary"), keys, new Set())).toBe(true);
 });
 
 it("keeps cached ordinary projects visible during an offline cold start", () => {
@@ -180,7 +179,7 @@ it("keeps cached ordinary projects visible during an offline cold start", () => 
     botBackingProjectIds(
       [],
       {
-        bots: [{ ...bot("Atlas"), backingProjectId: backing }],
+        bots: [{ ...bot("Atlas"), backingProjectId: backing, authorizedProjectIds: [ordinary] }],
         deletedBackingProjectIds: [deleted],
       },
       null,
@@ -194,6 +193,10 @@ it("keeps cached ordinary projects visible during an offline cold start", () => 
   ).toEqual([ordinary]);
   expect(cold.read(otherHost)).toEqual([]);
   expect(isOrdinaryProject(otherHost, backing, keys, new Set())).toBe(true);
+  const pendingHosts = new Set([host]);
+  expect(isOrdinaryProject(host, backing, new Set(), pendingHosts)).toBe(false);
+  expect(isOrdinaryProject(host, ordinary, new Set(), pendingHosts)).toBe(false);
+  expect(isOrdinaryProject(otherHost, ordinary, new Set(), pendingHosts)).toBe(true);
   const blockedStorage = createBotBackingProjectCache(() => {
     throw new Error("storage blocked");
   });
@@ -377,6 +380,10 @@ type TestBotRpc =
   | typeof methods.get
   | typeof methods.getCreateReceipt
   | typeof methods.delete
+  | typeof methods.authorizeProject
+  | typeof methods.revokeProjectAuthorization
+  | typeof methods.getDeletionReport
+  | typeof methods.listDeletionReports
   | typeof methods.applyAvatarProposal
   | typeof methods.undoAvatarChange
   | typeof methods.listAvatarProposals
@@ -693,6 +700,100 @@ effectIt.effect.each(["rpc-first", "index-first"] as const)(
     }),
 );
 
+effectIt.effect("converges explicit multi-project grants across two clients and reconnect", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const environmentId = atlas.hostEnvironmentId;
+    const projects = [ProjectId.make("project-a"), ProjectId.make("project-b")];
+    const grants = projects.map((projectId) => ({
+      botId: atlas.id,
+      projectId,
+      authorizedAt: atlas.updatedAt,
+      updatedAt: atlas.updatedAt,
+    }));
+    let active: readonly ProjectId[] = [];
+    let revision = 0;
+    const eventsA = yield* Queue.unbounded<BotIndexEvent>();
+    const eventsB = yield* Queue.unbounded<BotIndexEvent>();
+    const summary = () => ({ ...atlas, authorizedProjectIds: active });
+    const publish = () => {
+      const event = {
+        type: "delta",
+        fromRevision: revision++,
+        revision,
+        upserted: [summary()],
+        removed: [],
+      } as const;
+      return Effect.all([Queue.offer(eventsA, event), Queue.offer(eventsB, event)]);
+    };
+    const get = () =>
+      Effect.sync(() => ({
+        bot: atlas,
+        authorizedProjectIds: active,
+        chats: [],
+        workers: [],
+        items: [],
+        memoryFiles: [],
+        automations: [],
+      }));
+    const one = yield* mountBotClient(environmentId, {
+      [methods.subscribeIndex]: () => Stream.fromQueue(eventsA),
+      [methods.get]: get,
+      [methods.authorizeProject]: ({ projectId, confirmed }) =>
+        Effect.gen(function* () {
+          expect(confirmed).toBe(true);
+          active = [...active, projectId];
+          yield* publish();
+          return grants.find((grant) => grant.projectId === projectId)!;
+        }),
+      [methods.revokeProjectAuthorization]: ({ projectId }) =>
+        Effect.gen(function* () {
+          active = active.filter((id) => id !== projectId);
+          yield* publish();
+          return {
+            ...grants.find((grant) => grant.projectId === projectId)!,
+            revokedAt: atlas.updatedAt,
+          };
+        }),
+    });
+    const two = yield* mountBotClient(environmentId, {
+      [methods.subscribeIndex]: () => Stream.fromQueue(eventsB),
+      [methods.get]: get,
+    });
+    const snapshot = () => ({ type: "snapshot" as const, revision, bots: [summary()] });
+    const target = { environmentId, input: { botId: atlas.id } };
+    const details = [one, two].map((client) => ({ ...client, detail: client.bots.get(target) }));
+    for (const client of details) client.registry.mount(client.detail);
+    yield* Queue.offer(eventsA, snapshot());
+    yield* Queue.offer(eventsB, snapshot());
+    const waitForGrants = (client: (typeof details)[number], expected: readonly ProjectId[]) =>
+      AtomRegistry.toStreamResult(client.registry, client.detail).pipe(
+        Stream.filter(
+          (value) => JSON.stringify(value.authorizedProjectIds) === JSON.stringify(expected),
+        ),
+        Stream.runHead,
+        Effect.map((value) => expect(Option.isSome(value)).toBe(true)),
+      );
+    yield* waitForGrants(details[1]!, []);
+    for (const projectId of projects) {
+      yield* one.bots.authorizeProject.run(one.registry, {
+        ...target,
+        input: { ...target.input, projectId, confirmed: true },
+      });
+    }
+    yield* waitForGrants(details[1]!, projects);
+    yield* one.bots.revokeProjectAuthorization.run(one.registry, {
+      ...target,
+      input: { ...target.input, projectId: projects[0]! },
+    });
+    yield* waitForGrants(details[0]!, [projects[1]!]);
+    yield* SubscriptionRef.set(two.supervisor.session, Option.none());
+    yield* Queue.offer(eventsB, snapshot());
+    yield* SubscriptionRef.set(two.supervisor.session, Option.some({ ...two.session }));
+    yield* waitForGrants(details[1]!, [projects[1]!]);
+  }),
+);
+
 effectIt.effect.each(["local", "removed", "tombstone", "snapshot", "reconnect"] as const)(
   "refreshes the archived list with unchanged active membership (%s)",
   (source) =>
@@ -703,6 +804,14 @@ effectIt.effect.each(["local", "removed", "tombstone", "snapshot", "reconnect"] 
       const projectId = ProjectId.make("deleted-atlas");
       const events = yield* Queue.unbounded<BotIndexEvent>();
       const done = { revision: 2, bots: [echo], deletedBackingProjectIds: [projectId] };
+      const report = {
+        jobId: "delete-atlas",
+        botId: atlas.id,
+        status: "completed" as const,
+        preservedWorktrees: [{ path: "/checkout/atlas", reasons: ["dirty"] }],
+        completedSteps: [],
+        updatedAt: atlas.updatedAt,
+      };
       let listing = {
         revision: 1,
         bots: [atlas, echo],
@@ -713,25 +822,33 @@ effectIt.effect.each(["local", "removed", "tombstone", "snapshot", "reconnect"] 
         [methods.delete]: () =>
           Effect.sync(() => {
             listing = done;
-            return { botId: atlas.id };
+            return { botId: atlas.id, report };
           }),
+        [methods.listDeletionReports]: () => Effect.sync(() => (listing === done ? [report] : [])),
         [methods.subscribeIndex]: () => Stream.fromQueue(events),
       });
       const index = bots.index(environmentId);
       const list = bots.list({ environmentId, input: {} });
+      const reports = bots.listDeletionReports({ environmentId, input: {} });
       registry.mount(index);
       registry.mount(list);
+      registry.mount(reports);
       yield* Queue.offer(events, { type: "snapshot", revision: 1, bots: [echo] });
+      expect(yield* AtomRegistry.getResult(registry, reports, { suspendOnWaiting: true })).toEqual(
+        [],
+      );
       const before = yield* AtomRegistry.getResult(registry, index);
       expect(yield* AtomRegistry.getResult(registry, list, { suspendOnWaiting: true })).toEqual(
         listing,
       );
 
       if (source === "local") {
-        yield* bots.delete.run(registry, {
-          environmentId,
-          input: { botId: atlas.id, confirmName: atlas.name },
-        });
+        expect(
+          yield* bots.delete.run(registry, {
+            environmentId,
+            input: { botId: atlas.id, confirmName: atlas.name },
+          }),
+        ).toEqual({ botId: atlas.id, report });
       } else if (source === "snapshot" || source === "reconnect") {
         if (source === "reconnect") {
           yield* SubscriptionRef.set(supervisor.session, Option.none());
@@ -757,6 +874,11 @@ effectIt.effect.each(["local", "removed", "tombstone", "snapshot", "reconnect"] 
         Stream.runHead,
       );
       expect(after).toEqual(Option.some(done));
+      const latestReports = yield* AtomRegistry.toStreamResult(registry, reports).pipe(
+        Stream.filter((value) => value.length > 0),
+        Stream.runHead,
+      );
+      expect(latestReports).toEqual(Option.some([report]));
       expect((yield* AtomRegistry.getResult(registry, index)).bots).toEqual(before.bots);
     }),
 );
@@ -866,8 +988,12 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
     };
     const expectedChatId = BotChatId.make("disabled-chat");
     const expectedConfirmationVersion = "disabled-policy";
+    const projectId = ProjectId.make("blocked-project");
     const extensionQueries: ReadonlyArray<Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>> = [
       bots.listEligibleBotsForProject({ environmentId, input: { threadId } }),
+      bots.previewThreadAssignment({ environmentId, input: { threadId } }),
+      bots.getDeletionReport({ environmentId, input: { jobId: "report" } }),
+      bots.listDeletionReports(target),
       bots.listRolePresets(target),
       bots.getAvatarCapabilities(target),
       bots.listAvatarProposals(target),
@@ -882,6 +1008,18 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       }),
     );
     const blocked = yield* Effect.all([
+      Effect.flip(
+        bots.authorizeProject.run(registry, {
+          environmentId,
+          input: { botId, projectId, confirmed: true },
+        }),
+      ),
+      Effect.flip(
+        bots.revokeProjectAuthorization.run(registry, {
+          environmentId,
+          input: { botId, projectId },
+        }),
+      ),
       Effect.flip(
         bots.getCreateReceipt.run(registry, {
           environmentId,
@@ -920,7 +1058,7 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       ),
     ]);
     expect([denied, ...blocked].map(({ _tag }) => _tag)).toEqual(
-      Array(7).fill("EnvironmentRpcUnavailableError"),
+      Array(9).fill("EnvironmentRpcUnavailableError"),
     );
     yield* TestClock.adjust(0);
     expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
@@ -935,7 +1073,7 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       extensionQueries.map((atom) =>
         AsyncResult.isInitial(registry.get<AsyncResult.AsyncResult<unknown, unknown>>(atom)),
       ),
-    ).toEqual([true, true, true, true, true]);
+    ).toEqual(Array(extensionQueries.length).fill(true));
     expect(calls).not.toHaveBeenCalled();
   }),
 );

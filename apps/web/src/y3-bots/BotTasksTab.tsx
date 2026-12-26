@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { BotChatScope } from "./BotChatScope";
 import { Link } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { buildThreadRouteParams } from "../threadRoutes";
@@ -219,6 +220,13 @@ export function BotTasksTab({
                     </p>
                     <p className="truncate text-xs text-muted-foreground">
                       <TaskSource item={item} chat={chat} />
+                      {chat && (
+                        <>
+                          {" "}
+                          ·{" "}
+                          <BotChatScope environmentId={environmentId} detail={detail} chat={chat} />
+                        </>
+                      )}
                       {reason && (
                         <>
                           {" "}
@@ -299,6 +307,15 @@ function TaskDetails({
         rows={[
           { id: "source", label: <T>Source</T>, value: <TaskSource item={item} chat={chat} /> },
           { id: "conversation", label: <T>Conversation</T>, value: chat?.title ?? <T>Unknown</T> },
+          {
+            id: "workspace",
+            label: <T>Workspace</T>,
+            value: chat ? (
+              <BotChatScope environmentId={environmentId} detail={detail} chat={chat} />
+            ) : (
+              <T>Unknown</T>
+            ),
+          },
           { id: "updated", label: <T>Updated</T>, value: <BotTime value={date} /> },
           ...(item.kind === "worker"
             ? [

@@ -51,6 +51,9 @@ import {
   AuthOrchestrationOperateScope,
   HarmonyDeviceError,
   AuthTerminalOperateScope,
+  AuthTerminalReadScope,
+  AuthSourceControlWriteScope,
+  AuthFilesystemReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
@@ -59,6 +62,7 @@ import {
   type ScheduledTaskListResult,
   WorkflowRequestError,
   AuthSessionId,
+  ProjectId,
   ClientConnectionMethod,
   ClientDeviceType,
   ClientOs,
@@ -240,7 +244,7 @@ import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
-import { readBotCapabilities } from "./y3-bots/BotExecutionBridge.ts";
+import { BotExecutionBridge, readBotCapabilities } from "./y3-bots/BotExecutionBridge.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -2262,6 +2266,7 @@ export const layerServerConfigWsRpc = (options: {
   ServerConfigWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const { currentSession, settingsClient, directFileAttachments } = options;
+      const bots = yield* BotExecutionBridge;
       const checkpointStore = yield* CheckpointStore.CheckpointStore;
       const connectionScope = yield* Effect.scope;
       const keybindings = yield* Keybindings.Keybindings;
@@ -2500,6 +2505,16 @@ export const layerServerConfigWsRpc = (options: {
             sparseResult,
             settingsDefaultsDigest,
           }) {
+            const scriptProjectIds = new Set([
+              ...Object.keys(patch.projectScriptOverrides ?? {}),
+              ...Object.entries(patch.projectSettingsOverrides ?? {}).flatMap(([id, override]) =>
+                override?.defaultProjectScripts === undefined ? [] : [id],
+              ),
+            ]);
+            for (const id of scriptProjectIds)
+              yield* bots
+                .assertWorkspaceActionAllowed({ action: "scripts", projectId: ProjectId.make(id) })
+                .pipe(Effect.mapError(workspaceActionError(AuthSettingsWriteScope)));
             const deviceHosts = patch.deviceHosts
               ? yield* remoteSshDeviceHosts(patch.deviceHosts).pipe(
                   Effect.provide(deviceHostContext),
@@ -3327,6 +3342,10 @@ export const layerVcsStatusAndWorkspaceWsRpc = VcsStatusAndWorkspaceWsRpcGroup.t
   }),
 );
 
+const workspaceActionError =
+  (requiredScope: AuthEnvironmentScope) => (error: { message: string }) =>
+    new EnvironmentAuthorizationError({ requiredScope, message: error.message });
+
 export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -3337,9 +3356,52 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
     const terminalViewerId = (metadata: { readonly client: { readonly id: number } }) =>
       `${terminalViewerPrefix}:${metadata.client.id}`;
     const prepareTerminalLaunch = yield* makePrepareTerminalLaunch(threadManagement.getThreadShell);
+    const bots = yield* BotExecutionBridge;
+    const assertTerminalAllowed = (
+      input: {
+        threadId: string;
+        cwd?: string | undefined;
+        worktreePath?: string | null | undefined;
+      },
+      scope: AuthEnvironmentScope,
+    ) =>
+      bots
+        .assertWorkspaceActionAllowed({
+          action: "terminal",
+          threadId: ThreadId.make(input.threadId),
+          cwd: input.cwd,
+          targetPath: input.worktreePath,
+        })
+        .pipe(Effect.mapError(workspaceActionError(scope)));
+    const assertTerminalSessionAllowed = Effect.fnUntraced(function* (
+      input: {
+        threadId: string;
+        terminalId: string;
+        cwd?: string | undefined;
+        worktreePath?: string | null | undefined;
+      },
+      scope: AuthEnvironmentScope = AuthTerminalOperateScope,
+    ) {
+      yield* assertTerminalAllowed(input, scope);
+      if (
+        scope !== AuthTerminalReadScope &&
+        !(yield* bots
+          .ownsThread(ThreadId.make(input.threadId))
+          .pipe(Effect.mapError(workspaceActionError(scope))))
+      )
+        return;
+      const existing = (yield* terminalManager.listMetadata).find(
+        ({ threadId, terminalId }) =>
+          threadId === input.threadId && terminalId === input.terminalId,
+      );
+      if (existing !== undefined) yield* assertTerminalAllowed(existing, scope);
+    });
+    const guardedLaunch = <I extends Parameters<typeof assertTerminalSessionAllowed>[0]>(
+      input: I,
+    ) => assertTerminalSessionAllowed(input).pipe(Effect.andThen(prepareTerminalLaunch(input)));
     return TerminalWsRpcGroup.of({
       [WS_METHODS.terminalOpen]: (input) =>
-        prepareTerminalLaunch(input).pipe(
+        guardedLaunch(input).pipe(
           Effect.flatMap((launch) =>
             terminalManager
               .open(launch.input)
@@ -3348,7 +3410,7 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
         ),
       [WS_METHODS.terminalAttach]: (input, metadata) =>
         Stream.unwrap(
-          prepareTerminalLaunch(input).pipe(
+          guardedLaunch(input).pipe(
             Effect.map((launch) =>
               terminalManager
                 .attachOutputStream(launch.input, terminalViewerId(metadata))
@@ -3357,7 +3419,9 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
           ),
         ),
       [WS_METHODS.terminalWrite]: (input, metadata) =>
-        terminalManager.write(input, terminalViewerId(metadata)),
+        assertTerminalSessionAllowed(input).pipe(
+          Effect.andThen(terminalManager.write(input, terminalViewerId(metadata))),
+        ),
       [WS_METHODS.terminalResize]: (input, metadata) =>
         terminalManager.resize(input, terminalViewerId(metadata)),
       [WS_METHODS.terminalClear]: (input) => terminalManager.clear(input),
@@ -3365,9 +3429,13 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
       [WS_METHODS.terminalObserve]: (input) =>
         terminalOutputStream(
           (listener, registerCleanup) =>
-            terminalManager.observeStream(input, listener, registerCleanup),
+            assertTerminalSessionAllowed(input, AuthTerminalReadScope).pipe(
+              Effect.andThen(terminalManager.observeStream(input, listener, registerCleanup)),
+            ),
           (listener, registerCleanup) =>
-            terminalManager.resyncStream(input, listener, registerCleanup),
+            assertTerminalSessionAllowed(input, AuthTerminalReadScope).pipe(
+              Effect.andThen(terminalManager.resyncStream(input, listener, registerCleanup)),
+            ),
         ),
       [WS_METHODS.subscribeTerminalMetadata]: (_input) =>
         Stream.callback<TerminalMetadataStreamEvent>((queue) =>
@@ -3672,9 +3740,27 @@ const layerWsRpc = (
           ),
         );
 
+        const bots = yield* BotExecutionBridge;
+        const assertGitAllowed = (input: {
+          cwd: string;
+          threadId?: ThreadId | undefined;
+          targetPath?: string | null | undefined;
+        }) =>
+          bots
+            .assertWorkspaceActionAllowed({ action: "git", ...input })
+            .pipe(Effect.mapError(workspaceActionError(AuthSourceControlWriteScope)));
         const mutateProject = Effect.fn("ws.projects.mutate")(function* (
           mutation: ProjectMutation,
         ) {
+          if (
+            mutation.type === "project.update" &&
+            (mutation.scripts !== undefined || mutation.workspaceRoot !== undefined)
+          )
+            yield* bots.assertWorkspaceActionAllowed({
+              action: "scripts",
+              projectId: mutation.projectId,
+              targetPath: mutation.workspaceRoot,
+            });
           return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
         });
 
@@ -4741,14 +4827,26 @@ const layerWsRpc = (
                   new ProjectMutationError({
                     commandId: mutation.commandId,
                     message:
-                      cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
+                      cause._tag === "ProjectNotEmptyError" ||
+                      cause._tag === "ProjectInvalidError" ||
+                      cause._tag === "Y3BotsError"
                         ? cause.message
                         : "Failed to mutate project.",
                     cause,
                   }),
               ),
             ),
-          [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
+          [WS_METHODS.shellOpenInEditor]: (input) =>
+            bots
+              .assertWorkspaceActionAllowed({
+                action: "editor",
+                cwd: input.projectRoot ?? input.cwd,
+                targetPath: input.cwd,
+              })
+              .pipe(
+                Effect.mapError(workspaceActionError(AuthFilesystemReadScope)),
+                Effect.andThen(externalLauncher.launchEditor(input)),
+              ),
           [WS_METHODS.filesystemGetMetadata]: (input) => workspaceFileSystem.getMetadata(input),
           [WS_METHODS.filesystemBrowse]: (input) =>
             workspaceEntries.browse(input).pipe(
@@ -4766,7 +4864,7 @@ const layerWsRpc = (
           [WS_METHODS.workspaceTaskFolder]: (input) =>
             taskFolders.find(input.worktreePath).pipe(Effect.map((taskFolder) => ({ taskFolder }))),
           [WS_METHODS.workspaceAddTaskFolderRepository]: (input) =>
-            taskFolders.addRepository(input),
+            taskFolders.addRepository(input).pipe(Effect.provideService(BotExecutionBridge, bots)),
           [WS_METHODS.workspaceLayoutCommands]: (input) =>
             taskFolders.layoutCommands(input.projectId),
           // The one place an approval is recorded: a person's client session, behind the scope.
@@ -4893,7 +4991,8 @@ const layerWsRpc = (
                 ),
               ),
           [WS_METHODS.vcsPull]: (input) =>
-            gitWorkflow.pullCurrentBranch(input.cwd).pipe(
+            assertGitAllowed(input).pipe(
+              Effect.andThen(gitWorkflow.pullCurrentBranch(input.cwd)),
               Effect.matchCauseEffect({
                 onFailure: (cause) => Effect.failCause(cause),
                 onSuccess: (result) =>
@@ -4905,7 +5004,10 @@ const layerWsRpc = (
             ),
           [WS_METHODS.gitRunStackedAction]: (input) =>
             Stream.unwrap(
-              Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>().pipe(
+              assertGitAllowed(input).pipe(
+                Effect.andThen(
+                  Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>(),
+                ),
                 Effect.map((services) =>
                   runGitStackedActionStream(input, {
                     gitWorkflow,
@@ -4948,10 +5050,12 @@ const layerWsRpc = (
             ),
           [WS_METHODS.gitResolvePullRequest]: (input) => gitWorkflow.resolvePullRequest(input),
           [WS_METHODS.gitPreparePullRequestThread]: (input) =>
-            (input.mode === "local"
-              ? assertCheckoutIdle("GitWorkflowService.preparePullRequestThread", input.cwd)
-              : Effect.void
-            ).pipe(
+            assertGitAllowed(input).pipe(
+              Effect.andThen(
+                input.mode === "local"
+                  ? assertCheckoutIdle("GitWorkflowService.preparePullRequestThread", input.cwd)
+                  : Effect.void,
+              ),
               Effect.andThen(gitWorkflow.preparePullRequestThread(input)),
               Effect.tap(() => refreshStatusForCwd(input.cwd)),
             ),
@@ -4973,6 +5077,7 @@ const layerWsRpc = (
                 () => gitWorkflow.createWorktree(input),
               ),
               Effect.tap(() => refreshStatusForCwd(input.cwd)),
+              (create) => assertGitAllowed(input).pipe(Effect.andThen(create)),
             ),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
             taskFolders
@@ -5001,12 +5106,18 @@ const layerWsRpc = (
                     .refreshLocalStatus(input.path)
                     .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
                 ),
+                (remove) =>
+                  assertGitAllowed({ cwd: input.cwd, targetPath: input.path }).pipe(
+                    Effect.andThen(remove),
+                  ),
               ),
           [WS_METHODS.vcsCreateRef]: (input) =>
-            (input.switchRef
-              ? assertCheckoutIdle("GitWorkflowService.createRef", input.cwd)
-              : Effect.void
-            ).pipe(
+            assertGitAllowed(input).pipe(
+              Effect.andThen(
+                input.switchRef
+                  ? assertCheckoutIdle("GitWorkflowService.createRef", input.cwd)
+                  : Effect.void,
+              ),
               Effect.andThen(gitWorkflow.createRef(input)),
               Effect.tap(() =>
                 input.switchRef
@@ -5015,14 +5126,16 @@ const layerWsRpc = (
               ),
             ),
           [WS_METHODS.vcsSwitchRef]: (input) =>
-            assertCheckoutIdle("GitWorkflowService.switchRef", input.cwd).pipe(
+            assertGitAllowed(input).pipe(
+              Effect.andThen(assertCheckoutIdle("GitWorkflowService.switchRef", input.cwd)),
               Effect.andThen(gitWorkflow.switchRef(input)),
               Effect.tap(() => vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)),
             ),
           [WS_METHODS.vcsInit]: (input) =>
-            vcsProvisioning
-              .initRepository(input)
-              .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
+            assertGitAllowed(input).pipe(
+              Effect.andThen(vcsProvisioning.initRepository(input)),
+              Effect.tap(() => refreshStatusForCwd(input.cwd)),
+            ),
           [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
           [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
           [WS_METHODS.previewOpen]: (input) => previewManager.open(input),

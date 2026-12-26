@@ -5,7 +5,6 @@ import {
   type BotCreateProposal,
   type BotRolePreset,
   type BotUpsertRolePresetInput,
-  type BotWorkspaceMode,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import type { Cause } from "effect/Cause";
@@ -30,6 +29,7 @@ import {
   type BotCreateAttempt,
 } from "./BotCreateOutcome";
 import { BotAvatarDraftField, type BotAvatarCandidateSelection } from "./BotAvatarPickerDialog";
+import { BotProjectChoices, useAvailableBotProjects } from "./BotProjectAuthorizations";
 import { DEFAULT_BOT_AVATAR, sameBotAvatar } from "./botAvatar.logic";
 import {
   botCapabilityFailureReason,
@@ -49,7 +49,6 @@ import {
   BotField,
   BotIdentityFields,
   BotPermissionSelect,
-  BotProjectSelect,
   BotRuntimeFields,
   BotSelect,
   useBotGatewayAvailable,
@@ -146,8 +145,7 @@ export function CreateBotDialog({
     name,
     role,
     avatar,
-    workspaceMode,
-    projectId,
+    authorizedProjectIds,
     selection,
     soul,
     skills,
@@ -181,13 +179,17 @@ export function CreateBotDialog({
       ? { botId: null, proposalId: avatarCandidate.proposalId, assetId: avatar.assetId }
       : null;
   const copiedAvatar = useCopyBotAvatarCandidate(environmentId, candidate);
+  const availableProjects = useAvailableBotProjects(environmentId);
+  const unavailableProjectIds = authorizedProjectIds.filter(
+    (id) => !availableProjects.some((project) => project.id === id),
+  );
   const canSubmit =
+    unavailableProjectIds.length === 0 &&
     (proposal ? canConfirm && proposal.status === "pending" : canCreate) &&
     !pending &&
     !creation.blocked &&
     name.trim() !== "" &&
     capability === "supported" &&
-    (workspaceMode === "isolated" || projectId !== null) &&
     (ceiling === "read-only" || confirmedCeiling === ceiling);
 
   const showCapabilityFailure = useStableCallback((cause: Cause<unknown>, submittedKey: string) => {
@@ -298,10 +300,7 @@ export function CreateBotDialog({
           enabledMcpServers: servers,
           soul,
         };
-        const input =
-          workspaceMode === "project" && projectId !== null
-            ? { ...base, workspaceMode, projectId }
-            : { ...base, workspaceMode: "isolated" as const };
+        const input = { ...base, workspaceMode: "isolated" as const, authorizedProjectIds };
         if (proposal) {
           void creation.submit(
             { proposal },
@@ -447,30 +446,21 @@ export function CreateBotDialog({
             setDraft((current) => ({
               ...current,
               selection: null,
-              projectId: null,
+              authorizedProjectIds: [],
               skills: [],
               servers: [],
               avatar: current.avatar.kind === "image" ? DEFAULT_BOT_AVATAR : current.avatar,
             }));
           }}
         />
-        <BotSelect<BotWorkspaceMode>
-          label={gt`Workspace`}
-          value={workspaceMode}
-          choices={[
-            { value: "isolated", label: gt`Isolated Bot workspace` },
-            { value: "project", label: gt`Existing project` },
-          ]}
-          onChange={(value) => edit("workspaceMode", value)}
-        />
       </div>
-      {workspaceMode === "project" && (
-        <BotProjectSelect
-          environmentId={environmentId}
-          value={projectId}
-          onChange={(value) => edit("projectId", value)}
-        />
-      )}
+      <BotProjectChoices
+        projects={availableProjects}
+        unavailable={unavailableProjectIds}
+        value={authorizedProjectIds}
+        onChange={(value) => edit("authorizedProjectIds", value)}
+        disabled={creation.pending}
+      />
       <BotRuntimeFields
         key={modelVersion}
         environmentId={environmentId}

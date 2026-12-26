@@ -4,8 +4,10 @@ import type {
   BotRunConfigSnapshot,
   ProjectId,
   RuntimeMode,
+  ThreadToolOverrides,
 } from "@t3tools/contracts";
 import { Y3BotsError } from "@t3tools/contracts";
+import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { BOT_PROPOSAL_TOOL_NAMES, effectiveBotPermissions } from "@t3tools/y3-bots/permissions";
 import * as Effect from "effect/Effect";
@@ -36,8 +38,9 @@ export const makePermissionResolver = Effect.gen(function* () {
     readonly ceiling: BotPermissionCeiling;
     readonly runtimeMode: RuntimeMode;
     readonly snapshot?: BotRunConfigSnapshot;
+    readonly threadOverrides?: ThreadToolOverrides | undefined;
   }) {
-    const { bot, projectId, ceiling, runtimeMode, snapshot } = input;
+    const { bot, projectId, ceiling, runtimeMode, snapshot, threadOverrides } = input;
     const current = yield* settings.getSettings.pipe(
       Effect.tapError((cause) =>
         Effect.logWarning("Could not resolve Bot host settings", { cause }),
@@ -58,11 +61,11 @@ export const makePermissionResolver = Effect.gen(function* () {
     const toolsAt = (id: ProjectId | null) => {
       const tools = resolveAgentTools(current, id);
       return {
-        skills: skillNames.filter((name) => !tools.disabledSkills.includes(name)),
+        skills: skillNames.filter((name) => !isSkillDisabled(tools.disabledSkills, name)),
         mcpServers: [...builtinMcp, ...tools.servers.map(({ name }) => name)],
       };
     };
-    const isolated = bot.workspaceMode === "isolated" && projectId === bot.backingProjectId;
+    const isolated = projectId != null && projectId === bot.backingProjectId;
     const project =
       isolated || projectId == null
         ? Option.none()
@@ -92,7 +95,19 @@ export const makePermissionResolver = Effect.gen(function* () {
             },
       bot: {
         ceiling: bot.permissionCeiling,
-        tools: { skills: bot.enabledSkills, mcpServers: bot.enabledMcpServers },
+        tools: {
+          skills: bot.enabledSkills.filter(
+            (name) =>
+              !Object.entries(threadOverrides?.skills ?? {}).some(
+                ([key, enabled]) => !enabled && key.toLowerCase() === name.toLowerCase(),
+              ),
+          ),
+          mcpServers: bot.enabledMcpServers.filter((name) => {
+            const server = name.split("/", 1)[0]!;
+            const switches = threadOverrides?.mcpServers;
+            return switches?.[name] !== false && switches?.[server] !== false;
+          }),
+        },
       },
       chat: { ceiling, runtimeMode },
       execution:

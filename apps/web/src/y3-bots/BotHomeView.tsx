@@ -54,7 +54,13 @@ import { cn } from "../lib/utils";
 import { useRightPanelStore } from "../rightPanelStore";
 import { MarkBotChatRead } from "./MarkBotChatRead";
 import type { BotHomeTab } from "../routes/_chat.bots.$environmentId.$botId";
-import { useProject, useQuietThreadShell, useQuietThreadShellSelector } from "../state/entities";
+import {
+  readProject,
+  readThreadShell,
+  useProject,
+  useQuietThreadShell,
+  useQuietThreadShellSelector,
+} from "../state/entities";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
 import { useManagedPolicy } from "../state/managedPolicy";
 import { useEnvironmentQuery } from "../state/query";
@@ -92,6 +98,9 @@ import { useBotTargetCapabilities } from "./useBotTargetCapabilities";
 import { BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { BotMenu } from "./BotsSidebarSection";
 import { DeleteBotDialog } from "./DeleteBotDialog";
+import { botChatProjectId } from "./botProjectScope";
+import { botWorkspaceGrant, useBotWorkspaceContext } from "./botWorkspaceContext";
+import { BotChatScope } from "./BotChatScope";
 import { useBotThreadAuthority, y3Bots } from "./state";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { BotThreadAssignmentActions } from "./BotThreadAssignmentDialog";
@@ -297,10 +306,19 @@ function BotHome({
     });
   }
   function openWorktree(target: BotWorker) {
-    if (!target.workerThreadId) return;
-    useRightPanelStore
-      .getState()
-      .open(scopeThreadRef(environmentId, target.workerThreadId), "diff");
+    if (!target.workerThreadId || !target.worktreePath || target.chatId !== chat.id) return;
+    const threadRef = scopeThreadRef(environmentId, target.workerThreadId);
+    const projectId = botChatProjectId(detail, chat);
+    if (!projectId || botWorkspaceGrant(projectId, summary, detail) !== "active") return;
+    const project = readProject(scopeProjectRef(environmentId, projectId));
+    if (
+      !project ||
+      project.archivedAt ||
+      project.isScratch ||
+      readThreadShell(threadRef)?.projectId !== projectId
+    )
+      return;
+    useRightPanelStore.getState().open(threadRef, "diff");
     openWorker(target);
   }
   const botSummary = (
@@ -542,7 +560,6 @@ function BotSummaryPanel({
 }) {
   const { bot } = detail;
   const host = useEnvironmentIdentities().find((item) => item.environmentId === environmentId);
-  const project = useProject(bot.projectId ? scopeProjectRef(environmentId, bot.projectId) : null);
   const managed = useManagedPolicy(environmentId);
   const ceiling = narrowCeiling(
     bot.permissionCeiling,
@@ -569,9 +586,7 @@ function BotSummaryPanel({
           {
             id: "workspace",
             label: <T>Workspace</T>,
-            value:
-              project?.title ??
-              (bot.workspaceMode === "isolated" ? <T>Isolated Bot workspace</T> : bot.projectId),
+            value: <T>Independent Bot Home</T>,
             icon: <FolderGit2Icon className="size-3.5" />,
           },
           {
@@ -817,6 +832,19 @@ function BotChatView({
   const resolve = useMessages();
   const gatewayAvailable = useBotGatewayAvailable(environmentId);
   const threadRef = scopeThreadRef(environmentId, chat.threadId);
+  const shell = useQuietThreadShell(threadRef);
+  const [detailsTriggerContainer, setDetailsTriggerContainer] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const detailsAnchor = useRef<HTMLDivElement>(null);
+  const chatProjectId = botChatProjectId(detail, chat);
+  const botWorkspace = useBotWorkspaceContext({
+    environmentId,
+    thread: shell,
+    projectId: chatProjectId ?? bot.backingProjectId,
+    privateScope: chatProjectId === undefined,
+    detail,
+  });
   const activityStatus = useQuietThreadShellSelector(
     threadRef,
     (shell) => shell?.source.activityRunStatus ?? null,
@@ -860,7 +888,8 @@ function BotChatView({
           ({ instanceId }) => instanceId === bot.defaultModelSelection.providerInstanceId,
         )
       : provider;
-  const delegateReady = canDelegate && runningParent && ceiling !== "read-only";
+  const delegateReady =
+    canDelegate && botWorkspace?.kind === "project" && runningParent && ceiling !== "read-only";
   const sendBlock =
     bot.status === "archived"
       ? gt`Restore the Bot to continue chatting.`
@@ -868,9 +897,11 @@ function BotChatView({
         ? gt`Resume the Bot to continue chatting.`
         : chat.status === "archived"
           ? gt`Restore this job chat from history to continue.`
-          : connected && capability !== "supported"
-            ? botCapabilityMessage(resolve, capability, provider?.driver)
-            : undefined;
+          : chatProjectId && botWorkspace?.kind === "blocked"
+            ? botWorkspace.reason
+            : connected && capability !== "supported"
+              ? botCapabilityMessage(resolve, capability, provider?.driver)
+              : undefined;
   const isActiveWorker = (worker: BotWorker) =>
     worker.status === "running" || worker.status === "needs_you";
   const selectedWorkers = workers
@@ -914,10 +945,12 @@ function BotChatView({
       main={
         <>
           <div className="mx-auto grid w-full max-w-4xl shrink-0 gap-2 px-4 pt-3 sm:px-6 lg:px-10">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div ref={detailsAnchor} className="flex flex-wrap items-center justify-between gap-2">
               <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                 <MessageSquareIcon className="size-3.5 shrink-0" />
-                <span className="truncate">{chat.workspaceLabel}</span>
+                <span className="truncate">
+                  <BotChatScope environmentId={environmentId} detail={detail} chat={chat} />
+                </span>
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <BotAvatarGenerationAction
@@ -928,11 +961,13 @@ function BotChatView({
                 <Button
                   size="xs"
                   variant="ghost"
+                  disabled={botWorkspace?.kind === "blocked"}
                   onClick={() => useRightPanelStore.getState().open(threadRef, "files")}
                 >
                   <FolderGit2Icon />
-                  <T>Workspace</T>
+                  <T>Files</T>
                 </Button>
+                <div ref={setDetailsTriggerContainer} />
                 <Button size="sm" variant="outline" disabled={!delegateReady} onClick={onDelegate}>
                   <WorkflowIcon />
                   <T>Delegate Worker</T>
@@ -949,7 +984,9 @@ function BotChatView({
             )}
             {canDelegate && !delegateReady && (
               <p className="text-xs text-muted-foreground">
-                {ceiling === "read-only" ? (
+                {botWorkspace?.kind !== "project" ? (
+                  <T>Workers require a chat in an authorized project.</T>
+                ) : ceiling === "read-only" ? (
                   <T>Read-only chats cannot delegate worktree changes.</T>
                 ) : (
                   <T>Start a Bot turn before delegating a Worker.</T>
@@ -1018,6 +1055,9 @@ function BotChatView({
               target={{ kind: "server", threadRef }}
               workspace={{
                 hideHeader: true,
+                botWorkspace,
+                detailsTriggerContainer,
+                detailsAnchor,
                 modelSelection: toThreadSelection(chat.frozenModelSelection),
                 ...(sendBlock ? { sendBlock } : {}),
                 extraTimelineItems,
@@ -1082,6 +1122,15 @@ function WorkerCard({
   onOpen: () => void;
   onWorktree: () => void;
 }) {
+  const ref = worker.workerThreadId ? scopeThreadRef(environmentId, worker.workerThreadId) : null;
+  const shell = useQuietThreadShell(ref);
+  const workspace = useBotWorkspaceContext({
+    environmentId,
+    thread: shell,
+    projectId: botChatProjectId(detail, chat),
+    detail,
+  });
+  const worktreePath = workspace?.kind === "project" ? worker.worktreePath : null;
   return (
     <BotCard className="grid gap-2 p-3 sm:p-4">
       <div className="flex items-center justify-between gap-2">
@@ -1105,7 +1154,7 @@ function WorkerCard({
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          {worker.branch && (
+          {workspace?.kind === "project" && worker.branch && (
             <>
               <GitBranchIcon className="size-3.5 shrink-0" />
               <code className="truncate">{worker.branch}</code>
@@ -1114,7 +1163,7 @@ function WorkerCard({
         </span>
         <div className="flex flex-wrap gap-1.5">
           <WorkerPullRequestLink url={worker.prUrl} />
-          {worker.worktreePath && worker.workerThreadId && !worker.reportedBackAt && (
+          {worktreePath && !worker.reportedBackAt && (
             <Button size="sm" variant="ghost" onClick={onWorktree}>
               <GitBranchIcon />
               <T>View worktree</T>
@@ -1132,10 +1181,8 @@ function WorkerCard({
           <WorkerStopButton environmentId={environmentId} worker={worker} />
         </div>
       </div>
-      {worker.worktreePath && (
-        <code className="min-w-0 break-all text-xs text-muted-foreground">
-          {worker.worktreePath}
-        </code>
+      {worktreePath && (
+        <code className="min-w-0 break-all text-xs text-muted-foreground">{worktreePath}</code>
       )}
       <BotWorkerFollowup worker={worker} />
       {worker.latestFollowupRunId === undefined &&
@@ -1147,7 +1194,7 @@ function WorkerCard({
             chat={chat.title}
             summary={worker.summary}
             onOpen={onOpen}
-            {...(worker.worktreePath ? { onWorktree } : {})}
+            {...(worktreePath ? { onWorktree } : {})}
           />
         )}
     </BotCard>
@@ -1211,8 +1258,13 @@ function WorkerView({
   const host = useEnvironmentIdentities().find((item) => item.environmentId === environmentId);
   const ref = worker.workerThreadId ? scopeThreadRef(environmentId, worker.workerThreadId) : null;
   const shell = useQuietThreadShell(ref);
-  const projectId = shell?.projectId ?? chat.projectId;
+  const [detailsTriggerContainer, setDetailsTriggerContainer] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const detailsAnchor = useRef<HTMLDivElement>(null);
+  const projectId = botChatProjectId(detail, chat);
   const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
+  const botWorkspace = useBotWorkspaceContext({ environmentId, thread: shell, projectId, detail });
   const resolve = useMessages();
   const { capability, provider, ceiling } = useBotTargetCapabilities(environmentId, detail).session(
     chat,
@@ -1249,14 +1301,24 @@ function WorkerView({
             rows={[
               { id: "host", label: <T>Host</T>, value: host?.label ?? environmentId },
               { id: "project", label: <T>Project</T>, value: project?.title ?? <T>Unknown</T> },
-              {
-                id: "worktree",
-                label: <T>Worktree</T>,
-                value: (
-                  <code className="break-all">{worker.worktreePath ?? <T>Not created</T>}</code>
-                ),
-              },
-              { id: "branch", label: <T>Branch</T>, value: worker.branch ?? <T>Not created</T> },
+              ...(botWorkspace?.kind === "project"
+                ? [
+                    {
+                      id: "worktree",
+                      label: <T>Worktree</T>,
+                      value: (
+                        <code className="break-all">
+                          {worker.worktreePath ?? <T>Not created</T>}
+                        </code>
+                      ),
+                    },
+                    {
+                      id: "branch",
+                      label: <T>Branch</T>,
+                      value: worker.branch ?? <T>Not created</T>,
+                    },
+                  ]
+                : []),
               { id: "origin-chat", label: <T>Origin chat</T>, value: chat.title },
               {
                 id: "permission-ceiling",
@@ -1280,7 +1342,7 @@ function WorkerView({
               provider={provider}
             />
           )}
-          {worker.worktreePath && ref && (
+          {botWorkspace?.kind === "project" && worker.worktreePath && ref && (
             <Button size="sm" variant="outline" onClick={onWorktree}>
               <GitBranchIcon />
               <T>View worktree</T>
@@ -1292,17 +1354,30 @@ function WorkerView({
       }
       main={
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5">
+          <div
+            ref={detailsAnchor}
+            className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5"
+          >
             <Button size="sm" variant="ghost" onClick={onBack}>
               <ArrowLeftIcon />
               {gt`Back to ${{ bot: detail.bot.name }} / ${{ chat: chat.title }}`}
             </Button>
-            <BotStatusBadge status={worker.status} />
+            <div className="flex items-center gap-2">
+              <BotStatusBadge status={worker.status} />
+              <div ref={setDetailsTriggerContainer} />
+            </div>
           </div>
           {ref ? (
             <ThreadRouteView
               target={{ kind: "server", threadRef: ref }}
-              workspace={{ hideHeader: true, modelSelection, ...(sendBlock ? { sendBlock } : {}) }}
+              workspace={{
+                hideHeader: true,
+                botWorkspace,
+                detailsTriggerContainer,
+                detailsAnchor,
+                modelSelection,
+                ...(sendBlock ? { sendBlock } : {}),
+              }}
             />
           ) : (
             <div className="p-4 text-sm text-muted-foreground">

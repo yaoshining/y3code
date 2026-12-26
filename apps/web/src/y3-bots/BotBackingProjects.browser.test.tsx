@@ -1,4 +1,6 @@
+import { RegistryContext } from "@effect/atom-react";
 import { createMemoryHistory } from "@tanstack/react-router";
+import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
 import {
   scopeProjectRef,
   scopedProjectKey,
@@ -10,6 +12,7 @@ import {
   BotChatId,
   BotId,
   DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
   type BotCreateInput,
   type BotDetail,
@@ -23,9 +26,10 @@ import {
 } from "@t3tools/contracts";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
@@ -33,6 +37,7 @@ import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { LAST_USED_PROJECT_STORAGE_KEY, createNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { getRouter } from "~/router";
@@ -40,6 +45,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { runMainWindowCommand } from "~/shortcuts/dispatcher";
 import { readProject, readProjects } from "~/state/entities";
 import { environmentProjects } from "~/state/projects";
+import { environmentServerConfigsAtom } from "~/state/server";
 import { openThreadWorkspaceDialog } from "~/state/threadWorkspace";
 import {
   CODEX_PROVIDER,
@@ -55,7 +61,7 @@ import {
 import { act, render } from "../../test/render";
 import { closeCreateBot } from "./CreateBotDialog";
 import { DEFAULT_BOT_AVATAR } from "./botAvatar.logic";
-import { canOpenNonBotProject, readNonBotProjects, y3Bots } from "./state";
+import { canOpenNonBotProject, readNonBotProjects, useNonBotProjects, y3Bots } from "./state";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep the project shell, Bot index and shortcut routing real; substitute only the socket.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -435,6 +441,64 @@ it.each(["creator", "peer", "cold"] as const)(
   },
 );
 
+it("withholds a cached legacy backing project while its host config is unknown", async () => {
+  const environmentId = EnvironmentId.make("legacy-backing-before-config");
+  const project = {
+    environmentId,
+    id: ProjectId.make("legacy-backing"),
+    title: "Cached legacy backing workspace",
+    workspaceRoot: "/workspace/legacy-backing",
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  using cleanup = new DisposableStack();
+  const registry = cleanup.adopt(
+    AtomRegistry.make({
+      initialValues: [
+        Atom.initialValue(
+          environmentCatalog.catalogValueAtom,
+          {
+            isReady: true,
+            entries: new Map([
+              [
+                environmentId,
+                {
+                  target: new BearerConnectionTarget({
+                    environmentId,
+                    connectionId: environmentId,
+                    label: "Test host",
+                  }),
+                  profile: Option.none(),
+                  enabled: true,
+                },
+              ],
+            ]),
+          },
+          { skipInitialRun: true },
+        ),
+        Atom.initialValue(environmentProjects.projectsAtom, [project], { skipInitialRun: true }),
+        Atom.initialValue(environmentServerConfigsAtom, new Map(), { skipInitialRun: true }),
+      ],
+    }),
+    (registry) => registry.dispose(),
+  );
+  function DraftCandidates() {
+    const projects = useNonBotProjects();
+    return (
+      <output>{projects.map(({ title }) => title).join(", ") || "No draft candidates"}</output>
+    );
+  }
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <DraftCandidates />
+    </RegistryContext>,
+  );
+  expect(screen.getByRole("status").element().textContent).toBe("No draft candidates");
+});
+
 it("keeps legacy backing projects out of ordinary project surfaces before and after deletion", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await using _viewport = {
@@ -494,13 +558,15 @@ it("keeps legacy backing projects out of ordinary project surfaces before and af
     });
     return Effect.succeed({ botId });
   });
+  const releaseIndex = Promise.withResolvers<void>();
   using _index = answerRpc(methods.subscribeIndex, () =>
-    Stream.make({
-      type: "snapshot",
-      revision: 1,
-      bots: [bot],
-      deletedBackingProjectIds: [deletedOnServer.id],
-    }).pipe(
+    Stream.fromEffect(Effect.promise(() => releaseIndex.promise)).pipe(
+      Stream.map(() => ({
+        type: "snapshot" as const,
+        revision: 1,
+        bots: [bot],
+        deletedBackingProjectIds: [deletedOnServer.id],
+      })),
       Stream.concat(Stream.fromEffect(Effect.promise(() => delta.promise))),
       Stream.concat(Stream.never),
     ),
@@ -508,7 +574,7 @@ it("keeps legacy backing projects out of ordinary project surfaces before and af
   using _list = answerRpc(methods.list, () =>
     Effect.succeed({
       revision: remove.mock.calls.length ? 2 : 1,
-      bots: remove.mock.calls.length ? [] : [bot],
+      bots: [],
       deletedBackingProjectIds: [deletedOnServer.id],
     }),
   );
@@ -517,6 +583,18 @@ it("keeps legacy backing projects out of ordinary project surfaces before and af
   const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
   await router.load();
   await using _screen = await render(<AppRoot router={router} />, { router: false });
+  await waitForListRevision(1);
+  await expect
+    .element(page.getByRole("button", { name: "Add project", exact: true }).first())
+    .toBeVisible();
+  expect(readProjects().map(({ id }) => id)).toContain(currentBacking.id);
+  expect(readNonBotProjects()).toEqual([]);
+  expect(canOpenNonBotProject(scopeProjectRef(ENVIRONMENT_ID, currentBacking.id))).toBe(false);
+  expect(router.state.location.pathname).toBe("/");
+  await expect
+    .element(page.getByText(currentBacking.title, { exact: true }))
+    .not.toBeInTheDocument();
+  await act(releaseIndex.resolve);
   const activeBot = page.getByRole("link", { name: /Delete fixture Bot/ });
   await expect.element(activeBot).toBeVisible();
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();

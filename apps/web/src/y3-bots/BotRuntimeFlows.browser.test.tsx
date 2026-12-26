@@ -97,6 +97,7 @@ async function renderCodeyRoute(stack: AsyncDisposableStack, start: "new" | "hom
     return {
       bot: {
         ...input,
+        workspaceMode: input.workspaceMode ?? "isolated",
         id: botId,
         status: "active",
         role: input.role ?? "",
@@ -571,6 +572,7 @@ it("gates schedules and Worker sending by their saved targets, and re-authorizes
       createdAt: at,
       updatedAt: at,
     },
+    authorizedProjectIds: [PROJECT_ID],
     chats: [home, job],
     workers: [worker],
     items: [request],
@@ -676,7 +678,7 @@ it("gates schedules and Worker sending by their saved targets, and re-authorizes
   );
   await expect.element(newSchedule.getByRole("button", { name: "Save schedule" })).toBeEnabled();
   await userEvent.click(newSchedule.getByRole("combobox", { name: "Destination" }));
-  await userEvent.click(page.getByRole("option", { name: job.title, exact: true }));
+  await userEvent.click(page.getByRole("option", { name: `${job.title} · render`, exact: true }));
   await expect.element(newSchedule.getByRole("button", { name: "Save schedule" })).toBeDisabled();
   await userEvent.click(newSchedule.getByRole("button", { name: "Cancel", exact: true }));
 

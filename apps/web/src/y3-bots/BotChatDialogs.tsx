@@ -4,6 +4,8 @@ import {
   savedBotProviderReason,
 } from "./botCapability";
 import { useAtomValue } from "@effect/atom-react";
+import { botChatProjectId, botProjectIds } from "./botProjectScope";
+import { BotChatScope, useBotProjectScope } from "./BotChatScope";
 import {
   BotClientRequestId,
   isRuntimeModeAbove,
@@ -125,6 +127,9 @@ export function ChatHistoryDialog({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-sm font-medium">{chat.title}</span>
+                    <span className="text-xs text-muted-foreground">
+                      <BotChatScope environmentId={environmentId} detail={detail} chat={chat} />
+                    </span>
                     {chat.id === selected.id && (
                       <Badge size="sm" variant="secondary">
                         <T>Current</T>
@@ -206,7 +211,8 @@ export function NewJobChatDialog({
   const gt = useGT();
   const { bot } = detail;
   const [title, setTitle] = useState("");
-  const [projectId, setProject] = useState<ProjectId | null>(bot.projectId ?? null);
+  const [projectId, setProject] = useState<ProjectId | null>(null);
+  const scope = useBotProjectScope(environmentId, detail);
   const [model, setModel] = useState<BotModelSelection | null>(bot.defaultModelSelection);
   const [ceiling, setCeiling] = useState(bot.permissionCeiling);
   const [pending, setPending] = useState(false);
@@ -228,6 +234,7 @@ export function NewJobChatDialog({
     !pending &&
     bot.status === "active" &&
     canCreate &&
+    scope.allows(projectId ?? undefined) &&
     capability === "supported" &&
     title.trim() !== "";
   return (
@@ -285,6 +292,7 @@ export function NewJobChatDialog({
         environmentId={environmentId}
         value={projectId}
         onChange={setProject}
+        authorizedProjectIds={botProjectIds(detail)}
         allowDefault
       />
       <BotRuntimeFields
@@ -418,9 +426,8 @@ export function DelegateWorkerDialog({
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
   const [model, setModel] = useState<BotModelSelection | null>(null);
-  const [project, setProject] = useState<ProjectId | null>(
-    chat.projectId && chat.projectId !== detail.bot.backingProjectId ? chat.projectId : null,
-  );
+  const project = botChatProjectId(detail, chat);
+  const scope = useBotProjectScope(environmentId, detail);
   const [ceiling, setCeiling] = useState<BotPermissionCeiling>("approval-required");
   const [pending, setPending] = useState(false);
   const [requestId, setRequestId] = useState<BotClientRequestId | null>(null);
@@ -450,7 +457,8 @@ export function DelegateWorkerDialog({
     !isRuntimeModeAbove(ceiling, maxWorkerCeiling) &&
     title.trim() !== "" &&
     prompt.trim() !== "" &&
-    project !== null &&
+    project !== undefined &&
+    scope.allows(project) &&
     capability === "supported";
   function changed() {
     setRequestId(null);
@@ -473,7 +481,7 @@ export function DelegateWorkerDialog({
       }
       onSubmit={async (event) => {
         event.preventDefault();
-        if (!enabled || model === null || project === null) return;
+        if (!enabled || model === null || project === undefined) return;
         const clientRequestId = requestId ?? BotClientRequestId.make(randomUUID());
         setRequestId(clientRequestId);
         setPending(true);
@@ -517,14 +525,13 @@ export function DelegateWorkerDialog({
           }}
         />
       </BotField>
-      <BotProjectSelect
-        environmentId={environmentId}
-        value={project}
-        onChange={(value) => {
-          changed();
-          setProject(value);
-        }}
-      />
+      <p className="text-sm text-muted-foreground">
+        {project ? (
+          scope.projectLabel(project)
+        ) : (
+          <T>Workers require a chat in an authorized project.</T>
+        )}
+      </p>
       <BotRuntimeFields
         environmentId={environmentId}
         providers={providers}

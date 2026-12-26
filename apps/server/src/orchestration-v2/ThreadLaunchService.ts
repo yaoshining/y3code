@@ -1,4 +1,8 @@
-import { BotDispatch, BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
+import {
+  bindPreparedBotWorkspace,
+  BotDispatch,
+  BotExecutionBridge,
+} from "../y3-bots/BotExecutionBridge.ts";
 import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -1055,14 +1059,16 @@ const make = Effect.gen(function* () {
           (worktreePath === null
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
+        const binding = {
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`${input.commandId}:workspace`),
+          threadId,
+          branch: recordedBranch,
+          worktreePath,
+          ...(createdWorktreePath === null ? {} : { expectedWorktreePath: null }),
+        } as const;
         yield* threads
-          .dispatch({
-            type: "thread.metadata.update",
-            commandId: CommandId.make(`${input.commandId}:workspace`),
-            threadId,
-            branch: recordedBranch,
-            worktreePath,
-          })
+          .dispatch(createdWorktreePath === null ? binding : bindPreparedBotWorkspace(binding))
           .pipe(
             Effect.mapError(mapError(input, "update-thread", threadId)),
             Effect.tap(() =>
@@ -1127,7 +1133,6 @@ const make = Effect.gen(function* () {
                   commandId: CommandId.make(`${input.commandId}:branch-rename`),
                   threadId,
                   branch: renamed.branch,
-                  worktreePath: worktreeCwd,
                   expectedBranch: oldBranch,
                   expectedWorktreePath: worktreeCwd,
                 })
@@ -1381,14 +1386,16 @@ const make = Effect.gen(function* () {
               // Keep the binding if removal fails so a retry can find the checkout.
               yield* remove;
               yield* threads
-                .dispatch({
-                  type: "thread.metadata.update",
-                  commandId: CommandId.make(`${input.commandId}:cancel-workspace`),
-                  threadId,
-                  expectedWorktreePath: workspaceRecorded ? removedPath : null,
-                  worktreePath: null,
-                  branch: null,
-                })
+                .dispatch(
+                  bindPreparedBotWorkspace({
+                    type: "thread.metadata.update",
+                    commandId: CommandId.make(`${input.commandId}:cancel-workspace`),
+                    threadId,
+                    expectedWorktreePath: workspaceRecorded ? removedPath : null,
+                    worktreePath: null,
+                    branch: null,
+                  }),
+                )
                 .pipe(Effect.ignore);
             }).pipe(
               Effect.catchCause((removeCause) =>

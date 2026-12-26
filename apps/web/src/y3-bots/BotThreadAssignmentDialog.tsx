@@ -6,7 +6,7 @@ import {
   BotClientRequestId,
   Y3BotsError,
   isBotBackingProjectId,
-  type BotEligiblePreview,
+  type BotPreviewThreadAssignmentResult,
   type BotThreadBlockingReason,
   type BotThreadAssignment,
   type ContextMenuItem,
@@ -47,6 +47,17 @@ const blockingMessages = {
   other_authority: msg("This thread carries another execution authority."),
   guest_link_open: msg("Close this thread's guest link first."),
 } satisfies Record<BotThreadBlockingReason, string>;
+type AssignmentCandidate = BotPreviewThreadAssignmentResult["candidates"][number];
+const candidateMessages = {
+  project_not_authorized: msg("This Bot is not authorized for the project."),
+  paused: msg("This Bot is paused."),
+  provider_incompatible: msg("This Bot’s provider is incompatible with this thread."),
+  thread_busy: msg("This thread is busy."),
+  inactive_project: blockingMessages.inactive_project,
+  other_authority: blockingMessages.other_authority,
+  guest_link_open: blockingMessages.guest_link_open,
+  already_assigned: msg("This Bot already controls the thread."),
+} satisfies Record<NonNullable<AssignmentCandidate["ineligibleReason"]>, string>;
 
 type AssignmentMode = "bot-assign" | "bot-transfer" | "bot-unassign";
 export type BotThreadMenuAction = AssignmentMode | "bot-open";
@@ -185,23 +196,43 @@ function BotThreadAssignmentDialog({
         ? y3Bots.transferThread
         : y3Bots.unassignThread;
   const permitted = useAtomValue(command.permissionAtom(environmentId));
-  const previewAtom = y3Bots.listEligibleBotsForProject(
+  const previewAtom = y3Bots.previewThreadAssignment(
     canPreview && permitted ? { environmentId, input: { threadId } } : null,
   );
   const preview = useAtomValue(previewAtom);
   const authority = AsyncResult.getOrElse(preview, () => null);
+  const canAuthorize = useAtomValue(y3Bots.authorizeProject.permissionAtom(environmentId));
   const assign = useAtomCommand(y3Bots.assignThread, { reportFailure: false });
   const transfer = useAtomCommand(y3Bots.transferThread, { reportFailure: false });
   const unassign = useAtomCommand(y3Bots.unassignThread, { reportFailure: false });
-  const [selection, setSelection] = useState<BotEligiblePreview | null>(null);
+  const [selected, setSelection] = useState<AssignmentCandidate | null>(null);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<BotThreadBlockingReason | "update_failed" | null>(null);
   const [stale, setStale] = useState(false);
   const takingOver = mode === "bot-unassign";
   const blockingReason =
     authority?.busyReasonCode ?? (takingOver ? null : authority?.eligibilityReasonCode);
-  const candidates =
-    authority?.eligibleBots.filter((bot) => bot.botId !== authority.assignment?.botId) ?? [];
+  const candidates = authority?.candidates ?? [];
+  const canChoose = (candidate: AssignmentCandidate) =>
+    !!candidate.preview &&
+    (candidate.ineligibleReason === null ||
+      (mode === "bot-assign" &&
+        candidate.ineligibleReason === "project_not_authorized" &&
+        candidate.canAuthorizeProject &&
+        canAuthorize));
+  const choice = candidates.find(
+    (candidate) =>
+      candidate.botId === selected?.botId &&
+      candidate.preview?.confirmationVersion === selected.preview?.confirmationVersion &&
+      candidate.ineligibleReason === selected.ineligibleReason &&
+      canChoose(candidate),
+  );
+  const selection = choice?.preview;
+  const mustAuthorize = choice?.ineligibleReason === "project_not_authorized";
+  const projectName =
+    readProjects().find(
+      (project) => project.environmentId === environmentId && project.id === authority?.projectId,
+    )?.title ?? authority?.projectId;
   const modeMatches =
     authority !== null &&
     (mode === "bot-assign" ? authority.assignment === null : authority.assignment !== null);
@@ -211,7 +242,7 @@ function BotThreadAssignmentDialog({
     !preview.waiting &&
     modeMatches &&
     !blockingReason &&
-    (takingOver || selection !== null);
+    (takingOver || selection !== undefined);
   const title = m(
     takingOver ? unassignLabel : mode === "bot-transfer" ? transferLabel : assignLabel,
   );
@@ -265,6 +296,7 @@ function BotThreadAssignmentDialog({
                       ...common,
                       botId: selection.botId,
                       expectedConfirmationVersion: selection.confirmationVersion,
+                      ...(mustAuthorize ? { authorizeProject: true } : {}),
                     },
                   })
                 : null;
@@ -289,7 +321,7 @@ function BotThreadAssignmentDialog({
       }}
       footer={
         <Button size="sm" type="submit" disabled={!ready || pending}>
-          <T>Confirm takeover</T>
+          {mustAuthorize ? <T>Authorize project &amp; assign</T> : <T>Confirm takeover</T>}
         </Button>
       }
     >
@@ -357,9 +389,16 @@ function BotThreadAssignmentDialog({
           <T>Refresh assignment options</T>
         </Button>
       )}
+      {mustAuthorize && (
+        <p role="status" className="text-sm">
+          <T>
+            Confirm to grant this Bot ongoing access to <Var>{projectName}</Var> and assign the
+            thread. You can revoke access in Bot settings.
+          </T>
+        </p>
+      )}
       {!takingOver &&
         modeMatches &&
-        !blockingReason &&
         (candidates.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             <T>No eligible Bots for this project.</T>
@@ -378,21 +417,30 @@ function BotThreadAssignmentDialog({
                   className="mt-1"
                   type="radio"
                   name="assignment-bot"
-                  checked={selection?.botId === candidate.botId}
+                  checked={choice?.botId === candidate.botId}
+                  disabled={!canChoose(candidate) || !!blockingReason}
                   onChange={() => setSelection(candidate)}
                 />
                 <span className="grid gap-1">
                   <strong>{candidate.botName}</strong>
                   <span className="text-muted-foreground">
-                    {candidate.role} · {candidate.providerDriver}
+                    {candidate.role}
+                    {candidate.preview ? ` · ${candidate.preview.providerDriver}` : null}
                   </span>
-                  <span>
-                    <BotModelDisplay
-                      environmentId={environmentId}
-                      selection={candidate.frozenModelSelection}
-                    />{" "}
-                    · <BotPermissionLabel mode={candidate.effectiveCeiling} />
-                  </span>
+                  {candidate.ineligibleReason && (
+                    <span className="text-muted-foreground">
+                      {m(candidateMessages[candidate.ineligibleReason])}
+                    </span>
+                  )}
+                  {candidate.preview && (
+                    <span>
+                      <BotModelDisplay
+                        environmentId={environmentId}
+                        selection={candidate.preview.frozenModelSelection}
+                      />{" "}
+                      · <BotPermissionLabel mode={candidate.preview.effectiveCeiling} />
+                    </span>
+                  )}
                 </span>
               </label>
             ))}

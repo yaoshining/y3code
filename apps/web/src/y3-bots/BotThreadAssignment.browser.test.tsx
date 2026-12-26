@@ -228,13 +228,10 @@ async function openApp(
     ),
   );
   const list = vi.fn(() => Effect.succeed({ revision, bots }));
-  const eligible = vi.fn(() =>
-    Effect.succeed({
-      ...authority,
-      projectId: PROJECT_ID,
-      busyReasonCode,
-      eligibilityReasonCode,
-      eligibleBots: bots.map((bot): BotEligiblePreview => ({
+  const eligible = vi.fn(() => {
+    const eligibleBots = bots
+      .filter((bot) => bot.id !== authority.assignment?.botId)
+      .map((bot): BotEligiblePreview => ({
         botId: bot.id,
         botName: bot.name,
         role: bot.role,
@@ -242,9 +239,21 @@ async function openApp(
         frozenModelSelection,
         effectiveCeiling: "read-only",
         confirmationVersion,
+      }));
+    return Effect.succeed({
+      ...authority,
+      projectId: PROJECT_ID,
+      busyReasonCode,
+      eligibilityReasonCode,
+      eligibleBots,
+      candidates: eligibleBots.map((preview) => ({
+        ...preview,
+        preview,
+        ineligibleReason: null,
+        canAuthorizeProject: false,
       })),
-    }),
-  );
+    });
+  });
   function remote(owner: BotSummary | null, removed: BotSummary[] = [], first?: "shell" | "index") {
     const authorityEpoch = authority.authorityEpoch + 1;
     authority = {
@@ -410,7 +419,7 @@ async function openApp(
   for (const [method, handler] of [
     [methods.subscribeIndex, index],
     [methods.list, list],
-    [methods.listEligibleBotsForProject, eligible],
+    [methods.previewThreadAssignment, eligible],
     [methods.assignThread, assign],
     [methods.transferThread, transfer],
     [methods.unassignThread, unassign],

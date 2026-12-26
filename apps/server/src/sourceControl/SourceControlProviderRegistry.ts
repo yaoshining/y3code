@@ -60,6 +60,7 @@ export class SourceControlProviderRegistry extends Context.Service<
     readonly resolveHandle: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProvider.SourceControlProviderContext;
+      readonly requireRegistered?: boolean;
     }) => Effect.Effect<SourceControlProviderHandle, SourceControlProviderError>;
     readonly resolve: (input: {
       readonly cwd: string;
@@ -263,7 +264,7 @@ function bindProviderContext(
   });
 }
 
-const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (input: {
+const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (registrations: {
   readonly get: (
     kind: SourceControlProviderKind,
   ) => Effect.Effect<SourceControlProvider.SourceControlProvider["Service"] | null>;
@@ -277,7 +278,20 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
   const { process } = yield* SourceControlHost.SourceControlHost;
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const get: SourceControlProviderRegistry["Service"]["get"] = (kind) =>
-    input.get(kind).pipe(Effect.map((provider) => provider ?? unsupportedProvider(kind)));
+    registrations.get(kind).pipe(Effect.map((provider) => provider ?? unsupportedProvider(kind)));
+  const registered = (kind: SourceControlProviderKind, cwd: string) =>
+    registrations.get(kind).pipe(
+      Effect.filterOrFail(
+        (provider) => provider !== null,
+        () =>
+          new SourceControlProviderError({
+            provider: kind,
+            operation: "detectProvider",
+            cwd,
+            detail: "No source control provider can verify this branch.",
+          }),
+      ),
+    );
 
   const unknownRemoteCache = yield* Cache.makeWith(
     (request: UnknownRemoteLookup) => request.lookup,
@@ -304,7 +318,7 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
           unknownRemoteCache,
           new UnknownRemoteLookup(
             context,
-            input
+            registrations
               .discoverySpecs(claimingKind(context.remoteUrl))
               .pipe(
                 Effect.flatMap((specs) =>
@@ -360,7 +374,8 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
     ).pipe(
       Effect.flatMap((context) => {
         const kind = context?.provider.kind ?? SourceControlProviderKind.make("unknown");
-        return get(kind).pipe(
+        const provider = input.requireRegistered === true ? registered(kind, input.cwd) : get(kind);
+        return provider.pipe(
           Effect.map(
             (provider) =>
               ({
@@ -379,7 +394,7 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
       }
       const kind = sourceControlDefinitions.recognizeRemote(link.url.href)?.kind;
       return kind
-        ? input.get(kind).pipe(Effect.map((provider) => provider?.resolveLink?.(link)))
+        ? registrations.get(kind).pipe(Effect.map((provider) => provider?.resolveLink?.(link)))
         : Effect.undefined;
     }),
     get,
@@ -387,7 +402,7 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
     resolve: Effect.fn("SourceControlProviderRegistry.resolve")(function (input) {
       return resolveHandle(input).pipe(Effect.map((handle) => handle.provider));
     }),
-    discover: input.discoverySpecs().pipe(
+    discover: registrations.discoverySpecs().pipe(
       Effect.flatMap((discoverySpecs) =>
         Effect.forEach(
           discoverySpecs,

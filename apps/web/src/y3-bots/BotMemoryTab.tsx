@@ -140,8 +140,8 @@ export function BotMemoryTab({
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
             <T>
-              These files belong to this Bot on its host. Don’t store credentials or unrelated
-              conversations here.
+              Memory stays in the Bot’s private Home, even when it works in authorized projects.
+              Don’t store credentials or unrelated conversations here.
             </T>
           </p>
         </div>
