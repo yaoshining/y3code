@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { buildThreadRouteParams } from "../threadRoutes";
 import type {
   BotChat,
   BotDetail,
@@ -45,11 +47,18 @@ export function BotSessionLink({
       variant="outline"
       onClick={() => onOpen?.()}
       render={
-        <Link
-          to="/bots/$environmentId/$botId"
-          params={{ environmentId, botId: detail.bot.id }}
-          search={{ chat: chat.id, ...(worker ? { worker: worker.id } : {}) }}
-        />
+        chat.kind === "assigned" && !worker ? (
+          <Link
+            to="/$environmentId/$threadId"
+            params={buildThreadRouteParams(scopeThreadRef(environmentId, chat.threadId))}
+          />
+        ) : (
+          <Link
+            to="/bots/$environmentId/$botId"
+            params={{ environmentId, botId: detail.bot.id }}
+            search={{ chat: chat.id, ...(worker ? { worker: worker.id } : {}) }}
+          />
+        )
       }
     >
       <ArrowUpRightIcon />
@@ -100,6 +109,7 @@ function taskProps(item: BotTaskItem, detail: BotDetail) {
 function TaskSource({ item, chat }: { item: BotTaskItem; chat: BotChat | undefined }) {
   if (item.kind === "worker") return <T>Worker</T>;
   if (item.kind === "run" && item.run.automationId) return <T>Automation</T>;
+  if (chat?.kind === "assigned") return <T>Assigned project thread</T>;
   return chat?.kind === "job" ? <T>Job chat</T> : <T>Home Chat</T>;
 }
 

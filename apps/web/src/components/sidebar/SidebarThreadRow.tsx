@@ -1,4 +1,5 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
+import { useBotThreadAuthority } from "../../y3-bots/state";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -1396,6 +1397,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   });
 
   // A spacer on the title's line takes the free space, so the title keeps its natural width.
+  const assignment = useBotThreadAuthority(threadRef)?.assignment;
+  const assignedBadge = assignment ? (
+    <span className="max-w-[40%] shrink-0 truncate rounded bg-muted px-1 text-3xs text-muted-foreground">
+      <T>
+        Assigned to <Var>{assignment.botName}</Var>
+      </T>
+    </span>
+  ) : null;
   const titleStretches =
     variant !== "card" ||
     !(["top", "middle", "bottom"] as const).some(
@@ -1758,6 +1767,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return (
           <>
             {title}
+            {assignedBadge}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>
@@ -2032,6 +2042,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {outline ? projectFavicon : null}
             {draftIndicator}
             {title}
+            {assignedBadge}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">

@@ -252,6 +252,9 @@ interface ComposerSendInput {
   readonly activeMessageCount: number;
   readonly isServerThread: boolean;
   readonly botOwned: boolean;
+  readonly authoritySyncing: boolean;
+  readonly botAssigned: boolean;
+  readonly expectedAuthorityEpoch: number | undefined;
   readonly isLocalDraftThread: boolean;
   readonly isGitRepo: boolean;
   /** Undefined until the project folder's Git status has loaded. */
@@ -361,6 +364,9 @@ export function useComposerSend(input: ComposerSendInput) {
     activeMessageCount,
     isServerThread,
     botOwned,
+    authoritySyncing,
+    botAssigned,
+    expectedAuthorityEpoch,
     botInteractionMode,
     isLocalDraftThread,
     isGitRepo,
@@ -483,6 +489,7 @@ export function useComposerSend(input: ComposerSendInput) {
     },
   ) => {
     e?.preventDefault();
+    if (authoritySyncing) return;
     const dispatchMode = botOwned
       ? phase === "running" || phase === "connecting"
         ? "queue"
@@ -523,7 +530,7 @@ export function useComposerSend(input: ComposerSendInput) {
         if (openUsageLimits()) clearCommand();
         return;
       }
-      if (!isCurrentRouteThread() || !onForkLatest) {
+      if (botOwned || !isCurrentRouteThread() || !onForkLatest) {
         toastManager.add({ type: "info", title: m(FORK_UNAVAILABLE) });
         return;
       }
@@ -1748,6 +1755,8 @@ export function useComposerSend(input: ComposerSendInput) {
           runtimeMode,
           interactionMode: botInteractionMode ?? DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
+          ...(botAssigned ? { botAssigned } : {}),
+          ...(expectedAuthorityEpoch === undefined ? {} : { expectedAuthorityEpoch }),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,

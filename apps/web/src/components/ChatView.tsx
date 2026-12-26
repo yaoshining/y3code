@@ -4,7 +4,7 @@ import {
 } from "@t3tools/client-runtime/composer-shortcut-context";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { T, Var, msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import { useThreadBotCreateProposals } from "../y3-bots/BotCreateProposalCard";
 import {
@@ -178,7 +178,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackgroundThreadContext } from "./chat/backgroundThread";
+import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
@@ -420,7 +420,14 @@ import {
   isThreadErrorBannerDismissedForSession,
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
-import { isBotOwnedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import {
+  BOT_AUTHORITY_SYNCING,
+  hasBotExecutionAuthority,
+  resolveThreadExecutionAuthority,
+} from "@t3tools/client-runtime/state/composer-dispatch";
+import { useBotThreadAuthority, y3Bots } from "../y3-bots/state";
+import { MarkBotChatRead } from "../y3-bots/MarkBotChatRead";
+import { BotThreadAssignmentActions } from "../y3-bots/BotThreadAssignmentDialog";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
@@ -633,7 +640,6 @@ export default function ChatView(props: ChatViewProps) {
     workspace,
   } = props;
   const hideHeader = workspace?.hideHeader === true;
-  const botOwned = routeKind === "server" && isBotOwnedThread(threadId);
   const embedded = parentPanel !== undefined;
   const view = useOwnerWindow();
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
@@ -648,6 +654,8 @@ export default function ChatView(props: ChatViewProps) {
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
+  const botAuthority = useBotThreadAuthority(routeKind === "server" ? routeThreadRef : null);
+  const botsEnabled = useAtomValue(y3Bots.enabledAtom(environmentId));
   const routeThreadKey = scopedThreadKey(routeThreadRef);
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
@@ -714,6 +722,15 @@ export default function ChatView(props: ChatViewProps) {
           updatedAt: fallbackUpdatedAt,
           lastVisitedAt: fallbackLastVisitedAt,
         });
+  const execution = resolveThreadExecutionAuthority(
+    serverThread?.source ?? null,
+    botAuthority,
+    botsEnabled,
+  );
+  const assignment = execution.assignment;
+  const botOwned =
+    routeKind === "server" &&
+    (execution.syncing || hasBotExecutionAuthority(threadId, execution.botAssigned));
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
   const composerRef = useComposerHandleContext() ?? localComposerRef;
@@ -1128,6 +1145,7 @@ export default function ChatView(props: ChatViewProps) {
       ? null
       : deriveResumableRunId(serverProjection, serverRuntime);
   const canResume =
+    !botOwned &&
     serverProjection !== null &&
     canResumeThread(serverProjection, resumableRunId, hasHeldQueuedRuns);
   const parentSubagentThreadId =
@@ -1671,7 +1689,11 @@ export default function ChatView(props: ChatViewProps) {
   // rule out a started thread: one whose machine is offline never loads its
   // messages, so it would otherwise be offered a machine picker that does nothing.
   const canChangeEnvironment =
-    hasMultipleEnvironments && !machineLocked && draftId !== null && !draftThread?.promotedTo;
+    !botOwned &&
+    hasMultipleEnvironments &&
+    !machineLocked &&
+    draftId !== null &&
+    !draftThread?.promotedTo;
 
   const loadBalancingSettings = useClientSettings((settings) => ({
     loadBalancingEnabled: settings.loadBalancingEnabled,
@@ -1751,6 +1773,7 @@ export default function ChatView(props: ChatViewProps) {
     providerStatuses.find((status) => status.instanceId === activeRuntime?.providerInstanceId) ??
     activeProviderStatus;
   const supportsConversationRollback =
+    !botOwned &&
     canOperateThread &&
     conversationProviderStatus !== null &&
     conversationProviderStatus.supportsConversationRollback !== false;
@@ -1785,6 +1808,8 @@ export default function ChatView(props: ChatViewProps) {
   } = usePendingThreadRequests({
     environmentId,
     activeThreadId,
+    authoritySyncing: execution.syncing,
+    expectedAuthorityEpoch: serverThread ? (execution.epoch ?? 0) : undefined,
     serverProjection,
     supportsQuestionAttachments,
     composerDraftTarget,
@@ -2130,6 +2155,7 @@ export default function ChatView(props: ChatViewProps) {
     filesHead === null ? workspaceMutationId : `${workspaceMutationId ?? ""}:${filesHead}`;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  const hiddenThread = use(HiddenThreadContext);
   const ownerDocument = view.document;
   const scriptKeybindings =
     environmentById.get(environmentId)?.serverConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
@@ -2781,6 +2807,7 @@ export default function ChatView(props: ChatViewProps) {
     preparingWorktree: isPreparingWorktree,
   });
   const canOverrideServerThreadEnvMode = Boolean(
+    !botOwned &&
     isServerThread &&
     activeThread &&
     activeMessageCount === 0 &&
@@ -3107,7 +3134,9 @@ export default function ChatView(props: ChatViewProps) {
     latestUserMessageAt: serverThread?.latestUserMessageAt ?? null,
   });
   const freshSessionAvailable =
-    activeMessageCount > 0 && serverConfig?.environment.capabilities.freshContext === true;
+    !botOwned &&
+    activeMessageCount > 0 &&
+    serverConfig?.environment.capabilities.freshContext === true;
   const freshSessionArmed = useFreshSessionArmed(routeThreadKey);
   const freshSessionPending = freshSessionAvailable && freshSessionArmed;
   const pendingHandoffSelection =
@@ -3544,6 +3573,7 @@ export default function ChatView(props: ChatViewProps) {
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
   // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
   const sideChatsOffered =
+    !botOwned &&
     workspace === undefined &&
     !embedded &&
     // A pop-out shows one conversation.
@@ -3571,8 +3601,9 @@ export default function ChatView(props: ChatViewProps) {
     runShellCommandStable(command);
   });
   // Main-thread surfaces show this reason; `/side` sent anyway gets it as a toast.
-  const sideChatDisabledReason =
-    activeThread?.lineage.sideChat === true
+  const sideChatDisabledReason = botOwned
+    ? gt`Side chats are unavailable in Bot-controlled threads.`
+    : activeThread?.lineage.sideChat === true
       ? gt`Side chats cannot start side chats.`
       : isSubagentThread
         ? gt`Subagent threads cannot start side chats.`
@@ -3611,6 +3642,7 @@ export default function ChatView(props: ChatViewProps) {
       isSendBusy,
       isRevertingCheckpoint,
       supportsConversationRollback,
+      executionLocked: botOwned,
       activeEnvironmentUnavailable,
       activeEnvironmentUnavailableLabel,
       promptRef,
@@ -3619,6 +3651,7 @@ export default function ChatView(props: ChatViewProps) {
       setThreadError,
     });
   const forkEnabled = Boolean(
+    !botOwned &&
     activeThread &&
     canRunThreadCommand &&
     canOperateThread &&
@@ -3711,6 +3744,9 @@ export default function ChatView(props: ChatViewProps) {
     activeMessageCount,
     isServerThread,
     botOwned,
+    botAssigned: execution.botAssigned,
+    authoritySyncing: execution.syncing,
+    expectedAuthorityEpoch: isServerThread ? (execution.epoch ?? 0) : undefined,
     botInteractionMode: botOwned ? serverThread?.interactionMode : undefined,
     isLocalDraftThread,
     isGitRepo,
@@ -4292,6 +4328,25 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
+        {assignment && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b px-4 py-1 text-sm">
+            <span className="font-medium">
+              <T>
+                Assigned to <Var>{assignment.botName}</Var>
+              </T>
+            </span>
+            <BotThreadAssignmentActions assignment={assignment} />
+            <MarkBotChatRead
+              key={`${assignment.botId}:${assignment.chatId}`}
+              environmentId={assignment.environmentId}
+              botId={assignment.botId}
+              chatId={assignment.chatId}
+              threadId={assignment.threadId}
+              authorityEpoch={assignment.authorityEpoch}
+              enabled={!backgroundThread && !hiddenThread && !activeEnvironmentUnavailable}
+            />
+          </div>
+        )}
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
             findOptions={{
@@ -4449,7 +4504,7 @@ export default function ChatView(props: ChatViewProps) {
                   announceTurnStatus={!isProviderSubagent}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   // A fork would promote the side chat.
-                  {...(embedded || workspace !== undefined
+                  {...(botOwned || embedded || workspace !== undefined
                     ? {}
                     : { onForkFromRun: onForkFromRunStable })}
                   onOpenThread={onOpenRelatedThreadStable}
@@ -4633,7 +4688,10 @@ export default function ChatView(props: ChatViewProps) {
                                 sendDisabledReason={
                                   !canOperateThread
                                     ? gt`This connection cannot change threads.`
-                                    : (workspace?.sendBlock ??
+                                    : ((execution.syncing
+                                        ? messages(BOT_AUTHORITY_SYNCING)
+                                        : null) ??
+                                      workspace?.sendBlock ??
                                       (botOwned && activeProject === null ? gt`Loading…` : null) ??
                                       (missingWorkspace && !queuedRunEdit.isEditing
                                         ? gt`Workspace folder missing`

@@ -1,4 +1,5 @@
-import { isBotOwnedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import { isBotOriginatedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import { msg } from "gt-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type {
@@ -8,6 +9,21 @@ import type {
   ScopedProjectRef,
 } from "@t3tools/contracts";
 import type { ComposerThreadDraftState, DraftThreadEnvMode } from "../composerDraftStore";
+
+export const unassignFirstLabel = msg(
+  "Unassign this thread before changing its runtime, moving, sharing, or deleting it.",
+);
+
+export function botBlocksThreadAction(action: string): boolean {
+  return [
+    "share-guest",
+    "move-workspace",
+    "continue-elsewhere",
+    "turn-into-project",
+    "archive",
+    "delete",
+  ].includes(action);
+}
 
 type ComposerModelSelectionState = Pick<
   ComposerThreadDraftState,
@@ -93,7 +109,7 @@ export function resolveThreadActionProjectRef(
   context: ChatThreadActionContext,
 ): ScopedProjectRef | null {
   for (const thread of [context.activeThread, context.activeDraftThread]) {
-    if (!thread || isBotOwnedThread(thread.id ?? "")) continue;
+    if (!thread || isBotOriginatedThread(thread.id ?? "")) continue;
     const ref = scopeProjectRef(thread.environmentId, thread.projectId);
     if (context.isProjectVisible?.(ref) !== false) return ref;
   }

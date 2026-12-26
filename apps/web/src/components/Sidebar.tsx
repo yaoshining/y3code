@@ -145,7 +145,14 @@ import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
-import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
+import {
+  botBlocksThreadAction,
+  resolveThreadActionProjectRef,
+  startNewThreadFromContext,
+  unassignFirstLabel,
+} from "../lib/chatThreadActions";
+import { botThreadMenuItems, openBotThreadAssignment } from "../y3-bots/BotThreadAssignmentDialog";
+import { readBotControlledThread, readBotThreadAuthority } from "../y3-bots/state";
 import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -2105,6 +2112,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (
       !thread ||
       contextDragThreads().length !== 1 ||
+      readBotControlledThread(scopeThreadRef(thread.environmentId, thread.id)) ||
       !canMoveThreadWorkspace(thread) ||
       !threadRuntimeCanArchive(thread.runtime)
     ) {
@@ -3048,6 +3056,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         messages,
       );
       const groups = joinableGroups(selectedThreads);
+      const botControlled = selectedThreads.some((thread) =>
+        readBotControlledThread(scopeThreadRef(thread.environmentId, thread.id)),
+      );
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
@@ -3120,7 +3131,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 id: "delete",
                 label: gt`Delete (${{ count }})`,
                 destructive: true,
-                disabled: !canOperateThreads(selectedThreads),
+                disabled: botControlled || !canOperateThreads(selectedThreads),
+                ...(botControlled ? { detail: messages(unassignFirstLabel) } : {}),
               },
             ],
           ]),
@@ -3373,58 +3385,87 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const botControlled = readBotControlledThread(threadRef);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
-            buildSidebarThreadMenuItems(
-              {
-                canOperate: readEnvironmentScope(
-                  threadRef.environmentId,
-                  AuthOrchestrationOperateScope,
-                ),
-                canTriage: threadTriagePermitted(threadRef.environmentId),
-                ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
-                  ? { grouped: !!thread.group }
-                  : {}),
-                branch: thread.branch ?? null,
-                isPinned,
-                isSettled,
-                isSnoozed,
-                canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-                isRegeneratingTitle,
-                isRunning: !threadRuntimeCanArchive(thread.runtime),
-                hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
-                canShareWithGuest: appAtomRegistry.get(
-                  canShareWithGuestAtom(threadRef.environmentId),
-                ),
-                canMoveWorkspace: canMoveThreadWorkspace(thread),
-                canContinueElsewhere:
-                  threadCanStartHandoff(thread.handoff) &&
-                  readCanMoveThreads(threadRef.environmentId),
-                canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-                canRename: !fromSearch,
-                // With Labs off, an open window still offers its way back.
-                canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
-                isPoppedOut: wasPoppedOut,
-                ...(threadKey === routeThreadKey
-                  ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
-                  : {}),
-                supports: {
-                  settlement: configLoaded,
-                  snooze: configLoaded,
-                  pinning: configLoaded,
-                  titleRegeneration: configLoaded,
+            [
+              ...buildSidebarThreadMenuItems(
+                {
+                  canOperate: readEnvironmentScope(
+                    threadRef.environmentId,
+                    AuthOrchestrationOperateScope,
+                  ),
+                  canTriage: threadTriagePermitted(threadRef.environmentId),
+                  ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
+                    ? { grouped: !!thread.group }
+                    : {}),
+                  branch: thread.branch ?? null,
+                  isPinned,
+                  isSettled,
+                  isSnoozed,
+                  canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
+                  isRegeneratingTitle,
+                  isRunning: !threadRuntimeCanArchive(thread.runtime),
+                  hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
+                  canShareWithGuest: appAtomRegistry.get(
+                    canShareWithGuestAtom(threadRef.environmentId),
+                  ),
+                  canMoveWorkspace: canMoveThreadWorkspace(thread),
+                  canContinueElsewhere:
+                    threadCanStartHandoff(thread.handoff) &&
+                    readCanMoveThreads(threadRef.environmentId),
+                  canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                  canRename: !fromSearch,
+                  // With Labs off, an open window still offers its way back.
+                  canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+                  isPoppedOut: wasPoppedOut,
+                  ...(threadKey === routeThreadKey
+                    ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
+                    : {}),
+                  supports: {
+                    settlement: configLoaded,
+                    snooze: configLoaded,
+                    pinning: configLoaded,
+                    titleRegeneration: configLoaded,
+                  },
+                  snoozePresets,
+                  confirmsDelete: confirmThreadDelete,
                 },
-                snoozePresets,
-                confirmsDelete: confirmThreadDelete,
-              },
-              messages,
-            ),
+                messages,
+              ).map((item) =>
+                botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
+                  ? { ...item, disabled: true, detail: messages(unassignFirstLabel) }
+                  : item,
+              ),
+              ...botThreadMenuItems(threadRef, thread, messages),
+            ],
             position,
             source,
             { minWidth: 176 },
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (
+          clicked.value === "bot-assign" ||
+          clicked.value === "bot-transfer" ||
+          clicked.value === "bot-unassign"
+        ) {
+          openBotThreadAssignment(threadRef, clicked.value);
+          return;
+        }
+        if (clicked.value === "bot-open") {
+          const botId = readBotThreadAuthority(threadRef)?.assignment?.botId;
+          if (botId)
+            void router.navigate({
+              to: "/bots/$environmentId/$botId",
+              params: { environmentId: threadRef.environmentId, botId },
+            });
+          return;
+        }
+        if (botBlocksThreadAction(clicked.value) && readBotControlledThread(threadRef)) {
+          toastManager.add({ type: "warning", title: messages(unassignFirstLabel) });
+          return;
+        }
         if (
           threadActionRequiresOperate(clicked.value) &&
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value), messages)

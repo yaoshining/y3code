@@ -1046,6 +1046,7 @@ export const layerWithOptions = (
             providerSessionId,
             cause: new BotMcpSessionPolicyError({ cause }),
           });
+        const epoch = yield* bots.authorityEpoch(threadId).pipe(Effect.mapError(denied));
         const strict = yield* bots.ownsThread(threadId).pipe(Effect.mapError(denied));
         if (strict && botAccess === undefined)
           return yield* denied("Bot provider sessions cannot be shared with another thread.");
@@ -1115,6 +1116,7 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
+                    (resolved.thread.authorityEpoch ?? 0) === epoch &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
                     // A failed capability read cannot tell that the live credential is wrong.
@@ -1169,6 +1171,7 @@ export const layerWithOptions = (
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
                   providerInstanceId,
+                  ...(epoch === 0 ? {} : { authorityEpoch: epoch }),
                   browserToolsAvailable,
                   capabilities,
                   subagent,
@@ -4011,6 +4014,29 @@ export const layerWithOptions = (
                     cwd,
                   });
                 }
+              }
+              if (
+                input.providerSessionId ===
+                  idAllocator.derive.providerSession({
+                    providerInstanceId: input.modelSelection.instanceId,
+                  }) &&
+                (yield* bots.authorityEpoch(input.threadId).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderSessionOpenError({
+                        instanceId: input.modelSelection.instanceId,
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
+                )) !== 0
+              ) {
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause:
+                    "A thread with an authority boundary cannot open a shared provider session.",
+                });
               }
               const key = sessionKey(input.providerSessionId);
               let existing = (yield* Ref.get(sessions)).get(key);

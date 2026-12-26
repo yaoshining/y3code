@@ -341,7 +341,9 @@ export function BotAutomationsTab({
                 const destination =
                   schedule.destination.type === "job_chat" ? schedule.destination : null;
                 const chat = destination
-                  ? detail.chats.find(({ id }) => id === destination.jobChatId)
+                  ? detail.chats.find(
+                      ({ id, kind }) => id === destination.jobChatId && kind === "job",
+                    )
                   : null;
                 const target = targetCapability(schedule.destination);
                 const live = detail.items.flatMap((item) =>

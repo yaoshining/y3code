@@ -131,6 +131,10 @@ describe("WebSocket RPC contracts", () => {
         methods.listCreateProposals,
       ],
       operate: [
+        methods.listEligibleBotsForProject,
+        methods.assignThread,
+        methods.unassignThread,
+        methods.transferThread,
         methods.createChat,
         methods.archiveChat,
         methods.restoreChat,

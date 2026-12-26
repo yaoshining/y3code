@@ -147,6 +147,10 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly moveTurnItemToEnd?: OrchestrationV2TurnItem["id"];
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
+  readonly providerBindingIsCurrent: (
+    threadId: ThreadId,
+    providerSessionId: string,
+  ) => Effect.Effect<boolean, unknown>;
   readonly writeWithEffects: (input: {
     /**
      * Rebuilds each run.updated from the stored row with only its delegatedCompletion replaced.
@@ -894,9 +898,11 @@ const layerBase: Layer.Layer<
             SELECT
               status,
               json_extract(payload_json, '$.activeAttemptId') AS active_attempt_id
-            FROM orchestration_v2_projection_runs
+            FROM orchestration_v2_projection_runs AS run
             WHERE run_id = ${input.runId}
               AND thread_id = ${input.threadId}
+              AND ordinal >= COALESCE((SELECT json_extract(thread.payload_json, '$.authorityProviderBoundary')
+                FROM orchestration_v2_projection_threads AS thread WHERE thread.thread_id = run.thread_id), 0)
             LIMIT 1
           `;
             const current = rows[0];
@@ -993,6 +999,8 @@ const layerBase: Layer.Layer<
               ON r.run_id = ${input.runId}
              AND r.thread_id = p.thread_id
             WHERE p.provider_thread_id = ${input.providerThreadId}
+              AND r.ordinal >= COALESCE((SELECT json_extract(thread.payload_json, '$.authorityProviderBoundary')
+                FROM orchestration_v2_projection_threads AS thread WHERE thread.thread_id = r.thread_id), 0)
             LIMIT 1
           `;
           const current = rows[0];
@@ -1592,6 +1600,15 @@ const layerBase: Layer.Layer<
               }),
           ),
         ),
+      providerBindingIsCurrent: Effect.fn("EventSink.providerBindingIsCurrent")(
+        (threadId: ThreadId, providerSessionId: string) =>
+          sql`SELECT 1 FROM orchestration_v2_projection_threads AS thread
+          WHERE thread.thread_id = ${threadId} AND json_extract(thread.payload_json, '$.authorityEpoch') IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_session_bindings AS binding
+              WHERE binding.thread_id = ${threadId} AND binding.provider_session_id = ${providerSessionId})`.pipe(
+            Effect.map((rows) => rows.length === 0),
+          ),
+      ),
       writeIfRunCurrent: (input) =>
         writeIfRunCurrentEffect(input).pipe(
           Effect.mapError(

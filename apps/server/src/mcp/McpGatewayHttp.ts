@@ -103,7 +103,8 @@ const makeHandler = Effect.gen(function* () {
    * recorded when a session is prepared; settings or the thread's switches may have changed since.
    */
   const stillAllowed = Effect.fn("McpGatewayHttp.stillAllowed")(
-    function* (threadId: ThreadId, upstream: McpGateway.McpGatewayTarget) {
+    function* (threadId: ThreadId, upstream: McpGateway.McpGatewayTarget, epoch: number) {
+      if ((yield* bots.authorityEpoch(threadId)) !== epoch) return false;
       const thread = yield* projections.getThreadShell(threadId);
       if (thread === null) return false;
       const owned = yield* bots.ownsThread(threadId);
@@ -159,7 +160,12 @@ const makeHandler = Effect.gen(function* () {
     }
     const route = yield* gateway.upstream(scope, name);
     const allowed =
-      route !== undefined && (yield* stillAllowed(scope.thread.threadId, route.upstream));
+      route !== undefined &&
+      (yield* stillAllowed(
+        scope.thread.threadId,
+        route.upstream,
+        scope.thread.authorityEpoch ?? 0,
+      ));
     if (route === undefined || !allowed) {
       yield* Effect.logWarning("mcp-gateway.refused", {
         threadId: scope.thread.threadId,
@@ -204,7 +210,7 @@ const makeHandler = Effect.gen(function* () {
         return (
           current?.thread.providerSessionId === scope.thread.providerSessionId &&
           (yield* route.active) &&
-          (yield* stillAllowed(scope.thread.threadId, upstream))
+          (yield* stillAllowed(scope.thread.threadId, upstream, current.thread.authorityEpoch ?? 0))
         );
       });
       return yield* gateway.forwardStdio(route, upstream.transport, body, authorized);
@@ -270,7 +276,7 @@ const makeHandler = Effect.gen(function* () {
         current?.thread.providerSessionId === scope.thread.providerSessionId &&
         current.thread.threadId === scope.thread.threadId &&
         (yield* route.active) &&
-        (yield* stillAllowed(scope.thread.threadId, upstream))
+        (yield* stillAllowed(scope.thread.threadId, upstream, current.thread.authorityEpoch ?? 0))
       );
     });
     const revokedResponse = HttpServerResponse.empty({ status: 404 });

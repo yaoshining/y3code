@@ -53,6 +53,14 @@ vi.mock("react", () => ({
   useMemo: (factory: () => unknown) => factory(),
 }));
 vi.mock("../threadPopoutActions", () => ({ popOutThread: vi.fn() }));
+vi.mock("../y3-bots/BotThreadAssignmentDialog", () => ({
+  botThreadMenuItems: () => [],
+  openBotThreadAssignment: vi.fn(),
+}));
+vi.mock("../y3-bots/state", () => ({
+  readBotControlledThread: () => false,
+  readBotThreadAuthority: () => undefined,
+}));
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),
 }));

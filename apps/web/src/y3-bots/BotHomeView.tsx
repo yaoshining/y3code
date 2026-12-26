@@ -20,8 +20,6 @@ import {
 } from "@t3tools/contracts";
 import { narrowerBotCeiling as narrowCeiling } from "@t3tools/y3-bots/permissions";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
 import {
@@ -43,7 +41,7 @@ import {
   SquareIcon,
   WorkflowIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -53,8 +51,7 @@ import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { cn } from "../lib/utils";
 import { useRightPanelStore } from "../rightPanelStore";
-import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useOwnerWindow } from "../lib/ownerWindow";
+import { MarkBotChatRead } from "./MarkBotChatRead";
 import type { BotHomeTab } from "../routes/_chat.bots.$environmentId.$botId";
 import { useProject, useQuietThreadShell, useQuietThreadShellSelector } from "../state/entities";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
@@ -94,7 +91,9 @@ import { useBotTargetCapabilities } from "./useBotTargetCapabilities";
 import { BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { BotMenu } from "./BotsSidebarSection";
 import { DeleteBotDialog } from "./DeleteBotDialog";
-import { y3Bots } from "./state";
+import { useBotThreadAuthority, y3Bots } from "./state";
+import { buildThreadRouteParams } from "../threadRoutes";
+import { BotThreadAssignmentActions } from "./BotThreadAssignmentDialog";
 
 const tabs = [
   { id: "chat", label: msg({ context: "Bot conversation tab" })`Chat`, icon: MessageSquareIcon },
@@ -129,7 +128,10 @@ export function BotHomeView({
     workerId && (!worker || (chatId && worker.chatId !== chatId))
       ? undefined
       : requestedChatId
-        ? detail?.chats.find(({ id }) => id === requestedChatId)
+        ? detail?.chats.find(
+            ({ id, kind }) =>
+              id === requestedChatId && (kind !== "assigned" || worker !== undefined),
+          )
         : detail?.chats.find(({ kind }) => kind === "home");
   const selectionMissing =
     enabled && canRead && !!detail && !chat && !query.isPending && !query.error;
@@ -265,6 +267,13 @@ function BotHome({
   function openChat(target: BotChat) {
     setDialog(null);
     panel.closeOnNavigation();
+    if (target.kind === "assigned") {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(scopeThreadRef(environmentId, target.threadId)),
+      });
+      return;
+    }
     void navigate({
       to: "/bots/$environmentId/$botId",
       params,
@@ -427,6 +436,7 @@ function BotHome({
             context={
               <>
                 {botSummary}
+                <BotAssignedProjectThreads environmentId={environmentId} detail={detail} />
                 <BotChatTree
                   detail={detail}
                   current={chat}
@@ -586,6 +596,104 @@ function BotSummaryPanel({
   );
 }
 
+function BotAssignedProjectThreads({
+  environmentId,
+  detail,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+}) {
+  const chats = detail.chats.filter(({ kind }) => kind === "assigned");
+  if (chats.length === 0) return null;
+  return (
+    <section className="grid gap-3 border-t p-4">
+      <h3 className="text-sm font-semibold">
+        <T>Assigned project threads</T>
+      </h3>
+      {chats.map((chat) => (
+        <BotAssignedProjectThread
+          key={chat.id}
+          environmentId={environmentId}
+          detail={detail}
+          chat={chat}
+        />
+      ))}
+    </section>
+  );
+}
+
+function BotAssignedProjectThread({
+  environmentId,
+  detail,
+  chat,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail;
+  chat: BotChat;
+}) {
+  const threadRef = scopeThreadRef(environmentId, chat.threadId);
+  const thread = useQuietThreadShell(threadRef);
+  const authority = useBotThreadAuthority(threadRef);
+  const assignment = authority?.assignment;
+  const projectId = thread?.projectId ?? chat.projectId;
+  const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
+  const detached =
+    chat.detachedAt !== undefined || (authority !== undefined && assignment?.chatId !== chat.id);
+  const request =
+    thread?.hasPendingApprovals ||
+    thread?.hasPendingUserInput ||
+    detail.items.some((item) => item.kind === "runtime_request" && item.request.chatId === chat.id);
+  const runs = detail.items.flatMap((item) =>
+    item.kind === "run" && item.run.chatId === chat.id ? [item.run] : [],
+  );
+  const latest = runs.reduce<(typeof runs)[number] | undefined>(
+    (last, run) => (!last || run.updatedAt > last.updatedAt ? run : last),
+    undefined,
+  );
+  const result = runs.reduce<(typeof runs)[number] | undefined>(
+    (last, run) => (run.resultSummary && (!last || run.updatedAt > last.updatedAt) ? run : last),
+    undefined,
+  );
+  const running =
+    thread?.source.activityRunStatus === "running" ||
+    thread?.source.activityRunStatus === "starting";
+  const preview = result?.resultSummary ?? chat.latestMessagePreview;
+  return (
+    <div className="grid min-w-0 gap-1.5 rounded-lg border p-2.5">
+      <p className="truncate text-xs text-muted-foreground">
+        {project?.title ?? chat.workspaceLabel}
+      </p>
+      <Link
+        className="truncate text-sm font-medium hover:underline"
+        to="/$environmentId/$threadId"
+        params={buildThreadRouteParams(threadRef)}
+      >
+        {thread?.title ?? chat.title}
+      </Link>
+      <div>
+        {!detached ? (
+          <BotStatusBadge
+            status={request ? "needs_you" : running ? "running" : (latest?.status ?? "idle")}
+          />
+        ) : (
+          <Badge variant="secondary" size="sm">
+            <T>Past assignment</T>
+          </Badge>
+        )}
+      </div>
+      {!detached && latest?.waitingReason && (
+        <p className="text-xs text-muted-foreground">
+          <BotWaitingLabel reason={latest.waitingReason} />
+        </p>
+      )}
+      {preview && <p className="line-clamp-3 text-xs text-muted-foreground">{preview}</p>}
+      {!detached && assignment && (
+        <BotThreadAssignmentActions assignment={assignment} showBot={false} />
+      )}
+    </div>
+  );
+}
+
 function BotChatTree({
   detail,
   current,
@@ -601,6 +709,7 @@ function BotChatTree({
 }) {
   const gt = useGT();
   const chats = detail.chats
+    .filter(({ kind }) => kind !== "assigned")
     .filter(({ status }) => status === "active")
     .toSorted(
       (a, b) =>
@@ -888,7 +997,13 @@ function BotChatView({
               </BotCard>
             )}
           </div>
-          <MarkBotChatRead environmentId={environmentId} chat={chat} enabled={connected} />
+          <MarkBotChatRead
+            environmentId={environmentId}
+            botId={chat.botId}
+            chatId={chat.id}
+            threadId={chat.threadId}
+            enabled={connected}
+          />
           <BotWorkersContext value={{ environmentId, workers }}>
             <ThreadRouteView
               target={{ kind: "server", threadRef }}
@@ -945,43 +1060,6 @@ function BotChatView({
       }
     />
   );
-}
-
-function MarkBotChatRead({
-  environmentId,
-  chat,
-  enabled,
-}: {
-  environmentId: EnvironmentId;
-  chat: BotChat;
-  enabled: boolean;
-}) {
-  const readThrough = useQuietThreadShellSelector(
-    scopeThreadRef(environmentId, chat.threadId),
-    (shell) =>
-      shell?.source.latestVisibleMessage?.role === "assistant"
-        ? DateTime.formatIso(shell.source.latestVisibleMessage.updatedAt)
-        : null,
-  );
-  const permitted = useAtomValue(y3Bots.markChatRead.permissionAtom(environmentId));
-  const view = useOwnerWindow();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records the visible chat’s unread watermark, independently of approval state
-  useEffect(() => {
-    if (!enabled || !permitted || readThrough === null) return;
-    const markVisible = () => {
-      if (view.document.visibilityState !== "visible") return;
-      void runAtomCommand(
-        appAtomRegistry,
-        y3Bots.markChatRead,
-        { environmentId, input: { botId: chat.botId, chatId: chat.id, readThrough } },
-        { reportFailure: false },
-      );
-    };
-    markVisible();
-    view.document.addEventListener("visibilitychange", markVisible);
-    return () => view.document.removeEventListener("visibilitychange", markVisible);
-  }, [chat.botId, chat.id, enabled, environmentId, permitted, readThrough, view]);
-  return null;
 }
 
 function WorkerCard({

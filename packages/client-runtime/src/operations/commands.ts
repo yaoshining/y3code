@@ -1,4 +1,4 @@
-import { isBotOwnedThread } from "../state/composerDispatch.ts";
+import { hasBotExecutionAuthority } from "../state/composerDispatch.ts";
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
@@ -221,6 +221,8 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly botAssigned?: boolean;
+  readonly expectedAuthorityEpoch?: number;
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -255,12 +257,15 @@ export interface InterruptThreadTurnInput extends ThreadCommandInput {
 }
 
 export interface RespondToThreadApprovalInput extends ThreadCommandInput {
+  readonly expectedAuthorityEpoch?: number;
   readonly requestId: RuntimeRequestId;
   readonly decision: ProviderApprovalDecision;
   readonly feedback?: string;
 }
 
 export interface RespondToThreadUserInputInput extends ThreadCommandInput {
+  readonly botAssigned?: boolean;
+  readonly expectedAuthorityEpoch?: number;
   readonly requestId: RuntimeRequestId;
   readonly answers: ProviderUserInputAnswers;
   readonly modelSelection?: ModelSelection;
@@ -899,9 +904,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   );
   const resend = input.resendAfterSocketLoss ?? true;
   const maxResends = input.resendUntilAnswered ? Infinity : undefined;
-  const bootstrap = input.bootstrap?.createThread;
+  const botControlled = hasBotExecutionAuthority(input.threadId, input.botAssigned === true);
+  const bootstrap = botControlled ? undefined : input.bootstrap?.createThread;
   const existingThread = input.bootstrap?.existingThread;
-  const prepareWorktree = input.bootstrap?.prepareWorktree;
+  const prepareWorktree = botControlled ? undefined : input.bootstrap?.prepareWorktree;
   if (bootstrap !== undefined || prepareWorktree !== undefined) {
     const thread =
       bootstrap ??
@@ -962,10 +968,14 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   }
 
   const requestedMode =
-    isBotOwnedThread(input.threadId) &&
-    (input.dispatchMode === "steer" || input.dispatchMode === "restart")
+    input.botAssigned === true ||
+    (botControlled && (input.dispatchMode === "steer" || input.dispatchMode === "restart"))
       ? "queue"
       : (input.dispatchMode ?? "auto");
+  const authority =
+    input.expectedAuthorityEpoch === undefined
+      ? {}
+      : { expectedAuthorityEpoch: input.expectedAuthorityEpoch };
   if (requestedMode === "start") {
     return yield* dispatchMessage(
       {
@@ -975,6 +985,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         creationSource: input.creationSource ?? "web",
         threadId: input.threadId,
         messageId: input.message.messageId,
+        ...authority,
         ...(input.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
@@ -1014,6 +1025,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
       messageId: input.message.messageId,
+      ...authority,
       text: input.message.text,
       ...(context ? { context } : {}),
       ...(input.message.idleCompaction === undefined
@@ -1021,11 +1033,13 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         : { idleCompaction: input.message.idleCompaction }),
       attachments,
       ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
-      ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+      ...(input.botAssigned === true || input.modelSelection === undefined
+        ? {}
+        : { modelSelection: input.modelSelection }),
       ...(input.sourceProposedPlan === undefined
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
-      ...(input.freshContext ? { freshContext: true } : {}),
+      ...(!botControlled && input.freshContext ? { freshContext: true } : {}),
       ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
       dispatchMode,
     },
@@ -1141,6 +1155,9 @@ export const respondToThreadApproval = Effect.fn("EnvironmentCommands.respondToT
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       requestId: input.requestId,
+      ...(input.expectedAuthorityEpoch === undefined
+        ? {}
+        : { expectedAuthorityEpoch: input.expectedAuthorityEpoch }),
       decision: input.decision,
       ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
     });
@@ -1154,8 +1171,13 @@ export const respondToThreadUserInput = Effect.fn("EnvironmentCommands.respondTo
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       requestId: input.requestId,
+      ...(input.expectedAuthorityEpoch === undefined
+        ? {}
+        : { expectedAuthorityEpoch: input.expectedAuthorityEpoch }),
       answers: input.answers,
-      ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+      ...(input.modelSelection === undefined || input.botAssigned === true
+        ? {}
+        : { modelSelection: input.modelSelection }),
       ...(input.attachmentsByQuestionId === undefined
         ? {}
         : { attachmentsByQuestionId: input.attachmentsByQuestionId }),

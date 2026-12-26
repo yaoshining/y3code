@@ -58,6 +58,14 @@ Deletion keeps the thread history readable but freezes it. [ThreadLaunchService]
 
 Bot deletion waits for interrupt settlement and checkpoint capture after the runs stop. Either can outlast that wait; [EffectWorker](../../apps/server/src/orchestration-v2/EffectWorker.ts) and [CheckpointCaptureService](../../apps/server/src/orchestration-v2/CheckpointCaptureService.ts) treat confirmed tombstone refusals of those writes as terminal, leaving the write guards intact.
 
+## Assigned project threads
+
+[BotAssignedThreads](../../apps/server/src/y3-bots/BotAssignedThreads.ts) takes the deletion lock, then the thread dispatch locks, then the Bot authorization permit. [ProjectService](../../apps/server/src/project/ProjectService.ts) holds the same deletion lock from its active-assignment check through the child cascade and project commit. [EventSink](../../apps/server/src/orchestration-v2/EventSink.ts) commits the epoch, session detach, assignment rows and idempotency receipt together. Keep the busy check in the transaction as well as at admission: provider events and Worker dispatches do not take the origin thread lock. Worker revocation commits with detachment so a previously admitted follow-up cannot race it. The Bot index must publish a committed authority change even if summary refresh fails; index reads and buffered events only attribute runs inside the assignment's epoch boundary.
+
+The authority boundary is separate from clearing context. [Orchestrator](../../apps/server/src/orchestration-v2/Orchestrator.ts) uses a dedicated-session allocator for immediate, queued (including fresh context), and replacement turns across an authority boundary. It sends visible conversation history once via the portable handoff. Keep old run and provider-binding checks in EventSink, at turn start, and before retrying a prepared run. [ProviderSessionManager](../../apps/server/src/orchestration-v2/ProviderSessionManager.ts) stamps the epoch into provider MCP credentials. [McpHttpServer](../../apps/server/src/mcp/McpHttpServer.ts) rechecks that epoch at tool authorization and pins it through the handler; authentication alone does not authorize a call. Routed `/mcp/up` tools also recheck before forwarding.
+
+An assignment grants execution authority, not ownership. Bot deletion detaches the ordinary thread and restores its settings; only threads with positive Bot origin enter the tombstone set, even when a Worker points back to an ordinary origin. A database with assignments must keep them fail-closed with Bots off.
+
 ## Rebase checklist
 
 - With Bots off, do not initialize Bot state on a fresh database. Upgrade the write guards for existing tombstones and keep persisted Bot-owned threads blocked rather than opening them as ordinary threads. With Bots on, Bot behavior remains scoped to the host/environment, including over relay/tunnel.

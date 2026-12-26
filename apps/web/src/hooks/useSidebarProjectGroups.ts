@@ -17,7 +17,7 @@ import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { useNonBotProjects } from "../y3-bots/state";
-import { isBotOwnedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import { isBotOriginatedThread } from "@t3tools/client-runtime/state/composer-dispatch";
 import { environmentProjects } from "../state/projects";
 import { environmentThreadShells } from "../state/threads";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
@@ -82,7 +82,7 @@ const projectSortRanksAtomFamily = Atom.family(
 
       const maxThreadTimestampByKey = new Map<string, number>();
       for (const thread of threads) {
-        if (thread.archivedAt !== null || isBotOwnedThread(thread.id)) continue;
+        if (thread.archivedAt !== null || isBotOriginatedThread(thread.id)) continue;
         const projectKey = `${thread.environmentId}\0${thread.projectId}`;
         if (!fallbackTimestampByKey.has(projectKey)) continue;
         const timestamp = getThreadSortTimestamp(thread, sortOrder);

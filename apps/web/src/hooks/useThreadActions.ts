@@ -48,6 +48,8 @@ import {
 } from "../lib/archivedThreadsState";
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
+import { unassignFirstLabel } from "../lib/chatThreadActions";
+import { readBotControlledThread } from "../y3-bots/state";
 import { readLocalApi } from "../localApi";
 import {
   readDelegatedUnderParent,
@@ -471,6 +473,8 @@ export function useThreadActions() {
   };
 
   const archiveThread = async (target: ScopedThreadRef, opts: { onArchived?: () => void } = {}) => {
+    if (readBotControlledThread(target))
+      return AsyncResult.failure(Cause.fail(new Error(m(unassignFirstLabel))));
     const resolved = resolveThreadTarget(target);
     if (!resolved) return AsyncResult.success(undefined);
     const { thread, threadRef } = resolved;
@@ -535,6 +539,8 @@ export function useThreadActions() {
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
   ) => {
+    if (readBotControlledThread(target))
+      return AsyncResult.failure(Cause.fail(new Error(m(unassignFirstLabel))));
     const permissionFailure = threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
     const liveResolved = resolveThreadTarget(target);

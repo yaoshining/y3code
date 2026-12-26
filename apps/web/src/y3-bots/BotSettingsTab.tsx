@@ -306,25 +306,27 @@ export function BotSettingsTab({
               <p className="text-xs text-muted-foreground">
                 <T>Existing chats keep their model and options.</T>
               </p>
-              {detail.chats.map((chat) => (
-                <div key={chat.id} className="grid min-w-0 gap-1.5 rounded-lg border p-2.5">
-                  <span className="truncate text-sm font-medium">{chat.title}</span>
-                  <code className="text-xs text-muted-foreground">
-                    <BotModelDisplay
-                      environmentId={environmentId}
-                      selection={chat.frozenModelSelection}
-                    />
-                  </code>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canMigrate || bot.status !== "active" || chat.status !== "active"}
-                    onClick={() => setMigrating(chat)}
-                  >
-                    <T>Migrate chat runtime</T>
-                  </Button>
-                </div>
-              ))}
+              {detail.chats
+                .filter(({ kind }) => kind !== "assigned")
+                .map((chat) => (
+                  <div key={chat.id} className="grid min-w-0 gap-1.5 rounded-lg border p-2.5">
+                    <span className="truncate text-sm font-medium">{chat.title}</span>
+                    <code className="text-xs text-muted-foreground">
+                      <BotModelDisplay
+                        environmentId={environmentId}
+                        selection={chat.frozenModelSelection}
+                      />
+                    </code>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canMigrate || bot.status !== "active" || chat.status !== "active"}
+                      onClick={() => setMigrating(chat)}
+                    >
+                      <T>Migrate chat runtime</T>
+                    </Button>
+                  </div>
+                ))}
             </section>
           </>
         }

@@ -98,8 +98,10 @@ export const BotDispatch = Context.Reference<boolean>("t3/y3-bots/BotDispatch", 
 // Stamped at the authorized client entry point; the wire cannot supply this key.
 export const NativeBotDispatch = Symbol("NativeBotDispatch");
 const BotMessageAdmission = Symbol("BotMessageAdmission");
+const ThreadAuthorityAdmission = Symbol("ThreadAuthorityAdmission");
 type BotCommand = OrchestrationV2ServerCommand & {
   readonly [NativeBotDispatch]?: true;
+  readonly [ThreadAuthorityAdmission]?: ReadonlyMap<ThreadId, number>;
   readonly [BotMessageAdmission]?: {
     readonly chatId: BotChat["id"];
     readonly authVersion: number;
@@ -139,6 +141,13 @@ interface ExecutionBridge {
   ) => Effect.Effect<boolean>;
   readonly skillPins: BotStore.BotStore["Service"]["skillPins"];
   readonly ownsThread: (threadId: ThreadId) => Check<boolean>;
+  readonly authorityEpoch: (threadId: ThreadId) => Check<number>;
+  readonly withToolAuthority: <A, E, R>(
+    threadId: ThreadId,
+    epoch: number,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | Y3BotsError, R>;
+  readonly hasActiveToolCall: (threadId: ThreadId) => boolean;
   readonly isThreadDeleted: (threadId: ThreadId) => Check<boolean>;
   readonly assertThreadWritable: (threadId: ThreadId) => Check<void>;
   readonly permissions: PermissionResolver;
@@ -239,7 +248,9 @@ const protectedThreads = (command: BotCommand): readonly ThreadId[] => {
       ? [command.threadId]
       : [];
   if (command.type === "runtime-request.respond")
-    return command[NativeBotDispatch] === true ? [command.threadId] : [];
+    return command[NativeBotDispatch] === true || command.expectedAuthorityEpoch !== undefined
+      ? [command.threadId]
+      : [];
   if (!protectedCommands.has(command.type)) return [];
   return [
     ...("threadId" in command ? [command.threadId] : []),
@@ -256,15 +267,61 @@ const mutationThreads = (command: BotCommand): readonly ThreadId[] => {
   ];
 };
 
+const expectedEpoch = (command: BotCommand) =>
+  command.type === "message.dispatch" || command.type === "runtime-request.respond"
+    ? (command.expectedAuthorityEpoch ?? (command[NativeBotDispatch] === true ? 0 : undefined))
+    : undefined;
+
+const assertAuthorityEpoch = Effect.fn("BotExecutionBridge.assertAuthorityEpoch")(function* (
+  readEpoch: ExecutionBridge["authorityEpoch"],
+  threadId: ThreadId,
+  expected: number,
+) {
+  if ((yield* readEpoch(threadId)) !== expected)
+    return yield* new Y3BotsError({ code: "conflict", detail: "Thread authority changed." });
+});
+
+const admitAuthority = Effect.fn("BotExecutionBridge.admitAuthority")(function* (
+  readEpoch: ExecutionBridge["authorityEpoch"],
+  input: BotCommand,
+) {
+  const epochs = new Map<ThreadId, number>();
+  const expected = expectedEpoch(input);
+  for (const threadId of protectedThreads(input)) {
+    const epoch = yield* readEpoch(threadId);
+    if (expected !== undefined && expected !== epoch)
+      return yield* new Y3BotsError({ code: "conflict", detail: "Thread authority changed." });
+    epochs.set(threadId, epoch);
+  }
+  return { ...input, [ThreadAuthorityAdmission]: epochs };
+});
+
+const checkAuthorityCommit = Effect.fn("BotExecutionBridge.checkAuthorityCommit")(function* (
+  readEpoch: ExecutionBridge["authorityEpoch"],
+  command: BotCommand,
+  missingAdmission: (threadId: ThreadId) => Check<void>,
+) {
+  for (const threadId of protectedThreads(command)) {
+    const expected = command[ThreadAuthorityAdmission]?.get(threadId) ?? expectedEpoch(command);
+    if (expected === undefined) yield* missingAdmission(threadId);
+    else yield* assertAuthorityEpoch(readEpoch, threadId, expected);
+  }
+});
+
+const zeroEpoch = () => Effect.succeed(0);
 const disabled: ExecutionBridge = {
   withAuthorizationCommit: (effect) => effect,
   authorizeApprovalSend: () => Effect.succeed(false),
   skillPins: () => Effect.succeed([]),
   ownsThread: () => Effect.succeed(false),
+  authorityEpoch: zeroEpoch,
+  withToolAuthority: (threadId, epoch, effect) =>
+    assertAuthorityEpoch(zeroEpoch, threadId, epoch).pipe(Effect.andThen(effect)),
+  hasActiveToolCall: () => false,
   isThreadDeleted: () => Effect.succeed(false),
   assertThreadWritable: () => Effect.void,
   permissions: () => Effect.fail(disabledError),
-  beforeThreadMutation: () => Effect.void,
+  beforeThreadMutation: (command) => checkAuthorityCommit(zeroEpoch, command, () => Effect.void),
   authStateChanges: Stream.empty,
   capability: () => Effect.succeed("provider_unavailable"),
   requireCapability: () => Effect.fail(disabledError),
@@ -272,7 +329,7 @@ const disabled: ExecutionBridge = {
   onMessageAccepted: () => Effect.void,
   context: () => Effect.succeed(""),
   tools: () => Effect.undefined,
-  beforeDispatch: Effect.succeed,
+  beforeDispatch: (command) => admitAuthority(zeroEpoch, command),
   skipsDelegatedFollowup: () => Effect.succeed(false),
   workerReportControls: (_threadId, controls) => Effect.succeed(controls),
   reserveWorker: () => Effect.undefined,
@@ -296,9 +353,36 @@ const make = Effect.gen(function* () {
   const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const gateway = yield* Effect.serviceOption(McpGateway.McpGateway);
-  const ownsThread = store.ownsThread;
+  const authorityEpoch = (threadId: ThreadId) =>
+    store.authority(threadId).pipe(Effect.map(({ epoch }) => epoch));
+  const ownsThread = Effect.fn("BotExecutionBridge.ownsThread")(function* (threadId: ThreadId) {
+    return (
+      (yield* store.ownsThread(threadId)) ||
+      (yield* store.findChatByThread(threadId))?.kind === "assigned"
+    );
+  });
   const authorization = yield* Semaphore.make(1);
   const withAuthorizationCommit = authorization.withPermits(1);
+  const activeToolCalls = new Map<ThreadId, number>();
+  // Pin the caller through side effects without holding the authorization semaphore across dispatch.
+  const withToolAuthority: ExecutionBridge["withToolAuthority"] = (threadId, epoch, effect) =>
+    Effect.acquireUseRelease(
+      withAuthorizationCommit(
+        Effect.gen(function* () {
+          yield* assertAuthorityEpoch(authorityEpoch, threadId, epoch);
+          const owner = (yield* workers.findByThread(threadId))?.originThreadId ?? threadId;
+          activeToolCalls.set(owner, (activeToolCalls.get(owner) ?? 0) + 1);
+          return owner;
+        }),
+      ),
+      () => effect,
+      (owner) =>
+        Effect.sync(() => {
+          const count = activeToolCalls.get(owner) ?? 1;
+          if (count === 1) activeToolCalls.delete(owner);
+          else activeToolCalls.set(owner, count - 1);
+        }),
+    );
   yield* settings.registerWriteGuard?.(withAuthorizationCommit) ?? Effect.void;
   const authChanges = yield* PubSub.sliding<ProviderInstanceId>(64);
   const lastAuth = new Map<ProviderInstanceId, BotProviderAuthState>();
@@ -344,6 +428,7 @@ const make = Effect.gen(function* () {
     if (
       worker.authorityRevoked ||
       worker.botId !== owned.bot.id ||
+      worker.chatId !== owned.chat.id ||
       (!allowStaleWorker && worker.authVersion !== owned.bot.authVersion)
     )
       return yield* new Y3BotsError({ code: "forbidden", botId: owned.bot.id });
@@ -712,6 +797,11 @@ const make = Effect.gen(function* () {
     const { thread, runs: parentRuns } = yield* projection
       .getThreadRecords(command.threadId, ["runs"], { runIds: [completion.parentRunId] })
       .pipe(Effect.catch(projectionError));
+    if (
+      chat.kind === "assigned" &&
+      (parentRuns[0]?.ordinal ?? 0) < (thread.authorityProviderBoundary ?? 0)
+    )
+      return yield* forbidden;
     const cohort = parentRuns[0]?.delegatedCompletion;
     const delivery = cohort?.delivery;
     if (
@@ -907,14 +997,43 @@ const make = Effect.gen(function* () {
     ),
     skillPins: store.skillPins,
     ownsThread,
+    authorityEpoch,
+    withToolAuthority,
+    hasActiveToolCall: (threadId) => activeToolCalls.has(threadId),
     isThreadDeleted: (threadId) =>
       store.deletedThreadOwner(threadId).pipe(Effect.map((owner) => owner !== undefined)),
     permissions,
     assertThreadWritable: beforeThreadMutation,
-    beforeThreadMutation: (command, cascadeIds = []) =>
-      Effect.forEach(new Set([...mutationThreads(command), ...cascadeIds]), beforeThreadMutation, {
-        discard: true,
-      }),
+    beforeThreadMutation: Effect.fn("BotExecutionBridge.checkAuthorityCommit")(function* (
+      command: BotCommand,
+      cascadeIds = [],
+    ) {
+      yield* Effect.forEach(
+        new Set([...mutationThreads(command), ...cascadeIds]),
+        beforeThreadMutation,
+        { discard: true },
+      );
+      yield* checkAuthorityCommit(authorityEpoch, command, (threadId) =>
+        Effect.gen(function* () {
+          if ((yield* store.findChatByThread(threadId))?.kind === "assigned")
+            return yield* new Y3BotsError({
+              code: "forbidden",
+              detail: "Assigned threads require current Bot authority.",
+            });
+        }),
+      );
+      if (
+        command.type === "message.dispatch" ||
+        command.type === "queued-run.start" ||
+        command.type === "queued-message.promote-to-steer" ||
+        command.type === "queue.resume" ||
+        command.type === "prepared-run.retry"
+      ) {
+        const worker = yield* workers.findByThread(command.threadId);
+        if (worker?.authorityRevoked)
+          return yield* new Y3BotsError({ code: "forbidden", botId: worker.botId });
+      }
+    }),
     authStateChanges: Stream.fromPubSub(authChanges),
     capability,
     requireCapability,
@@ -1145,9 +1264,10 @@ const make = Effect.gen(function* () {
         active?.configSnapshot,
       ).pipe(Effect.map(withRevision));
     }),
-    beforeDispatch: Effect.fn("BotExecutionBridge.beforeDispatch")(function* (command: BotCommand) {
-      yield* Effect.forEach(mutationThreads(command), beforeThreadMutation, { discard: true });
-      const targets = protectedThreads(command);
+    beforeDispatch: Effect.fn("BotExecutionBridge.beforeDispatch")(function* (input: BotCommand) {
+      yield* Effect.forEach(mutationThreads(input), beforeThreadMutation, { discard: true });
+      const targets = protectedThreads(input);
+      const command = yield* admitAuthority(authorityEpoch, input);
       if (targets.length === 0 || !(yield* Effect.forEach(targets, ownsThread)).some(Boolean))
         return command;
       if (
@@ -1237,6 +1357,26 @@ const makeDisabled = Effect.gen(function* () {
   const hasWorkers = tables.some(({ name }) => name === "y3_bot_workers");
   const hasTombstones = tables.some(({ name }) => name === "y3_bot_deleted_threads");
   if (hasTombstones) yield* BotStore.migrate().pipe(Effect.orDie);
+  const columns = hasChats
+    ? yield* sql<{ name: string }>`PRAGMA table_info(y3_bot_chats)`.pipe(Effect.orDie)
+    : [];
+  const hasAssignments = columns.some(({ name }) => name === "detached_at");
+  const authorityEpoch = (threadId: ThreadId) =>
+    hasAssignments
+      ? sql<{
+          authority_epoch: number;
+        }>`SELECT authority_epoch FROM y3_bot_thread_authority WHERE thread_id = ${threadId}`.pipe(
+          Effect.map(([row]) => row?.authority_epoch ?? 0),
+          Effect.mapError(() => disabledError),
+        )
+      : Effect.succeed(0);
+  const ensureNotAssigned = (threadId: ThreadId) =>
+    hasAssignments
+      ? sql`SELECT 1 FROM y3_bot_chats WHERE thread_id = ${threadId} AND kind = 'assigned' AND detached_at IS NULL`.pipe(
+          Effect.mapError(() => disabledError),
+          Effect.flatMap((rows) => (rows.length > 0 ? Effect.fail(disabledError) : Effect.void)),
+        )
+      : Effect.void;
   const isThreadDeleted = hasTombstones
     ? Effect.fn("BotExecutionBridge.disabledIsThreadDeleted")(
         function* (threadId: ThreadId) {
@@ -1260,13 +1400,18 @@ const makeDisabled = Effect.gen(function* () {
           code: "deleted",
           detail: "This thread is read-only because its Bot was permanently deleted.",
         });
+      yield* ensureNotAssigned(threadId);
     },
   );
   const owns = Effect.fn("BotExecutionBridge.disabledOwnership")(
     function* (threadId: ThreadId) {
       if (hasOwnership)
         return (
-          (yield* sql`SELECT 1 FROM y3_bot_owned_threads WHERE thread_id = ${threadId}`).length > 0
+          (yield* sql`SELECT 1 FROM y3_bot_owned_threads WHERE thread_id = ${threadId}`).length >
+            0 ||
+          (hasAssignments &&
+            (yield* sql`SELECT 1 FROM y3_bot_chats WHERE thread_id = ${threadId} AND kind = 'assigned' AND detached_at IS NULL`)
+              .length > 0)
         );
       return (
         (hasChats &&
@@ -1286,12 +1431,15 @@ const makeDisabled = Effect.gen(function* () {
   return {
     ...disabled,
     ownsThread: owns,
+    authorityEpoch,
+    withToolAuthority: (threadId, epoch, effect) =>
+      assertAuthorityEpoch(authorityEpoch, threadId, epoch).pipe(Effect.andThen(effect)),
     isThreadDeleted,
     assertThreadWritable: beforeThreadMutation,
     beforeThreadMutation: (command, cascadeIds = []) =>
       Effect.forEach(new Set([...mutationThreads(command), ...cascadeIds]), beforeThreadMutation, {
         discard: true,
-      }),
+      }).pipe(Effect.andThen(checkAuthorityCommit(authorityEpoch, command, ensureNotAssigned))),
     beforeTurn: ({ threadId }) =>
       beforeThreadMutation(threadId).pipe(
         Effect.andThen(ensureUnowned(threadId)),
@@ -1302,7 +1450,7 @@ const makeDisabled = Effect.gen(function* () {
     beforeDispatch: (command) =>
       Effect.forEach(mutationThreads(command), beforeThreadMutation, { discard: true }).pipe(
         Effect.andThen(Effect.forEach(protectedThreads(command), ensureUnowned, { discard: true })),
-        Effect.as(command),
+        Effect.andThen(admitAuthority(authorityEpoch, command)),
       ),
   } satisfies ExecutionBridge;
 });

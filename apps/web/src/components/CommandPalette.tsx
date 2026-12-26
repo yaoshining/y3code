@@ -170,7 +170,12 @@ import {
   waitForProject,
 } from "../state/entities";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
-import { isBotOwnedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import {
+  hasBotExecutionAuthority,
+  isBotOriginatedThread,
+} from "@t3tools/client-runtime/state/composer-dispatch";
+import { readBotControlledThread, useBotThreadAuthority } from "../y3-bots/state";
+import { unassignFirstLabel } from "../lib/chatThreadActions";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import {
   resolveThreadActionProjectRef,
@@ -625,6 +630,13 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
+  const activeBotAuthority = useBotThreadAuthority(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
+  const botControlled =
+    activeThread !== undefined &&
+    activeThread !== null &&
+    hasBotExecutionAuthority(activeThread.id, activeBotAuthority?.assignment != null);
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
@@ -1882,30 +1894,40 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThread && canShareActiveThreadWithGuest) {
+  if (activeThread && canShareActiveThreadWithGuest && !isBotOriginatedThread(activeThread.id)) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     actionItems.push({
       kind: "action",
       value: "action:share-thread-with-guest",
       searchTerms: ["share", "guest", "invite", "link", "teammate"],
       title: gt`Share with guest`,
+      ...(botControlled ? { disabled: true, description: messages(unassignFirstLabel) } : {}),
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
+        if (readBotControlledThread(threadRef)) {
+          toastManager.add({ type: "warning", title: messages(unassignFirstLabel) });
+          return;
+        }
         openGuestShareDialog(threadRef);
       },
     });
   }
 
-  if (activeThread && !isBotOwnedThread(activeThread.id)) {
+  if (activeThread && !isBotOriginatedThread(activeThread.id)) {
     const thread = activeThread;
     actionItems.push({
       kind: "action",
       value: "action:restart-agent-session",
       searchTerms: ["restart", "reset", "reload", "agent", "session", "skills", "plugins", "mcp"],
       title: gt`Restart agent session`,
+      ...(botControlled ? { disabled: true, description: messages(unassignFirstLabel) } : {}),
       icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         const { environmentId } = thread;
+        if (readBotControlledThread(scopeThreadRef(environmentId, thread.id))) {
+          toastManager.add({ type: "warning", title: messages(unassignFirstLabel) });
+          return;
+        }
         if (thread.runtime !== null) {
           const stopped = await stopThreadSession({
             environmentId,
@@ -2314,7 +2336,7 @@ function OpenCommandPaletteDialog(props: {
                 ...linkedThreadSearch.linkedThreads,
                 threads: visibleLinkedThreads(
                   linkedThreadSearch.linkedThreads.threads.filter(
-                    (thread) => !isBotOwnedThread(thread.id),
+                    (thread) => !isBotOriginatedThread(thread.id),
                   ),
                   linkedThreadSearch.linkedThreads.environmentId,
                   linkedThreadRefs,

@@ -2,6 +2,9 @@ import {
   BOT_BACKING_PROJECT_PREFIX,
   BotAvatarProposalId,
   BotChatId,
+  BotClientRequestId,
+  ThreadId,
+  type BotThreadAssignment,
   Y3_BOTS_WS_METHODS as methods,
   BotId,
   EnvironmentId,
@@ -71,6 +74,74 @@ function bot(name: string): BotSummary {
     runState: "idle",
   };
 }
+
+effectIt.effect(
+  "applies assignment, transfer, detach and delete atomically and replaces them on reconnect",
+  () =>
+    Effect.gen(function* () {
+      const atlas = bot("Atlas");
+      const echo = bot("Echo");
+      const environmentId = atlas.hostEnvironmentId;
+      const threadId = ThreadId.make("project-thread");
+      const assigned = (owner: BotSummary, authorityEpoch: number): BotThreadAssignment => ({
+        environmentId,
+        threadId,
+        authorityEpoch,
+        botId: owner.id,
+        botName: owner.name,
+        chatId: BotChatId.make(`assigned-${authorityEpoch}`),
+      });
+      const delta = (
+        authorityEpoch: number,
+        assignment: BotThreadAssignment | null,
+        removed: BotSummary[] = [],
+      ): BotIndexEvent => ({
+        type: "delta",
+        fromRevision: authorityEpoch - 1,
+        revision: authorityEpoch,
+        upserted: [],
+        removed: removed.map(({ id }) => id),
+        authorityChanges: [{ environmentId, threadId, authorityEpoch, assignment }],
+      });
+      const snapshot = { type: "snapshot" as const, revision: 0, bots: [atlas, echo] };
+      const events = yield* Stream.runCollect(
+        recoverBotIndex(
+          Stream.make(
+            snapshot,
+            delta(1, assigned(atlas, 1)),
+            delta(2, assigned(echo, 2)),
+            delta(3, null),
+            delta(4, assigned(atlas, 4)),
+            delta(5, null, [atlas]),
+            snapshot,
+          ),
+        ),
+      );
+      expect(events.map((event) => event.threadAuthority.get(threadId)?.assignment?.botId)).toEqual(
+        [undefined, atlas.id, echo.id, undefined, atlas.id, undefined, undefined],
+      );
+      expect(events.map((event) => event.threadAuthority.get(threadId)?.authorityEpoch)).toEqual([
+        undefined,
+        1,
+        2,
+        3,
+        4,
+        5,
+        undefined,
+      ]);
+      expect(
+        events
+          .slice(1, 4)
+          .map(({ botChanges }) => [botChanges.get(atlas.id), botChanges.get(echo.id)]),
+      ).toEqual([
+        [1, undefined],
+        [2, 1],
+        [2, 2],
+      ]);
+      expect(events[5]?.snapshot).toMatchObject({ bots: [echo], assignments: [] });
+      expect(events[6]?.snapshot).toEqual(snapshot);
+    }),
+);
 
 it("rejects an isolated workspace as an ordinary target before its Bot index arrives", () => {
   const host = EnvironmentId.make("host");
@@ -483,7 +554,17 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
     registry.mount(list);
     registry.mount(detail);
     const target = { environmentId, input: {} };
+    const threadId = ThreadId.make("disabled-thread");
+    const botId = BotId.make("Atlas");
+    const authority = {
+      threadId,
+      expectedAuthorityEpoch: 0,
+      clientRequestId: BotClientRequestId.make("disabled"),
+    };
+    const expectedChatId = BotChatId.make("disabled-chat");
+    const expectedConfirmationVersion = "disabled-policy";
     const extensionQueries: ReadonlyArray<Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>> = [
+      bots.listEligibleBotsForProject({ environmentId, input: { threadId } }),
       bots.listRolePresets(target),
       bots.getAvatarCapabilities(target),
       bots.listAvatarProposals(target),
@@ -497,7 +578,29 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
         input: { botId: BotId.make("Atlas"), confirmName: "Atlas" },
       }),
     );
-    expect(denied._tag).toBe("EnvironmentRpcUnavailableError");
+    const blocked = yield* Effect.all([
+      Effect.flip(
+        bots.assignThread.run(registry, {
+          environmentId,
+          input: { ...authority, botId, expectedConfirmationVersion },
+        }),
+      ),
+      Effect.flip(
+        bots.transferThread.run(registry, {
+          environmentId,
+          input: { ...authority, expectedChatId, expectedConfirmationVersion, targetBotId: botId },
+        }),
+      ),
+      Effect.flip(
+        bots.unassignThread.run(registry, {
+          environmentId,
+          input: { ...authority, expectedChatId },
+        }),
+      ),
+    ]);
+    expect([denied, ...blocked].map(({ _tag }) => _tag)).toEqual(
+      Array(4).fill("EnvironmentRpcUnavailableError"),
+    );
     yield* TestClock.adjust(0);
     expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
     expect(registry.get(bots.create.permissionAtom(environmentId))).toBe(false);
@@ -508,7 +611,7 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       extensionQueries.map((atom) =>
         AsyncResult.isInitial(registry.get<AsyncResult.AsyncResult<unknown, unknown>>(atom)),
       ),
-    ).toEqual([true, true, true, true]);
+    ).toEqual([true, true, true, true, true]);
     expect(calls).not.toHaveBeenCalled();
   }),
 );

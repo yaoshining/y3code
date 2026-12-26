@@ -15,6 +15,7 @@ import {
   BotRunId,
   CommandId,
   MessageId,
+  OrchestrationV2ConversationMessageJson,
   Y3BotsError,
   type BotAutomationIdInput,
   type BotDelegateWorkerInput,
@@ -59,6 +60,8 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ServerConfig from "../config.ts";
@@ -79,19 +82,20 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import { makeWorkerStore, type StoredBotWorker } from "./BotWorkerStore.ts";
 import * as BotAutomations from "./BotAutomations.ts";
-import {
-  BotDispatch,
-  BotExecutionBridge,
-  isBotThread,
-  toModelSelection,
-} from "./BotExecutionBridge.ts";
+import * as BotAssignedThreads from "./BotAssignedThreads.ts";
+import { BotDispatch, BotExecutionBridge, toModelSelection } from "./BotExecutionBridge.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotSessions from "./BotSessions.ts";
 import { makeSkillAuthorizer } from "./BotSkillAuthorizations.ts";
 import * as BotStore from "./BotStore.ts";
 import * as BotWorkers from "./BotWorkers.ts";
 
+const decodeBotMessage = Schema.decodeEffect(
+  Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
+);
+
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const store = yield* BotStore.BotStore;
   const memory = yield* BotMemory.BotMemory;
   const sessions = yield* BotSessions.BotSessions;
@@ -112,6 +116,7 @@ const make = Effect.gen(function* () {
   const gateway = Option.getOrUndefined(yield* Effect.serviceOption(McpGateway.McpGateway));
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hostEnvironmentId = yield* environment.getEnvironmentId;
+  const assignments = yield* BotAssignedThreads.make(hostEnvironmentId);
   const random = yield* SecureRandom.SecureRandom;
   const revision = yield* Ref.make(0);
   const updates = yield* PubSub.sliding<BotIndexDelta>(128);
@@ -134,10 +139,12 @@ const make = Effect.gen(function* () {
     chatId?: BotChatId,
   ) {
     const owners = [
-      ...(yield* store.listChats(bot.id)).map((chat) => ({
-        chatId: chat.id,
-        threadId: chat.threadId,
-      })),
+      ...(yield* store.listChats(bot.id))
+        .filter(({ detachedAt }) => detachedAt === undefined)
+        .map((chat) => ({
+          chatId: chat.id,
+          threadId: chat.threadId,
+        })),
       ...(yield* workerStore.list(bot.id)).map((worker) => ({
         chatId: worker.chatId,
         threadId: worker.workerThreadId,
@@ -188,30 +195,55 @@ const make = Effect.gen(function* () {
     ceiling: bot.permissionCeiling,
     mcpServers: bot.enabledMcpServers,
   });
+  const latestAssignedMessage = Effect.fn("BotService.latestAssignedMessage")(function* (
+    threadId: ThreadId,
+    epoch: number,
+  ) {
+    const [row] = yield* sql<{ payload_json: string }>`SELECT message.payload_json
+      FROM orchestration_v2_projection_threads AS thread
+      JOIN orchestration_v2_projection_messages AS message ON message.thread_id = thread.thread_id
+      JOIN orchestration_v2_projection_runs AS run
+        ON run.run_id = message.run_id AND run.thread_id = thread.thread_id
+      WHERE thread.thread_id = ${threadId} AND json_extract(thread.payload_json, '$.authorityEpoch') = ${epoch}
+        AND run.ordinal >= json_extract(thread.payload_json, '$.authorityProviderBoundary')
+        AND message.role IN ('user', 'assistant')
+      ORDER BY message.created_at DESC, message.message_id DESC LIMIT 1`;
+    return row === undefined ? undefined : yield* decodeBotMessage(row.payload_json);
+  });
   const summarize = Effect.fn("BotService.summarize")(function* (bot: BotRecord) {
     const reason = yield* bridge.capability(capabilityInput(bot));
     const { shells, requests } = yield* liveTasks(bot.id);
     const runs = yield* automation.list(bot.id, true);
     const running = runs.filter(BotAutomations.isActiveBotRun);
     const liveWorkers = yield* workers.list(bot.id, true);
-    const chatMessages = yield* Effect.forEach(shells, ({ chat, shell }) =>
-      shell === null
-        ? Effect.succeed({ chat, visible: undefined })
-        : orchestrator
-            .getThreadRecords(chat.threadId, ["messages"], {
-              messageRoles: ["user", "assistant"],
-              recentMessageLimit: 1,
-            })
-            .pipe(
-              Effect.map(({ messages }) => ({ chat, visible: messages.at(-1) })),
-              Effect.tapError((cause) =>
-                Effect.logWarning("Could not read the latest Bot message", {
-                  botId: bot.id,
-                  cause,
-                }),
-              ),
-              Effect.mapError(() => new Y3BotsError({ code: "internal", botId: bot.id })),
-            ),
+    const chatMessages = yield* Effect.forEach(
+      shells,
+      Effect.fnUntraced(function* ({ chat, shell }) {
+        if (shell === null) return { chat, visible: undefined };
+        const readLatest =
+          chat.authorityEpoch === undefined
+            ? orchestrator
+                .getThreadRecords(chat.threadId, ["messages"], {
+                  messageRoles: ["user", "assistant"],
+                  recentMessageLimit: 1,
+                })
+                .pipe(Effect.map(({ messages }) => messages.at(-1)))
+            : latestAssignedMessage(chat.threadId, chat.authorityEpoch);
+        const latest: Effect.Effect<
+          Effect.Success<typeof readLatest>,
+          Effect.Error<typeof readLatest>
+        > = readLatest;
+        const visible = yield* latest.pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not read the latest Bot message", {
+              botId: bot.id,
+              cause,
+            }),
+          ),
+          Effect.mapError(() => new Y3BotsError({ code: "internal", botId: bot.id })),
+        );
+        return { chat, visible };
+      }),
     );
     const publication = yield* runStore.latestWorkerPublication(bot.id);
     const latestChat = chatMessages
@@ -274,7 +306,10 @@ const make = Effect.gen(function* () {
   const publishIndexDelta = Effect.fn("BotService.publishIndexDelta")(function* (
     upserted: BotIndexDelta["upserted"],
     removed: BotIndexDelta["removed"],
-    metadata?: Pick<BotIndexDelta, "deletedBackingProjectIds" | "availabilityChanged">,
+    metadata?: Pick<
+      BotIndexDelta,
+      "deletedBackingProjectIds" | "availabilityChanged" | "authorityChanges"
+    >,
   ) {
     const fromRevision = yield* Ref.getAndUpdate(revision, (current) => current + 1);
     yield* PubSub.publish(updates, {
@@ -296,9 +331,11 @@ const make = Effect.gen(function* () {
     includeArchived: boolean,
   ) {
     const bots = yield* store.list(includeArchived);
+    const activeAssignments = yield* store.listAssignments(hostEnvironmentId);
     return {
       revision: yield* Ref.get(revision),
       bots: yield* Effect.forEach(bots, summarize),
+      ...(activeAssignments.length === 0 ? {} : { assignments: activeAssignments }),
       deletedBackingProjectIds: yield* store.listDeletedBackingProjects,
     };
   }, serialized);
@@ -315,8 +352,46 @@ const make = Effect.gen(function* () {
       );
     }),
   );
+  const changeThreadAuthority = Effect.fn("BotService.changeThreadAuthority")(
+    (input: Parameters<typeof assignments.change>[0]) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const changed = yield* assignments.change(input);
+          if (changed.replayed) return changed.result;
+          yield* publishIndexDelta([], [], { authorityChanges: [changed.result] });
+          if (gateway !== undefined) yield* gateway.forgetThread(changed.result.threadId);
+          const botIds = new Set([changed.previousBotId, changed.result.assignment?.botId]);
+          const summaries = restore(
+            Effect.gen(function* () {
+              const upserted = [];
+              for (const id of botIds) {
+                if (id === undefined) continue;
+                const bot = yield* store.find(id);
+                if (bot !== undefined && bot.status !== "archived")
+                  upserted.push(yield* summarize(bot));
+              }
+              return upserted;
+            }),
+          );
+          yield* summaries.pipe(
+            Effect.tap((upserted) =>
+              upserted.length === 0 ? Effect.void : publishIndexDelta(upserted, []),
+            ),
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not refresh Bot summaries after authority change", {
+                cause,
+              }),
+            ),
+          );
+          return changed.result;
+        }),
+      ),
+    serialized,
+  );
   const liveTasks = Effect.fn("BotService.liveTasks")(function* (botId: BotId) {
-    const chats = (yield* store.listChats(botId)).filter(({ status }) => status === "active");
+    const chats = (yield* store.listChats(botId)).filter(
+      ({ status, detachedAt }) => status === "active" && detachedAt === undefined,
+    );
     const shells = yield* Effect.forEach(chats, (chat) =>
       orchestrator.getThreadShell(chat.threadId).pipe(
         Effect.map((shell) => ({ chat, shell })),
@@ -806,11 +881,24 @@ const make = Effect.gen(function* () {
       authVersion: bot.authVersion + 1,
       updatedAt: BotStore.nextBotUpdatedAt(bot.updatedAt, yield* now),
     } as const;
-    yield* authorizationCommit(store.update(revoked));
+    const authorityChanges = yield* assignments.detachForDelete(bot.id, store.update(revoked)).pipe(
+      Effect.tap((changes) =>
+        changes.length === 0
+          ? Effect.void
+          : publishIndexDelta([], [bot.id], { authorityChanges: changes }),
+      ),
+      Effect.uninterruptible,
+    );
+    if (gateway !== undefined)
+      yield* Effect.forEach(authorityChanges, ({ threadId }) => gateway.forgetThread(threadId), {
+        discard: true,
+      });
     yield* invalidateThreadAuthority(revoked);
     yield* workers.abortWorkers(revoked);
     const ownedThreads = new Set([
-      ...(yield* store.listChats(bot.id)).map(({ threadId }) => threadId),
+      ...(yield* store.listChats(bot.id))
+        .filter(({ kind }) => kind !== "assigned")
+        .map(({ threadId }) => threadId),
       ...(yield* workerStore.list(bot.id)).flatMap(({ workerThreadId }) =>
         workerThreadId === null ? [] : [workerThreadId],
       ),
@@ -829,11 +917,15 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    yield* publishIndexDelta(
-      [],
-      [bot.id],
-      backingProjectId === undefined ? undefined : { deletedBackingProjectIds: [backingProjectId] },
-    );
+    if (authorityChanges.length === 0 || backingProjectId !== undefined) {
+      yield* publishIndexDelta(
+        [],
+        authorityChanges.length === 0 ? [bot.id] : [],
+        backingProjectId === undefined
+          ? undefined
+          : { deletedBackingProjectIds: [backingProjectId] },
+      );
+    }
     if (backingProjectId !== undefined) {
       // Archiving is metadata-only; deleting a project would also delete its thread history.
       yield* projects
@@ -878,7 +970,7 @@ const make = Effect.gen(function* () {
     const bot = yield* needBot(input.botId);
     const previous = yield* needChat(input);
     if (previous.status === status) return previous;
-    if (previous.kind === "home")
+    if (previous.kind !== "job")
       return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
     const updatedAt = yield* now;
     const chat = {
@@ -1011,6 +1103,7 @@ const make = Effect.gen(function* () {
     if (
       bot.status !== "active" ||
       chat.status !== "active" ||
+      chat.kind === "assigned" ||
       shell === null ||
       shell.activityRunStatus != null ||
       shell.status === "queued" ||
@@ -1088,7 +1181,12 @@ const make = Effect.gen(function* () {
   ) {
     const bot = yield* needBot(input.botId);
     const chat = yield* needChat(input);
-    if (bot.status !== "active" || chat.status !== "active" || chat.projectId === undefined)
+    if (
+      bot.status !== "active" ||
+      chat.status !== "active" ||
+      chat.detachedAt !== undefined ||
+      chat.projectId === undefined
+    )
       return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
     const key = `y3-bot-chat:${chat.id}:${input.clientRequestId}`;
     const messageId = MessageId.make(key);
@@ -1105,6 +1203,9 @@ const make = Effect.gen(function* () {
       .sendToThread({
         projectId: chat.projectId,
         threadId: chat.threadId,
+        ...(chat.authorityEpoch === undefined
+          ? {}
+          : { expectedAuthorityEpoch: chat.authorityEpoch }),
         commandId: CommandId.make(key),
         messageId,
         modelSelection,
@@ -1526,14 +1627,13 @@ const make = Effect.gen(function* () {
     orchestrator.streamDomainEvents.pipe(
       Stream.filter(
         (event) =>
-          isBotThread(event.threadId) &&
-          (event.type === "message.updated" ||
-            event.type === "runtime-request.updated" ||
-            event.type === "run.created" ||
-            event.type === "run.updated" ||
-            event.type === "provider-turn.updated" ||
-            event.type === "subagent.updated" ||
-            event.type === "thread.pull-request-link-updated"),
+          event.type === "message.updated" ||
+          event.type === "runtime-request.updated" ||
+          event.type === "run.created" ||
+          event.type === "run.updated" ||
+          event.type === "provider-turn.updated" ||
+          event.type === "subagent.updated" ||
+          event.type === "thread.pull-request-link-updated",
       ),
       Stream.groupedWithin(128, "150 millis"),
       Stream.runForEach((events) =>
@@ -1550,7 +1650,39 @@ const make = Effect.gen(function* () {
               }
               affected.set(worker.id, worker);
             };
-            const latestNativeMessages = new Map<ThreadId, { text: string; at: string }>();
+            const eventsByThread = Map.groupBy(events, (event) => event.threadId);
+            const indexChatEvents = Effect.fnUntraced(function* (
+              chat: NonNullable<Effect.Success<ReturnType<typeof store.findChatByThread>>>,
+              threadEvents: typeof events,
+            ) {
+              const epoch = chat.authorityEpoch;
+              if (epoch === undefined) return threadEvents;
+              const attributed = threadEvents.flatMap((event) => {
+                const runId =
+                  event.type === "run.created" || event.type === "run.updated"
+                    ? event.payload.id
+                    : event.type === "message.updated"
+                      ? event.payload.runId
+                      : event.runId;
+                return runId == null ? [] : [{ event, runId }];
+              });
+              if (attributed.length === 0) return [];
+              // A buffered event's run ordinal is immutable even when its thread changes hands.
+              const rows = yield* sql<{ run_id: string }>`SELECT run.run_id
+                FROM orchestration_v2_projection_runs AS run
+                JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = run.thread_id
+                WHERE thread.thread_id = ${chat.threadId}
+                  AND json_extract(thread.payload_json, '$.authorityEpoch') = ${epoch}
+                  AND run.ordinal >= json_extract(thread.payload_json, '$.authorityProviderBoundary')
+                  AND ${sql.in("run.run_id", [...new Set(attributed.map(({ runId }) => runId))])}`.pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("Could not scope Bot index events", { cause }),
+                ),
+                Effect.mapError(() => new Y3BotsError({ code: "internal" })),
+              );
+              const ids = new Set(rows.map(({ run_id }) => run_id));
+              return attributed.flatMap(({ event, runId }) => (ids.has(runId) ? [event] : []));
+            });
             for (const event of events) {
               if (event.type === "subagent.updated") {
                 const worker =
@@ -1560,33 +1692,37 @@ const make = Effect.gen(function* () {
                     : yield* workerStore.findByThread(event.payload.childThreadId));
                 if (worker !== undefined) addWorker(worker);
               }
-              if (event.type !== "message.updated") continue;
-              const message = event.payload;
-              if (
-                message.role !== "user" ||
-                message.createdBy !== "user" ||
-                (message.creationSource !== "web" && message.creationSource !== "mobile")
-              )
-                continue;
-              const at = DateTime.formatIso(message.updatedAt);
-              if (at >= (latestNativeMessages.get(event.threadId)?.at ?? ""))
-                latestNativeMessages.set(event.threadId, { text: message.text, at });
             }
-            for (const threadId of new Set(events.map((event) => event.threadId))) {
+            for (const [threadId, threadEvents] of eventsByThread) {
               const chat = yield* store.findChatByThread(threadId);
-              const latest = latestNativeMessages.get(threadId);
-              if (chat && latest && latest.at >= (chat.latestActivityAt ?? "")) {
+              if (chat === undefined) {
+                const worker = yield* workerStore.findByThread(threadId);
+                if (worker !== undefined) addWorker(worker);
+                continue;
+              }
+              const scoped = yield* indexChatEvents(chat, threadEvents);
+              if (scoped.length === 0) continue;
+              botIds.add(chat.botId);
+              let latest: { text: string; at: string } | undefined;
+              for (const event of scoped) {
+                if (event.type !== "message.updated") continue;
+                const message = event.payload;
+                if (
+                  message.role !== "user" ||
+                  message.createdBy !== "user" ||
+                  (message.creationSource !== "web" && message.creationSource !== "mobile")
+                )
+                  continue;
+                const at = DateTime.formatIso(message.updatedAt);
+                if (at >= (latest?.at ?? chat.latestActivityAt ?? ""))
+                  latest = { text: message.text, at };
+              }
+              if (latest !== undefined)
                 yield* store.updateChat({
                   ...chat,
                   latestActivityAt: latest.at,
                   latestMessagePreview: latest.text.slice(0, 512),
                 });
-              }
-              if (chat !== undefined) botIds.add(chat.botId);
-              else {
-                const worker = yield* workerStore.findByThread(threadId);
-                if (worker !== undefined) addWorker(worker);
-              }
             }
             for (const id of botIds) {
               const bot = yield* store.find(id);
@@ -1645,6 +1781,13 @@ const make = Effect.gen(function* () {
   return {
     list,
     subscribeIndex,
+    listEligibleBotsForProject: assignments.listEligibleBotsForProject,
+    assignThread: (input: import("@t3tools/contracts").BotAssignThreadInput) =>
+      changeThreadAuthority(input),
+    unassignThread: (input: import("@t3tools/contracts").BotUnassignThreadInput) =>
+      changeThreadAuthority(input),
+    transferThread: (input: import("@t3tools/contracts").BotTransferThreadInput) =>
+      changeThreadAuthority(input),
     migrateChatRuntime,
     sendChatMessage,
     listTasks: (input: BotListTasksInput) => serialized(listTasks(input)),

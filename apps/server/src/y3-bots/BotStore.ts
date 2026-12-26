@@ -1,6 +1,8 @@
 import {
   BotChat,
+  BotThreadAssignment,
   type BotChatId,
+  type EnvironmentId,
   type BotId,
   type BotUpdateInput,
   BotMemoryFile,
@@ -28,6 +30,7 @@ import deletedBotTombstonesMigration from "./migrations/006_DeletedBotTombstones
 import deletedThreadWriteGuardsMigration from "./migrations/007_DeletedThreadWriteGuards.ts";
 import skillAuthorizationsMigration from "./migrations/008_SkillAuthorizations.ts";
 import workerFollowupRunsMigration from "./migrations/009_WorkerFollowupRuns.ts";
+import assignedProjectThreadsMigration from "./migrations/010_AssignedProjectThreads.ts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -79,6 +82,25 @@ export class BotStore extends Context.Service<
     readonly deletedThreadOwner: (threadId: ThreadId) => Query<{ botId: BotId | null } | undefined>;
     readonly listChats: (botId: BotId) => Query<ReadonlyArray<StoredBotChat>>;
     readonly findChat: (botId: BotId, chatId: BotChatId) => Query<StoredBotChat | undefined>;
+    readonly listAssignments: (
+      environmentId: EnvironmentId,
+    ) => Query<ReadonlyArray<BotThreadAssignment>>;
+    readonly authority: (threadId: ThreadId) => Query<{ epoch: number; restore: string | null }>;
+    readonly saveAuthority: (
+      threadId: ThreadId,
+      epoch: number,
+      restore: string | null,
+    ) => Query<void>;
+    readonly authorityReceipt: (
+      threadId: ThreadId,
+      requestId: string,
+    ) => Query<{ input: string; result: string } | undefined>;
+    readonly insertAuthorityReceipt: (
+      threadId: ThreadId,
+      requestId: string,
+      input: string,
+      result: string,
+    ) => Query<void>;
     readonly findChatByThread: (threadId: ThreadId) => Query<StoredBotChat | undefined>;
     readonly ownsThread: (threadId: ThreadId) => Query<boolean>;
     readonly reserveThread: (threadId: ThreadId) => Query<void>;
@@ -126,6 +148,7 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [7, deletedThreadWriteGuardsMigration],
         [8, skillAuthorizationsMigration],
         [9, workerFollowupRunsMigration],
+        [10, assignedProjectThreadsMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -154,6 +177,7 @@ const make = Effect.gen(function* () {
       latest_message_preview AS latestMessagePreview, latest_activity_at AS latestActivityAt,
       permission_ceiling AS permissionCeiling, status, last_read_at AS lastReadAt,
       revocation_generation AS revocationGeneration,
+      detached_at AS detachedAt, authority_epoch AS authorityEpoch,
       created_at AS createdAt, updated_at AS updatedAt, archived_at AS archivedAt
     FROM y3_bot_chats
   `;
@@ -183,9 +207,11 @@ const make = Effect.gen(function* () {
     statement.pipe(
       Effect.flatMap((rows) =>
         decodeChats(
-          rows.map(({ projectId, ...row }) => ({
+          rows.map(({ projectId, detachedAt, authorityEpoch, ...row }) => ({
             ...row,
             ...(projectId === null ? {} : { projectId }),
+            ...(detachedAt === null ? {} : { detachedAt }),
+            ...(authorityEpoch === null ? {} : { authorityEpoch }),
           })),
         ),
       ),
@@ -238,6 +264,8 @@ const make = Effect.gen(function* () {
     created_at: chat.createdAt,
     updated_at: chat.updatedAt,
     archived_at: chat.archivedAt,
+    detached_at: chat.detachedAt ?? null,
+    authority_epoch: chat.authorityEpoch ?? null,
   });
 
   return BotStore.of({
@@ -301,12 +329,15 @@ const make = Effect.gen(function* () {
     permanentlyDelete: Effect.fn("BotStore.permanentlyDelete")(
       function* (bot: BotRecord, deletedAt: string) {
         const id = bot.id;
+        const assigned = yield* sql`SELECT 1 FROM y3_bot_chats
+          WHERE bot_id = ${id} AND kind = 'assigned' AND detached_at IS NULL LIMIT 1`;
+        if (assigned.length > 0) return yield* new Y3BotsError({ code: "conflict", botId: id });
         // A turn that won the race with Stop must settle before the tombstone blocks interrupts.
         const live = yield* sql`
           SELECT 1 FROM orchestration_v2_projection_runs run
           WHERE run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
             AND run.thread_id IN (
-              SELECT thread_id FROM y3_bot_chats WHERE bot_id = ${id}
+              SELECT thread_id FROM y3_bot_chats WHERE bot_id = ${id} AND kind <> 'assigned'
               UNION ALL
               SELECT worker_thread_id FROM y3_bot_workers WHERE bot_id = ${id}
             )
@@ -331,13 +362,19 @@ const make = Effect.gen(function* () {
         }
         yield* sql`
           INSERT OR IGNORE INTO y3_bot_deleted_threads (threadId, botId, chatId, deletedAt)
-          SELECT thread_id, bot_id, id, ${deletedAt} FROM y3_bot_chats WHERE bot_id = ${id}
+          SELECT chat.thread_id, chat.bot_id, chat.id, ${deletedAt} FROM y3_bot_chats chat
+            JOIN y3_bot_owned_threads owned ON owned.thread_id = chat.thread_id
+            WHERE chat.bot_id = ${id} AND chat.kind <> 'assigned'
           UNION ALL
-          SELECT worker_thread_id, bot_id, chat_id, ${deletedAt} FROM y3_bot_workers
-            WHERE bot_id = ${id} AND worker_thread_id IS NOT NULL
+          SELECT worker.worker_thread_id, worker.bot_id, worker.chat_id, ${deletedAt}
+            FROM y3_bot_workers worker
+            JOIN y3_bot_owned_threads owned ON owned.thread_id = worker.worker_thread_id
+            WHERE worker.bot_id = ${id}
           UNION ALL
-          SELECT origin_thread_id, bot_id, chat_id, ${deletedAt} FROM y3_bot_workers
-            WHERE bot_id = ${id}
+          SELECT worker.origin_thread_id, worker.bot_id, worker.chat_id, ${deletedAt}
+            FROM y3_bot_workers worker
+            JOIN y3_bot_owned_threads owned ON owned.thread_id = worker.origin_thread_id
+            WHERE worker.bot_id = ${id}
         `;
         yield* sql`DELETE FROM y3_bot_bots WHERE id = ${id}`;
         return deletedBackingProjectId;
@@ -373,11 +410,54 @@ const make = Effect.gen(function* () {
         ),
       mapStorageError,
     ),
+    listAssignments: Effect.fn("BotStore.listAssignments")(
+      (environmentId: EnvironmentId) =>
+        sql`SELECT ${environmentId} AS environmentId, chat.thread_id AS threadId, chat.bot_id AS botId,
+      bot.name AS botName, chat.id AS chatId, chat.authority_epoch AS authorityEpoch
+      FROM y3_bot_chats chat JOIN y3_bot_bots bot ON bot.id = chat.bot_id
+      WHERE chat.kind = 'assigned' AND chat.detached_at IS NULL ORDER BY chat.thread_id`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(BotThreadAssignment))),
+        ),
+      mapStorageError,
+    ),
+    authority: Effect.fn("BotStore.authority")(
+      (threadId: ThreadId) =>
+        sql<{
+          epoch: number;
+          restore: string | null;
+        }>`SELECT authority_epoch AS epoch, restore_json AS restore
+        FROM y3_bot_thread_authority WHERE thread_id = ${threadId}`.pipe(
+          Effect.map(([row]) => row ?? { epoch: 0, restore: null }),
+        ),
+      mapStorageError,
+    ),
+    saveAuthority: Effect.fn("BotStore.saveAuthority")(
+      (threadId: ThreadId, epoch: number, restore: string | null) =>
+        sql`INSERT INTO y3_bot_thread_authority (thread_id, authority_epoch, restore_json)
+        VALUES (${threadId}, ${epoch}, ${restore}) ON CONFLICT (thread_id) DO UPDATE SET
+        authority_epoch = excluded.authority_epoch, restore_json = excluded.restore_json`.pipe(
+          Effect.asVoid,
+        ),
+      mapStorageError,
+    ),
+    authorityReceipt: Effect.fn("BotStore.authorityReceipt")(
+      (threadId: ThreadId, requestId: string) =>
+        sql<{ input: string; result: string }>`SELECT input_json AS input, result_json AS result
+        FROM y3_bot_thread_authority_receipts WHERE thread_id = ${threadId} AND request_id = ${requestId}`.pipe(
+          Effect.map(([row]) => row),
+        ),
+      mapStorageError,
+    ),
+    insertAuthorityReceipt: Effect.fn("BotStore.insertAuthorityReceipt")(
+      (threadId: ThreadId, requestId: string, input: string, result: string) =>
+        sql`INSERT INTO y3_bot_thread_authority_receipts (thread_id, request_id, input_json, result_json)
+        VALUES (${threadId}, ${requestId}, ${input}, ${result})`.pipe(Effect.asVoid),
+      mapStorageError,
+    ),
     findChatByThread: Effect.fn("BotStore.findChatByThread")(
       (threadId: ThreadId) =>
-        chatRows(sql`${selectChats} WHERE thread_id = ${threadId}`).pipe(
-          Effect.map((rows) => rows[0]),
-        ),
+        chatRows(sql`${selectChats} WHERE thread_id = ${threadId}
+          AND (kind <> 'assigned' OR detached_at IS NULL)`).pipe(Effect.map((rows) => rows[0])),
       mapStorageError,
     ),
     ownsThread: Effect.fn("BotStore.ownsThread")(

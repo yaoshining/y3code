@@ -235,6 +235,10 @@ function run(
 }
 
 export interface FakeThread {
+  readonly authorityEpoch?: number;
+  readonly botAssigned?: boolean;
+  readonly messages?: OrchestrationV2ThreadProjection["messages"];
+  readonly checkpoints?: OrchestrationV2ThreadProjection["checkpoints"];
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -298,6 +302,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
+    ...(thread.authorityEpoch === undefined ? {} : { authorityEpoch: thread.authorityEpoch }),
+    ...(thread.botAssigned === undefined ? {} : { botAssigned: thread.botAssigned }),
     projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
@@ -355,6 +361,8 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
   return {
     thread: {
       id: shell.id,
+      ...(shell.authorityEpoch === undefined ? {} : { authorityEpoch: shell.authorityEpoch }),
+      ...(shell.botAssigned === undefined ? {} : { botAssigned: shell.botAssigned }),
       projectId: shell.projectId,
       title: shell.title,
       providerInstanceId: shell.providerInstanceId,
@@ -386,11 +394,11 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     providerThreads: [...(thread.providerThreads ?? [])],
     providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
-    messages: [],
+    messages: [...(thread.messages ?? [])],
     plans: [],
     turnItems: [...thread.items],
     checkpointScopes: [],
-    checkpoints: [],
+    checkpoints: [...(thread.checkpoints ?? [])],
     contextHandoffs: [],
     contextTransfers: [],
     visibleTurnItems,
@@ -694,6 +702,33 @@ export function installFakeEnvironment(
       publishSnapshots();
     },
   };
+}
+
+export function publishFakeThread(thread: FakeThread, detail = false): void {
+  threads = [...threads.filter(({ id }) => id !== thread.id), thread];
+  if (shellSubscriber !== null)
+    Effect.runSync(
+      Queue.offer(shellSubscriber, {
+        kind: "thread.updated",
+        sequence: ++sequence,
+        location: "active",
+        thread: shellOf(thread),
+      }),
+    );
+  const subscriber = threadSubscribers.get(thread.id);
+  if (detail && subscriber !== undefined)
+    Effect.runSync(
+      Queue.offerAll(subscriber, [
+        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+        { kind: "synchronized" },
+      ]),
+    );
+}
+
+export function setFakeBotsEnabled(botsEnabled: boolean): void {
+  baseServerConfig = { ...baseServerConfig, botsEnabled };
+  for (const subscriber of configSubscribers)
+    Effect.runSync(Queue.offer(subscriber, configSnapshot()));
 }
 
 /** Make a committed thread available to detail readers without releasing its shell frames. */

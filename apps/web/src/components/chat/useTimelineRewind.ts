@@ -48,6 +48,7 @@ interface TimelineRewindInput {
   readonly isSendBusy: boolean;
   readonly isRevertingCheckpoint: boolean;
   readonly supportsConversationRollback: boolean;
+  readonly executionLocked?: boolean;
   readonly activeEnvironmentUnavailable: boolean;
   readonly activeEnvironmentUnavailableLabel: string | null;
   readonly promptRef: { current: string };
@@ -74,6 +75,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     isSendBusy,
     isRevertingCheckpoint,
     supportsConversationRollback,
+    executionLocked,
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableLabel,
     promptRef,
@@ -102,6 +104,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   ) => {
     const localApi = readLocalApi();
     if (
+      executionLocked ||
       !localApi ||
       !activeThread ||
       isRevertingCheckpoint ||
@@ -189,7 +192,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
   }) => {
-    if (!activeThread || activeEnvironmentUnavailable) return;
+    if (executionLocked || !activeThread || activeEnvironmentUnavailable) return;
     const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
     const targetThreadId = newThreadId();
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);

@@ -7,8 +7,10 @@ import {
   type BotIndexEvent,
   type BotIndexSnapshot,
   type BotMemoryMutationResult,
+  type BotThreadAuthority,
   type EnvironmentId,
   type ServerConfig,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -118,6 +120,14 @@ export function applyBotIndexEvent(
         }
       : {}),
   };
+  if (event.authorityChanges?.length) {
+    const assignments = new Map(previous.assignments?.map((item) => [item.threadId, item]));
+    for (const change of event.authorityChanges) {
+      if (change.assignment === null) assignments.delete(change.threadId);
+      else assignments.set(change.threadId, change.assignment);
+    }
+    snapshot.assignments = [...assignments.values()];
+  }
   if (event.upserted.length === 0 && event.removed.length === 0) return snapshot;
   const bots = new Map(previous.bots.map((bot) => [bot.id, bot]));
   for (const id of event.removed) bots.delete(id);
@@ -127,6 +137,7 @@ export function applyBotIndexEvent(
 
 interface RecoveredBotIndex {
   readonly snapshot: BotIndexSnapshot;
+  readonly threadAuthority: ReadonlyMap<ThreadId, BotThreadAuthority>;
   readonly rolePresetsVersion: object;
   readonly availabilityVersion: object;
   readonly listVersion: object;
@@ -144,6 +155,19 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
         const snapshot = applyBotIndexEvent(previous?.snapshot ?? null, event);
         if (snapshot === null) return Effect.fail(gap);
         if (snapshot === previous?.snapshot) return Effect.succeed([previous, []] as const);
+        let threadAuthority = previous?.threadAuthority ?? new Map<ThreadId, BotThreadAuthority>();
+        if (event.type === "snapshot") {
+          threadAuthority = new Map(
+            event.assignments?.map((assignment) => [
+              assignment.threadId,
+              { ...assignment, assignment },
+            ]),
+          );
+        } else if (event.authorityChanges?.length) {
+          const next = new Map(threadAuthority);
+          for (const change of event.authorityChanges) next.set(change.threadId, change);
+          threadAuthority = next;
+        }
         // An empty index delta announces a role preset write without invalidating on Bot activity.
         const rolePresetsVersion =
           previous !== null &&
@@ -151,6 +175,7 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
           (event.availabilityChanged ||
             event.upserted.length !== 0 ||
             event.removed.length !== 0 ||
+            !!event.authorityChanges?.length ||
             !!event.deletedBackingProjectIds?.length)
             ? previous.rolePresetsVersion
             : {};
@@ -169,12 +194,18 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
             ? prior.listVersion
             : {};
         let botChanges = prior?.botChanges ?? new Map<BotId, number>();
-        if (event.type === "delta" && (event.removed.length > 0 || event.upserted.length > 0)) {
-          const changes = new Map(botChanges);
-          for (const id of new Set([...event.removed, ...event.upserted.map((bot) => bot.id)])) {
-            changes.set(id, (changes.get(id) ?? 0) + 1);
+        if (event.type === "delta") {
+          const affected = new Set([...event.removed, ...event.upserted.map((bot) => bot.id)]);
+          for (const change of event.authorityChanges ?? []) {
+            const oldBot = prior?.threadAuthority.get(change.threadId)?.assignment?.botId;
+            if (oldBot !== undefined) affected.add(oldBot);
+            if (change.assignment !== null) affected.add(change.assignment.botId);
           }
-          botChanges = changes;
+          if (affected.size > 0) {
+            const changes = new Map(botChanges);
+            for (const id of affected) changes.set(id, (changes.get(id) ?? 0) + 1);
+            botChanges = changes;
+          }
         }
         let botRemovals = prior?.botRemovals ?? new Map<BotId, object>();
         if (event.type === "delta" && event.removed.length > 0) {
@@ -184,6 +215,7 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
         }
         const recovered = {
           snapshot,
+          threadAuthority,
           rolePresetsVersion,
           availabilityVersion,
           listVersion,
@@ -225,7 +257,8 @@ type ReadMethod = (typeof methods)[
   | "listRolePresets"
   | "getAvatarCapabilities"
   | "listAvatarProposals"
-  | "listCreateProposals"];
+  | "listCreateProposals"
+  | "listEligibleBotsForProject"];
 type WriteMethod = Exclude<
   (typeof methods)[keyof typeof methods],
   ReadMethod | typeof methods.subscribeIndex
@@ -265,6 +298,24 @@ export function createY3BotsEnvironmentAtoms<R, E>(
   const index = Atom.family((environmentId: EnvironmentId) =>
     Atom.map(recoveredIndex(environmentId), (result) =>
       AsyncResult.map(result, ({ snapshot }) => snapshot),
+    ),
+  );
+  const threadAuthority = Atom.family((environmentId: EnvironmentId) =>
+    Atom.family((threadId: ThreadId) =>
+      Atom.make((get) => {
+        const index = AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null);
+        const authority = index?.threadAuthority.get(threadId);
+        const assignment = authority?.assignment;
+        if (!assignment) return authority;
+        const name = get(visibleBot(environmentId)(assignment.botId))?.name;
+        if (name === undefined || name === assignment.botName) return authority;
+        const previous = Option.getOrUndefined(get.self<BotThreadAuthority>());
+        return previous?.authorityEpoch === authority.authorityEpoch &&
+          previous.assignment?.chatId === assignment.chatId &&
+          previous.assignment.botName === name
+          ? previous
+          : { ...authority, assignment: { ...assignment, botName: name } };
+      }),
     ),
   );
   const invalidation = Atom.family((_environmentId: EnvironmentId) =>
@@ -325,6 +376,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     Atom.family((_tag: ReadMethod) => Atom.make<number>(0)),
   );
   function query<Tag extends ReadMethod>(tag: Tag, featureQuery = false) {
+    const permission = createCommandPermissions(runtime, tag);
     const execute = Effect.fn("Y3Bots.query")(function* (input: EnvironmentRpcInput<Tag>) {
       const registry = yield* AtomRegistry.AtomRegistry;
       const supervisor = yield* EnvironmentSupervisor;
@@ -344,7 +396,8 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
-        if (tag === methods.listRolePresets) return undefined;
+        if (tag === methods.listRolePresets || tag === methods.listEligibleBotsForProject)
+          return undefined;
         if (
           (tag === methods.listMemoryFiles ||
             tag === methods.readMemoryFile ||
@@ -396,7 +449,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           tag === methods.listRolePresets
             ? atom.pipe(Atom.makeRefreshOnSignal(rolePresetsVersion(id)))
             : atom;
-        return Atom.transform(active, (get) => (get(canReadAtom(id)) ? get(active) : get(initial)));
+        return Atom.transform(active, (get) =>
+          get(canReadAtom(id)) && get(permission.permissionAtom(id)) ? get(active) : get(initial),
+        );
       }),
     );
     return (target: Parameters<typeof raw>[0] | null) =>
@@ -509,6 +564,15 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     enabledAtom,
     canReadAtom,
     index,
+    threadAuthority,
+    listEligibleBotsPermissionAtom: Atom.family((id: EnvironmentId) => {
+      const permission = createCommandPermissions(runtime, methods.listEligibleBotsForProject);
+      return Atom.make((get) => get(canReadAtom(id)) && get(permission.permissionAtom(id)));
+    }),
+    listEligibleBotsForProject: query(methods.listEligibleBotsForProject),
+    assignThread: command(methods.assignThread),
+    unassignThread: command(methods.unassignThread),
+    transferThread: command(methods.transferThread),
     retryIndex: (environmentId: EnvironmentId, registry: AtomRegistry.AtomRegistry) => {
       if (registry.get(canReadAtom(environmentId))) {
         registry.refresh(rawIndex({ environmentId, input: emptyInput }));

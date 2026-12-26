@@ -333,6 +333,7 @@ const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
+  const bots = yield* BotExecutionBridge;
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const proxySecret = Option.getOrUndefined(config)?.y3ConnectProxySecret;
@@ -451,8 +452,17 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   ) {
     const authorization = request.headers.authorization;
     const token = parseBearerToken(request) ?? "";
+    const providerCredential = yield* registry.resolve(token);
+    if (
+      providerCredential !== undefined &&
+      !(yield* bots.authorityEpoch(providerCredential.thread.threadId).pipe(
+        Effect.map((epoch) => epoch === (providerCredential.thread.authorityEpoch ?? 0)),
+        Effect.orElseSucceed(() => false),
+      ))
+    )
+      return unauthorized({ publicBaseUrl: undefined, presentedToken: true, offerOAuth: false });
     const invocation =
-      (yield* registry.resolve(token)) ??
+      providerCredential ??
       (Option.isSome(clients) && token.length > 0
         ? yield* clients.value.authenticate(request)
         : undefined);
@@ -1498,28 +1508,34 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 if (caller === undefined) return options.handle(payload);
                 const denied = () =>
                   new McpSchema.InvalidParams({ message: `Bot policy does not allow '${name}'.` });
-                return Effect.gen(function* () {
-                  if (!(yield* bots.ownsThread(caller.threadId).pipe(Effect.mapError(denied))))
-                    return yield* options.handle(payload);
-                  if (threads === undefined) return yield* denied();
-                  const shell = yield* threads
-                    .getThreadShell(caller.threadId)
-                    .pipe(Effect.mapError(denied));
-                  if (shell === null) return yield* denied();
-                  const policy = yield* bots
-                    .tools(caller.threadId, shell.runtimeMode)
-                    .pipe(Effect.mapError(denied));
-                  if (policy === undefined) return yield* denied();
-                  const names = policy.tools.mcpServers;
-                  const delegated =
-                    name === "delegate_task" && names.includes("t3-code/delegate_task");
-                  const read =
-                    botReadOnlyMcpTools.has(name) &&
-                    (names.includes("t3-code") || names.includes(`t3-code/${name}`));
-                  const proposal = hasBotProposalToolGrant(name, names);
-                  if (!read && !delegated && !proposal) return yield* denied();
-                  return yield* options.handle(payload);
-                });
+                return bots
+                  .withToolAuthority(
+                    caller.threadId,
+                    caller.authorityEpoch ?? 0,
+                    Effect.gen(function* () {
+                      if (!(yield* bots.ownsThread(caller.threadId).pipe(Effect.mapError(denied))))
+                        return yield* options.handle(payload);
+                      if (threads === undefined) return yield* denied();
+                      const shell = yield* threads
+                        .getThreadShell(caller.threadId)
+                        .pipe(Effect.mapError(denied));
+                      if (shell === null) return yield* denied();
+                      const policy = yield* bots
+                        .tools(caller.threadId, shell.runtimeMode)
+                        .pipe(Effect.mapError(denied));
+                      if (policy === undefined) return yield* denied();
+                      const names = policy.tools.mcpServers;
+                      const delegated =
+                        name === "delegate_task" && names.includes("t3-code/delegate_task");
+                      const read =
+                        botReadOnlyMcpTools.has(name) &&
+                        (names.includes("t3-code") || names.includes(`t3-code/${name}`));
+                      const proposal = hasBotProposalToolGrant(name, names);
+                      if (!read && !delegated && !proposal) return yield* denied();
+                      return yield* options.handle(payload);
+                    }),
+                  )
+                  .pipe(Effect.catchTags({ Y3BotsError: () => Effect.fail(denied()) }));
               }),
           ),
       });

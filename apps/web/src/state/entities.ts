@@ -246,6 +246,13 @@ export function useThreadProjection(ref: ScopedThreadRef | null): EnvironmentThr
   );
 }
 
+export function useThreadProjectionSelector<A>(
+  ref: ScopedThreadRef,
+  select: (thread: EnvironmentThread | null) => A,
+): A {
+  return useAtomValue(environmentThreadDetails.threadAtom(ref), select);
+}
+
 /** The thread's structure, held through streamed assistant and reasoning text; see ThreadStructure. */
 export function useQuietThreadProjection(
   ref: ScopedThreadRef | null,

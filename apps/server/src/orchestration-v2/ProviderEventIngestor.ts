@@ -25,6 +25,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -614,7 +615,11 @@ export const layer: Layer.Layer<
         function* (input, compareAtCommit = false) {
           switch (input.event.type) {
             case "app_thread.created": {
-              const offered = input.event.appThread;
+              // Native subagent projections may copy their parent's thread metadata.
+              const offered = Struct.omit(input.event.appThread, [
+                "authorityEpoch",
+                "authorityProviderBoundary",
+              ]);
               const existing = yield* projections.findThread(offered.id);
               if (
                 existing !== null &&
@@ -970,6 +975,10 @@ export const layer: Layer.Layer<
               return yield* eventSink
                 .write({
                   ...(compareAtCommit && { skipUnchangedNode: true }),
+                  onlyIf: eventSink.providerBindingIsCurrent(
+                    input.threadId,
+                    input.providerSessionId,
+                  ),
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                   ...(input.event.type === "steer.updated" &&

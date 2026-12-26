@@ -4,28 +4,44 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ScopedProjectRef,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
   botBackingProjectIds,
   createBotBackingProjectCache,
-  createY3BotsEnvironmentAtoms,
   isOrdinaryProject,
 } from "@t3tools/client-runtime/state/y3Bots";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { readProjects, useProjects } from "../state/entities";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { isBotOwnedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import {
+  hasBotExecutionAuthority,
+  isBotOriginatedThread,
+} from "@t3tools/client-runtime/state/composer-dispatch";
+import { y3Bots } from "./rpc";
 import { environmentCatalog } from "../connection/catalog";
-import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentPresentations } from "../state/presentation";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { environmentSession } from "../state/session";
 
-export const y3Bots = createY3BotsEnvironmentAtoms(
-  connectionAtomRuntime,
-  serverEnvironment.configValueAtom,
-);
+export { y3Bots };
+
+const emptyAuthority = Atom.make(undefined);
+
+export function useBotThreadAuthority(ref: ScopedThreadRef | null) {
+  return useAtomValue(
+    ref ? y3Bots.threadAuthority(ref.environmentId)(ref.threadId) : emptyAuthority,
+  );
+}
+
+export function readBotThreadAuthority({ environmentId, threadId }: ScopedThreadRef) {
+  return appAtomRegistry.get(y3Bots.threadAuthority(environmentId)(threadId));
+}
+export function readBotControlledThread(ref: ScopedThreadRef): boolean {
+  return hasBotExecutionAuthority(ref.threadId, readBotThreadAuthority(ref)?.assignment != null);
+}
+
 const enabledHostsAtom = Atom.make((get) =>
   [...get(environmentServerConfigsAtom)].flatMap(([id, config]) =>
     config?.botsEnabled === true ? [id] : [],
@@ -153,7 +169,9 @@ export function isNonBotThread(
   thread: { id: string; environmentId: EnvironmentId; projectId: ProjectId },
   keys: ReadonlySet<string>,
 ) {
-  return !isBotOwnedThread(thread.id) && !keys.has(`${thread.environmentId}:${thread.projectId}`);
+  return (
+    !isBotOriginatedThread(thread.id) && !keys.has(`${thread.environmentId}:${thread.projectId}`)
+  );
 }
 
 export function useNonBotThreads<T extends Parameters<typeof isNonBotThread>[0]>(

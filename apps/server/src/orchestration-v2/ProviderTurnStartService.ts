@@ -966,7 +966,11 @@ export const layer: Layer.Layer<
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
       }
-      if (projection.thread.deletedAt != null || run.status !== "starting") {
+      if (
+        projection.thread.deletedAt != null ||
+        run.status !== "starting" ||
+        run.ordinal < (projection.thread.authorityProviderBoundary ?? 0)
+      ) {
         return;
       }
       captureStartingRun(run);

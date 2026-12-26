@@ -20,7 +20,7 @@ import {
 } from "./baseSchemas.ts";
 import { ProjectIconColor } from "./project.ts";
 import { ProviderOptionSelections } from "./model.ts";
-import { ProviderInstanceId } from "./providerInstance.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { MIN_SCHEDULED_TASK_INTERVAL_MS, ScheduledTaskUpsertSchedule } from "./scheduledTask.ts";
 
@@ -161,7 +161,9 @@ export type BotSummary = typeof BotSummary.Type;
 export const BotChat = Schema.Struct({
   id: BotChatId,
   botId: BotId,
-  kind: Schema.Literals(["home", "job"]),
+  kind: Schema.Literals(["home", "job", "assigned"]),
+  detachedAt: Schema.optionalKey(IsoDateTime),
+  authorityEpoch: Schema.optionalKey(NonNegativeInt),
   title: BotTitle,
   threadId: ThreadId,
   projectId: Schema.optionalKey(ProjectId),
@@ -449,10 +451,97 @@ export const BotDetail = Schema.Struct({
 });
 export type BotDetail = typeof BotDetail.Type;
 
+export const BotThreadAssignment = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  botId: BotId,
+  botName: BotRecord.fields.name,
+  chatId: BotChatId,
+  authorityEpoch: NonNegativeInt,
+});
+export type BotThreadAssignment = typeof BotThreadAssignment.Type;
+
+export const BotThreadAuthority = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  authorityEpoch: NonNegativeInt,
+  assignment: Schema.NullOr(BotThreadAssignment),
+});
+export type BotThreadAuthority = typeof BotThreadAuthority.Type;
+
+export const BotThreadBusyReason = Schema.Literals([
+  "runtime_request_pending",
+  "turn_active",
+  "tool_call_active",
+  "workspace_preparation_pending",
+  "worker_active",
+  "child_work_active",
+  "handoff_pending",
+  "effect_settling",
+  "provider_work_active",
+]);
+export const BotThreadEligibilityReason = Schema.Literals([
+  "inactive_project",
+  "other_authority",
+  "guest_link_open",
+]);
+export const BotThreadBlockingReason = Schema.Union([
+  BotThreadBusyReason,
+  BotThreadEligibilityReason,
+]);
+export type BotThreadBlockingReason = typeof BotThreadBlockingReason.Type;
+
+export const BotListEligibleBotsInput = Schema.Struct({ threadId: ThreadId });
+export const BotEligiblePreview = Schema.Struct({
+  botId: BotId,
+  botName: BotRecord.fields.name,
+  role: BotRecord.fields.role,
+  providerDriver: ProviderDriverKind,
+  frozenModelSelection: BotModelSelection,
+  effectiveCeiling: BotPermissionCeiling,
+  confirmationVersion: TrimmedNonEmptyString,
+});
+export const BotListEligibleBotsResult = Schema.Struct({
+  ...BotThreadAuthority.fields,
+  projectId: ProjectId,
+  busyReasonCode: Schema.NullOr(BotThreadBusyReason),
+  eligibilityReasonCode: Schema.NullOr(BotThreadEligibilityReason),
+  eligibleBots: Schema.Array(BotEligiblePreview),
+});
+export type BotEligiblePreview = typeof BotEligiblePreview.Type;
+
+const authorityChangeFields = {
+  threadId: ThreadId,
+  clientRequestId: BotClientRequestId,
+  expectedAuthorityEpoch: NonNegativeInt,
+};
+const authorityTargetFields = {
+  expectedConfirmationVersion: TrimmedNonEmptyString,
+  ceiling: Schema.optionalKey(BotPermissionCeiling),
+};
+export const BotAssignThreadInput = Schema.Struct({
+  ...authorityChangeFields,
+  ...authorityTargetFields,
+  botId: BotId,
+});
+export type BotAssignThreadInput = typeof BotAssignThreadInput.Type;
+export const BotUnassignThreadInput = Schema.Struct({
+  ...authorityChangeFields,
+  expectedChatId: BotChatId,
+});
+export type BotUnassignThreadInput = typeof BotUnassignThreadInput.Type;
+export const BotTransferThreadInput = Schema.Struct({
+  ...BotUnassignThreadInput.fields,
+  ...authorityTargetFields,
+  targetBotId: BotId,
+});
+export type BotTransferThreadInput = typeof BotTransferThreadInput.Type;
+
 export const BotIndexSnapshot = Schema.Struct({
   type: Schema.Literal("snapshot"),
   revision: NonNegativeInt,
   bots: Schema.Array(BotSummary),
+  assignments: Schema.optionalKey(Schema.Array(BotThreadAssignment)),
   deletedBackingProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
 });
 export type BotIndexSnapshot = typeof BotIndexSnapshot.Type;
@@ -462,6 +551,7 @@ export const BotIndexDelta = Schema.Struct({
   revision: NonNegativeInt,
   upserted: Schema.Array(BotSummary),
   removed: Schema.Array(BotId),
+  authorityChanges: Schema.optionalKey(Schema.Array(BotThreadAuthority)),
   availabilityChanged: Schema.optionalKey(Schema.Literal(true)),
   deletedBackingProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
 });
@@ -471,6 +561,7 @@ export type BotIndexEvent = typeof BotIndexEvent.Type;
 
 export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError", {
   reason: Schema.optionalKey(BotProviderCapabilityReason),
+  blockingReasonCode: Schema.optionalKey(BotThreadBlockingReason),
   code: Schema.Literals([
     "disabled",
     "not_found",
@@ -513,6 +604,7 @@ const page = <S extends Schema.Top>(item: S) =>
 export const BotListResult = Schema.Struct({
   revision: NonNegativeInt,
   bots: Schema.Array(BotSummary),
+  assignments: Schema.optionalKey(Schema.Array(BotThreadAssignment)),
   deletedBackingProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
 });
 const BotCreateFields = {
@@ -920,6 +1012,10 @@ export const Y3_BOTS_WS_METHODS = {
   archive: "y3Bots.archive",
   restore: "y3Bots.restore",
   delete: "y3Bots.delete",
+  listEligibleBotsForProject: "y3Bots.listEligibleBotsForProject",
+  assignThread: "y3Bots.assignThread",
+  unassignThread: "y3Bots.unassignThread",
+  transferThread: "y3Bots.transferThread",
   createChat: "y3Bots.createChat",
   archiveChat: "y3Bots.archiveChat",
   restoreChat: "y3Bots.restoreChat",
@@ -987,6 +1083,10 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.archive, BotIdInput, BotRecord),
   botRpc(methods.restore, BotIdInput, BotRecord),
   botRpc(methods.delete, BotDeleteInput, BotIdInput),
+  botRpc(methods.listEligibleBotsForProject, BotListEligibleBotsInput, BotListEligibleBotsResult),
+  botRpc(methods.assignThread, BotAssignThreadInput, BotThreadAuthority),
+  botRpc(methods.unassignThread, BotUnassignThreadInput, BotThreadAuthority),
+  botRpc(methods.transferThread, BotTransferThreadInput, BotThreadAuthority),
   botRpc(methods.createChat, BotCreateChatInput, BotChat),
   botRpc(methods.archiveChat, BotChatIdInput, BotChat),
   botRpc(methods.restoreChat, BotChatIdInput, BotChat),

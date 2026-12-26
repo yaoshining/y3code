@@ -135,6 +135,53 @@ describe("Bot sidebar and Items", () => {
     expect(read.summary).toMatchObject({ unreadCount: 0, needsYouCount: 1 });
   });
 
+  it("places active assignments alongside jobs and excludes detached history from Bot unread", () => {
+    const assigned: BotChat = {
+      ...job,
+      kind: "assigned",
+      id: BotChatId.make("assigned"),
+      authorityEpoch: 2,
+      threadId: ThreadId.make("ordinary-project-thread"),
+    };
+    const detached: BotChat = {
+      ...assigned,
+      id: BotChatId.make("detached"),
+      authorityEpoch: 1,
+      status: "archived",
+      archivedAt: now,
+      detachedAt: now,
+    };
+    const view = projectBotSidebar({
+      bot,
+      hostOnline: true,
+      runs: [],
+      workers: [],
+      chats: [
+        {
+          chat: detached,
+          unreadCount: 10,
+          latestMessagePreview: "former authority",
+          latestActivityAt: now,
+        },
+        {
+          chat: assigned,
+          unreadCount: 2,
+          latestMessagePreview: "current assignment",
+          latestActivityAt: earlier,
+        },
+        { chat: job, unreadCount: 0, latestMessagePreview: null, latestActivityAt: null },
+        { chat: home, unreadCount: 0, latestMessagePreview: null, latestActivityAt: null },
+      ],
+    });
+    expect(
+      view.chats.filter(({ chat }) => chat.detachedAt === undefined).map(({ chat }) => chat.id),
+    ).toEqual([home.id, assigned.id, job.id]);
+    expect(view.summary).toMatchObject({
+      unreadCount: 2,
+      latestMessagePreview: "current assignment",
+    });
+  });
+
   it("filters per Bot and distinguishes queued, owner action, and terminal runs", () => {
     const input = { botId, runs: [run, { ...run, botId: foreignBotId }], workers: [worker] };
     expect(projectBotTasks({ ...input, filter: "waiting" })).toEqual([

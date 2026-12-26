@@ -7,7 +7,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -80,7 +80,10 @@ vi.mock("@tanstack/react-router", () => ({
   }),
 }));
 vi.mock("../state/session", () => ({
-  environmentSession: { sessionStateAtom: "session" },
+  environmentSession: {
+    sessionStateAtom: "session",
+    initialConfigValueAtom: () => Atom.make(null),
+  },
   readEnvironmentScope: (environmentId: string, scope: string) =>
     state.scopes.get(environmentId)?.has(scope) === true,
   readEnvironmentScopeDenied: (environmentId: string, scope: string) =>

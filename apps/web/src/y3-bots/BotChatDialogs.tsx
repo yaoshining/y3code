@@ -69,10 +69,12 @@ export function ChatHistoryDialog({
   const canRestore = useAtomValue(y3Bots.restoreChat.permissionAtom(environmentId));
   const archive = useAtomCommand(y3Bots.archiveChat);
   const restore = useAtomCommand(y3Bots.restoreChat);
-  const chats = detail.chats.filter((chat) =>
-    `${chat.title} ${chat.latestMessagePreview ?? ""}`
-      .toLocaleLowerCase()
-      .includes(search.trim().toLocaleLowerCase()),
+  const chats = detail.chats.filter(
+    (chat) =>
+      chat.kind !== "assigned" &&
+      `${chat.title} ${chat.latestMessagePreview ?? ""}`
+        .toLocaleLowerCase()
+        .includes(search.trim().toLocaleLowerCase()),
   );
   return (
     <BotDialog
@@ -160,7 +162,7 @@ export function ChatHistoryDialog({
                     <Button size="sm" variant="ghost" onClick={() => onOpen(chat)}>
                       <T>Open chat</T>
                     </Button>
-                    {chat.kind !== "home" && (
+                    {chat.kind === "job" && (
                       <Button
                         size="icon-sm"
                         variant="ghost"

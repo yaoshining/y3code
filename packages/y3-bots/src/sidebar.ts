@@ -49,7 +49,8 @@ export function projectBotSidebar(input: BotSidebarInput) {
   const chats = input.chats
     .filter(({ chat }) => chat.botId === botId)
     .sort((left, right) => {
-      if (left.chat.kind !== right.chat.kind) return left.chat.kind === "home" ? -1 : 1;
+      if (left.chat.kind === "home" && right.chat.kind !== "home") return -1;
+      if (right.chat.kind === "home" && left.chat.kind !== "home") return 1;
       return (
         byNewest(left.latestActivityAt, right.latestActivityAt) || byUpdated(left.chat, right.chat)
       );
@@ -69,7 +70,9 @@ export function projectBotSidebar(input: BotSidebarInput) {
   const runs = input.runs
     .filter((run) => run.botId === botId && threads.get(run.chatId) === run.targetThreadId)
     .sort(byUpdated);
-  const visibleChats = chats.filter(({ chat }) => chat.status === "active");
+  const visibleChats = chats.filter(
+    ({ chat }) => chat.status === "active" && chat.detachedAt === undefined,
+  );
   const latestMessage = visibleChats.reduce<SidebarChatActivity | undefined>((latest, chat) => {
     if (chat.latestMessagePreview === null) return latest;
     return !latest || byNewest(chat.latestActivityAt, latest.latestActivityAt) < 0 ? chat : latest;
