@@ -170,7 +170,8 @@ it.each(["local", "peer"] as const)(
       locale: false,
     });
     const active = page.getByRole("link", { name: /Archive fixture Bot/ });
-    await userEvent.hover(active);
+    await expect.element(active).toBeVisible();
+    (active.element() as HTMLElement).focus();
     await userEvent.click(page.getByRole("button", { name: "Bot actions" }));
     await userEvent.click(page.getByRole("menuitem", { name: "Archive Bot" }));
     await expect.element(active).not.toBeInTheDocument();
@@ -540,7 +541,7 @@ it("keeps legacy backing projects out of ordinary project surfaces before and af
   await userEvent.keyboard("{Escape}");
   await expect.element(move).not.toBeInTheDocument();
 
-  await userEvent.hover(activeBot);
+  (activeBot.element() as HTMLElement).focus();
   await userEvent.click(page.getByRole("button", { name: "Bot actions" }));
   await userEvent.click(page.getByRole("menuitem", { name: "Delete Bot" }));
   const confirm = page.getByRole("alertdialog");
