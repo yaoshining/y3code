@@ -915,7 +915,11 @@ function BotChatView({
                 <span className="truncate">{chat.workspaceLabel}</span>
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                <BotAvatarGenerationAction environmentId={environmentId} bot={bot} />
+                <BotAvatarGenerationAction
+                  environmentId={environmentId}
+                  bot={bot}
+                  chatId={chat.id}
+                />
                 <Button
                   size="xs"
                   variant="ghost"
@@ -1016,6 +1020,7 @@ function BotChatView({
                     <BotAvatarProposals
                       environmentId={environmentId}
                       bot={bot}
+                      chatId={chat.id}
                       runRevision={activityStatus}
                     />
                     {selectedWorkers.length > 0 && (

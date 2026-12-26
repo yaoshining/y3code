@@ -11,9 +11,10 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarCandidates } from "./BotAvatarCandidates";
-import { avatarGenerationDraft, BotAvatarGenerator } from "./BotAvatarGenerator";
+import { BotAvatarGenerator } from "./BotAvatarGenerator";
 import { botAvatarEmoji, DEFAULT_BOT_AVATAR, sameBotAvatar } from "./botAvatar.logic";
 import { BotDialog, BotField } from "./BotControls";
+import { useBotAvatarGeneration } from "./useBotAvatarGeneration";
 import { useBotAvatarUpload, useCopyBotAvatarCandidate } from "./useBotAvatarUpload";
 
 const Picker = lazy(() =>
@@ -97,7 +98,12 @@ function BotAvatarPickerDialog({
   const [filename, setFilename] = useState<string | null>(null);
   const [resetVersion, setResetVersion] = useState(0);
   const [selected, setSelected] = useState<BotAvatarCandidateId | null>(null);
-  const [generation, setGeneration] = useState(() => avatarGenerationDraft(initialPrompt));
+  const generation = useBotAvatarGeneration({
+    environmentId,
+    active: mode === "ai",
+    targetId: JSON.stringify([botId, proposalId]),
+    ...(initialPrompt === undefined ? {} : { initialPrompt }),
+  });
   const { proposal } = generation;
   const [saving, setSaving] = useState(false);
   const pending = saving || generation.pending;
@@ -135,6 +141,12 @@ function BotAvatarPickerDialog({
         ? uploaded !== null
         : draft !== null);
 
+  function dismiss() {
+    if (saving) return;
+    generation.cancelGeneration({ dismissing: true });
+    onClose();
+  }
+
   async function confirm() {
     if (!enabled) return;
     if (mode === "ai" && candidate && proposal) {
@@ -166,12 +178,10 @@ function BotAvatarPickerDialog({
       width="avatar"
       title={<T>Choose avatar</T>}
       description={<T>Your choice stays in the draft until you save the form.</T>}
-      onClose={() => {
-        if (!pending) onClose();
-      }}
+      onClose={dismiss}
       footer={
         <>
-          <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
+          <Button type="button" variant="outline" disabled={saving} onClick={dismiss}>
             <T>Cancel</T>
           </Button>
           <Button type="button" variant="silk" disabled={!enabled} onClick={() => void confirm()}>
@@ -195,6 +205,7 @@ function BotAvatarPickerDialog({
           validateEmoji={botAvatarEmoji}
           onDraftChange={setDraft}
           onModeChange={(value) => {
+            if (value !== "ai") generation.cancelGeneration();
             setMode(value);
             setError(null);
           }}
@@ -287,8 +298,7 @@ function BotAvatarPickerDialog({
             <>
               <BotAvatarGenerator
                 environmentId={environmentId}
-                draft={generation}
-                onDraftChange={setGeneration}
+                generation={generation}
                 disabled={saving}
                 onGenerate={() => {
                   setSelected(null);

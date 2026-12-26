@@ -32,15 +32,18 @@ const encodePng = (header: Buffer, pixels: Buffer) =>
 const imageMimeTypes = { png: "image/png", webp: "image/webp", jpeg: "image/jpeg" } as const;
 type ImageMime = (typeof imageMimeTypes)[keyof typeof imageMimeTypes];
 
-export async function sanitizeAvatarImage(bytes: Buffer, expectedMime?: ImageMime) {
-  if (!bytes.length || bytes.length > BOT_AVATAR_MAX_UPLOAD_BYTES) throw corrupt();
-  const format = bytes.subarray(0, 8).equals(pngSignature)
+const imageFormat = (bytes: Buffer) =>
+  bytes.subarray(0, 8).equals(pngSignature)
     ? "png"
     : bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP"
       ? "webp"
       : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
         ? "jpeg"
         : null;
+
+export async function sanitizeAvatarImage(bytes: Buffer, expectedMime?: ImageMime) {
+  if (!bytes.length || bytes.length > BOT_AVATAR_MAX_UPLOAD_BYTES) throw corrupt();
+  const format = imageFormat(bytes);
   if (format === null || (expectedMime !== undefined && imageMimeTypes[format] !== expectedMime)) {
     throw corrupt();
   }
@@ -69,15 +72,100 @@ export async function sanitizeAvatarImage(bytes: Buffer, expectedMime?: ImageMim
   return { bytes: clean, mimeType: "image/png" } as const;
 }
 
-export function decodeAvatarBase64(value: string) {
+export const MAX_GENERATED_AVATAR_BYTES = 4 * 1024 * 1024;
+const MAX_GENERATED_SIDE = 2048;
+
+function isSingleJpeg(bytes: Buffer) {
+  let offset = 2; // SOI was checked by imageFormat.
+  let scan = false;
+  let sawScan = false;
+  while (offset < bytes.length) {
+    if (scan) {
+      offset = bytes.indexOf(0xff, offset);
+      if (offset === -1) return false;
+    }
+    if (bytes[offset++] !== 0xff) return false;
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (marker === undefined) return false;
+    if (scan && (marker === 0 || (marker >= 0xd0 && marker <= 0xd7))) continue;
+    if (marker === 0xd9) return sawScan && offset === bytes.length;
+    if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8) || offset + 2 > bytes.length)
+      return false;
+    const length = bytes.readUInt16BE(offset);
+    if (length < 2 || offset + length > bytes.length) return false;
+    offset += length;
+    scan = marker === 0xda;
+    sawScan ||= scan;
+  }
+  return false;
+}
+
+export async function sanitizeGeneratedAvatarImage(bytes: Buffer) {
+  if (!bytes.length || bytes.length > MAX_GENERATED_AVATAR_BYTES) throw corrupt();
+  const format = imageFormat(bytes);
+  if (format === null) throw corrupt();
+  if (format === "png") {
+    // libvips may only expose the first APNG frame.
+    let ended = false;
+    for (let offset = 8; offset + 12 <= bytes.length;) {
+      const type = bytes.toString("ascii", offset + 4, offset + 8);
+      const chunkLength = bytes.readUInt32BE(offset);
+      if (type === "acTL" || type === "fcTL" || type === "fdAT") throw corrupt();
+      offset += 12 + chunkLength;
+      if (offset > bytes.length) throw corrupt();
+      if (type === "IEND") {
+        if (offset !== bytes.length || chunkLength !== 0) throw corrupt();
+        ended = true;
+      }
+    }
+    if (!ended) throw corrupt();
+  } else if (
+    format === "webp" &&
+    (bytes.length < 20 || bytes.readUInt32LE(4) + 8 !== bytes.length)
+  ) {
+    throw corrupt();
+  } else if (format === "jpeg" && !isSingleJpeg(bytes)) {
+    throw corrupt();
+  }
+  const sharp: typeof import("sharp").default = requireSharp("sharp");
+  const input = sharp(bytes, {
+    failOn: "warning",
+    limitInputPixels: MAX_GENERATED_SIDE ** 2,
+  });
+  const metadata = await input.metadata();
   if (
-    value.length > Math.ceil(BOT_AVATAR_MAX_UPLOAD_BYTES / 3) * 4 ||
+    metadata.format !== format ||
+    !metadata.width ||
+    !metadata.height ||
+    metadata.width > MAX_GENERATED_SIDE ||
+    metadata.height > MAX_GENERATED_SIDE ||
+    (metadata.pages ?? 1) !== 1 ||
+    metadata.delay !== undefined
+  )
+    throw corrupt();
+  const clean = await input
+    .autoOrient()
+    .toColourspace("srgb")
+    .resize(512, 512, { fit: "cover", withoutEnlargement: true })
+    .png()
+    .toBuffer();
+  return { bytes: clean, mimeType: "image/png" } as const;
+}
+
+export function decodeAvatarBase64(value: string, maxBytes = BOT_AVATAR_MAX_UPLOAD_BYTES) {
+  if (
+    value.length > Math.ceil(maxBytes / 3) * 4 ||
     !/^[A-Za-z0-9+/]+={0,2}$/.test(value) ||
     value.length % 4 === 1
   )
     throw corrupt();
   const bytes = Buffer.from(value, "base64");
-  if (bytes.toString("base64").replace(/=+$/, "") !== value.replace(/=+$/, "")) throw corrupt();
+  if (
+    bytes.length > maxBytes ||
+    bytes.toString("base64").replace(/=+$/, "") !== value.replace(/=+$/, "")
+  )
+    throw corrupt();
   return bytes;
 }
 

@@ -9,6 +9,9 @@ import {
   type BotApplyAvatarProposalInput,
   type BotAvatarCreativeInput,
   type BotAvatarProposal,
+  type BotCancelAvatarGenerationInput,
+  type AuthSessionId,
+  type BotClientRequestId,
   type BotDiscardAvatarProposalInput,
   type BotDuplicateRolePresetInput,
   type BotGenerateAvatarCandidatesInput,
@@ -17,6 +20,7 @@ import {
   type BotRecord,
   type BotRolePreset,
   type BotRolePresetIdInput,
+  type BotTestImageGenConfigInput,
   type BotUndoAvatarChangeInput,
   type BotUploadAvatarImageInput,
   type BotUpsertRolePresetInput,
@@ -173,8 +177,8 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
             AND json_extract(h.previous_avatar, '$.assetId') = a.asset_id)
       ORDER BY a.rowid LIMIT 50`;
     for (const { assetId, mimeType } of stale) {
-      yield* removeFile(assetId, mimeType).pipe(
-        Effect.andThen(sql`DELETE FROM y3_bot_avatar_assets WHERE asset_id = ${assetId}`),
+      yield* sql`DELETE FROM y3_bot_avatar_assets WHERE asset_id = ${assetId}`.pipe(
+        Effect.andThen(removeFile(assetId, mimeType)),
         Effect.ignore,
       );
     }
@@ -241,17 +245,80 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
     result: Effect.Success<ReturnType<typeof generation.generate>>,
     bot?: BotRecord,
   ) => persistProposalWith(input, result, bot, Effect.succeed);
-  const generateAvatarCandidates = Effect.fn("BotRolesAndAvatars.generateAvatarCandidates")(
-    function* (input: BotGenerateAvatarCandidatesInput) {
-      if (input.botId !== undefined) yield* needActiveBot(input.botId);
-      const result = yield* generation.generate(input);
-      return yield* serialized(
-        Effect.gen(function* () {
-          const bot = input.botId === undefined ? undefined : yield* needActiveBot(input.botId);
-          return yield* persistProposal(input, result, bot);
+
+  type AvatarRequest = { controller: AbortController; committing: boolean };
+  const inFlight = new Map<string, AvatarRequest>();
+  const requestKey = (sessionId: AuthSessionId, requestId: BotClientRequestId) =>
+    `${sessionId.length}:${sessionId}${requestId}`;
+  const cancelAvatarGeneration = Effect.fn("BotRolesAndAvatars.cancelAvatarGeneration")(
+    ({ requestId }: BotCancelAvatarGenerationInput, sessionId: AuthSessionId) =>
+      Effect.sync(() => {
+        const request = inFlight.get(requestKey(sessionId, requestId));
+        if (request !== undefined && !request.committing) request.controller.abort();
+      }),
+  );
+  const withAvatarRequest = <A, E, R>(
+    sessionId: AuthSessionId,
+    requestId: BotClientRequestId | undefined,
+    use: (request: AvatarRequest) => Effect.Effect<A, E, R>,
+  ) => {
+    const key = requestId === undefined ? undefined : requestKey(sessionId, requestId);
+    return Effect.acquireUseRelease(
+      Effect.suspend(() => {
+        if (key !== undefined && inFlight.has(key)) return Effect.fail(conflict());
+        const request: AvatarRequest = { controller: new AbortController(), committing: false };
+        if (key !== undefined) inFlight.set(key, request);
+        return Effect.succeed(request);
+      }),
+      use,
+      () =>
+        Effect.sync(() => {
+          if (key !== undefined) inFlight.delete(key);
         }),
-      );
-    },
+    );
+  };
+  const testImageGenConfig = Effect.fn("BotRolesAndAvatars.testImageGenConfig")(
+    ({ requestId }: BotTestImageGenConfigInput, sessionId: AuthSessionId) =>
+      withAvatarRequest(sessionId, requestId, ({ controller }) =>
+        generation
+          .generate(
+            { prompt: "A simple graphic avatar on a solid background" },
+            1,
+            controller.signal,
+          )
+          .pipe(Effect.asVoid),
+      ),
+  );
+  const generateAvatarCandidates = Effect.fn("BotRolesAndAvatars.generateAvatarCandidates")(
+    (input: BotGenerateAvatarCandidatesInput, sessionId: AuthSessionId) =>
+      withAvatarRequest(sessionId, input.requestId, (request) =>
+        Effect.gen(function* () {
+          const signal = request.controller.signal;
+          const notCancelled = Effect.suspend(() =>
+            signal.aborted
+              ? Effect.fail(Generation.avatarGenerationError("cancelled"))
+              : Effect.void,
+          );
+          if (input.botId !== undefined) yield* needActiveBot(input.botId);
+          yield* notCancelled;
+          const result = yield* generation.generate(input, 2, signal);
+          return yield* serialized(
+            Effect.gen(function* () {
+              const bot = input.botId === undefined ? undefined : yield* needActiveBot(input.botId);
+              yield* notCancelled;
+              return yield* persistProposalWith(input, result, bot, (proposal) =>
+                Effect.suspend(() => {
+                  // Linearize cancellation immediately before releasing the staged SQL transaction.
+                  if (signal.aborted)
+                    return Effect.fail(Generation.avatarGenerationError("cancelled"));
+                  request.committing = true;
+                  return Effect.succeed(proposal);
+                }),
+              );
+            }),
+          );
+        }),
+      ),
   );
   const needAvatar = Effect.fn("BotRolesAndAvatars.needAvatar")(function* (
     proposalId: BotAvatarProposal["proposalId"],
@@ -380,6 +447,7 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
       }),
     );
     yield* publish(bot);
+    yield* reapCandidates(yield* now).pipe(Effect.ignore({ log: true }));
     return bot;
   }, serialized);
   const clearAvatarHistory = (botId: BotId) =>
@@ -396,7 +464,9 @@ export const make = Effect.fn("BotRolesAndAvatars.make")(function* (deps: {
     duplicateRolePreset,
     deleteRolePreset,
     uploadAvatarImage,
+    testImageGenConfig,
     generateAvatarCandidates,
+    cancelAvatarGeneration,
     listAvatarProposals,
     discardAvatarProposal,
     applyAvatarProposal,

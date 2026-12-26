@@ -3404,7 +3404,7 @@ const layerWsRpc = (
     }),
     layerVcsStatusAndWorkspaceWsRpc,
     layerTerminalWsRpc,
-    BotRpc.layer,
+    BotRpc.layer(currentSession.sessionId),
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;

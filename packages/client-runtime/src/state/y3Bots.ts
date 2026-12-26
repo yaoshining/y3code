@@ -3,7 +3,11 @@ import {
   Y3BotsError,
   ProjectId,
   isBotBackingProjectId,
+  type BotAvatarProposal,
+  type BotAvatarProposalId,
   type BotId,
+  type BotClientRequestId,
+  type BotRecord,
   type BotIndexEvent,
   type BotIndexSnapshot,
   type BotMemoryMutationResult,
@@ -12,6 +16,7 @@ import {
   type ServerConfig,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
@@ -34,6 +39,13 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
   requestScopedEnvironmentRead,
 } from "./runtime.ts";
+
+const isY3BotsError = Schema.is(Y3BotsError);
+
+export function botAvatarGenerationFailureReason(cause: Cause.Cause<unknown>) {
+  const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+  return isY3BotsError(error) ? error.avatarGenerationReason : undefined;
+}
 
 const emptyInput = {};
 const initial = Atom.make(AsyncResult.initial<never, never>());
@@ -341,6 +353,50 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       }),
     ),
   );
+  const botKey = (environmentId: EnvironmentId, botId: BotId) =>
+    JSON.stringify([environmentId, botId]);
+  const avatarWriteReceipt = Atom.family((_key: string) =>
+    Atom.make<string | undefined>(undefined),
+  );
+  function botDetailVersion(environmentId: EnvironmentId, botId: BotId) {
+    const receiptAtom = avatarWriteReceipt(botKey(environmentId, botId));
+    interface DetailVersion {
+      readonly receipt: string | undefined;
+      readonly snapshot: object | undefined;
+      readonly changes: number;
+      readonly updatedAt: string | undefined;
+      readonly version: object;
+    }
+    const signal = Atom.make((get): DetailVersion => {
+      const index = AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null);
+      const snapshot = index?.snapshotVersion;
+      const changes = index?.botChanges.get(botId) ?? 0;
+      const receipt = get(receiptAtom);
+      const previous = Option.getOrUndefined(get.self<DetailVersion>());
+      const sameIndex = previous?.snapshot === snapshot && previous?.changes === changes;
+      if (sameIndex && previous.receipt === receipt) return previous;
+      const updatedAt = sameIndex
+        ? previous.updatedAt
+        : index?.snapshot.bots.find(({ id }) => id === botId)?.updatedAt;
+      // A write reply and its first matching index upsert describe the same committed version.
+      const matchingUpsert =
+        previous !== undefined &&
+        previous.snapshot === snapshot &&
+        previous.receipt === receipt &&
+        changes === previous.changes + 1 &&
+        receipt !== undefined &&
+        updatedAt === receipt &&
+        previous.updatedAt !== updatedAt;
+      return {
+        receipt,
+        snapshot,
+        changes,
+        updatedAt,
+        version: matchingUpsert ? previous.version : {},
+      };
+    });
+    return Atom.map(signal, ({ version }) => version);
+  }
   const botRemovalVersion = Atom.family((environmentId: EnvironmentId) =>
     Atom.family((botId: BotId) =>
       Atom.make((get) => {
@@ -396,7 +452,11 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
-        if (tag === methods.listRolePresets || tag === methods.listEligibleBotsForProject)
+        if (
+          tag === methods.listRolePresets ||
+          tag === methods.listEligibleBotsForProject ||
+          tag === methods.getAvatarCapabilities
+        )
           return undefined;
         if (
           (tag === methods.listMemoryFiles ||
@@ -431,11 +491,15 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         }
         if (featureQuery) return featureInvalidation(environmentId)(tag);
         const botId = "botId" in input ? (input.botId ?? null) : null;
+        const botVersion: Atom.Atom<unknown> =
+          botId === null
+            ? liveIds(environmentId)
+            : tag === methods.get
+              ? botDetailVersion(environmentId, botId)
+              : botChangeVersion(environmentId)(botId);
         return Atom.make((get) => [
           get(invalidation(environmentId)(botId)),
-          botId === null
-            ? get(liveIds(environmentId))
-            : get(botChangeVersion(environmentId)(botId)),
+          get(botVersion),
           tag === methods.list || tag === methods.get
             ? get(availabilityVersion(environmentId))
             : undefined,
@@ -457,7 +521,115 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     return (target: Parameters<typeof raw>[0] | null) =>
       target === null ? initial : gated(target.environmentId)(raw(target));
   }
+  const getBot = query(methods.get);
   const listRolePresets = query(methods.listRolePresets);
+  const getAvatarCapabilities = query(methods.getAvatarCapabilities);
+  const rawAvatarProposals = query(methods.listAvatarProposals, true);
+  const emptyProposalIds: ReadonlySet<BotAvatarProposalId> = new Set<BotAvatarProposalId>();
+  // The registry keeps the atom alive; the single-level family can always find it again.
+  const avatarReview = Atom.family((_key: string) =>
+    Atom.make<{
+      pending: ReadonlySet<BotClientRequestId>;
+      unconfirmed: boolean;
+      known: ReadonlySet<BotAvatarProposalId>;
+      rejected: ReadonlySet<BotAvatarProposalId>;
+    }>({
+      pending: new Set<BotClientRequestId>(),
+      unconfirmed: false,
+      known: emptyProposalIds,
+      rejected: emptyProposalIds,
+    }).pipe(Atom.keepAlive),
+  );
+  const reviewedAvatarProposals = Atom.family((environmentId: EnvironmentId) =>
+    Atom.family((botId: BotId) => {
+      const raw = rawAvatarProposals({ environmentId, input: { botId } });
+      return Atom.transform(raw, (get) => {
+        const { pending, unconfirmed, known, rejected } = get(
+          avatarReview(botKey(environmentId, botId)),
+        );
+        const result = get(raw);
+        const quarantined = pending.size !== 0 || unconfirmed;
+        if (!quarantined && rejected.size === 0) return result;
+        return AsyncResult.map(result, (value) => ({
+          ...value,
+          proposals: value.proposals.filter(
+            ({ proposalId }) =>
+              !rejected.has(proposalId) && (!quarantined || known.has(proposalId)),
+          ),
+        }));
+      });
+    }),
+  );
+  function listAvatarProposals(target: Parameters<typeof rawAvatarProposals>[0]) {
+    const botId = target?.input.botId;
+    return target && botId != null
+      ? reviewedAvatarProposals(target.environmentId)(botId)
+      : rawAvatarProposals(target);
+  }
+  function refreshAvatarProposals(
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    botId: BotId | null,
+  ) {
+    registry.refresh(rawAvatarProposals({ environmentId, input: { botId } }));
+    registry.refresh(rawAvatarProposals({ environmentId, input: emptyInput }));
+  }
+  function beginAvatarProposalReview(
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    botId: BotId | undefined,
+    requestId: BotClientRequestId,
+  ) {
+    if (botId === undefined) return () => {};
+    const review = avatarReview(botKey(environmentId, botId));
+    const raw = rawAvatarProposals({ environmentId, input: { botId } });
+    registry.update(review, (state) => ({
+      ...state,
+      pending: new Set([...state.pending, requestId]),
+      // A chat refresh can read a committed proposal before the generation reply arrives.
+      known:
+        state.pending.size !== 0 || state.unconfirmed
+          ? state.known
+          : new Set(
+              AsyncResult.getOrElse(registry.get(raw), () => null)?.proposals.map(
+                ({ proposalId }) => proposalId,
+              ),
+            ),
+    }));
+    return (proposal: BotAvatarProposal | null, accepted: boolean) => {
+      const state = registry.get(review);
+      if (!state.pending.has(requestId)) return;
+      const pending = new Set(state.pending);
+      pending.delete(requestId);
+      // Listings carry no request ID, so an ambiguous failure cannot release unknown proposals.
+      const unconfirmed = state.unconfirmed || proposal === null;
+      registry.set(review, {
+        pending,
+        unconfirmed,
+        known:
+          pending.size === 0 && !unconfirmed
+            ? emptyProposalIds
+            : proposal && accepted
+              ? new Set([...state.known, proposal.proposalId])
+              : state.known,
+        rejected:
+          proposal && !accepted
+            ? new Set([...state.rejected, proposal.proposalId])
+            : state.rejected,
+      });
+      if (proposal && accepted) refreshAvatarProposals(registry, environmentId, botId);
+    };
+  }
+  function refreshAvatarDetail(
+    { environmentId }: { environmentId: EnvironmentId },
+    registry: AtomRegistry.AtomRegistry,
+    bot: BotRecord,
+  ) {
+    const visible = registry.get(visibleBot(environmentId)(bot.id));
+    if (visible === undefined || visible.updatedAt < bot.updatedAt) {
+      registry.set(avatarWriteReceipt(botKey(environmentId, bot.id)), bot.updatedAt);
+    }
+  }
   const listMemoryFiles = query(methods.listMemoryFiles);
   const readMemoryFile = query(methods.readMemoryFile);
   const listMemoryRevisions = query(methods.listMemoryRevisions);
@@ -496,19 +668,25 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             registry.refresh(listRolePresets({ environmentId, input: emptyInput }));
             return;
           }
-          const featureTag =
-            tag === methods.saveImageGenConfig
-              ? methods.getAvatarCapabilities
-              : tag === methods.generateAvatarCandidates ||
-                  tag === methods.applyAvatarProposal ||
-                  tag === methods.discardAvatarProposal ||
-                  tag === methods.undoAvatarChange
-                ? methods.listAvatarProposals
-                : tag === methods.confirmCreateProposal || tag === methods.cancelCreateProposal
-                  ? methods.listCreateProposals
-                  : null;
-          if (featureTag !== null) {
-            registry.update(featureInvalidation(environmentId)(featureTag), (value) => value + 1);
+          if (tag === methods.saveImageGenConfig) {
+            registry.refresh(getAvatarCapabilities({ environmentId, input: emptyInput }));
+            return;
+          }
+          if (tag === methods.generateAvatarCandidates) return;
+          if (
+            tag === methods.applyAvatarProposal ||
+            tag === methods.discardAvatarProposal ||
+            tag === methods.undoAvatarChange
+          ) {
+            const botId = "botId" in input ? (input.botId ?? null) : null;
+            refreshAvatarProposals(registry, environmentId, botId);
+            return;
+          }
+          if (tag === methods.confirmCreateProposal || tag === methods.cancelCreateProposal) {
+            registry.update(
+              featureInvalidation(environmentId)(methods.listCreateProposals),
+              (value) => value + 1,
+            );
           }
           if (
             tag === methods.confirmCreateProposal ||
@@ -579,7 +757,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       }
     },
     list: query(methods.list),
-    get: query(methods.get),
+    get: getBot,
     listTasks: query(methods.listTasks),
     listMemoryFiles,
     readMemoryFile,
@@ -613,15 +791,17 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     upsertRolePreset: command(methods.upsertRolePreset),
     duplicateRolePreset: command(methods.duplicateRolePreset),
     deleteRolePreset: command(methods.deleteRolePreset),
-    getAvatarCapabilities: query(methods.getAvatarCapabilities, true),
+    getAvatarCapabilities,
     saveImageGenConfig: command(methods.saveImageGenConfig),
     testImageGenConfig: command(methods.testImageGenConfig),
     uploadAvatarImage: command(methods.uploadAvatarImage),
     generateAvatarCandidates: command(methods.generateAvatarCandidates),
-    listAvatarProposals: query(methods.listAvatarProposals, true),
-    applyAvatarProposal: command(methods.applyAvatarProposal),
+    beginAvatarProposalReview,
+    cancelAvatarGeneration: command(methods.cancelAvatarGeneration),
+    listAvatarProposals,
+    applyAvatarProposal: command(methods.applyAvatarProposal, refreshAvatarDetail),
     discardAvatarProposal: command(methods.discardAvatarProposal),
-    undoAvatarChange: command(methods.undoAvatarChange),
+    undoAvatarChange: command(methods.undoAvatarChange, refreshAvatarDetail),
     listCreateProposals: query(methods.listCreateProposals, true),
     confirmCreateProposal: command(methods.confirmCreateProposal),
     cancelCreateProposal: command(methods.cancelCreateProposal),

@@ -1,22 +1,25 @@
 import { useAtomValue } from "@effect/atom-react";
+import { botAvatarGenerationFailureReason } from "@t3tools/client-runtime/state/y3Bots";
 import type {
   BotAvatarCapabilities,
+  BotAvatarGenerationFailureReason,
   BotImageGenConfigView,
   BotSaveImageGenConfigInput,
   EnvironmentId,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
-import { botModelLabel } from "./botModelDisplay";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
-import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentQuery, type EnvironmentQueryView } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotDialog, BotField, BotSelect } from "./BotControls";
-import { harnessKey, imageSourceLabels } from "./botImageGen";
+import { harnessKey, imageHarnessLabel, imageSourceLabels } from "./botImageGen";
 import { y3Bots } from "./state";
+import { avatarGenerationMessages } from "./useBotAvatarGeneration";
+import { useBotAvatarRequest } from "./useBotAvatarRequest";
 
 export function BotImageGenSettingsDialog({
   environmentId,
@@ -31,8 +34,10 @@ export function BotImageGenSettingsDialog({
   if (capabilities.data)
     return (
       <ImageGenSettings
+        key={environmentId}
         environmentId={environmentId}
         capabilities={capabilities.data}
+        capabilityQuery={capabilities}
         onClose={onClose}
       />
     );
@@ -75,6 +80,7 @@ function sameImageGenConfig(a: BotImageGenConfigView, b: BotImageGenConfigView) 
     a.harnessSelection?.model === b.harnessSelection?.model &&
     a.customApi?.baseUrl === b.customApi?.baseUrl &&
     a.customApi?.model === b.customApi?.model &&
+    a.customApi?.hasApiKey === b.customApi?.hasApiKey &&
     a.customApi?.size === b.customApi?.size &&
     a.customApi?.stylePrompt === b.customApi?.stylePrompt
   );
@@ -83,19 +89,23 @@ function sameImageGenConfig(a: BotImageGenConfigView, b: BotImageGenConfigView) 
 function ImageGenSettings({
   environmentId,
   capabilities,
+  capabilityQuery,
   onClose,
 }: {
   environmentId: EnvironmentId;
   capabilities: BotAvatarCapabilities;
+  capabilityQuery: EnvironmentQueryView<BotAvatarCapabilities>;
   onClose: () => void;
 }) {
   const gt = useGT();
   const resolve = useMessages();
   const canSave = useAtomValue(y3Bots.saveImageGenConfig.permissionAtom(environmentId));
   const canTest = useAtomValue(y3Bots.testImageGenConfig.permissionAtom(environmentId));
-  const save = useAtomCommand(y3Bots.saveImageGenConfig);
-  const test = useAtomCommand(y3Bots.testImageGenConfig);
-  const [saved, setSaved] = useState(capabilities.imageGenConfig);
+  const save = useAtomCommand(y3Bots.saveImageGenConfig, { reportFailure: false });
+  const test = useAtomCommand(y3Bots.testImageGenConfig, { reportFailure: false });
+  const testRequest = useBotAvatarRequest(environmentId, true, "image-gen-settings");
+  const [lastLoaded, setLastLoaded] = useState(capabilities.imageGenConfig);
+  const [saved, setSaved] = useState(lastLoaded);
   const [mode, setMode] = useState(saved.mode);
   const [harness, setHarness] = useState(
     saved.harnessSelection ? harnessKey(saved.harnessSelection) : null,
@@ -103,17 +113,40 @@ function ImageGenSettings({
   const [api, setApi] = useState(saved.customApi ?? blankApi);
   const [apiKeyAction, setKeyAction] = useState<BotSaveImageGenConfigInput["apiKeyAction"]>("keep");
   const [apiKey, setKey] = useState("");
-  const [pending, setPending] = useState(false);
-  const [notice, setNotice] = useState<"saved" | "tested" | "test-failed" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<"saved" | "tested" | null>(null);
+  const [failure, setFailure] = useState<
+    BotAvatarGenerationFailureReason | "save-failed" | "test-failed" | null
+  >(null);
+  const pending = saving || testRequest.pending;
+  const capabilitiesReady = capabilityQuery.isSuccess && !capabilityQuery.isPending;
   const chosen = capabilities.harnesses.find((entry) => harnessKey(entry) === harness);
+  const savedHarness = saved.harnessSelection;
+  const selectedHarness =
+    chosen ?? (savedHarness && harnessKey(savedHarness) === harness ? savedHarness : undefined);
   const current = {
     mode,
-    ...(mode === "harness" && chosen
-      ? { harnessSelection: { providerInstanceId: chosen.providerInstanceId, model: chosen.model } }
+    ...(mode === "harness" && selectedHarness
+      ? {
+          harnessSelection: {
+            providerInstanceId: selectedHarness.providerInstanceId,
+            model: selectedHarness.model,
+          },
+        }
       : {}),
     ...(mode === "custom_api" ? { customApi: api } : {}),
   };
   const dirty = !sameImageGenConfig(current, saved) || apiKeyAction !== "keep";
+  if (capabilitiesReady && capabilities.imageGenConfig !== lastLoaded) {
+    const live = capabilities.imageGenConfig;
+    setLastLoaded(live);
+    setSaved(live);
+    if (!dirty) {
+      setMode(live.mode);
+      setHarness(live.harnessSelection ? harnessKey(live.harnessSelection) : null);
+      setApi(live.customApi ?? blankApi);
+    }
+  }
   const valid =
     mode === "builtin_local" ||
     (mode === "harness"
@@ -121,20 +154,43 @@ function ImageGenSettings({
       : Boolean(
           api.baseUrl.trim() && api.model.trim() && (apiKeyAction !== "replace" || apiKey.trim()),
         ));
-  const enabled = canSave && valid && dirty && !pending;
+  const enabled =
+    canSave && valid && dirty && !pending && (mode !== "harness" || capabilitiesReady);
+  const testEnabled = canTest && !pending && !dirty && valid && capabilitiesReady;
+
+  async function testConnection() {
+    if (!testEnabled) return;
+    const requestId = testRequest.start();
+    if (requestId === null) return;
+    setNotice(null);
+    setFailure(null);
+    const result = await test({ environmentId, input: { requestId } });
+    if (!testRequest.finish(requestId)) return;
+    if (result._tag === "Success") {
+      setNotice("tested");
+    } else {
+      const reason = botAvatarGenerationFailureReason(result.cause) ?? "test-failed";
+      if (reason === "harness_unavailable") capabilityQuery.refresh();
+      setFailure(reason);
+    }
+  }
+
   return (
     <BotDialog
       width="avatar"
       title={<T>Image generation settings</T>}
       description={<T>Choose how this host generates Bot avatars.</T>}
       onClose={() => {
-        if (!pending) onClose();
+        if (saving) return;
+        testRequest.cancel();
+        onClose();
       }}
       onSubmit={async (event) => {
         event.preventDefault();
         if (!enabled) return;
-        setPending(true);
+        setSaving(true);
         setNotice(null);
+        setFailure(null);
         const { hasApiKey: _, baseUrl, model, stylePrompt, ...rest } = api;
         const result = await save({
           environmentId,
@@ -159,8 +215,13 @@ function ImageGenSettings({
               : {}),
           },
         });
-        setPending(false);
-        if (result._tag === "Failure") return;
+        setSaving(false);
+        if (result._tag === "Failure") {
+          const reason = botAvatarGenerationFailureReason(result.cause) ?? "save-failed";
+          if (reason === "harness_unavailable") capabilityQuery.refresh();
+          setFailure(reason);
+          return;
+        }
         setSaved(result.value);
         setApi(result.value.customApi ?? blankApi);
         setKey("");
@@ -172,16 +233,10 @@ function ImageGenSettings({
           <Button
             type="button"
             variant="outline"
-            disabled={!canTest || pending || dirty || !valid}
-            onClick={async () => {
-              setPending(true);
-              setNotice(null);
-              const result = await test({ environmentId, input: {} });
-              setNotice(result._tag === "Success" ? "tested" : "test-failed");
-              setPending(false);
-            }}
+            disabled={!testEnabled}
+            onClick={() => void testConnection()}
           >
-            <T>Test connection</T>
+            {testRequest.pending ? gt`Testing connection` : <T>Test connection</T>}
           </Button>
           <Button type="submit" variant="silk" disabled={!enabled}>
             <T>Save</T>
@@ -205,6 +260,7 @@ function ImageGenSettings({
           setKeyAction("keep");
           setKey("");
           setNotice(null);
+          setFailure(null);
         }}
       />
       {mode === "harness" &&
@@ -215,7 +271,7 @@ function ImageGenSettings({
             disabled={pending}
             choices={capabilities.harnesses.map((entry) => ({
               value: harnessKey(entry),
-              label: `${entry.label} · ${botModelLabel(entry.model)}`,
+              label: imageHarnessLabel(entry),
             }))}
             onChange={setHarness}
           />
@@ -316,13 +372,36 @@ function ImageGenSettings({
         <p role="status" className="text-sm">
           {notice === "saved" ? (
             <T>Image generation settings saved.</T>
-          ) : notice === "tested" ? (
-            <T>Image generation test succeeded.</T>
           ) : (
-            <T>Image generation test failed.</T>
+            <T>Image generation test succeeded.</T>
           )}
         </p>
       )}
+      {failure && (
+        <Alert variant="error" role="alert">
+          <AlertDescription>
+            {failure === "save-failed" ? (
+              resolve(msg("Could not save. Try again."))
+            ) : failure === "test-failed" ? (
+              <T>Image generation test failed.</T>
+            ) : (
+              resolve(avatarGenerationMessages[failure])
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+      {capabilityQuery.isPending ? (
+        <p role="status">
+          <T>Loading image generation capabilities…</T>
+        </p>
+      ) : capabilityQuery.error ? (
+        <div className="grid justify-items-start gap-2">
+          <p role="alert">{capabilityQuery.error}</p>
+          <Button type="button" variant="outline" onClick={capabilityQuery.refresh}>
+            <T>Retry</T>
+          </Button>
+        </div>
+      ) : null}
     </BotDialog>
   );
 }

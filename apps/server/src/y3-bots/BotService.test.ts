@@ -15,8 +15,9 @@ import * as WorkspacePreviewRevisions from "../assets/WorkspacePreviewRevisions.
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import { renderLocalAvatar } from "./BotAvatarRaster.ts";
-import { VerifiedAvatarHarnesses } from "./BotAvatarGeneration.ts";
+import { type AvatarHarness, VerifiedAvatarHarnesses } from "./BotAvatarGeneration.ts";
 import {
+  AuthSessionId,
   BotClientRequestId,
   BotAutomationId,
   isBotBackingProjectId,
@@ -71,6 +72,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -181,6 +183,7 @@ import migration8 from "./migrations/008_SkillAuthorizations.ts";
 import migration9 from "./migrations/009_WorkerFollowupRuns.ts";
 
 const node = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+const avatarSession = AuthSessionId.make("avatar-session");
 const decodeAvatarProposal = Schema.decodeUnknownEffect(BotAvatarProposal);
 const assetDependencies = Layer.mergeAll(
   WorkspacePreviewRevisions.layer,
@@ -289,6 +292,7 @@ const harness = (
     readonly schedulerTicked?: Queue.Queue<void>;
     readonly active?: boolean;
     readonly fileSystem?: FileSystem.FileSystem;
+    readonly beforeAvatarUuid?: Effect.Effect<void>;
   },
 ) => {
   const sources = new Map<string, Effect.Effect<void>>();
@@ -461,8 +465,35 @@ const harness = (
       ),
     ),
   );
-  const layer = BotRpc.layer.pipe(
-    Layer.provideMerge(Layer.merge(BotService.layer, scheduledTasks)),
+  const beforeAvatarUuid = options?.beforeAvatarUuid;
+  const botService =
+    beforeAvatarUuid === undefined
+      ? BotService.layer
+      : BotService.layer.pipe(
+          Layer.provide(
+            Layer.effect(
+              SecureRandom.SecureRandom,
+              Effect.map(SecureRandom.SecureRandom, (random) => {
+                function uuidV4(options?: {
+                  readonly format?: "string" | undefined;
+                }): Effect.Effect<string>;
+                function uuidV4<Format extends "string" | "bytes">(options: {
+                  readonly format: Format;
+                }): Effect.Effect<Format extends "bytes" ? Uint8Array : string>;
+                function uuidV4(options?: { readonly format?: "string" | "bytes" | undefined }) {
+                  const result: Effect.Effect<string | Uint8Array> =
+                    options?.format === "bytes"
+                      ? random.uuidV4({ format: "bytes" })
+                      : random.uuidV4();
+                  return Effect.andThen(beforeAvatarUuid!, result);
+                }
+                return { ...random, uuidV4 };
+              }),
+            ),
+          ),
+        );
+  const layer = BotRpc.layer(avatarSession).pipe(
+    Layer.provideMerge(Layer.merge(botService, scheduledTasks)),
     Layer.provideMerge(launch),
     Layer.provideMerge(
       Layer.mergeAll(BotBridge.layer, ServerEnvironment.layerIdentity, ServerSecretStore.layer),
@@ -843,6 +874,9 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
               prompt: "Robot",
               source: "builtin_local",
             }),
+            [rpc.cancelAvatarGeneration]: client[rpc.cancelAvatarGeneration]({
+              requestId: BotClientRequestId.make("cancel-avatar"),
+            }),
             [rpc.listAvatarProposals]: client[rpc.listAvatarProposals]({ botId }),
             [rpc.applyAvatarProposal]: client[rpc.applyAvatarProposal]({
               botId,
@@ -1067,7 +1101,7 @@ it.effect(
           prompt: "A bright compass robot",
           motif: "robot",
         } as const;
-        const proposal = yield* bots.generateAvatarCandidates(request);
+        const proposal = yield* bots.generateAvatarCandidates(request, avatarSession);
         expect(proposal.sourceKind).toBe("builtin_local");
         expect(proposal.candidates).toHaveLength(2);
         const [candidate, alternate] = proposal.candidates;
@@ -1124,7 +1158,7 @@ it.effect(
             resource: { _tag: "bot_avatar", botId: bot.id, assetId: candidate!.assetId },
           }).pipe(Effect.provide(signer)),
         ).toHaveProperty("relativeUrl");
-        const next = yield* bots.generateAvatarCandidates(request);
+        const next = yield* bots.generateAvatarCandidates(request, avatarSession);
         const nextCandidate = next.candidates[0]!;
         yield* bots.applyAvatarProposal({
           ...apply,
@@ -1132,8 +1166,8 @@ it.effect(
           candidateId: nextCandidate.candidateId,
           expectedUpdatedAt: replacement.updatedAt,
         });
-        const expires = yield* bots.generateAvatarCandidates(request);
-        const discarded = yield* bots.generateAvatarCandidates(request);
+        const expires = yield* bots.generateAvatarCandidates(request, avatarSession);
+        const discarded = yield* bots.generateAvatarCandidates(request, avatarSession);
         yield* bots.discardAvatarProposal({ botId: bot.id, proposalId: discarded.proposalId });
         const { assetId: presetAsset } = yield* bots.uploadAvatarImage({
           mimeType: "image/png",
@@ -1162,20 +1196,37 @@ it.effect(
           filename: string;
         }>`SELECT filename FROM y3_bot_avatar_assets ORDER BY filename`;
         expect(rows.map(({ filename }) => filename)).toEqual(filenames);
+        const reapedFilename = `${nextCandidate.assetId}.png`;
+        const reapedPath = path.join(directory, reapedFilename);
+        yield* fs.remove(reapedPath);
+        yield* fs.makeDirectory(reapedPath);
         const restored = yield* bots.undoAvatarChange({
           botId: bot.id,
           proposalId: next.proposalId,
         });
         expect(restored.avatar).toEqual(replacement.avatar);
-        expect((yield* bots.listAvatarProposals({ botId: bot.id })).undoableProposalId).toBeNull();
+        const remaining = filenames.filter((name) => name !== reapedFilename);
+        expect((yield* fs.stat(reapedPath)).type).toBe("Directory");
+        expect(yield* sql`SELECT filename FROM y3_bot_avatar_assets ORDER BY filename`).toEqual(
+          remaining.map((filename) => ({ filename })),
+        );
+        yield* fs.remove(reapedPath);
+        yield* expectCode(
+          bots.discardAvatarProposal({ botId: bot.id, proposalId: next.proposalId }),
+          "conflict",
+        );
+        const afterUndo = yield* bots.listAvatarProposals({ botId: bot.id });
+        expect(afterUndo.undoableProposalId).toBeNull();
+        expect(
+          afterUndo.proposals.find((entry) => entry.proposalId === next.proposalId)?.status,
+        ).toBe("applied");
         yield* expectCode(
           bots.undoAvatarChange({ botId: bot.id, proposalId: proposal.proposalId }),
           "conflict",
         );
         yield* sql`CREATE TRIGGER reject_candidate_proposal BEFORE INSERT ON y3_bot_avatar_proposals
           BEGIN SELECT RAISE(ABORT, 'fixture rejected avatar proposal'); END`;
-        yield* expectCode(bots.generateAvatarCandidates(request), "internal");
-        const remaining = filenames.filter((name) => name !== `${nextCandidate.assetId}.png`);
+        yield* expectCode(bots.generateAvatarCandidates(request, avatarSession), "internal");
         expect((yield* fs.readDirectory(directory)).toSorted()).toEqual(remaining);
         expect(yield* sql`SELECT filename FROM y3_bot_avatar_assets ORDER BY filename`).toEqual(
           remaining.map((filename) => ({ filename })),
@@ -1357,11 +1408,14 @@ it.live(
         yield* expectCode(bots.saveImageGenConfig({ ...api, apiKeyAction: "clear" }), "internal");
         expect(yield* secrets.get(secretName)).toEqual(secret);
         yield* sql`DROP TRIGGER reject_image_config_update`;
-        yield* bots.testImageGenConfig();
-        const images = yield* bots.generateAvatarCandidates({
-          source: "custom_api",
-          prompt: "A compass",
-        });
+        yield* bots.testImageGenConfig({}, avatarSession);
+        const images = yield* bots.generateAvatarCandidates(
+          {
+            source: "custom_api",
+            prompt: "A compass",
+          },
+          avatarSession,
+        );
         expect(images).toMatchObject({
           sourceKind: "custom_api",
           status: "pending",
@@ -1397,7 +1451,10 @@ it.live(
           apiKeyAction: "keep",
         });
         yield* expectCode(
-          bots.generateAvatarCandidates({ source: "custom_api", prompt: "A compass" }),
+          bots.generateAvatarCandidates(
+            { source: "custom_api", prompt: "A compass" },
+            avatarSession,
+          ),
           "unavailable",
         );
         expect(yield* bots.listAvatarProposals({ botId: null })).toEqual({
@@ -1431,11 +1488,17 @@ it.effect("advertises only live harness models with a verified image hook", () =
   Effect.gen(function* () {
     const config = yield* makeConfig;
     const verified = { ...models[0], label: "Verified image hook", mode: "standalone" } as const;
+    const counts: number[] = [];
     const hooks = VerifiedAvatarHarnesses.of([
       {
         ...verified,
-        generate: async ({ prompt, count }) =>
-          Array.from({ length: count }, (_, index) => renderLocalAvatar({ prompt }, index).bytes),
+        generate: async ({ prompt, count }) => {
+          counts.push(count);
+          return Array.from(
+            { length: count },
+            (_, index) => renderLocalAvatar({ prompt }, index).bytes,
+          );
+        },
       },
       { ...verified, model: "not-in-live-catalog", generate: async () => [] },
     ]);
@@ -1443,7 +1506,7 @@ it.effect("advertises only live harness models with a verified image hook", () =
       const bots = yield* getBots;
       expect((yield* bots.getAvatarCapabilities()).harnesses).toEqual([verified]);
       yield* expectCode(
-        bots.generateAvatarCandidates({ source: "harness", prompt: "Emblem" }),
+        bots.generateAvatarCandidates({ source: "harness", prompt: "Emblem" }, avatarSession),
         "unavailable",
       );
       yield* bots.saveImageGenConfig({
@@ -1451,21 +1514,195 @@ it.effect("advertises only live harness models with a verified image hook", () =
         harnessSelection: models[0],
         apiKeyAction: "keep",
       });
-      const proposal = yield* bots.generateAvatarCandidates({
-        source: "harness",
-        prompt: "Emblem",
-      });
+      yield* bots.testImageGenConfig({}, avatarSession);
+      for (const expected of [
+        { expectedHarnessId: models[1].providerInstanceId },
+        { expectedModel: "previous-model" },
+      ]) {
+        expect(
+          yield* Effect.flip(
+            bots.generateAvatarCandidates(
+              { source: "harness", prompt: "Emblem", ...expected },
+              avatarSession,
+            ),
+          ),
+        ).toMatchObject({
+          avatarGenerationReason: "harness_unavailable",
+          detail: expect.stringContaining("saved avatar harness or model changed"),
+        });
+      }
+      expect(counts).toEqual([1]);
+      const proposal = yield* bots.generateAvatarCandidates(
+        {
+          source: "harness",
+          prompt: "Emblem",
+          expectedHarnessId: models[0].providerInstanceId,
+          expectedModel: models[0].model,
+        },
+        avatarSession,
+      );
       expect(proposal).toMatchObject({
         sourceKind: "harness",
         sourceLabel: verified.label,
         candidates: [expect.anything(), expect.anything()],
       });
+      expect(counts).toEqual([1, 2]);
     }).pipe(
       Effect.provide(
         harness(config).layer.pipe(Layer.provide(Layer.succeed(VerifiedAvatarHarnesses, hooks))),
       ),
     );
   }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "does not persist or fall back on partial, cancelled, timed-out or pre-commit avatar generation",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const staged = yield* Deferred.make<void>();
+      const commitGate = yield* Deferred.make<void>();
+      let remainingIds = 0;
+      const runtime = harness(config, {
+        beforeAvatarUuid: Effect.suspend(() =>
+          --remainingIds === 0
+            ? Deferred.succeed(staged, undefined).pipe(Effect.andThen(Deferred.await(commitGate)))
+            : Effect.void,
+        ),
+      });
+      const requests = yield* Queue.unbounded<{ prompt: string; signal: AbortSignal }>();
+      const selected = yield* Queue.unbounded<(typeof models)[0]>();
+      let blockSelection = false;
+      let lists = 0;
+      const hook: AvatarHarness = {
+        ...models[0],
+        label: "Fixture",
+        mode: "standalone",
+        generate: async ({ prompt, signal }) => {
+          if (prompt === "partial") return [renderLocalAvatar({ prompt }, 0).bytes];
+          if (prompt === "commit")
+            return [0, 1].map((index) => renderLocalAvatar({ prompt }, index).bytes);
+          const stopped = new Promise<never>((_resolve, reject) => {
+            if (signal.aborted) reject(new Error("aborted"));
+            else
+              signal.addEventListener("abort", () => reject(new Error("aborted")), {
+                once: true,
+              });
+          });
+          Queue.offerUnsafe(requests, { prompt, signal });
+          return stopped;
+        },
+      };
+      const hooks = VerifiedAvatarHarnesses.of({
+        list: Effect.sync(() => {
+          lists++;
+          return [hook];
+        }),
+        select: (selection) =>
+          Effect.gen(function* () {
+            expect(selection).toEqual(models[0]);
+            if (blockSelection) {
+              yield* Queue.offer(selected, models[0]);
+              return yield* Effect.never;
+            }
+            return hook;
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const sql = yield* SqlClient.SqlClient;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* bots.saveImageGenConfig({
+          mode: "harness",
+          harnessSelection: models[0],
+          apiKeyAction: "keep",
+        });
+        const requestId = BotClientRequestId.make("avatar-request");
+        const otherSession = AuthSessionId.make("other-avatar-session");
+        const generate = (prompt: string, sessionId = avatarSession) =>
+          Effect.flip(
+            bots.generateAvatarCandidates({ requestId, prompt, source: "harness" }, sessionId),
+          );
+        expect(yield* generate("partial")).toMatchObject({
+          avatarGenerationReason: "generation_failed",
+        });
+
+        const running = yield* generate("cancel").pipe(Effect.forkScoped);
+        const cancelRequest = yield* Queue.take(requests);
+        expect(cancelRequest.prompt).toBe("cancel");
+        const other = yield* generate("other", otherSession).pipe(Effect.forkScoped);
+        const otherRequest = yield* Queue.take(requests);
+        expect(otherRequest.prompt).toBe("other");
+        yield* bots.cancelAvatarGeneration({ requestId }, avatarSession);
+        expect(yield* Fiber.join(running)).toMatchObject({ avatarGenerationReason: "cancelled" });
+        expect(cancelRequest.signal.aborted).toBe(true);
+        expect(otherRequest.signal.aborted).toBe(false);
+        yield* bots.cancelAvatarGeneration({ requestId }, otherSession);
+        expect(yield* Fiber.join(other)).toMatchObject({ avatarGenerationReason: "cancelled" });
+
+        const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        const testConnection = () => Effect.flip(client[rpc.testImageGenConfig]({ requestId }));
+        const settingsTest = yield* testConnection().pipe(Effect.forkScoped);
+        const settingsRequest = yield* Queue.take(requests);
+        expect(yield* generate("duplicate")).toMatchObject({ code: "conflict" });
+        yield* bots.cancelAvatarGeneration({ requestId }, otherSession);
+        expect(settingsRequest.signal.aborted).toBe(false);
+        yield* client[rpc.cancelAvatarGeneration]({ requestId });
+        expect(yield* Fiber.join(settingsTest)).toMatchObject({
+          avatarGenerationReason: "cancelled",
+        });
+        expect(settingsRequest.signal.aborted).toBe(true);
+
+        const settingsTimeout = yield* testConnection().pipe(Effect.forkScoped);
+        const settingsTimeoutRequest = yield* Queue.take(requests);
+        yield* TestClock.adjust("90 seconds");
+        expect(yield* Fiber.join(settingsTimeout)).toMatchObject({
+          avatarGenerationReason: "timeout",
+        });
+        expect(settingsTimeoutRequest.signal.aborted).toBe(true);
+
+        const timeout = yield* generate("timeout").pipe(Effect.forkScoped);
+        const timeoutRequest = yield* Queue.take(requests);
+        expect(timeoutRequest.prompt).toBe("timeout");
+        yield* TestClock.adjust("90 seconds");
+        expect(yield* Fiber.join(timeout)).toMatchObject({ avatarGenerationReason: "timeout" });
+        expect(timeoutRequest.signal.aborted).toBe(true);
+
+        const previousLists = lists;
+        blockSelection = true;
+        const resolving = yield* generate("not started").pipe(Effect.forkScoped);
+        yield* Queue.take(selected);
+        yield* bots.cancelAvatarGeneration({ requestId }, avatarSession);
+        expect(yield* Fiber.join(resolving)).toMatchObject({ avatarGenerationReason: "cancelled" });
+        const probing = yield* generate("not started").pipe(Effect.forkScoped);
+        yield* Queue.take(selected);
+        yield* TestClock.adjust("90 seconds");
+        expect(yield* Fiber.join(probing)).toMatchObject({ avatarGenerationReason: "timeout" });
+        expect(lists).toBe(previousLists);
+        blockSelection = false;
+
+        // Two asset/candidate pairs are staged before the proposal ID is assigned.
+        remainingIds = 5;
+        const completing = yield* generate("commit").pipe(Effect.forkScoped);
+        yield* Deferred.await(staged);
+        const directory = path.join(config.baseDir, "bots", "_assets");
+        yield* Effect.gen(function* () {
+          expect(yield* fs.readDirectory(directory)).toHaveLength(2);
+          yield* bots.cancelAvatarGeneration({ requestId }, avatarSession);
+        }).pipe(Effect.ensuring(Deferred.succeed(commitGate, undefined)));
+        expect(yield* Fiber.join(completing)).toMatchObject({
+          avatarGenerationReason: "cancelled",
+        });
+        expect(yield* fs.readDirectory(directory)).toEqual([]);
+        expect(yield* sql`SELECT asset_id FROM y3_bot_avatar_assets`).toEqual([]);
+        expect(yield* sql`SELECT id FROM y3_bot_avatar_proposals`).toEqual([]);
+      }).pipe(
+        Effect.provide(
+          runtime.layer.pipe(Layer.provide(Layer.succeed(VerifiedAvatarHarnesses, hooks))),
+        ),
+      );
+    }).pipe(Effect.provide(node)),
 );
 
 it.effect(

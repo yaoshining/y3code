@@ -52,6 +52,7 @@ import {
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import type { ProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import {
@@ -105,6 +106,30 @@ function codexStandaloneHome(commandPath: string): string | null {
 
 // Standalone updates locate their install through CODEX_HOME. Account and auth-overlay
 // homes can share an executable, so only the updater uses the executable's owning home.
+const CodexAvatarLaunch = Symbol("CodexAvatarLaunch");
+export interface CodexAvatarLaunchTarget {
+  readonly executable: () => Promise<string | undefined>;
+  readonly authHome: string;
+  readonly platform: NodeJS.Platform;
+  readonly environment: NodeJS.ProcessEnv;
+}
+
+export const allowsIsolatedCodexAvatarLaunch = (lockedFields: ReadonlyArray<string>) =>
+  !lockedFields.some(
+    (field) =>
+      field === "config.launchArgs" || field === "environment" || field.startsWith("environment."),
+  );
+
+export const codexAvatarLaunchFor = (
+  instance: ProviderInstance | undefined,
+  lockedFields: ReadonlyArray<string>,
+) =>
+  instance?.driverKind === DRIVER_KIND && allowsIsolatedCodexAvatarLaunch(lockedFields)
+    ? (instance as ProviderInstance & { [CodexAvatarLaunch]?: CodexAvatarLaunchTarget })[
+        CodexAvatarLaunch
+      ]
+    : undefined;
+
 function makeCodexMaintenanceResolver(
   sharedHomePath: string,
 ): ProviderMaintenanceCapabilitiesResolver {
@@ -417,6 +442,15 @@ export const CodexDriver: ProviderDriver<
     // The auth.json directory. Auth overlays use effectiveHomePath; the continuation key would
     // conflate them with shared homes.
     const accountKey = homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
+    const resolveExecutable = yield* SpawnExecutableResolution;
+    const platform = yield* HostProcess.Platform;
+    const avatarLaunch: CodexAvatarLaunchTarget = {
+      executable: async () =>
+        resolveExecutable(effectiveConfig.binaryPath.trim() || "codex", platform, processEnv),
+      authHome: accountKey,
+      platform,
+      environment: processEnv,
+    };
     const auth = yield* makeCodexCliAuth({
       instanceId,
       credentialKey: `codex:${accountKey}`,
@@ -581,6 +615,7 @@ export const CodexDriver: ProviderDriver<
       snapshot,
       snapshotForCwd,
       consumeResetCredit,
+      [CodexAvatarLaunch]: avatarLaunch,
       auth,
       invalidateCaches: codexHelper.invalidateAll,
       // On Windows the idle helper locks the executable the updater must replace.
@@ -588,6 +623,6 @@ export const CodexDriver: ProviderDriver<
       orchestrationAdapter,
       textGeneration,
       investigatesCheckout: true,
-    } satisfies ProviderInstance;
+    } satisfies ProviderInstance & { [CodexAvatarLaunch]: CodexAvatarLaunchTarget };
   }),
 };

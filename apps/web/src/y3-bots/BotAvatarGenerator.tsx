@@ -1,117 +1,50 @@
-import { useAtomValue } from "@effect/atom-react";
-import type {
-  BotAvatarProposal,
-  BotId,
-  BotImageGenConfig,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import type { BotAvatarProposal, EnvironmentId } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
-import { useEnvironmentQuery } from "../state/query";
-import { useAtomCommand } from "../state/use-atom-command";
 import { BotField, BotSelect } from "./BotControls";
 import { BotImageGenSettingsDialog } from "./BotImageGenSettingsDialog";
-import { imageSourceLabels, isImageSourceReady, localAvatarVariation } from "./botImageGen";
-import { y3Bots } from "./state";
-
-export interface BotAvatarGenerationDraft {
-  prompt: string;
-  source: BotImageGenConfig["mode"] | null;
-  proposal: BotAvatarProposal | null;
-  pending: boolean;
-  failed: boolean;
-}
-
-export function avatarGenerationDraft(prompt = ""): BotAvatarGenerationDraft {
-  return {
-    prompt: prompt.slice(0, 2048),
-    source: null,
-    proposal: null,
-    pending: false,
-    failed: false,
-  };
-}
+import { imageHarnessLabel, imageSourceLabels } from "./botImageGen";
+import { avatarGenerationMessages, type useBotAvatarGeneration } from "./useBotAvatarGeneration";
 
 export function BotAvatarGenerator({
   environmentId,
-  botId,
-  initialPrompt = "",
+  generation,
   disabled,
-  draft: controlled,
-  onDraftChange,
   regenerate = false,
   compact = false,
-  previousProposal,
   onGenerate,
 }: {
   environmentId: EnvironmentId;
-  botId?: BotId;
-  initialPrompt?: string;
+  generation: ReturnType<typeof useBotAvatarGeneration>;
   disabled: boolean;
-  draft?: BotAvatarGenerationDraft;
-  onDraftChange?: (draft: BotAvatarGenerationDraft) => void;
   regenerate?: boolean;
   compact?: boolean;
-  previousProposal?: BotAvatarProposal;
   onGenerate: (proposal: BotAvatarProposal) => void;
 }) {
   const gt = useGT();
   const resolve = useMessages();
-  const capabilities = useEnvironmentQuery(
-    y3Bots.getAvatarCapabilities({ environmentId, input: {} }),
-  );
-  const [local, setLocal] = useState(() => avatarGenerationDraft(initialPrompt));
-  const draft = controlled ?? local;
-  const setDraft = onDraftChange ?? setLocal;
-  const { prompt, pending, failed } = draft;
-  const lastProposal = draft.proposal ?? previousProposal;
-  const source =
-    draft.source ?? previousProposal?.sourceKind ?? capabilities.data?.imageGenConfig.mode ?? null;
+  const {
+    capabilities,
+    capabilityQuery,
+    harness,
+    source,
+    prompt,
+    pending,
+    failure,
+    lastProposal,
+    ready,
+  } = generation;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fieldsOpen, setFieldsOpen] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
-  const lock = useRef(false);
-  const allowed = useAtomValue(y3Bots.generateAvatarCandidates.permissionAtom(environmentId));
-  const generate = useAtomCommand(y3Bots.generateAvatarCandidates, { reportFailure: false });
-  const discard = useAtomCommand(y3Bots.discardAvatarProposal);
-  const canDiscard = useAtomValue(y3Bots.discardAvatarProposal.permissionAtom(environmentId));
-  const ready = source !== null && isImageSourceReady(source, capabilities.data);
   const blocked = disabled || pending;
-  const canGenerate = ready && allowed && prompt.trim() !== "" && !blocked;
+  const canGenerate = generation.canGenerate && !disabled;
   const showFields = !compact || fieldsOpen || (source !== null && !ready);
-
-  async function runGeneration() {
-    if (!canGenerate || source === null || lock.current) return;
-    lock.current = true;
-    setDraft({ ...draft, source, pending: true, failed: false });
-    const result = await generate({
-      environmentId,
-      input: {
-        prompt: prompt.trim(),
-        source,
-        ...localAvatarVariation(source, lastProposal?.proposalId),
-        ...(botId === undefined ? {} : { botId }),
-      },
-    });
-    if (result._tag === "Success" && lastProposal && canDiscard) {
-      await discard({
-        environmentId,
-        input: { botId: lastProposal.botId, proposalId: lastProposal.proposalId },
-      });
-    }
-    lock.current = false;
-    setDraft({
-      ...draft,
-      source,
-      pending: false,
-      failed: result._tag === "Failure",
-      proposal: result._tag === "Success" ? result.value : draft.proposal,
-    });
-    if (result._tag === "Success") onGenerate(result.value);
-  }
+  const checkingHarness = source === "harness" && capabilityQuery.isPending;
+  const harnessCheckError = source === "harness" ? capabilityQuery.error : null;
 
   return (
     <section className="grid gap-2">
@@ -127,16 +60,40 @@ export function BotAvatarGenerator({
             disabled={blocked}
             open={sourceOpen}
             onOpenChange={setSourceOpen}
-            onChange={(value) => setDraft({ ...draft, source: value, failed: false })}
+            onChange={generation.chooseSource}
           />
-          {source !== null && !ready && (
-            <p role="status" className="text-xs text-muted-foreground">
-              <T>
-                This source is unavailable. Configure it in image generation settings or choose a
-                different source.
-              </T>
-            </p>
+          {harness && (
+            <div className="text-xs wrap-anywhere text-muted-foreground">
+              {gt`Verified harness and model`}: {imageHarnessLabel(harness)}
+            </div>
           )}
+          {checkingHarness ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              <T>Loading image generation capabilities…</T>
+            </p>
+          ) : harnessCheckError ? (
+            <div className="grid justify-items-start gap-2">
+              <p role="alert" className="text-xs text-destructive-foreground">
+                {harnessCheckError}
+              </p>
+              <Button type="button" size="sm" variant="outline" onClick={capabilityQuery.refresh}>
+                <T>Retry</T>
+              </Button>
+            </div>
+          ) : source !== null && !ready ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              {source === "harness" && capabilities?.harnesses.length === 0 ? (
+                <T>
+                  No live harness and model have verified image generation support on this host.
+                </T>
+              ) : (
+                <T>
+                  This source is unavailable. Configure it in image generation settings or choose a
+                  different source.
+                </T>
+              )}
+            </p>
+          ) : null}
           <div className="justify-self-start">
             <Button
               type="button"
@@ -154,7 +111,7 @@ export function BotAvatarGenerator({
               disabled={blocked}
               rows={3}
               maxLength={2048}
-              onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
+              onChange={(event) => generation.setPrompt(event.target.value)}
             />
           </BotField>
         </>
@@ -164,7 +121,7 @@ export function BotAvatarGenerator({
           type="button"
           variant="outline"
           disabled={!canGenerate}
-          onClick={() => void runGeneration()}
+          onClick={() => void generation.runGeneration(onGenerate)}
         >
           {pending ? (
             <T>Generating avatars…</T>
@@ -174,6 +131,16 @@ export function BotAvatarGenerator({
             <T>Generate two candidates</T>
           )}
         </Button>
+        {pending && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!generation.canCancel}
+            onClick={() => generation.cancelGeneration()}
+          >
+            <T>Cancel generation</T>
+          </Button>
+        )}
         {compact && !showFields && (
           <Button
             type="button"
@@ -186,11 +153,13 @@ export function BotAvatarGenerator({
           </Button>
         )}
       </div>
-      {failed && (
-        <Alert variant="error">
-          <AlertTitle>
-            <T>Generation failed. The original avatar was not changed.</T>
-          </AlertTitle>
+      {failure === "cancelled" ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {resolve(avatarGenerationMessages.cancelled)}
+        </p>
+      ) : failure !== null ? (
+        <Alert variant="error" role="alert">
+          <AlertTitle>{resolve(avatarGenerationMessages[failure])}</AlertTitle>
           <AlertDescription>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -198,7 +167,7 @@ export function BotAvatarGenerator({
                 size="sm"
                 variant="outline"
                 disabled={!canGenerate}
-                onClick={() => void runGeneration()}
+                onClick={() => void generation.runGeneration(onGenerate)}
               >
                 <T>Retry</T>
               </Button>
@@ -217,7 +186,7 @@ export function BotAvatarGenerator({
             </div>
           </AlertDescription>
         </Alert>
-      )}
+      ) : null}
       {settingsOpen && (
         <BotImageGenSettingsDialog
           environmentId={environmentId}

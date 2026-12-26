@@ -155,6 +155,7 @@ describe("WebSocket RPC contracts", () => {
         methods.testImageGenConfig,
         methods.uploadAvatarImage,
         methods.generateAvatarCandidates,
+        methods.cancelAvatarGeneration,
         methods.applyAvatarProposal,
         methods.discardAvatarProposal,
         methods.undoAvatarChange,

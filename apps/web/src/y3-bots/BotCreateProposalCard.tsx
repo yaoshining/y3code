@@ -20,7 +20,7 @@ import { useEnvironmentQueryData } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarCandidates } from "./BotAvatarCandidates";
-import { avatarGenerationDraft, BotAvatarGenerator } from "./BotAvatarGenerator";
+import { BotAvatarGenerator } from "./BotAvatarGenerator";
 import { botCapabilityResult } from "./botCapability";
 import {
   BotCard,
@@ -40,6 +40,7 @@ import {
   CreateBotDialog,
 } from "./CreateBotDialog";
 import { y3Bots } from "./state";
+import { useBotAvatarGeneration } from "./useBotAvatarGeneration";
 import { useRefreshBotProposals } from "./useRefreshBotProposals";
 
 export function useThreadBotCreateProposals(
@@ -98,7 +99,18 @@ function BotCreateProposalCard({
   const [refine, setRefine] = useState(false);
   const [conflicted, setConflicted] = useState(false);
   const initialPrompt = gt`Avatar for ${{ name: proposal.name }}. ${{ role: proposal.role }}`;
-  const [generation, setGeneration] = useState(() => avatarGenerationDraft(initialPrompt.trim()));
+  const generation = useBotAvatarGeneration({
+    environmentId,
+    initialPrompt: initialPrompt.trim(),
+    targetId: proposal.proposalId,
+    active:
+      canGenerate &&
+      !cancelled &&
+      !created &&
+      !conflicted &&
+      !refine &&
+      proposal.status === "pending",
+  });
   const [chosenId, setChosenId] = useState<BotAvatarCandidateId | null>(null);
   const lock = useRef(false);
   const createdId = proposal.createdBotId ?? created?.id;
@@ -299,8 +311,7 @@ function BotCreateProposalCard({
           {canGenerate && (
             <BotAvatarGenerator
               environmentId={environmentId}
-              draft={generation}
-              onDraftChange={setGeneration}
+              generation={generation}
               disabled={pending || refine}
               compact
               regenerate

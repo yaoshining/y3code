@@ -172,6 +172,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [Y3_BOTS_WS_METHODS.testImageGenConfig]: AuthSettingsWriteScope,
   [Y3_BOTS_WS_METHODS.uploadAvatarImage]: AuthSettingsWriteScope,
   [Y3_BOTS_WS_METHODS.generateAvatarCandidates]: AuthSettingsWriteScope,
+  [Y3_BOTS_WS_METHODS.cancelAvatarGeneration]: AuthSettingsWriteScope,
   [Y3_BOTS_WS_METHODS.listAvatarProposals]: AuthOrchestrationReadScope,
   [Y3_BOTS_WS_METHODS.applyAvatarProposal]: AuthSettingsWriteScope,
   [Y3_BOTS_WS_METHODS.discardAvatarProposal]: AuthSettingsWriteScope,

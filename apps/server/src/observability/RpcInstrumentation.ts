@@ -62,6 +62,7 @@ const RPC_AGGREGATES = {
   [Y3_BOTS_WS_METHODS.testImageGenConfig]: "y3Bots",
   [Y3_BOTS_WS_METHODS.uploadAvatarImage]: "y3Bots",
   [Y3_BOTS_WS_METHODS.generateAvatarCandidates]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.cancelAvatarGeneration]: "y3Bots",
   [Y3_BOTS_WS_METHODS.listAvatarProposals]: "y3Bots",
   [Y3_BOTS_WS_METHODS.applyAvatarProposal]: "y3Bots",
   [Y3_BOTS_WS_METHODS.discardAvatarProposal]: "y3Bots",

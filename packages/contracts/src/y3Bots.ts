@@ -559,8 +559,17 @@ export type BotIndexDelta = typeof BotIndexDelta.Type;
 export const BotIndexEvent = Schema.Union([BotIndexSnapshot, BotIndexDelta]);
 export type BotIndexEvent = typeof BotIndexEvent.Type;
 
+export const BotAvatarGenerationFailureReason = Schema.Literals([
+  "cancelled",
+  "timeout",
+  "generation_failed",
+  "harness_unavailable",
+]);
+export type BotAvatarGenerationFailureReason = typeof BotAvatarGenerationFailureReason.Type;
+
 export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError", {
   reason: Schema.optionalKey(BotProviderCapabilityReason),
+  avatarGenerationReason: Schema.optionalKey(BotAvatarGenerationFailureReason),
   blockingReasonCode: Schema.optionalKey(BotThreadBlockingReason),
   code: Schema.Literals([
     "disabled",
@@ -872,7 +881,16 @@ export const BotGenerateAvatarCandidatesInput = Schema.Struct({
   ...BotAvatarCreativeInput.fields,
   source: BotImageGenMode,
   botId: Schema.optionalKey(BotId),
+  requestId: Schema.optionalKey(BotClientRequestId),
+  expectedHarnessId: Schema.optionalKey(BotImageGenHarnessSelection.fields.providerInstanceId),
+  expectedModel: Schema.optionalKey(BotImageGenHarnessSelection.fields.model),
 });
+export const BotTestImageGenConfigInput = Schema.Struct({
+  requestId: Schema.optionalKey(BotClientRequestId),
+});
+export type BotTestImageGenConfigInput = typeof BotTestImageGenConfigInput.Type;
+export const BotCancelAvatarGenerationInput = Schema.Struct({ requestId: BotClientRequestId });
+export type BotCancelAvatarGenerationInput = typeof BotCancelAvatarGenerationInput.Type;
 const BotAvatarCandidates = Schema.Array(
   Schema.Struct({
     candidateId: BotAvatarCandidateId,
@@ -1047,6 +1065,7 @@ export const Y3_BOTS_WS_METHODS = {
   testImageGenConfig: "y3Bots.testImageGenConfig",
   uploadAvatarImage: "y3Bots.uploadAvatarImage",
   generateAvatarCandidates: "y3Bots.generateAvatarCandidates",
+  cancelAvatarGeneration: "y3Bots.cancelAvatarGeneration",
   listAvatarProposals: "y3Bots.listAvatarProposals",
   applyAvatarProposal: "y3Bots.applyAvatarProposal",
   discardAvatarProposal: "y3Bots.discardAvatarProposal",
@@ -1115,13 +1134,14 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.deleteRolePreset, BotRolePresetIdInput, Schema.Void),
   botRpc(methods.getAvatarCapabilities, EmptyInput, BotAvatarCapabilities),
   botRpc(methods.saveImageGenConfig, BotSaveImageGenConfigInput, BotImageGenConfigView),
-  botRpc(methods.testImageGenConfig, EmptyInput, Schema.Void),
+  botRpc(methods.testImageGenConfig, BotTestImageGenConfigInput, Schema.Void),
   botRpc(
     methods.uploadAvatarImage,
     BotUploadAvatarImageInput,
     Schema.Struct({ assetId: BotAvatarAssetId }),
   ),
   botRpc(methods.generateAvatarCandidates, BotGenerateAvatarCandidatesInput, BotAvatarProposal),
+  botRpc(methods.cancelAvatarGeneration, BotCancelAvatarGenerationInput, Schema.Void),
   botRpc(methods.listAvatarProposals, BotListAvatarProposalsInput, BotListAvatarProposalsResult),
   botRpc(methods.applyAvatarProposal, BotApplyAvatarProposalInput, BotRecord),
   botRpc(methods.discardAvatarProposal, BotDiscardAvatarProposalInput, BotAvatarProposal),

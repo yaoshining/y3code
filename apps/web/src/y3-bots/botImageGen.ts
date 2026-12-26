@@ -39,6 +39,22 @@ export function harnessKey(selection: NonNullable<BotImageGenConfig["harnessSele
   return JSON.stringify([selection.providerInstanceId, selection.model]);
 }
 
+export function imageHarnessLabel({
+  label,
+  providerInstanceId,
+  model,
+}: BotAvatarCapabilities["harnesses"][number]) {
+  const instance = label === providerInstanceId ? label : `${label} · ${providerInstanceId}`;
+  return `${instance} · ${model}`;
+}
+
+export function configuredImageHarness(capabilities: BotAvatarCapabilities | null) {
+  const selection = capabilities?.imageGenConfig.harnessSelection;
+  return selection === undefined
+    ? undefined
+    : capabilities?.harnesses.find((item) => harnessKey(item) === harnessKey(selection));
+}
+
 export function isImageSourceReady(
   source: BotImageGenConfig["mode"],
   capabilities: BotAvatarCapabilities | null,
@@ -46,9 +62,5 @@ export function isImageSourceReady(
   if (source === "builtin_local") return true;
   if (!capabilities || capabilities.imageGenConfig.mode !== source) return false;
   if (source === "custom_api") return capabilities.imageGenConfig.customApi !== undefined;
-  const configured = capabilities.imageGenConfig.harnessSelection;
-  return (
-    configured !== undefined &&
-    capabilities.harnesses.some((item) => harnessKey(item) === harnessKey(configured))
-  );
+  return configuredImageHarness(capabilities) !== undefined;
 }

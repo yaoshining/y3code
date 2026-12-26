@@ -1,4 +1,9 @@
-import { Y3_BOTS_WS_METHODS as methods, Y3BotsError, Y3BotsRpcGroup } from "@t3tools/contracts";
+import {
+  type AuthSessionId,
+  Y3_BOTS_WS_METHODS as methods,
+  Y3BotsError,
+  Y3BotsRpcGroup,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
@@ -7,6 +12,7 @@ import * as ServerConfig from "../config.ts";
 import * as BotService from "./BotService.ts";
 
 const layerHandlers = (
+  sessionId: AuthSessionId,
   botsEnabled: boolean,
   mcp?: OrchestratorMcpService.OrchestratorMcpService["Service"],
 ) =>
@@ -63,9 +69,13 @@ const layerHandlers = (
         [methods.deleteRolePreset]: service?.deleteRolePreset ?? unavailable,
         [methods.getAvatarCapabilities]: service?.getAvatarCapabilities ?? unavailable,
         [methods.saveImageGenConfig]: service?.saveImageGenConfig ?? unavailable,
-        [methods.testImageGenConfig]: service?.testImageGenConfig ?? unavailable,
+        [methods.testImageGenConfig]: (input) =>
+          service?.testImageGenConfig(input, sessionId) ?? unavailable(),
         [methods.uploadAvatarImage]: service?.uploadAvatarImage ?? unavailable,
-        [methods.generateAvatarCandidates]: service?.generateAvatarCandidates ?? unavailable,
+        [methods.generateAvatarCandidates]: (input) =>
+          service?.generateAvatarCandidates(input, sessionId) ?? unavailable(),
+        [methods.cancelAvatarGeneration]: (input) =>
+          service?.cancelAvatarGeneration(input, sessionId) ?? unavailable(),
         [methods.listAvatarProposals]: service?.listAvatarProposals ?? unavailable,
         [methods.applyAvatarProposal]: service?.applyAvatarProposal ?? unavailable,
         [methods.discardAvatarProposal]: service?.discardAvatarProposal ?? unavailable,
@@ -77,14 +87,15 @@ const layerHandlers = (
     }),
   );
 
-export const layer = Layer.unwrap(
-  Effect.map(ServerConfig.ServerConfig, ({ botsEnabled }) =>
-    botsEnabled
-      ? Layer.unwrap(
-          Effect.map(OrchestratorMcpService.OrchestratorMcpService, (mcp) =>
-            layerHandlers(true, mcp),
-          ),
-        ).pipe(Layer.provide(OrchestratorMcpService.layerLocal))
-      : layerHandlers(false),
-  ),
-);
+export const layer = (sessionId: AuthSessionId) =>
+  Layer.unwrap(
+    Effect.map(ServerConfig.ServerConfig, ({ botsEnabled }) =>
+      botsEnabled
+        ? Layer.unwrap(
+            Effect.map(OrchestratorMcpService.OrchestratorMcpService, (mcp) =>
+              layerHandlers(sessionId, true, mcp),
+            ),
+          ).pipe(Layer.provide(OrchestratorMcpService.layerLocal))
+        : layerHandlers(sessionId, false),
+    ),
+  );

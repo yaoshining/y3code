@@ -69,6 +69,10 @@ export class ProviderRegistry extends Context.Service<
   ProviderRegistry,
   {
     readonly getProviders: Effect.Effect<ReadonlyArray<ServerProvider>>;
+    /** Wait for the current instance's health check rather than returning its boot placeholder. */
+    readonly getCheckedProvider: (
+      instance: ProviderInstance,
+    ) => Effect.Effect<ServerProvider | undefined>;
     readonly preloadAdapter: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
 
     readonly refresh: (
@@ -865,6 +869,24 @@ export const layer = Layer.effect(
       instanceRegistry
         .getInstance(instance.instanceId)
         .pipe(Effect.map((current) => current === instance));
+
+    const getCheckedProvider = Effect.fn("ProviderRegistry.getCheckedProvider")(function* (
+      instance: ProviderInstance,
+    ) {
+      // Subscribe before reading: the driver records its check before the registry publishes it.
+      const changes = yield* PubSub.subscribe(changesPubSub);
+      while (yield* isCurrentInstance(instance)) {
+        if (!(yield* instance.snapshot.isAwaitingFirstCheck ?? Effect.succeed(false))) {
+          const checked = yield* instance.snapshot.getSnapshot;
+          const published = (yield* Ref.get(providersRef)).find(
+            (provider) => provider.instanceId === instance.instanceId,
+          );
+          if (published?.checkedAt === checked.checkedAt)
+            return (yield* isCurrentInstance(instance)) ? published : undefined;
+        }
+        yield* PubSub.take(changes);
+      }
+    }, Effect.scoped);
 
     const refreshOneSource = Effect.fn("refreshOneSource")(function* (instance: ProviderInstance) {
       const providerSource = buildSnapshotSource(instance);
@@ -1750,6 +1772,7 @@ export const layer = Layer.effect(
 
     return {
       getProviders: Ref.get(providersRef),
+      getCheckedProvider,
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
@@ -1802,6 +1825,7 @@ export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
   ProviderRegistry,
   ProviderRegistry.of({
     getProviders: Effect.succeed([]),
+    getCheckedProvider: Effect.fn("ProviderRegistry.getCheckedProvider")(() => Effect.undefined),
     preloadAdapter: Effect.fn("ProviderRegistry.preloadAdapter")(() => Effect.void),
     refresh: Effect.fn("ProviderRegistry.refresh")(() => Effect.succeed([])),
     refreshInstance: Effect.fn("ProviderRegistry.refreshInstance")(() => Effect.succeed([])),

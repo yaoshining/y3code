@@ -3,6 +3,7 @@ import type {
   BotAvatarCandidateId,
   BotAvatarProposal,
   BotAvatarProposalId,
+  BotChatId,
   BotRecord,
   EnvironmentId,
 } from "@t3tools/contracts";
@@ -10,7 +11,7 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { T, useMessages } from "gt-react";
 import { ImagePlusIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { useEnvironmentQuery } from "../state/query";
@@ -22,14 +23,17 @@ import { avatarProposalApplyInput, avatarProposalUndoInput } from "./botAvatarPr
 import { BotCard, BotDialog } from "./BotControls";
 import { imageSourceLabels } from "./botImageGen";
 import { y3Bots } from "./state";
+import { useBotAvatarGeneration } from "./useBotAvatarGeneration";
 import { useRefreshBotProposals } from "./useRefreshBotProposals";
 
 export function BotAvatarGenerationAction({
   environmentId,
   bot,
+  chatId,
 }: {
   environmentId: EnvironmentId;
   bot: BotRecord;
+  chatId: BotChatId;
 }) {
   const canGenerate = useAtomValue(y3Bots.generateAvatarCandidates.permissionAtom(environmentId));
   const [open, setOpen] = useState(false);
@@ -46,9 +50,12 @@ export function BotAvatarGenerationAction({
         <T>Generate AI avatar</T>
       </Button>
       {open && (
-        <BotDialog
+        <BotAvatarGenerationDialog
+          environmentId={environmentId}
+          botId={bot.id}
+          chatId={chatId}
+          active={canGenerate && bot.status === "active"}
           title={<T>Generate AI avatar</T>}
-          width="avatar"
           description={
             <T>
               Generate two candidates to review in chat. Your current avatar stays unchanged until
@@ -56,26 +63,67 @@ export function BotAvatarGenerationAction({
             </T>
           }
           onClose={() => setOpen(false)}
-        >
-          <BotAvatarGenerator
-            environmentId={environmentId}
-            botId={bot.id}
-            disabled={false}
-            onGenerate={() => setOpen(false)}
-          />
-        </BotDialog>
+        />
       )}
     </>
+  );
+}
+
+function BotAvatarGenerationDialog({
+  environmentId,
+  botId,
+  chatId,
+  active,
+  previousProposal,
+  title,
+  description,
+  onClose,
+}: {
+  environmentId: EnvironmentId;
+  botId: BotRecord["id"];
+  chatId: BotChatId;
+  active: boolean;
+  previousProposal?: BotAvatarProposal;
+  title: ReactNode;
+  description: ReactNode;
+  onClose: () => void;
+}) {
+  const generation = useBotAvatarGeneration({
+    environmentId,
+    botId,
+    targetId: chatId,
+    active,
+    ...(previousProposal ? { initialPrompt: previousProposal.prompt, previousProposal } : {}),
+  });
+  return (
+    <BotDialog
+      width="avatar"
+      title={title}
+      description={description}
+      onClose={() => {
+        generation.cancelGeneration({ dismissing: true });
+        onClose();
+      }}
+    >
+      <BotAvatarGenerator
+        environmentId={environmentId}
+        generation={generation}
+        disabled={false}
+        onGenerate={onClose}
+      />
+    </BotDialog>
   );
 }
 
 export function BotAvatarProposals({
   environmentId,
   bot,
+  chatId,
   runRevision,
 }: {
   environmentId: EnvironmentId;
   bot: BotRecord;
+  chatId: BotChatId;
   runRevision: string | null;
 }) {
   const query = useEnvironmentQuery(
@@ -96,6 +144,7 @@ export function BotAvatarProposals({
           key={proposal.proposalId}
           environmentId={environmentId}
           bot={bot}
+          chatId={chatId}
           proposal={proposal}
           undoableProposalId={undoableProposalId}
           onConflict={() => {
@@ -111,12 +160,14 @@ export function BotAvatarProposals({
 function BotAvatarProposalCard({
   environmentId,
   bot,
+  chatId,
   proposal,
   undoableProposalId,
   onConflict,
 }: {
   environmentId: EnvironmentId;
   bot: BotRecord;
+  chatId: BotChatId;
   proposal: BotAvatarProposal;
   undoableProposalId: BotAvatarProposalId | null;
   onConflict: () => void;
@@ -261,22 +312,18 @@ function BotAvatarProposalCard({
         </>
       )}
       {regenerating && (
-        <BotDialog
-          width="avatar"
+        <BotAvatarGenerationDialog
+          environmentId={environmentId}
+          botId={bot.id}
+          chatId={chatId}
+          active={
+            canGenerate && canDiscard && proposal.status === "pending" && bot.status === "active"
+          }
+          previousProposal={proposal}
           title={<T>Regenerate</T>}
           description={<T>Your current avatar stays unchanged until you apply a candidate.</T>}
           onClose={() => setRegenerating(false)}
-        >
-          <BotAvatarGenerator
-            environmentId={environmentId}
-            botId={bot.id}
-            initialPrompt={proposal.prompt}
-            previousProposal={proposal}
-            disabled={pending}
-            regenerate
-            onGenerate={() => setRegenerating(false)}
-          />
-        </BotDialog>
+        />
       )}
       {(outdated || conflicted) && (
         <p role="alert" className="text-sm text-warning-foreground">

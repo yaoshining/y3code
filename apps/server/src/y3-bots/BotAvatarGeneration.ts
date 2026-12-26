@@ -3,11 +3,12 @@ import * as NodeHttp from "node:http";
 import * as NodeHttps from "node:https";
 import * as NodeNet from "node:net";
 import {
-  BOT_AVATAR_MAX_UPLOAD_BYTES,
   BotImageGenConfig,
   Y3BotsError,
   type BotAvatarCapabilities,
   type BotAvatarCreativeInput,
+  type BotAvatarGenerationFailureReason,
+  type BotGenerateAvatarCandidatesInput,
   type BotImageGenConfigView,
   type BotSaveImageGenConfigInput,
   type BotUploadAvatarImageInput,
@@ -24,9 +25,15 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as McpWebhookTransport from "../mcp/McpWebhookTransport.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { avatarStorageError } from "./BotAvatarAssets.ts";
-import { decodeAvatarBase64, renderLocalAvatar, sanitizeAvatarImage } from "./BotAvatarRaster.ts";
+import {
+  MAX_GENERATED_AVATAR_BYTES,
+  decodeAvatarBase64,
+  renderLocalAvatar,
+  sanitizeAvatarImage,
+  sanitizeGeneratedAvatarImage,
+} from "./BotAvatarRaster.ts";
 
-type Harness = BotAvatarCapabilities["harnesses"][number] & {
+export type AvatarHarness = BotAvatarCapabilities["harnesses"][number] & {
   readonly generate: (input: {
     readonly prompt: string;
     readonly count: 1 | 2;
@@ -34,11 +41,16 @@ type Harness = BotAvatarCapabilities["harnesses"][number] & {
   }) => Promise<ReadonlyArray<Buffer>>;
 };
 
+type HarnessSelection = Pick<AvatarHarness, "providerInstanceId" | "model">;
+
 // Only a trusted host integration can register a verified image hook; chat model names aren't hooks.
-export const VerifiedAvatarHarnesses = Context.Reference<ReadonlyArray<Harness>>(
-  "t3/y3-bots/VerifiedAvatarHarnesses",
-  { defaultValue: () => [] },
-);
+export const VerifiedAvatarHarnesses = Context.Reference<
+  | ReadonlyArray<AvatarHarness>
+  | {
+      readonly list: Effect.Effect<ReadonlyArray<AvatarHarness>>;
+      readonly select: (selection: HarnessSelection) => Effect.Effect<AvatarHarness | undefined>;
+    }
+>("t3/y3-bots/VerifiedAvatarHarnesses", { defaultValue: () => [] });
 
 const apiKeyName = "y3-bot-image-api-key";
 const secretJson = Schema.fromJsonString(
@@ -63,7 +75,71 @@ const invalidConfig = () =>
 const unavailable = (detail: string) => new Y3BotsError({ code: "unavailable", detail });
 const uploadError = () =>
   new Y3BotsError({ code: "invalid_input", detail: "Invalid or unsupported avatar image." });
-const maxJsonBytes = 2 * 4 * Math.ceil(BOT_AVATAR_MAX_UPLOAD_BYTES / 3) + 64 * 1024;
+const maxJsonBytes = 2 * 4 * Math.ceil(MAX_GENERATED_AVATAR_BYTES / 3) + 64 * 1024;
+
+const generationDetails: Record<BotAvatarGenerationFailureReason, string> = {
+  cancelled: "Image generation was cancelled.",
+  timeout: "Image generation timed out.",
+  generation_failed: "The selected source did not produce valid avatar images.",
+  harness_unavailable: "The selected harness and model have no verified image generation hook.",
+};
+
+export const avatarGenerationError = (reason: BotAvatarGenerationFailureReason) =>
+  new Y3BotsError({
+    code: "unavailable",
+    avatarGenerationReason: reason,
+    detail: generationDetails[reason],
+  });
+
+export class AvatarHarnessUnavailable extends Schema.TaggedError<AvatarHarnessUnavailable>()(
+  "AvatarHarnessUnavailable",
+  {},
+) {}
+const isAvatarHarnessUnavailable = Schema.is(AvatarHarnessUnavailable);
+
+export const runAvatarGeneration = <A>(
+  run: (signal: AbortSignal) => Promise<A>,
+  external: AbortSignal | undefined,
+  duration: "90 seconds" | "45 seconds",
+) =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- abort and await the subprocess cleanup before delivering interruption.
+      const controller = new AbortController();
+      const signal =
+        external === undefined ? controller.signal : AbortSignal.any([external, controller.signal]);
+      if (signal.aborted) return yield* avatarGenerationError("cancelled");
+      const result = run(signal);
+      return yield* restore(
+        Effect.tryPromise({
+          try: () => result,
+          catch: (error) =>
+            avatarGenerationError(
+              external?.aborted
+                ? "cancelled"
+                : isAvatarHarnessUnavailable(error)
+                  ? "harness_unavailable"
+                  : "generation_failed",
+            ),
+        }),
+      ).pipe(
+        Effect.onInterrupt(() =>
+          Effect.promise(async () => {
+            controller.abort();
+            await result.catch(() => undefined);
+          }),
+        ),
+        Effect.timeoutOrElse({
+          duration,
+          orElse: () => Effect.fail(avatarGenerationError("timeout")),
+        }),
+        Effect.filterOrFail(
+          () => external?.aborted !== true,
+          () => avatarGenerationError("cancelled"),
+        ),
+      );
+    }),
+  );
 
 const ImageResponse = Schema.Struct({
   data: Schema.Array(Schema.Struct({ b64_json: Schema.String })).check(Schema.isMaxLength(2)),
@@ -142,10 +218,10 @@ async function requestImages(
 }
 
 async function sanitizeImages(bytes: ReadonlyArray<Buffer>, signal: AbortSignal) {
-  const sanitized: Awaited<ReturnType<typeof sanitizeAvatarImage>>[] = [];
+  const sanitized: Awaited<ReturnType<typeof sanitizeGeneratedAvatarImage>>[] = [];
   for (const image of bytes) {
     signal.throwIfAborted();
-    sanitized.push(await sanitizeAvatarImage(image));
+    sanitized.push(await sanitizeGeneratedAvatarImage(image));
   }
   return sanitized;
 }
@@ -195,6 +271,7 @@ export const make = Effect.gen(function* () {
       ),
     );
   const currentHarnesses = Effect.fn("BotAvatarGeneration.currentHarnesses")(function* () {
+    if ("list" in hooks) return yield* hooks.list;
     const providers = yield* registry.getProviders;
     return hooks.filter((hook) =>
       providers.some(
@@ -208,6 +285,19 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
+  const selectHarness = (selection: HarnessSelection) =>
+    "select" in hooks
+      ? hooks.select(selection)
+      : currentHarnesses().pipe(
+          Effect.map((entries) =>
+            entries.find(
+              (entry) =>
+                entry.providerInstanceId === selection.providerInstanceId &&
+                entry.model === selection.model,
+            ),
+          ),
+        );
+  const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const view = Effect.fn("BotAvatarGeneration.view")(function* (config: StoredConfig) {
     const { customApi, secretVersion, ...rest } = config;
     return {
@@ -224,13 +314,13 @@ export const make = Effect.gen(function* () {
   });
   const getAvatarCapabilities = Effect.fn("BotAvatarGeneration.getAvatarCapabilities")(
     function* () {
+      const imageGenConfig = yield* serialized(Effect.flatMap(load(), view));
       return {
         harnesses: (yield* currentHarnesses()).map(({ generate: _generate, ...record }) => record),
         builtinLocalAvailable: true,
-        imageGenConfig: yield* view(yield* load()),
+        imageGenConfig,
       } satisfies BotAvatarCapabilities;
     },
-    serialized,
   );
   const checkedUrl = Effect.fn("BotAvatarGeneration.checkedUrl")(function* (baseUrl: string) {
     const url = yield* Effect.try({ try: () => imagesUrl(baseUrl), catch: invalidConfig });
@@ -268,9 +358,7 @@ export const make = Effect.gen(function* () {
               hook.model === selection.model,
           )
         ) {
-          return yield* unavailable(
-            "The selected harness and model have no verified image generation hook.",
-          );
+          return yield* avatarGenerationError("harness_unavailable");
         }
       }
       const previous = (yield* load()).secretVersion;
@@ -311,8 +399,10 @@ export const make = Effect.gen(function* () {
     (effect) => serialized(Effect.uninterruptible(effect)),
   );
   const generate = Effect.fn("BotAvatarGeneration.generate")(function* (
-    input: BotAvatarCreativeInput,
+    input: BotAvatarCreativeInput &
+      Pick<BotGenerateAvatarCandidatesInput, "expectedHarnessId" | "expectedModel">,
     count: 1 | 2 = 2,
+    signal?: AbortSignal,
   ) {
     if (input.source === "builtin_local")
       return {
@@ -340,32 +430,43 @@ export const make = Effect.gen(function* () {
         images: Array.from({ length: count }, (_, index) => renderLocalAvatar(input, index)),
       } as const;
     if (sourceKind !== config.mode)
-      return yield* unavailable("The requested avatar source is not enabled.");
+      return yield* sourceKind === "harness"
+        ? avatarGenerationError("harness_unavailable")
+        : unavailable("The requested avatar source is not enabled.");
     if (sourceKind === "harness") {
       const selection = config.harnessSelection;
-      const hook = (yield* currentHarnesses()).find(
-        (entry) =>
-          entry.providerInstanceId === selection?.providerInstanceId &&
-          entry.model === selection.model,
-      );
-      if (hook === undefined)
-        return yield* unavailable(
-          "The selected harness and model have no verified image generation hook.",
-        );
-      const images = yield* Effect.tryPromise({
-        try: async (signal) => {
-          const images = await hook.generate({ prompt: input.prompt, count, signal });
+      if (
+        (input.expectedHarnessId !== undefined &&
+          input.expectedHarnessId !== selection?.providerInstanceId) ||
+        (input.expectedModel !== undefined && input.expectedModel !== selection?.model)
+      ) {
+        return yield* new Y3BotsError({
+          code: "unavailable",
+          avatarGenerationReason: "harness_unavailable",
+          detail:
+            "The saved avatar harness or model changed. Refresh the available options and try again.",
+        });
+      }
+      return yield* runAvatarGeneration(
+        async (signal) => {
+          const hook =
+            selection === undefined ? undefined : await run(selectHarness(selection), { signal });
+          signal.throwIfAborted();
+          if (hook === undefined) throw new AvatarHarnessUnavailable();
+          const images = await hook.generate({
+            prompt: [input.prompt, input.motif, input.palette].filter(Boolean).join("\n"),
+            count,
+            signal,
+          });
           if (images.length !== count) throw new Error("Unexpected avatar count");
-          return sanitizeImages(images, signal);
+          const clean = await sanitizeImages(images, signal);
+          if (clean.length === 2 && clean[0]?.bytes.equals(clean[1]!.bytes))
+            throw new Error("Duplicate avatar candidates");
+          return { sourceKind, sourceLabel: hook.label, images: clean } as const;
         },
-        catch: () => unavailable("Image generation failed in the selected harness."),
-      }).pipe(
-        Effect.timeoutOrElse({
-          duration: "45 seconds",
-          orElse: () => Effect.fail(unavailable("Image generation timed out.")),
-        }),
+        signal,
+        "90 seconds",
       );
-      return { sourceKind, sourceLabel: hook.label, images } as const;
     }
     if (!config.customApi) return yield* invalidConfig();
     const url = yield* checkedUrl(config.customApi.baseUrl);
@@ -379,31 +480,32 @@ export const make = Effect.gen(function* () {
       n: count,
       response_format: "b64_json",
     });
-    const images = yield* Effect.tryPromise({
-      try: async (signal) => {
+    const images = yield* runAvatarGeneration(
+      async (signal) => {
         const response = await requestImages(
           url,
           body,
           Option.getOrUndefined(apiKey),
           transport.lookup,
-          AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+          signal,
         );
         if (response.data.length !== count) throw new Error("Unexpected avatar count");
         return sanitizeImages(
-          response.data.map((image) => decodeAvatarBase64(image.b64_json)),
+          response.data.map((image) =>
+            decodeAvatarBase64(image.b64_json, MAX_GENERATED_AVATAR_BYTES),
+          ),
           signal,
         );
       },
-      catch: () => unavailable("The configured Images API did not return valid avatar images."),
-    });
+      signal,
+      "45 seconds",
+    );
     return { sourceKind, sourceLabel: "Custom Images API", images } as const;
   });
   return {
     getAvatarCapabilities,
     saveImageGenConfig,
     generate,
-    testImageGenConfig: () =>
-      generate({ prompt: "A simple graphic avatar on a solid background" }, 1).pipe(Effect.asVoid),
     sanitizeUpload: (input: BotUploadAvatarImageInput) =>
       Effect.tryPromise({
         try: () => sanitizeAvatarImage(decodeAvatarBase64(input.base64), input.mimeType),

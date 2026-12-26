@@ -1828,6 +1828,7 @@ const make = Effect.gen(function* () {
     testImageGenConfig: avatars.testImageGenConfig,
     uploadAvatarImage: avatars.uploadAvatarImage,
     generateAvatarCandidates: avatars.generateAvatarCandidates,
+    cancelAvatarGeneration: avatars.cancelAvatarGeneration,
     listAvatarProposals: avatars.listAvatarProposals,
     applyAvatarProposal: avatars.applyAvatarProposal,
     discardAvatarProposal: avatars.discardAvatarProposal,
