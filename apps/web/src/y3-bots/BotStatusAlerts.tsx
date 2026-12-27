@@ -95,6 +95,7 @@ type Feedback =
       onProviders: () => void;
       onGateway: () => void;
       onChoose?: () => void;
+      onChooseModel?: () => void;
       driver?: ServerProvider["driver"] | undefined;
     }
   | {
@@ -125,11 +126,13 @@ type Feedback =
 export function BotCapabilityAlert({
   reason,
   onChoose,
+  onChooseModel,
   environmentId,
   provider,
 }: {
   reason: BotCapabilityFailure;
   onChoose?: () => void;
+  onChooseModel?: () => void;
   environmentId: EnvironmentId;
   provider?: ServerProvider | undefined;
 }) {
@@ -139,6 +142,7 @@ export function BotCapabilityAlert({
       kind="capability"
       reason={reason}
       {...(onChoose ? { onChoose } : {})}
+      {...(onChooseModel ? { onChooseModel } : {})}
       onConnection={() => void navigate({ to: "/settings/connections" })}
       driver={provider?.driver}
       onProviders={() =>
@@ -224,9 +228,9 @@ export function BotStatusAlert(props: Feedback) {
                 {signedOut ? <T>Open provider sign-in settings</T> : <T>Provider settings</T>}
               </Button>
             )}
-            {props.onChoose && !gateway && (
-              <Button size="sm" variant="outline" onClick={props.onChoose}>
-                {props.reason === "model_unavailable" ? (
+            {(props.onChooseModel || props.onChoose) && !gateway && (
+              <Button size="sm" variant="outline" onClick={props.onChooseModel ?? props.onChoose}>
+                {props.onChooseModel || props.reason === "model_unavailable" ? (
                   <T>Choose model</T>
                 ) : (
                   <T>Migrate runtime</T>

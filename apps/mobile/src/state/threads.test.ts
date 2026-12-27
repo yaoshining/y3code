@@ -6,15 +6,22 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { threadOutboxManager } from "./thread-outbox";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
-import { startOpeningEnvironmentThread } from "./threads";
+import {
+  composerThreadSourceAtom,
+  isBotComposerThread,
+  startOpeningEnvironmentThread,
+} from "./threads";
 
 const loads = vi.hoisted(() => [] as string[]);
+const shellAtom = Atom.make<unknown | null>(null);
+const detailAtom = Atom.make<unknown | null>(null);
 
 vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("../connection/catalog", () => ({ environmentCatalog: {} }));
@@ -32,8 +39,8 @@ vi.mock("@t3tools/client-runtime/state/threads", async (importOriginal) => {
     createThreadFamilyAtoms: () => ({}),
     createOlderSettledThreadAtoms: () => ({}),
     createThreadEnvironmentAtoms: () => ({}),
-    createEnvironmentThreadDetailAtoms: () => ({}),
-    createEnvironmentThreadShellAtoms: () => ({}),
+    createEnvironmentThreadDetailAtoms: () => ({ quietThreadAtom: () => detailAtom }),
+    createEnvironmentThreadShellAtoms: () => ({ threadShellAtom: () => shellAtom }),
     createEnvironmentThreadStateAtoms: () => ({
       stateAtom: (environmentId: string, threadId: string) =>
         stateAtom(`${environmentId}:${threadId}`),
@@ -60,6 +67,22 @@ const creation: QueuedThreadMessage = {
   },
   createdAt: "2026-08-24T12:00:00.000Z",
 };
+
+it("reads Bot model authority from detail when an assigned ordinary thread has no shell row", () => {
+  const ref = { environmentId, threadId };
+  const assigned = {
+    modelSelection: creation.modelSelection,
+    botAssigned: true,
+    authorityEpoch: 2,
+  };
+  appAtomRegistry.set(detailAtom, { projection: { thread: assigned } });
+  expect(appAtomRegistry.get(composerThreadSourceAtom(ref))).toBe(assigned);
+  expect(isBotComposerThread(ref)).toBe(true);
+  appAtomRegistry.set(shellAtom, { ...assigned, botAssigned: false, authorityEpoch: 3 });
+  expect(isBotComposerThread(ref)).toBe(false);
+  appAtomRegistry.set(shellAtom, null);
+  appAtomRegistry.set(detailAtom, null);
+});
 
 describe("startOpeningEnvironmentThread", () => {
   beforeEach(() => {
@@ -91,12 +114,14 @@ describe("startOpeningEnvironmentThread", () => {
 
   it("loads threads without a pending creation", () => {
     const { creation: _creation, ...followUp } = creation;
-    const otherThreadId = ThreadId.make("thread-2");
+    const withFollowUpId = ThreadId.make("thread-with-follow-up");
+    const withFollowUpKey = `${environmentId}:${withFollowUpId}`;
+    const otherThreadId = ThreadId.make("thread-without-follow-up");
     appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {
-      [threadKey]: [followUp],
+      [withFollowUpKey]: [{ ...followUp, threadId: withFollowUpId }],
     });
-    startOpeningEnvironmentThread(environmentId, threadId);
+    startOpeningEnvironmentThread(environmentId, withFollowUpId);
     startOpeningEnvironmentThread(environmentId, otherThreadId);
-    expect(loads).toEqual([threadKey, `${environmentId}:${otherThreadId}`]);
+    expect(loads).toEqual([withFollowUpKey, `${environmentId}:${otherThreadId}`]);
   });
 });

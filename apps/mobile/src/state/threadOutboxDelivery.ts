@@ -83,6 +83,7 @@ import {
   type ThreadOutboxFailureAction,
 } from "./thread-outbox-model";
 import { environmentThreadShells, threadEnvironment, threadFamilies } from "./threads";
+import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
 import {
   appendComposerDraftAttachments,
   composerDraftsAtom,
@@ -884,8 +885,14 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!serverConfig) return yield* retryDelivery;
-    const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
-    if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
+    const botControlled = hasBotExecutionAuthority(thread.id, thread.botAssigned === true);
+    const settings = botControlled
+      ? thread
+      : resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
+    if (
+      !botControlled &&
+      isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)
+    ) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
         settings.modelSelection,
@@ -900,7 +907,7 @@ export function createThreadOutboxDelivery(): {
       settings.runtimeMode,
       initialMessages,
     );
-    if (runtimeModeDenial !== undefined) {
+    if (!botControlled && runtimeModeDenial !== undefined) {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
     }
 
@@ -981,7 +988,10 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return yield* retryDelivery;
-    if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, thread.projectId)) {
+    if (
+      !botControlled &&
+      isModelSelectionUnavailable(currentConfig, settings.modelSelection, thread.projectId)
+    ) {
       const { title, detail } = describeUnavailableModelSelection(
         currentConfig,
         settings.modelSelection,
@@ -990,12 +1000,10 @@ export function createThreadOutboxDelivery(): {
       );
       return yield* restoreQueuedMessage(persistedMessage, `${title}. ${detail}`);
     }
-    const sendSettings = resolveQueuedThreadSettings(
-      queuedMessage,
-      settings,
-      currentConfig.providers,
-    );
-    if (queuedMessage.compactBeforeSend === true) {
+    const sendSettings = botControlled
+      ? thread
+      : resolveQueuedThreadSettings(queuedMessage, settings, currentConfig.providers);
+    if (!botControlled && queuedMessage.compactBeforeSend === true) {
       if (!hasAccess()) return;
       // Queued, since steering a running turn with a compaction is rejected.
       const compactionResult = yield* deliveryCommand(threadEnvironment.startTurn, {
@@ -1052,7 +1060,8 @@ export function createThreadOutboxDelivery(): {
           ),
           attachments: prepared.attachments,
         },
-        modelSelection: sendSettings.modelSelection,
+        ...(botControlled ? {} : { modelSelection: sendSettings.modelSelection }),
+        ...(thread.botAssigned === true ? { botAssigned: true } : {}),
         titleSeed: deriveThreadTitleSeed(
           { text: queuedMessage.text, attachments: queuedMessage.attachments },
           m,
@@ -1060,8 +1069,8 @@ export function createThreadOutboxDelivery(): {
         runtimeMode: sendSettings.runtimeMode,
         interactionMode: sendSettings.interactionMode,
         createdAt: queuedMessage.createdAt,
-        dispatchMode: queuedMessage.dispatchMode ?? "start",
-        ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        dispatchMode: botControlled ? "queue" : (queuedMessage.dispatchMode ?? "start"),
+        ...(!botControlled && queuedMessage.freshContext ? { freshContext: true } : {}),
         resendAfterSocketLoss: false,
       },
     });

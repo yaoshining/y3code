@@ -11,6 +11,7 @@ import type {
 } from "./ProjectionStore.ts";
 import {
   canonicalJsonDigest,
+  Y3BotsError,
   type ChatAttachment,
   CommandId,
   isCompactionCommandMessage,
@@ -701,6 +702,7 @@ const SETTLE_AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
+const isY3BotsError = Schema.is(Y3BotsError);
 
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
@@ -925,7 +927,9 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
+  const dispatch: ThreadManagementServiceShape["dispatch"] = Effect.fn(
+    "ThreadManagementService.dispatch",
+  )((command) => {
     const admission = bots.beforeDispatch(command);
     const dispatchCommand = (admitted: OrchestrationV2ServerCommand) =>
       ensureCommandTranscripts(admitted).pipe(
@@ -943,6 +947,18 @@ const make = Effect.gen(function* () {
       ),
       Effect.flatMap(dispatchCommand),
     );
+    if (command.type === "message.dispatch" && BotExecutionBridge.NativeBotDispatch in command)
+      return bots.withHomeMessageDispatch(command.threadId, result).pipe(
+        Effect.mapError((cause) =>
+          isY3BotsError(cause)
+            ? new Orchestrator.OrchestratorCommandRejectedError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause,
+              })
+            : cause,
+        ),
+      );
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(
       Effect.map((response) => {
@@ -950,7 +966,7 @@ const make = Effect.gen(function* () {
         return response;
       }),
     );
-  };
+  });
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
     input,

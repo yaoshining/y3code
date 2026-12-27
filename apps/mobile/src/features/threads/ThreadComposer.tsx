@@ -124,6 +124,7 @@ import type { RemoteClientConnectionState } from "../../lib/connection";
 import { Menu } from "../../components/ui/Menu";
 import {
   composerRunsDraftLocally,
+  hasBotExecutionAuthority,
   FORK_UNAVAILABLE,
   type ActiveTurnComposerAction,
   type ForkLatest,
@@ -153,6 +154,7 @@ import { useVoiceInputController } from "../voice-input/useVoiceInputController"
 import { attachVoiceRecording } from "../voice-input/rawAudio";
 import { hasEnvironmentVoiceCapture } from "../voice-input/voiceDestination";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
+import { isBotComposerThread } from "../../state/threads";
 import type { ExistingThreadSettingsRouteParams } from "./ThreadSettingsSheet";
 import { perfProbe } from "../development/perf-probe-hooks";
 import {
@@ -382,8 +384,23 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       states: uploadStates,
     });
   const currentModelSelection = props.selectedThread.modelSelection;
+  const botControlled = hasBotExecutionAuthority(
+    props.selectedThread.id,
+    props.selectedThread.botAssigned === true,
+  );
+  const readBotAuthority = () =>
+    botControlled ||
+    (!props.isDraft &&
+      isBotComposerThread({
+        environmentId: props.environmentId,
+        threadId: props.selectedThread.id,
+      }));
+  const openSettings = () => {
+    if (!readBotAuthority()) settingsSheetPresentation.open();
+  };
   const workspaceConfig = serverConfigForCwd(props.serverConfig, props.projectCwd);
   const modelUnavailable =
+    !botControlled &&
     props.connectionState === "connected" &&
     isModelSelectionUnavailable(
       workspaceConfig,
@@ -434,13 +451,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     usageLimits: usageLimitsOffered,
     codexFeedback: selectedProviderStatus?.driver === "codex",
     fork: handlesFork && draftContext === undefined,
-    freshSession: props.onFreshSession !== undefined && draftContext === undefined,
+    freshSession:
+      !botControlled && props.onFreshSession !== undefined && draftContext === undefined,
   });
   const sendPresentation = resolveComposerSendPresentation(
     {
       editingQueuedMessage: queuedEdit !== null,
       running: props.activeThreadBusy && !draftRunsLocally,
-      canSteer: props.canSteerActiveTurn,
+      canSteer: !botControlled && props.canSteerActiveTurn,
       followUpBehavior: props.followUpBehavior,
       deliveryDeferred:
         !draftRunsLocally &&
@@ -498,10 +516,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     offersUsageLimits: usageLimitsOffered,
     onUsageLimits:
       usageLimitsOffered && draftAttachments.length === 0 ? openUsageLimits : undefined,
-    onOpenModelPicker: settingsSheetPresentation.open,
+    onOpenModelPicker: openSettings,
     modelOptions: mentionModelOptions,
     modelProviders: props.serverConfig?.providers,
-    ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
+    botControlled,
+    readBotAuthority,
+    ...(!botControlled && props.onFreshSession ? { onFreshSession: props.onFreshSession } : {}),
     onForkLatest: props.onForkLatest,
     offersSideChat: props.offersSideChat === true,
   });
@@ -832,10 +852,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         option.selection.instanceId === currentModelSelection.instanceId &&
         option.selection.model === currentModelSelection.model,
     ) ?? null;
-  const openSettings = () => {
-    settingsSheetPresentation.open();
-  };
-
   useFocusEffect(() => {
     if (!settingsRoutePresentedRef.current) {
       return;
@@ -911,7 +927,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         modelOption={currentModelOption}
         selection={currentModelSelection}
         provider={selectedProviderStatus?.driver}
-        reportedSelection={props.reportedModelSelection}
+        reportedSelection={botControlled ? undefined : props.reportedModelSelection}
+        disabled={botControlled}
         prompt={draftMessage}
         surfaceColor={composerPanel}
         iconOnly={!compactEditor.isExpanded}
@@ -921,7 +938,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
 
   const compactBeforeSend =
-    props.compactBeforeSend && !showResumeAction && queuedEdit === null
+    !botControlled && props.compactBeforeSend && !showResumeAction && queuedEdit === null
       ? props.compactBeforeSend
       : null;
   const compactTokens = compactBeforeSend ? formatTokens(compactBeforeSend.tokens) : null;

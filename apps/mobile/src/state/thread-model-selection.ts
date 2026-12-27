@@ -4,6 +4,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -17,7 +18,7 @@ import { type M, msg } from "gt-react-native";
 import { appAtomRegistry } from "./atom-registry";
 import { activeComposerDraftKey, getQueuedRunEdit, isQueuedRunEditSaving } from "./queued-run-edit";
 import { readEnvironmentScope } from "./session";
-import { environmentThreadShells, threadEnvironment } from "./threads";
+import { composerThreadSourceAtom, threadEnvironment } from "./threads";
 import {
   releaseComposerDraftModelSelection,
   updateComposerDraftSettings,
@@ -33,6 +34,8 @@ export function selectThreadModel(
   value: ModelSelection,
   m: M,
 ): void {
+  const thread = appAtomRegistry.get(composerThreadSourceAtom(ref));
+  if (hasBotExecutionAuthority(ref.threadId, thread?.botAssigned === true)) return;
   const threadKey = scopedThreadKey(ref.environmentId, ref.threadId);
   // Its own object, so an older reply for an equal pick cannot release this one.
   const modelSelection = { ...value };
@@ -44,7 +47,6 @@ export function selectThreadModel(
   if (draftKey !== threadKey && isQueuedRunEditSaving(threadKey)) return;
   updateComposerDraftSettings(draftKey, { modelSelection });
   if (draftKey !== threadKey) return;
-  const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   // Another instance replaces the live session, which may hold an open question; that pick
   // still waits for a sent message.
   if (

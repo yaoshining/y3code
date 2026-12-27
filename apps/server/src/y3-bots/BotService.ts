@@ -59,6 +59,7 @@ import {
   type BotRollbackMemoryFileInput,
   type BotStatus,
   type ProviderInstanceId,
+  type RuntimeMode,
   type BotSummary,
   type BotUpdateInput,
   type BotWriteMemoryFileInput,
@@ -112,13 +113,19 @@ import { makeWorkerStore, type StoredBotWorker } from "./BotWorkerStore.ts";
 import * as BotAutomations from "./BotAutomations.ts";
 import * as BotAssignedThreads from "./BotAssignedThreads.ts";
 import * as BotDeletionReclaimer from "./BotDeletionReclaimer.ts";
-import { BotDispatch, BotExecutionBridge, toModelSelection } from "./BotExecutionBridge.ts";
+import {
+  BotDispatch,
+  BotExecutionBridge,
+  BotHomeModelSync,
+  toModelSelection,
+} from "./BotExecutionBridge.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotSessions from "./BotSessions.ts";
 import {
   makeSkillAuthorizer,
   type SkillAuthorizationTarget,
   type SkillInspectionOptions,
+  verifyBotSkillPin,
 } from "./BotSkillAuthorizations.ts";
 import * as BotStore from "./BotStore.ts";
 import * as BotWorkers from "./BotWorkers.ts";
@@ -178,7 +185,14 @@ const make = Effect.gen(function* () {
   const projection = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
-  const automation = yield* BotAutomations.make(workers.cancelRunWorkers);
+  const automation = yield* BotAutomations.make(
+    workers.cancelRunWorkers,
+    (bot): Effect.Effect<void, Y3BotsError> =>
+      needChat({ botId: bot.id, chatId: bot.homeChatId }).pipe(
+        Effect.flatMap((home) => prepareHomeAdmission(bot, home)),
+        Effect.asVoid,
+      ),
+  );
   const scheduler = yield* Scheduler.Scheduler;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
@@ -326,6 +340,7 @@ const make = Effect.gen(function* () {
     ceiling: BotRecord["permissionCeiling"],
     selectedServers: readonly string[],
     projectIds: readonly ProjectId[],
+    allowedServers?: readonly string[],
   ) {
     if (selectedServers.length === 0) return Effect.void;
     const { issues, isCurrent } = yield* bridge.resolveMcpCompatibility({
@@ -333,6 +348,7 @@ const make = Effect.gen(function* () {
       ceiling,
       selectedServers,
       projectIds,
+      ...(allowedServers === undefined ? {} : { allowedServers }),
     });
     if (issues.length > 0) return yield* botMcpCompatibilityError(issues);
     return Effect.filterOrFail(
@@ -403,7 +419,10 @@ const make = Effect.gen(function* () {
   });
   const ensurePrivateHome = Effect.fn("BotService.ensurePrivateHome")(function* (bot: BotRecord) {
     if (bot.backingProjectId !== undefined || bot.workspaceMode !== "project") return bot;
-    const oldHome = yield* needChat({ botId: bot.id, chatId: bot.homeChatId });
+    const { homeModelSyncPending: _pending, ...oldHome } = yield* needChat({
+      botId: bot.id,
+      chatId: bot.homeChatId,
+    });
     const workspace = yield* memory.initialize(bot.id, true);
     const backingProjectId = yield* sessions.resolveProject({
       botId: bot.id,
@@ -557,6 +576,155 @@ const make = Effect.gen(function* () {
     const upserted = bot.status === "archived" ? [] : [yield* summarize(bot)];
     yield* publishIndexDelta(upserted, upserted.length === 0 ? [bot.id] : []);
   });
+  const validateHomeModel = Effect.fn("BotService.validateHomeModel")(function* (
+    bot: BotRecord,
+    home: BotStore.StoredBotChat,
+    runtimeMode: RuntimeMode,
+    modelSelection = toModelSelection(bot.defaultModelSelection),
+  ) {
+    const policy = yield* bridge.permissions({
+      bot,
+      projectId: home.projectId,
+      ceiling: home.permissionCeiling,
+      runtimeMode,
+    });
+    yield* bridge.requireCapability({
+      model: modelSelection,
+      ceiling: policy.ceiling,
+      mcpServers: policy.tools.mcpServers,
+      botId: bot.id,
+    });
+    return policy;
+  });
+  const verifyHomeModel = Effect.fn("BotService.verifyHomeModel")(function* (
+    bot: BotRecord,
+    home: BotStore.StoredBotChat,
+    runtimeMode: RuntimeMode,
+    modelSelection: ReturnType<typeof toModelSelection>,
+    scope: "retained" | "home",
+  ) {
+    yield* bridge.assertChatScope(bot, home);
+    const policy = yield* validateHomeModel(bot, home, runtimeMode, modelSelection);
+    if (bot.enabledSkills.length > 0) {
+      const pins = yield* store.skillPins(bot.id);
+      for (const pin of pins) {
+        if (
+          scope === "retained"
+            ? !bot.enabledSkills.includes(pin.name)
+            : pin.projectId !== home.projectId || !policy.tools.skills.includes(pin.name)
+        )
+          continue;
+        yield* verifyBotSkillPin(pin, pin.path).pipe(
+          Effect.mapError(
+            (issue) =>
+              new Y3BotsError({
+                code: "forbidden",
+                botId: bot.id,
+                skillIssues: [issue],
+              }),
+          ),
+        );
+      }
+    }
+    yield* yield* requireMcpSelection(
+      modelSelection,
+      policy.ceiling,
+      policy.requestedMcpServers,
+      home.projectId === undefined ? [] : [home.projectId],
+      policy.tools.mcpServers,
+    );
+  });
+  const reconcileHomeModel = Effect.fn("BotService.reconcileHomeModel")(function* (
+    bot: BotRecord,
+  ): Effect.fn.Return<boolean, Y3BotsError> {
+    const home = yield* store.findChat(bot.id, bot.homeChatId);
+    if (home?.kind !== "home" || !home.homeModelSyncPending || home.status !== "active")
+      return false;
+    const internal = (cause: unknown) =>
+      Effect.logWarning("Could not sync the Bot Home model", { botId: bot.id, cause }).pipe(
+        Effect.andThen(Effect.fail(new Y3BotsError({ code: "internal", botId: bot.id }))),
+      );
+    const shell = yield* threads.getThreadShell(home.threadId).pipe(Effect.catch(internal));
+    if (
+      shell === null ||
+      shell.activityRunStatus != null ||
+      shell.status === "queued" ||
+      (yield* runStore.listRuns(bot.id, true)).some(
+        (run) => run.chatId === home.id && run.workerId === undefined,
+      )
+    )
+      return false;
+    const work = yield* orchestrator
+      .getThreadRecords(home.threadId, ["runs", "runtimeRequests"], {
+        runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+        runtimeRequestStatuses: ["pending"],
+      })
+      .pipe(Effect.catch(internal));
+    if (Orchestrator.threadHasUnfinishedWork(work)) return false;
+    const modelSelection = toModelSelection(bot.defaultModelSelection);
+    yield* verifyHomeModel(bot, home, shell.runtimeMode, modelSelection, "retained");
+    if (!modelSelectionsEqual(shell.modelSelection, modelSelection)) {
+      const key = yield* random.uuidV4();
+      const applied = yield* threads
+        .dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make(`y3-bot-home-model:${key}`),
+          threadId: home.threadId,
+          modelSelection,
+        })
+        .pipe(
+          Effect.provideService(BotDispatch, true),
+          Effect.provideService(BotHomeModelSync, true),
+          Effect.as(true),
+          Effect.catch((cause) =>
+            cause._tag === "OrchestratorProviderSelectionBusyError"
+              ? Effect.succeed(false)
+              : internal(cause),
+          ),
+        );
+      if (!applied) return false;
+    }
+    const { homeModelSyncPending: _pending, ...chat } = home;
+    yield* store.updateChat({
+      ...chat,
+      frozenModelSelection: bot.defaultModelSelection,
+      updatedAt: yield* now,
+    });
+    return true;
+  }, Effect.uninterruptible);
+  const retryPendingHomeModel = (bot: BotRecord) =>
+    reconcileHomeModel(bot).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not apply the pending Bot Home model", {
+          botId: bot.id,
+          cause,
+        }).pipe(Effect.as(false)),
+      ),
+    );
+
+  const prepareHomeAdmission = Effect.fn("BotService.prepareHomeAdmission")(function* (
+    bot: BotRecord,
+    home: BotStore.StoredBotChat,
+  ) {
+    if (home.kind !== "home" || !home.homeModelSyncPending) return home;
+    if (yield* retryPendingHomeModel(bot)) {
+      yield* publish(bot);
+      return yield* needChat({ botId: bot.id, chatId: home.id });
+    }
+    const unavailable = () =>
+      new Y3BotsError({
+        code: "unavailable",
+        botId: bot.id,
+        detail: "The current Bot Home model could not be used while its model change is pending.",
+      });
+    const shell = yield* threads.getThreadShell(home.threadId).pipe(Effect.mapError(unavailable));
+    const modelSelection = toModelSelection(home.frozenModelSelection);
+    if (shell === null || !modelSelectionsEqual(shell.modelSelection, modelSelection))
+      return yield* unavailable();
+    yield* verifyHomeModel(bot, home, shell.runtimeMode, modelSelection, "home");
+    return home;
+  });
+
   // An empty delta invalidates role presets without rewriting any Bot summaries.
   const publishRolePresetsChanged = serialized(publishIndexDelta([], []));
   const listAtRevision = Effect.fn("BotService.listAtRevision")(function* (
@@ -1098,8 +1266,13 @@ const make = Effect.gen(function* () {
     const addedMcp = updated.enabledMcpServers.some(
       (name) => !current.enabledMcpServers.includes(name),
     );
+    const changedModel = !modelSelectionsEqual(
+      toModelSelection(current.defaultModelSelection),
+      toModelSelection(updated.defaultModelSelection),
+    );
+    const home = changedModel ? yield* store.findChat(botId, current.homeChatId) : undefined;
     const changedModelOrCeiling =
-      patch.defaultModelSelection !== undefined ||
+      changedModel ||
       (patch.permissionCeiling !== undefined &&
         patch.permissionCeiling !== current.permissionCeiling);
     const mustValidateMcp = changedModelOrCeiling || addedMcp;
@@ -1139,6 +1312,15 @@ const make = Effect.gen(function* () {
         botId,
       });
     }
+    if (home?.kind === "home") {
+      const shell = yield* threads.getThreadShell(home.threadId).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("Could not read the Bot Home runtime", { botId, cause }),
+        ),
+        Effect.mapError(() => new Y3BotsError({ code: "internal", botId })),
+      );
+      yield* validateHomeModel(updated, home, shell?.runtimeMode ?? "approval-required");
+    }
     const { bot, changedAuthority } = yield* commitAndFenceMcp(
       store.transaction(
         Effect.gen(function* () {
@@ -1173,6 +1355,8 @@ const make = Effect.gen(function* () {
                 );
             yield* store.saveSkillPins(botId, [...retained, ...newPins]);
           }
+          if (home?.kind === "home")
+            yield* store.updateChat({ ...home, homeModelSyncPending: true });
           if (changedAuthority) yield* automation.clearQueued(bot.id, "authorization_revoked");
           return { bot, changedAuthority };
         }),
@@ -1186,6 +1370,7 @@ const make = Effect.gen(function* () {
     } else if (gateway !== undefined) {
       yield* deferMcp(gateway.pendingBotCleanup(botId));
     }
+    yield* retryPendingHomeModel(bot);
     yield* publish(bot);
     return yield* publicBot(bot);
   }, serializedWithMcpCleanup);
@@ -2279,6 +2464,19 @@ const make = Effect.gen(function* () {
         detail: "Wait for this Bot chat to become idle before changing its runtime.",
       });
     }
+    if (
+      chat.kind === "home" &&
+      input.modelSelection !== undefined &&
+      !modelSelectionsEqual(
+        toModelSelection(input.modelSelection),
+        toModelSelection(chat.frozenModelSelection),
+      )
+    )
+      return yield* new Y3BotsError({
+        code: "invalid_input",
+        botId: bot.id,
+        detail: "Change the Home Chat model in Bot Settings.",
+      });
     const model = input.modelSelection ?? chat.frozenModelSelection;
     const ceiling = input.permissionCeiling ?? chat.permissionCeiling;
     const policy = yield* bridge.permissions({
@@ -2344,7 +2542,7 @@ const make = Effect.gen(function* () {
     input: BotSendChatMessageInput,
   ) {
     const bot = yield* needBot(input.botId);
-    const chat = yield* needChat(input);
+    let chat = yield* needChat(input);
     if (
       bot.status !== "active" ||
       chat.status !== "active" ||
@@ -2352,6 +2550,8 @@ const make = Effect.gen(function* () {
       chat.projectId === undefined
     )
       return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
+    const projectId = chat.projectId;
+    if (chat.kind === "home") chat = yield* prepareHomeAdmission(bot, chat);
     const key = `y3-bot-chat:${chat.id}:${input.clientRequestId}`;
     const messageId = MessageId.make(key);
     const modelSelection = toModelSelection(chat.frozenModelSelection);
@@ -2365,7 +2565,7 @@ const make = Effect.gen(function* () {
     if (admission !== undefined) yield* admission;
     const { run, delivery, message } = yield* threads
       .sendToThread({
-        projectId: chat.projectId,
+        projectId,
         threadId: chat.threadId,
         ...(chat.authorityEpoch === undefined
           ? {}
@@ -3094,10 +3294,29 @@ const make = Effect.gen(function* () {
           yield* workers.tick(current);
           yield* automation.reconcile(current);
         }
+        yield* retryPendingHomeModel(current);
         yield* publish(current);
         return result;
       }),
     );
+  // Hold the same lock through native Home admission and dispatch so a settings write cannot
+  // replace the selected model between the two.
+  yield* bridge.registerHomeMessageDispatch((threadId, dispatch) =>
+    Effect.gen(function* () {
+      const chat = yield* store.findChatByThread(threadId);
+      if (chat?.kind !== "home") return yield* dispatch;
+      return yield* serialized(
+        Effect.gen(function* () {
+          const bot = yield* needBot(chat.botId);
+          if (bot.status === "active") {
+            const home = yield* needChat({ botId: bot.id, chatId: chat.id });
+            yield* prepareHomeAdmission(bot, home);
+          }
+          return yield* dispatch;
+        }),
+      );
+    }),
+  );
   yield* forkParked(
     orchestrator.streamDomainEvents.pipe(
       Stream.filter(
@@ -3218,6 +3437,7 @@ const make = Effect.gen(function* () {
                 for (const worker of affectedWorkers.get(id)?.values() ?? [])
                   yield* workers.sync(bot, worker);
                 yield* automation.reconcile(bot);
+                yield* retryPendingHomeModel(bot);
               }
               yield* publish(bot);
             }
@@ -3282,7 +3502,9 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           for (const bot of yield* store.list(true)) {
             const workersChanged = yield* workers.tick(bot);
-            if ((yield* automation.tick(bot)) || workersChanged) yield* publish(bot);
+            const automationsChanged = yield* automation.tick(bot);
+            const homeChanged = yield* retryPendingHomeModel(bot);
+            if (automationsChanged || workersChanged || homeChanged) yield* publish(bot);
           }
         }),
       );

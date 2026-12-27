@@ -174,6 +174,7 @@ export const BotSummary = Schema.Struct({
 export type BotSummary = typeof BotSummary.Type;
 
 export const BotChat = Schema.Struct({
+  homeModelSyncPending: Schema.optionalKey(Schema.Literal(true)),
   id: BotChatId,
   botId: BotId,
   kind: Schema.Literals(["home", "job", "assigned"]),

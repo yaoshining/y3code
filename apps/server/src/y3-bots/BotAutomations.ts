@@ -86,6 +86,7 @@ const nextSlot = (
 
 export const make = Effect.fn("BotAutomations.make")(function* (
   cancelWorkers: (bot: BotRecord, runId: BotRunId) => Effect.Effect<void, Y3BotsError>,
+  syncHomeModel: (bot: BotRecord) => Effect.Effect<void, Y3BotsError>,
 ) {
   const store = yield* BotStore.BotStore;
   const sessions = yield* BotSessions.BotSessions;
@@ -288,38 +289,31 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     if (!input.enabled) yield* revokeAutomation(bot, previous.id, now);
     return updated;
   }, store.transaction);
-  const admit = Effect.fn("BotAutomations.admit")(function* (
+  type Occurrence =
+    | { readonly kind: "scheduled"; readonly slot: string }
+    | { readonly kind: "manual"; readonly input: BotRunAutomationNowInput };
+  const admitWithSnapshot = Effect.fn("BotAutomations.admitWithSnapshot")(function* (
     bot: BotRecord,
     automation: BotAutomation & { readonly cursorAt: string | null },
-    occurrence:
-      | { readonly kind: "scheduled"; readonly slot: string }
-      | { readonly kind: "manual"; readonly input: BotRunAutomationNowInput },
+    occurrence: Occurrence,
+    occurrenceId: BotOccurrenceId,
+    homeModelBlocked: boolean,
   ) {
     const now = yield* timestamp;
     const scheduledFor = occurrence.kind === "scheduled" ? occurrence.slot : null;
-    const occurrenceId = botOccurrenceId(
-      occurrence.kind === "scheduled"
-        ? { kind: "scheduled", automationId: automation.id, slotUtcMs: Date.parse(occurrence.slot) }
-        : { kind: "manual", clientRequestId: occurrence.input.clientRequestId },
-    );
-    const claimed = yield* runs.findOccurrence(bot.id, occurrenceId);
-    if (claimed) {
-      if (claimed.automationId !== automation.id || claimed.triggerKind !== occurrence.kind)
-        return yield* new Y3BotsError({ code: "invalid_input", botId: bot.id });
-      return claimed;
-    }
-    if (bot.status !== "active" || !automation.enabled)
-      return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
     const chatId =
       automation.destination.type === "home" ? bot.homeChatId : automation.destination.jobChatId;
     const chat = chatId === undefined ? undefined : yield* store.findChat(bot.id, chatId);
     if (chat === undefined) return yield* new Y3BotsError({ code: "not_found", botId: bot.id });
-    yield* execution.assertChatScope(bot, chat);
-    const modelAvailable = yield* sessions.isModelAvailable(chat.frozenModelSelection);
+    if (!homeModelBlocked) yield* execution.assertChatScope(bot, chat);
+    const modelAvailable =
+      !homeModelBlocked && (yield* sessions.isModelAvailable(chat.frozenModelSelection));
     const existing = (yield* runs.listRuns(bot.id, true)).filter(
       ({ workerId, automationId }) => workerId === undefined && automationId !== undefined,
     );
-    const shell = yield* orchestrator.getThreadShell(chat.threadId).pipe(Effect.mapError(internal));
+    const shell = homeModelBlocked
+      ? null
+      : yield* orchestrator.getThreadShell(chat.threadId).pipe(Effect.mapError(internal));
     const chatBusy =
       shell != null &&
       (shell.activityRunStatus === "running" ||
@@ -378,13 +372,14 @@ export const make = Effect.fn("BotAutomations.make")(function* (
       });
     }
     const id = BotRunId.make(yield* random.uuidV4());
-    const ceiling = chat.permissionCeiling;
-    const policy = yield* execution.permissions({
-      bot,
-      projectId: chat.projectId,
-      ceiling,
-      runtimeMode: shell?.runtimeMode ?? "approval-required",
-    });
+    const policy = homeModelBlocked
+      ? { ceiling: "read-only" as const, tools: { skills: [], mcpServers: [] } }
+      : yield* execution.permissions({
+          bot,
+          projectId: chat.projectId,
+          ceiling: chat.permissionCeiling,
+          runtimeMode: shell?.runtimeMode ?? "approval-required",
+        });
     const row: StoredBotRun = {
       id,
       botId: bot.id,
@@ -428,6 +423,37 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     });
     return row;
   }, store.transaction);
+  const admit = Effect.fn("BotAutomations.admit")(function* (
+    bot: BotRecord,
+    automation: BotAutomation & { readonly cursorAt: string | null },
+    occurrence: Occurrence,
+  ) {
+    const occurrenceId = botOccurrenceId(
+      occurrence.kind === "scheduled"
+        ? { kind: "scheduled", automationId: automation.id, slotUtcMs: Date.parse(occurrence.slot) }
+        : { kind: "manual", clientRequestId: occurrence.input.clientRequestId },
+    );
+    const claimed = yield* runs.findOccurrence(bot.id, occurrenceId);
+    if (claimed) {
+      if (claimed.automationId !== automation.id || claimed.triggerKind !== occurrence.kind)
+        return yield* new Y3BotsError({ code: "invalid_input", botId: bot.id });
+      return claimed;
+    }
+    if (bot.status !== "active" || !automation.enabled)
+      return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
+    // A provider transition dispatches its own transaction before the snapshot is read.
+    const admission =
+      automation.destination.type === "home" ? yield* Effect.result(syncHomeModel(bot)) : undefined;
+    if (admission?._tag === "Failure" && occurrence.kind === "manual")
+      return yield* admission.failure;
+    return yield* admitWithSnapshot(
+      bot,
+      automation,
+      occurrence,
+      occurrenceId,
+      admission?._tag === "Failure",
+    );
+  });
   const queueCoordinatorRun = Effect.fn("BotAutomations.queueCoordinatorRun")(function* (
     bot: BotRecord,
     chat: BotChat,

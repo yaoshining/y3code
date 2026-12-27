@@ -42,6 +42,7 @@ import {
 } from "@t3tools/y3-bots/permissions";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -116,6 +117,15 @@ export const BotThreadLaunch = Context.Reference<
   | undefined
 >("t3/y3-bots/BotThreadLaunch", { defaultValue: () => undefined });
 
+export const BotHomeModelSync = Context.Reference<boolean>("t3/y3-bots/BotHomeModelSync", {
+  defaultValue: () => false,
+});
+
+type WithHomeMessageDispatch = <A, E, R>(
+  threadId: ThreadId,
+  dispatch: Effect.Effect<A, E, R>,
+) => Effect.Effect<A, E | Y3BotsError, R>;
+
 // Stamped at the authorized client entry point; the wire cannot supply this key.
 export const NativeBotDispatch = Symbol("NativeBotDispatch");
 const PreparedBotWorkspace = Symbol("PreparedBotWorkspace");
@@ -163,6 +173,10 @@ type McpCompatibilityInput = Omit<
 };
 const disabledMcpCompatibility = () => Effect.fail(disabledError);
 interface ExecutionBridge {
+  readonly registerHomeMessageDispatch: (
+    wrap: WithHomeMessageDispatch,
+  ) => Effect.Effect<void, never, Scope.Scope>;
+  readonly withHomeMessageDispatch: WithHomeMessageDispatch;
   readonly withAuthorizationCommit: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E, R>;
@@ -367,6 +381,8 @@ const checkAuthorityCommit = Effect.fn("BotExecutionBridge.checkAuthorityCommit"
 
 const zeroEpoch = () => Effect.succeed(0);
 const disabled: ExecutionBridge = {
+  registerHomeMessageDispatch: () => Effect.void,
+  withHomeMessageDispatch: (_threadId, dispatch) => dispatch,
   withAuthorizationCommit: (effect) => effect,
   authorizeApprovalSend: () => Effect.succeed(false),
   skillPins: () => Effect.succeed([]),
@@ -679,12 +695,15 @@ const make = Effect.gen(function* () {
         authorizationReason: "project_not_authorized",
       });
   });
-  const checkChat = Effect.fn("BotExecutionBridge.checkChat")(function* (threadId: ThreadId) {
+  const checkChat = Effect.fn("BotExecutionBridge.checkChat")(function* (
+    threadId: ThreadId,
+    syncingHomeModel = false,
+  ) {
     yield* beforeThreadMutation(threadId);
     const chat = yield* store.findChatByThread(threadId);
     if (!chat) return yield* new Y3BotsError({ code: "not_found" });
     const bot = yield* store.find(chat.botId);
-    if (!bot || bot.status !== "active" || chat.status !== "active") {
+    if (!bot || chat.status !== "active" || (bot.status !== "active" && !syncingHomeModel)) {
       return yield* new Y3BotsError({ code: "invalid_transition", botId: chat.botId });
     }
     yield* assertChatScope(bot, chat);
@@ -1548,7 +1567,18 @@ const make = Effect.gen(function* () {
     return { bot, chat, worker, thread, cwd, directory };
   });
 
+  const homeMessageDispatch = yield* Ref.make<WithHomeMessageDispatch | undefined>(undefined);
   const service: ExecutionBridge = {
+    registerHomeMessageDispatch: (wrap) =>
+      Effect.acquireRelease(Ref.set(homeMessageDispatch, wrap), () =>
+        Ref.set(homeMessageDispatch, undefined),
+      ),
+    withHomeMessageDispatch: (threadId, dispatch) =>
+      isBotThread(threadId)
+        ? Ref.get(homeMessageDispatch).pipe(
+            Effect.flatMap((wrap) => (wrap === undefined ? dispatch : wrap(threadId, dispatch))),
+          )
+        : dispatch,
     withAuthorizationCommit,
     bindMcpRoute: Effect.fn("BotExecutionBridge.bindMcpRoute")(function* (input) {
       const { threadId, providerSessionId, authVersion, projectAuthorizationRevision } = input;
@@ -2046,7 +2076,11 @@ const make = Effect.gen(function* () {
               : command;
           }),
         );
-      } else if (command.type !== "delegated_task.request") yield* checkChat(command.threadId);
+      } else if (command.type !== "delegated_task.request")
+        yield* checkChat(
+          command.threadId,
+          command.type === "thread.model-selection.set" && (yield* BotHomeModelSync),
+        );
       else {
         const workerThreadId = ThreadId.make(
           `${BOT_WORKER_THREAD_PREFIX}${derive.delegatedTaskThread({ commandId: command.commandId })}`,

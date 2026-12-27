@@ -1658,10 +1658,12 @@ export default function ChatView(props: ChatViewProps) {
       : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
     gitCwd,
   );
-  const composerModelSelectionApplies = draftModelSelectionApplies(
-    { modelSelectionExplicit: composerModelSelectionExplicit },
-    threadHasStarted(activeThread),
-  );
+  const composerModelSelectionApplies =
+    !botOwned &&
+    draftModelSelectionApplies(
+      { modelSelectionExplicit: composerModelSelectionExplicit },
+      threadHasStarted(activeThread),
+    );
   const selectedProviderByThreadId = composerModelSelectionApplies ? composerActiveProvider : null;
   // A handoff can start in the detail projection before the shell catches up.
   const composerThreadModelSelection =

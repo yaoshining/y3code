@@ -1001,11 +1001,13 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           : { idleCompaction: input.message.idleCompaction }),
         attachments,
         ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
-        ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+        ...(botControlled || input.modelSelection === undefined
+          ? {}
+          : { modelSelection: input.modelSelection }),
         ...(input.sourceProposedPlan === undefined
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
-        ...(input.freshContext ? { freshContext: true } : {}),
+        ...(!botControlled && input.freshContext ? { freshContext: true } : {}),
         dispatchMode: { type: "start_immediately" },
       },
       resend,
@@ -1033,7 +1035,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         : { idleCompaction: input.message.idleCompaction }),
       attachments,
       ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
-      ...(input.botAssigned === true || input.modelSelection === undefined
+      ...(botControlled || input.modelSelection === undefined
         ? {}
         : { modelSelection: input.modelSelection }),
       ...(input.sourceProposedPlan === undefined
@@ -1175,7 +1177,8 @@ export const respondToThreadUserInput = Effect.fn("EnvironmentCommands.respondTo
         ? {}
         : { expectedAuthorityEpoch: input.expectedAuthorityEpoch }),
       answers: input.answers,
-      ...(input.modelSelection === undefined || input.botAssigned === true
+      ...(input.modelSelection === undefined ||
+      hasBotExecutionAuthority(input.threadId, input.botAssigned === true)
         ? {}
         : { modelSelection: input.modelSelection }),
       ...(input.attachmentsByQuestionId === undefined

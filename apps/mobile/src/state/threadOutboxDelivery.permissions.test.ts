@@ -414,6 +414,31 @@ describe("queued task operation access", () => {
     expect(remaining()).toEqual([]);
   });
 
+  it("delivers an assigned Bot thread's draft without its obsolete model or modes", async () => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, [{ ...state.thread, botAssigned: true }]);
+    state.modelUnavailable.mockReturnValue(true);
+    const queued = message({
+      modelSelection: { instanceId: ProviderInstanceId.make("old-provider"), model: "old-model" },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      compactBeforeSend: true,
+    });
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    const sent = state.start.mock.lastCall?.[0].input;
+    expect(sent).toMatchObject({
+      botAssigned: true,
+      dispatchMode: "queue",
+      message: { messageId: queued.messageId, text: queued.text },
+    });
+    expect(sent).not.toHaveProperty("modelSelection");
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(state.interaction).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+  });
+
   it("starts one delivery when mounting a thread family changes the rows mid-pass", async () => {
     setOperateGrant("secondary", true);
     state.config.shellThreadFamilies = true;

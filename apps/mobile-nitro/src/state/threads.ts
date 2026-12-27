@@ -42,6 +42,10 @@ import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
 import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
+import {
+  resolveComposerSendOverrides,
+  resolveComposerThreadSource,
+} from "./composerThreadPolicy.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
@@ -265,6 +269,23 @@ export function projectAtomOrNone(
 
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
 
+const composerThreadSourceFamily = Atom.family((key: string) => {
+  const ref = parseScopedThreadKey(key)!;
+  return Atom.make((get) =>
+    resolveComposerThreadSource(
+      ref.threadId,
+      get(environmentThreadShells.threadShellAtom(ref)),
+      () => get(environmentThreadDetails.quietThreadAtom(ref))?.projection.thread ?? null,
+    ),
+  );
+});
+export const composerThreadSourceAtom = (ref: ThreadRef) =>
+  composerThreadSourceFamily(scopedThreadKey(ref));
+
+export function isBotComposerThread(ref: ThreadRef) {
+  return appAtomRegistry.get(composerThreadSourceAtom(ref)).botControlled;
+}
+
 /** The composer's pending picks for a thread, as apps/mobile keeps them in its draft settings. */
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
@@ -292,9 +313,10 @@ function updateComposerSettings(
  * session, so it waits in the composer for the next message.
  */
 export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection) {
+  const { thread, botControlled } = appAtomRegistry.get(composerThreadSourceAtom(ref));
+  if (botControlled) return;
   const pick = { ...modelSelection };
   updateComposerSettings(ref, (current) => ({ ...current, modelSelection: pick }));
-  const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   if (thread?.modelSelection.instanceId !== pick.instanceId) return;
   void runAtomCommand(appAtomRegistry, threadEnvironment.setModelSelection, {
     environmentId: ref.environmentId,
@@ -382,24 +404,37 @@ export function sendMessage(
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
   if (thread === null) return Promise.resolve(null);
   const settings = appAtomRegistry.get(composerSettingsAtom(input));
-  const pick = input.modelSelection ?? settings.modelSelection;
+  const { thread: source, botControlled } = appAtomRegistry.get(composerThreadSourceAtom(input));
+  const botAssigned = source?.botAssigned === true;
+  const {
+    forceQueue,
+    compactFirst,
+    freshContext,
+    modelSelection: pick,
+  } = resolveComposerSendOverrides(botControlled, {
+    ...input,
+    modelSelection: input.modelSelection ?? settings.modelSelection,
+  });
   const modelSelection =
     pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
   const running = thread.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status));
   // Queued, since steering a running turn with a compaction is rejected.
-  const dispatchMode = input.compactFirst
-    ? ("queue" as const)
-    : running && input.followUp !== undefined
-      ? input.followUp
-      : resolveComposerDispatchMode({
-          running,
-          alternateModifier: false,
-          activeTurnDefault: readPreferences().followUpBehavior,
-          ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
-        });
-  const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
+  const dispatchMode =
+    forceQueue || compactFirst
+      ? ("queue" as const)
+      : running && input.followUp !== undefined
+        ? input.followUp
+        : resolveComposerDispatchMode({
+            running,
+            alternateModifier: false,
+            activeTurnDefault: readPreferences().followUpBehavior,
+            ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
+          });
+  const runtimeMode = botControlled
+    ? (source?.runtimeMode ?? thread.projection.thread.runtimeMode)
+    : (settings.runtimeMode ?? thread.projection.thread.runtimeMode);
   const interactionMode = thread.projection.thread.interactionMode;
-  const compaction = input.compactFirst
+  const compaction = compactFirst
     ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: input.environmentId,
         input: {
@@ -437,7 +472,8 @@ export function sendMessage(
         runtimeMode,
         interactionMode,
         dispatchMode,
-        ...(input.freshContext ? { freshContext: true } : {}),
+        ...(botAssigned ? { botAssigned: true } : {}),
+        ...(freshContext ? { freshContext: true } : {}),
       },
     });
   return (

@@ -266,6 +266,17 @@ export function useBotProviders(environmentId: EnvironmentId) {
   return useEnvironmentProviders().get(environmentId) ?? [];
 }
 
+export function BotHomeModelSyncNotice() {
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      <T>
+        Model or option changes have not been applied yet. Home Chat is still using the previous
+        configuration.
+      </T>
+    </p>
+  );
+}
+
 export function BotModelDisplay({
   environmentId,
   selection,

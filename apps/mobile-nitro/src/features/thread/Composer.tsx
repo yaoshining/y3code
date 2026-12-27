@@ -145,7 +145,7 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { sendMessage } from "../../state/threads.ts";
+import { isBotComposerThread, sendMessage } from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -482,6 +482,7 @@ function ModelChip(props: { readonly threadRef: ScopedThreadRef; readonly compac
   const summary = useModelSummary(props.threadRef);
   return (
     <Pressable
+      disabled={summary.botControlled}
       onPress={() => openModelPicker(props.threadRef)}
       layout={{
         flexDirection: "row",
@@ -508,7 +509,7 @@ function ModelChip(props: { readonly threadRef: ScopedThreadRef; readonly compac
           {summary.effortLabel ? `${summary.label} · ${summary.effortLabel}` : summary.label}
         </Text>
       )}
-      <Icon name="chevron.down" size={10} color={theme.secondary} />
+      {!summary.botControlled && <Icon name="chevron.down" size={10} color={theme.secondary} />}
     </Pressable>
   );
 }
@@ -814,7 +815,9 @@ export const Composer = memo(function Composer(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const operateDenied = connected && !canOperate;
   const modelUnavailable =
-    connected && isModelSelectionUnavailable(picks.config, picks.selection, picks.projectId);
+    !picks.botControlled &&
+    connected &&
+    isModelSelectionUnavailable(picks.config, picks.selection, picks.projectId);
   const attachments = useDraftAttachments(draftKey);
   const [loadingPaste, setLoadingPaste] = useState(false);
   const loadingPasteRef = useRef(false);
@@ -833,7 +836,7 @@ export const Composer = memo(function Composer(props: {
   const keptAttachments = queuedEdit?.existingAttachments ?? [];
   const maxAudioBytes = picks.config?.environment.capabilities.fileAttachments?.maxUploadBytes;
   const audioModel =
-    queuedEdit && !queuedEdit.followsThreadSelection
+    !picks.botControlled && queuedEdit && !queuedEdit.followsThreadSelection
       ? findModelOption(
           picks.config,
           buildModelOptions(picks.config, queuedEdit.modelSelection, picks.projectId),
@@ -1037,7 +1040,7 @@ export const Composer = memo(function Composer(props: {
     {
       editingQueuedMessage: queuedEdit !== null,
       running: controls?.busy === true && !draftRunsLocally,
-      canSteer: controls?.canSteer === true,
+      canSteer: !picks.botControlled && controls?.canSteer === true,
       followUpBehavior: redirectsApproval ? "steer" : followUpBehavior,
       deliveryDeferred: !draftRunsLocally && (!connected || (controls?.queuedCount ?? 0) > 0),
     },
@@ -1050,6 +1053,7 @@ export const Composer = memo(function Composer(props: {
     empty && !showStop && !workspaceBlocked && queuedEdit === null && controls?.canResume === true;
   const compaction = useCompactBeforeSend(props.threadRef, composerKey, {
     enabled:
+      !picks.botControlled &&
       props.run !== undefined &&
       props.onSend === undefined &&
       connected &&
@@ -1136,6 +1140,7 @@ export const Composer = memo(function Composer(props: {
     if (
       threadCommand &&
       local.offersFreshSession &&
+      !isBotComposerThread(props.threadRef) &&
       sending.length === 0 &&
       records.length === 0 &&
       isClearComposerCommand(text)
@@ -1284,7 +1289,7 @@ export const Composer = memo(function Composer(props: {
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
-      modelSelection: picks.selection,
+      ...(picks.botControlled ? {} : { modelSelection: picks.selection }),
     });
     const failure =
       result === null

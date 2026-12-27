@@ -481,7 +481,9 @@ export function MigrateChatDialog({
   chat: BotChat;
   onClose: () => void;
 }) {
-  const [model, setModel] = useState<BotModelSelection | null>(chat.frozenModelSelection);
+  const isHome = chat.kind === "home";
+  const [jobModel, setModel] = useState<BotModelSelection | null>(chat.frozenModelSelection);
+  const model = isHome ? chat.frozenModelSelection : jobModel;
   const [ceiling, setCeiling] = useState<BotPermissionCeiling>(chat.permissionCeiling);
   const [pending, setPending] = useState(false);
   const providers = useBotProviders(environmentId);
@@ -507,19 +509,23 @@ export function MigrateChatDialog({
     capability === "supported";
   return (
     <BotDialog
-      title={<T>Migrate chat runtime</T>}
+      title={isHome ? <T>Adjust permission ceiling</T> : <T>Migrate chat runtime</T>}
       description={
-        <T>
-          Change the saved runtime for <Var>{chat.title}</Var>. Existing messages are kept. The chat
-          must be idle.
-        </T>
+        isHome ? (
+          <T>Change the permission ceiling for Home Chat. The chat must be idle.</T>
+        ) : (
+          <T>
+            Change the saved runtime for <Var>{chat.title}</Var>. Existing messages are kept. The
+            chat must be idle.
+          </T>
+        )
       }
       onClose={() => {
         if (!pending) onClose();
       }}
       footer={
         <Button type="submit" disabled={!enabled}>
-          <T>Migrate runtime</T>
+          {isHome ? <T>Save</T> : <T>Migrate runtime</T>}
         </Button>
       }
       onSubmit={async (event) => {
@@ -532,7 +538,7 @@ export function MigrateChatDialog({
           input: {
             botId: detail.bot.id,
             chatId: chat.id,
-            modelSelection: model,
+            ...(isHome ? {} : { modelSelection: model }),
             permissionCeiling: effectiveCeiling,
           },
         });
@@ -541,16 +547,22 @@ export function MigrateChatDialog({
         else setFailure(botCapabilityFailureReason(result.cause));
       }}
     >
-      <BotRuntimeFields
-        environmentId={environmentId}
-        providers={providers}
-        selection={model}
-        capability={capability}
-        onChange={(value) => {
-          setModel(value);
-          setFailure(null);
-        }}
-      />
+      {isHome ? (
+        <p className="text-sm text-muted-foreground">
+          <T>To change the Home Chat model, use Bot Settings.</T>
+        </p>
+      ) : (
+        <BotRuntimeFields
+          environmentId={environmentId}
+          providers={providers}
+          selection={model}
+          capability={capability}
+          onChange={(value) => {
+            setModel(value);
+            setFailure(null);
+          }}
+        />
+      )}
       {failure && failure !== capability && (
         <BotCapabilityAlert
           reason={failure}

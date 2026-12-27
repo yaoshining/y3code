@@ -44,6 +44,20 @@ describe("detectComposerMenuTrigger", () => {
 });
 
 describe("mobile slash commands", () => {
+  it("leaves Bot-owned drafts without local or provider model and clear actions", () => {
+    const items = buildComposerSlashCommandItems({
+      query: "",
+      atMessageStart: true,
+      hasThread: true,
+      botControlled: true,
+      offersFreshSession: true,
+      selectedProviderStatus: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        slashCommands: [{ name: "model" }, { name: "clear" }, { name: "plan" }],
+      },
+    });
+    expect(items.map((item) => item.id)).toEqual(["pcmd:plan"]);
+  });
   it("keeps a provider's native /plan", () => {
     const items = buildComposerSlashCommandItems({
       query: "pl",

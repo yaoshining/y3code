@@ -55,6 +55,7 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  isBotComposerThread,
   threadEnvironment,
 } from "./threads.ts";
 
@@ -191,6 +192,7 @@ export async function resumeQueue(ref: ThreadRef) {
 
 /** The queue sheet's Send now: starts the run when the thread is idle, else steers it in. */
 export function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
+  if (isBotComposerThread(ref)) return Promise.resolve(null);
   const workflow = appAtomRegistry.get(environmentThreadDetails.queueWorkflowAtom(ref));
   if (workflow?.canSendNow) {
     return runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
@@ -321,6 +323,7 @@ function exitQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
  * run starts.
  */
 export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
+  if (isBotComposerThread(ref)) return;
   const key = threadKey(ref);
   const previous = queuedRunEdits.get(key);
   // The queue's row for the open edit asks again; that edit keeps what was typed and attached.
@@ -383,6 +386,7 @@ export async function saveQueuedRunEdit(
   const key = threadKey(ref);
   const edit = queuedRunEdits.get(key);
   if (edit === null) return null;
+  if (isBotComposerThread(ref)) return mNow(msg("Your edit is still in the composer."));
   const attachments = [...edit.existingAttachments, ...added];
   if (text.trim().length === 0 && attachments.length === 0) {
     return mNow(msg("A queued message cannot be left empty."));

@@ -1,6 +1,7 @@
 import {
   BOT_WORKER_THREAD_PREFIX,
   BotExecutionBridge,
+  BotHomeModelSync,
   BotThreadLaunch,
   isBotThread,
 } from "../y3-bots/BotExecutionBridge.ts";
@@ -5632,7 +5633,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           targetModelSelection: command.modelSelection,
         })
         .pipe(mapDispatchError(command));
-      if (plan.instanceChanged || plan.releaseProviderSessionIds.length > 0) {
+      if (command.type === "thread.model-selection.set" && (yield* BotHomeModelSync)) {
+        const work = yield* loadProjectionForCommand(command, ["runs", "runtimeRequests"], {
+          runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+          runtimeRequestStatuses: ["pending"],
+        });
+        if (threadHasUnfinishedWork(work))
+          return yield* new OrchestratorProviderSelectionBusyError({
+            commandId: command.commandId,
+            threadId: command.threadId,
+          });
+      } else if (plan.instanceChanged || plan.releaseProviderSessionIds.length > 0) {
         const projection = yield* loadProjectionForCommand(command, ["runs"], {
           turnItemTypes: [],
         });

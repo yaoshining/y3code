@@ -20,6 +20,7 @@ import {
   type BotDetail,
   type BotIndexEvent,
   type BotMigrateChatRuntimeInput,
+  type BotModelSelection,
   type BotPermissionCeiling,
   type BotRolePreset,
   type BotRun,
@@ -28,15 +29,18 @@ import {
   type BotWorker,
   type BotUpsertRolePresetInput,
 } from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import * as Queue from "effect/Queue";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent, type Locator } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
@@ -44,11 +48,13 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
+  dispatchedCommands,
   installFakeEnvironment,
+  publishFakeThread,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 import { closeCreateBot } from "./CreateBotDialog";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- The real app runs against a deterministic socket driver.
@@ -69,12 +75,20 @@ async function renderCodeyRoute(
   stack: AsyncDisposableStack,
   start: "new" | "home" | "settings",
   permissionCeiling: BotPermissionCeiling = "read-only",
+  homeBusy = false,
+  homeHistoryCount = 0,
 ) {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   stack.defer(() => page.viewport(viewport.width, viewport.height));
   await page.viewport(1250, 900);
   const at = "2026-01-01T00:00:00.000Z";
-  const thread = threadWithHistory("bot-runtime-flows", 0);
+  const thread =
+    start === "new"
+      ? threadWithHistory("bot-runtime-flows", 0)
+      : threadWithHistory("y3-bot-home-thread:runtime-flows", homeHistoryCount, {
+          instanceId: providerId,
+          model: subscription,
+        });
   const codey = {
     ...CODEX_PROVIDER,
     instanceId: providerId,
@@ -93,7 +107,11 @@ async function renderCodeyRoute(
     })),
   };
   stack.use(
-    installFakeEnvironment([thread], { botsEnabled: true, providers: [CODEX_PROVIDER, codey] }),
+    installFakeEnvironment([thread], {
+      acceptCommands: true,
+      botsEnabled: true,
+      providers: [CODEX_PROVIDER, codey],
+    }),
   );
   const botId = BotId.make("routed-bot");
   const chatId = BotChatId.make("routed-home");
@@ -109,6 +127,7 @@ async function renderCodeyRoute(
         enabledSkills: input.enabledSkills ?? [],
         enabledMcpServers: input.enabledMcpServers ?? [],
         permissionCeiling,
+        backingProjectId: PROJECT_ID,
         homeChatId: chatId,
         authVersion: 0,
         createdAt: at,
@@ -179,17 +198,62 @@ async function renderCodeyRoute(
   if (start === "settings") {
     addJob({
       botId,
-      title: "API job",
-      modelSelection: { providerInstanceId: providerId, model: api },
+      title: "Saved job",
+      modelSelection: { providerInstanceId: providerId, model: subscription },
     });
   }
   const createJob = vi.fn((input: BotCreateChatInput) => Effect.succeed(addJob(input)));
-  const update = vi.fn((input: BotUpdateInput) => {
-    if (!detail || !input.defaultModelSelection) throw new Error("Missing updated model");
+  const publishHomeModel = (selection: BotModelSelection) =>
+    publishFakeThread({
+      ...thread,
+      modelSelection: {
+        instanceId: selection.providerInstanceId,
+        model: selection.model,
+        ...(selection.options === undefined ? {} : { options: selection.options }),
+      },
+    });
+  const publishDetail = () =>
+    emit?.({
+      type: "delta",
+      fromRevision: revision++,
+      revision,
+      upserted: botSummaries(),
+      removed: [],
+    });
+  const applyDeferredHomeModel = () => {
+    if (!detail) throw new Error("Missing Bot");
+    const selection = detail.bot.defaultModelSelection;
     detail = {
       ...detail,
-      bot: { ...detail.bot, defaultModelSelection: input.defaultModelSelection },
+      chats: detail.chats.map((chat) => {
+        if (chat.kind !== "home") return chat;
+        const { homeModelSyncPending: _pending, ...applied } = chat;
+        return { ...applied, frozenModelSelection: selection };
+      }),
     };
+    publishHomeModel(selection);
+    publishDetail();
+  };
+  const update = vi.fn((input: BotUpdateInput) => {
+    if (!detail || !input.defaultModelSelection) throw new Error("Missing updated model");
+    const selection = input.defaultModelSelection;
+    detail = {
+      ...detail,
+      bot: {
+        ...detail.bot,
+        updatedAt: "2026-01-01T00:00:01.000Z",
+        defaultModelSelection: selection,
+      },
+      chats: detail.chats.map((chat) =>
+        chat.kind !== "home"
+          ? chat
+          : homeBusy
+            ? { ...chat, homeModelSyncPending: true }
+            : { ...chat, frozenModelSelection: selection },
+      ),
+    };
+    if (!homeBusy) publishHomeModel(selection);
+    publishDetail();
     return Effect.succeed(detail.bot);
   });
   const migrateRuntime = vi.fn((input: BotMigrateChatRuntimeInput) => {
@@ -200,28 +264,36 @@ async function renderCodeyRoute(
       frozenModelSelection: input.modelSelection ?? target.frozenModelSelection,
     });
   });
-  const bots = detail
-    ? [
-        {
-          ...detail.bot,
-          latestMessagePreview: null,
-          latestActivityAt: null,
-          needsYouCount: 0,
-          unreadCount: 0,
-          activeRunCount: 0,
-          runState: "idle" as const,
-        },
-      ]
-    : [];
+  const botSummaries = () =>
+    detail
+      ? [
+          {
+            ...detail.bot,
+            latestMessagePreview: null,
+            latestActivityAt: null,
+            needsYouCount: 0,
+            unreadCount: 0,
+            activeRunCount: 0,
+            runState: "idle" as const,
+          },
+        ]
+      : [];
+  let revision = 0;
+  let emit: ((event: BotIndexEvent) => void) | undefined;
   stack.use(answerRpc(methods.migrateChatRuntime, migrateRuntime));
   stack.use(
     answerRpc(methods.subscribeIndex, () =>
-      Stream.make({ type: "snapshot" as const, revision: 0, bots }).pipe(
-        Stream.concat(Stream.never),
+      Stream.callback<BotIndexEvent>((queue) =>
+        Effect.sync(() => {
+          emit = (event) => {
+            Queue.offerUnsafe(queue, event);
+          };
+          emit({ type: "snapshot", revision, bots: botSummaries() });
+        }),
       ),
     ),
   );
-  stack.use(answerRpc(methods.list, () => Effect.succeed({ revision: 0, bots })));
+  stack.use(answerRpc(methods.list, () => Effect.succeed({ revision, bots: botSummaries() })));
   stack.use(answerRpc(methods.upsertRolePreset, savePreset));
   stack.use(answerRpc(methods.listRolePresets, () => Effect.succeed([...presets.values()])));
   stack.use(answerRpc(methods.create, create));
@@ -245,7 +317,16 @@ async function renderCodeyRoute(
     }),
   );
   stack.defer(closeCreateBot);
-  return { create, savePreset, createJob, update, migrateRuntime };
+  return {
+    create,
+    savePreset,
+    createJob,
+    update,
+    migrateRuntime,
+    publishHomeModel,
+    applyDeferredHomeModel,
+    threadId: thread.id,
+  };
 }
 
 function codeyModels() {
@@ -349,10 +430,10 @@ it("preserves the exact Codey route when creating a job chat", async () => {
   });
 });
 
-it("preserves the exact Codey route in Bot settings and job runtime migration", async () => {
+it("applies the saved Codey route to Home sends and keeps existing Job models until migration", async () => {
   await using stack = new AsyncDisposableStack();
-  const { update, migrateRuntime } = await renderCodeyRoute(stack, "settings");
-  const { modelPicker, pickModel, subLabel, apiLabel, subOption, apiOption } = codeyModels();
+  const { update, migrateRuntime, threadId } = await renderCodeyRoute(stack, "settings");
+  const { modelPicker, pickModel, subLabel, apiLabel, apiOption } = codeyModels();
   const settings = page.getByRole("heading", { name: "Bot settings", exact: true });
   await expect.element(settings).toBeVisible();
   await expect.element(modelPicker(page)).toHaveTextContent(subLabel);
@@ -365,26 +446,138 @@ it("preserves the exact Codey route in Bot settings and job runtime migration", 
     model: api,
   });
 
+  const tabs = page.getByRole("navigation", { name: "Bot sections" });
+  await userEvent.click(tabs.getByRole("link", { name: "Chat", exact: true }));
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  const composer = page.elementLocator(editor.element().closest("form")!);
+  await expect.element(composer.getByText(`Codey · ${apiLabel}`, { exact: true })).toBeVisible();
+  await userEvent.fill(editor, "Check the new Home model");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() =>
+      dispatchedCommands().find(
+        (command) => command.type === "message.dispatch" && command.threadId === threadId,
+      ),
+    )
+    .toMatchObject({ text: "Check the new Home model" });
+  expect(
+    dispatchedCommands().find(
+      (command) => command.type === "message.dispatch" && command.threadId === threadId,
+    ),
+  ).not.toHaveProperty("modelSelection");
+
+  await userEvent.click(tabs.getByRole("link", { name: "Settings", exact: true }));
   const runtimesHeading = page.getByRole("heading", { name: "Saved chat runtimes" });
   await expect.element(runtimesHeading).toBeVisible();
   const runtimes = page.elementLocator(runtimesHeading.element().closest("section")!);
-  const savedJobTitle = runtimes.getByText("API job", { exact: true });
+  await userEvent.click(
+    runtimes.getByRole("button", { name: "Adjust permission ceiling", exact: true }),
+  );
+  const adjust = page.getByRole("dialog", { name: "Adjust permission ceiling", exact: true });
+  await expect.element(adjust).toBeVisible();
+  await expect.element(modelPicker(adjust)).not.toBeInTheDocument();
+  await userEvent.click(adjust.getByRole("button", { name: "Save", exact: true }));
+  await expect.element(adjust).not.toBeInTheDocument();
+  expect(migrateRuntime.mock.lastCall?.[0]).not.toHaveProperty("modelSelection");
+  const savedJobTitle = runtimes.getByText("Saved job", { exact: true });
   await expect.element(savedJobTitle).toBeVisible();
   const savedJob = page.elementLocator(savedJobTitle.element().parentElement!);
-  await expect.element(savedJob.getByText(`Codey · ${apiLabel}`, { exact: true })).toBeVisible();
+  await expect.element(savedJob.getByText(`Codey · ${subLabel}`, { exact: true })).toBeVisible();
   await userEvent.click(
     savedJob.getByRole("button", { name: "Migrate chat runtime", exact: true }),
   );
   const migrate = page.getByRole("dialog", { name: "Migrate chat runtime" });
-  await expect.element(modelPicker(migrate)).toHaveTextContent(apiLabel);
-  await pickModel(migrate, subOption);
   await expect.element(modelPicker(migrate)).toHaveTextContent(subLabel);
+  await pickModel(migrate, apiOption);
+  await expect.element(modelPicker(migrate)).toHaveTextContent(apiLabel);
   await userEvent.click(migrate.getByRole("button", { name: "Migrate runtime", exact: true }));
   await expect.element(migrate).not.toBeInTheDocument();
   expect(migrateRuntime.mock.lastCall?.[0].modelSelection).toEqual({
     providerInstanceId: providerId,
-    model: subscription,
+    model: api,
   });
+});
+
+it("gates Home sends on the shell model before Bot Detail catches up and opens model recovery", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { publishHomeModel, threadId } = await renderCodeyRoute(
+    stack,
+    "home",
+    "read-only",
+    false,
+    1,
+  );
+  const { modelPicker, subLabel } = codeyModels();
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  const composer = page.elementLocator(editor.element().closest("form")!);
+  await expect.element(composer.getByText(`Codey · ${subLabel}`, { exact: true })).toBeVisible();
+
+  await expect.element(page.getByText(`Answer 0 for ${threadId}.`)).toBeVisible();
+  const next = {
+    providerInstanceId: ProviderInstanceId.make(CODEX_PROVIDER.instanceId),
+    model: "gpt-5.4",
+  };
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, threadId);
+  await act(() =>
+    useComposerDraftStore
+      .getState()
+      .setModelSelection(
+        threadRef,
+        { instanceId: next.providerInstanceId, model: next.model },
+        { explicit: true },
+      ),
+  );
+  stack.defer(() => useComposerDraftStore.getState().clearDraftThread(threadRef));
+  await expect
+    .element(page.getByText("Context handoff pending", { exact: true }))
+    .not.toBeInTheDocument();
+
+  publishHomeModel(next);
+  const recovery = page.getByRole("button", { name: "Choose model", exact: true });
+  await expect.element(composer.getByText(/GPT-5\.4/)).toBeVisible();
+  await expect.element(recovery).toBeVisible();
+  await userEvent.fill(editor, "Do not send on the unsupported model");
+  await userEvent.keyboard("{Enter}");
+  expect(
+    dispatchedCommands().some(
+      (command) => command.type === "message.dispatch" && command.threadId === threadId,
+    ),
+  ).toBe(false);
+
+  await userEvent.click(recovery);
+  await expect
+    .element(page.getByRole("heading", { name: "Bot settings", exact: true }))
+    .toBeVisible();
+  await expect.element(modelPicker(page)).toHaveTextContent(subLabel);
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("shows unapplied Home settings in both tabs until the server clears the marker", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { applyDeferredHomeModel } = await renderCodeyRoute(stack, "settings", "read-only", true);
+  const { pickModel, subLabel, apiLabel, apiOption } = codeyModels();
+  await pickModel(page, apiOption);
+  await userEvent.click(page.getByRole("button", { name: "Save settings" }));
+  const pendingNotice = page.getByText(
+    "Model or option changes have not been applied yet. Home Chat is still using the previous configuration.",
+    { exact: true },
+  );
+  await expect.element(pendingNotice).toBeVisible();
+  await userEvent.click(
+    page
+      .getByRole("navigation", { name: "Bot sections" })
+      .getByRole("link", { name: "Chat", exact: true }),
+  );
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  const composer = page.elementLocator(editor.element().closest("form")!);
+  await expect.element(composer.getByText(`Codey · ${subLabel}`, { exact: true })).toBeVisible();
+  await expect.element(pendingNotice).toBeVisible();
+  applyDeferredHomeModel();
+  await expect.element(pendingNotice).not.toBeInTheDocument();
+  await expect.element(composer.getByText(`Codey · ${apiLabel}`, { exact: true })).toBeVisible();
 });
 
 it("gates schedules and Worker sending by their saved targets, and re-authorizes unchanged skills", async () => {

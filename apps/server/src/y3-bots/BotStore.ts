@@ -42,6 +42,7 @@ import multiProjectMigration from "./migrations/012_MultiProjectAuthorizationsAn
 import deletionFenceMigration from "./migrations/013_DeletionFence.ts";
 import jobCoordinationMigration from "./migrations/014_JobCoordinationAndChatLifecycle.ts";
 import threadLaunchMigration from "./migrations/015_ThreadLaunchProvenance.ts";
+import homeModelSyncMigration from "./migrations/016_HomeModelSync.ts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -263,6 +264,7 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [13, deletionFenceMigration],
         [14, jobCoordinationMigration],
         [15, threadLaunchMigration],
+        [16, homeModelSyncMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -288,6 +290,7 @@ const make = Effect.gen(function* () {
   const selectChats = sql`
     SELECT id, bot_id AS botId, kind, title, thread_id AS threadId, project_id AS projectId,
       workspace_label AS workspaceLabel, frozen_model_selection AS frozenModelSelection,
+      home_model_sync_pending AS homeModelSyncPending,
       latest_message_preview AS latestMessagePreview, latest_activity_at AS latestActivityAt,
       permission_ceiling AS permissionCeiling, status, last_read_at AS lastReadAt,
       revocation_generation AS revocationGeneration,
@@ -321,8 +324,9 @@ const make = Effect.gen(function* () {
     statement.pipe(
       Effect.flatMap((rows) =>
         decodeChats(
-          rows.map(({ projectId, detachedAt, authorityEpoch, ...row }) => ({
+          rows.map(({ projectId, detachedAt, authorityEpoch, homeModelSyncPending, ...row }) => ({
             ...row,
+            ...(homeModelSyncPending === 1 ? { homeModelSyncPending: true } : {}),
             ...(projectId === null ? {} : { projectId }),
             ...(detachedAt === null ? {} : { detachedAt }),
             ...(authorityEpoch === null ? {} : { authorityEpoch }),
@@ -373,6 +377,7 @@ const make = Effect.gen(function* () {
     latest_message_preview: chat.latestMessagePreview ?? null,
     latest_activity_at: chat.latestActivityAt ?? null,
     frozen_model_selection: JSON.stringify(chat.frozenModelSelection),
+    home_model_sync_pending: chat.homeModelSyncPending ? 1 : 0,
     permission_ceiling: chat.permissionCeiling,
     status: chat.status,
     last_read_at: chat.lastReadAt,

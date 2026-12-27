@@ -80,6 +80,7 @@ import {
 import {
   BotCard,
   BotFacts,
+  BotHomeModelSyncNotice,
   BotModelDisplay,
   BotPermissionLabel,
   BotTime,
@@ -565,6 +566,7 @@ function BotHome({
             onDelegate={() => setDialog("delegate")}
             onHistory={() => setDialog("history")}
             onMigrate={() => setDialog("migrate")}
+            onSettings={openSettings}
             onChat={openChat}
             onWorker={openWorker}
             onWorktree={openWorktree}
@@ -894,6 +896,7 @@ function BotChatView({
   onDelegate,
   onHistory,
   onMigrate,
+  onSettings,
   onChat,
   onWorker,
   onWorktree,
@@ -908,6 +911,7 @@ function BotChatView({
   onDelegate: () => void;
   onHistory: () => void;
   onMigrate: () => void;
+  onSettings: () => void;
   onChat: (chat: BotChat) => void;
   onWorker: (worker: BotWorker) => void;
   onWorktree: (worker: BotWorker) => void;
@@ -929,6 +933,7 @@ function BotChatView({
   const resume = useAtomCommand(y3Bots.resume);
   const canResume = useAtomValue(y3Bots.resume.permissionAtom(environmentId));
   const canMigrate = useAtomValue(y3Bots.migrateChatRuntime.permissionAtom(environmentId));
+  const canUpdate = useAtomValue(y3Bots.update.permissionAtom(environmentId));
   const resolve = useMessages();
   const gatewayAvailable = useBotGatewayAvailable(environmentId);
   const threadRef = scopeThreadRef(environmentId, chat.threadId);
@@ -962,22 +967,18 @@ function BotChatView({
     narrowCeiling(bot.permissionCeiling, chat.permissionCeiling),
     managed?.limits?.maxRuntimeMode ?? "full-access",
   );
-  const provider = providers.find(
-    ({ instanceId }) => instanceId === chat.frozenModelSelection.providerInstanceId,
-  );
+  const shellSelection = chat.kind === "home" ? shell?.modelSelection : undefined;
+  const model = shellSelection
+    ? {
+        providerInstanceId: shellSelection.instanceId,
+        model: shellSelection.model,
+        ...(shellSelection.options === undefined ? {} : { options: shellSelection.options }),
+      }
+    : chat.frozenModelSelection;
+  const provider = providers.find(({ instanceId }) => instanceId === model.providerInstanceId);
   const capability =
-    savedBotProviderReason(
-      chat.frozenModelSelection,
-      bot.defaultModelSelection,
-      detail.capabilityReason,
-    ) ??
-    botCapabilityResult(
-      providers,
-      chat.frozenModelSelection,
-      ceiling,
-      bot.enabledMcpServers,
-      gatewayAvailable,
-    );
+    savedBotProviderReason(model, bot.defaultModelSelection, detail.capabilityReason) ??
+    botCapabilityResult(providers, model, ceiling, bot.enabledMcpServers, gatewayAvailable);
   const activation = botActivationCapability(
     providers,
     bot,
@@ -1096,12 +1097,15 @@ function BotChatView({
                 )}
               </p>
             )}
+            {chat.kind === "home" && chat.homeModelSyncPending && <BotHomeModelSyncNotice />}
             {connected && recovery !== "supported" && bot.status !== "archived" && (
               <BotCapabilityAlert
                 environmentId={environmentId}
                 provider={recoveryProvider}
                 reason={recovery}
-                {...(canMigrate && bot.status === "active" ? { onChoose: onMigrate } : {})}
+                {...(chat.kind === "home"
+                  ? canUpdate && { onChooseModel: onSettings }
+                  : canMigrate && bot.status === "active" && { onChoose: onMigrate })}
               />
             )}
             {run && (
@@ -1161,7 +1165,7 @@ function BotChatView({
                 botWorkspace,
                 detailsTriggerContainer,
                 detailsAnchor,
-                modelSelection: toThreadSelection(chat.frozenModelSelection),
+                modelSelection: toThreadSelection(model),
                 ...(sendBlock ? { sendBlock } : {}),
                 extraTimelineItems,
                 timelineAfter: (

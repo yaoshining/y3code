@@ -91,6 +91,7 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  isBotComposerThread,
 } from "../../state/threads.ts";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -276,16 +277,17 @@ function slashItems(input: {
   const { resolve } = input;
   const query = input.trigger.query.toLowerCase();
   const nfcQuery = query.normalize("NFC");
-  const items: CommandItem[] = "model".includes(query)
-    ? [
-        {
-          id: "cmd:model",
-          type: "model-picker",
-          label: "/model",
-          description: resolve(msg("Switch model")),
-        },
-      ]
-    : [];
+  const items: CommandItem[] =
+    !input.local.botControlled && "model".includes(query)
+      ? [
+          {
+            id: "cmd:model",
+            type: "model-picker",
+            label: "/model",
+            description: resolve(msg("Switch model")),
+          },
+        ]
+      : [];
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
   const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
   const local = (command: "side" | "btw" | "clear" | "fork" | "usage", description: string) => {
@@ -320,7 +322,9 @@ function slashItems(input: {
       const name = command.name.toLowerCase();
       if (!name.includes(query) && !name.normalize("NFC").includes(nfcQuery)) continue;
       if (name === "fork") continue;
-      if (command.name === "clear" && input.local.offersFreshSession) continue;
+      if (command.name === "clear" && (input.local.botControlled || input.local.offersFreshSession))
+        continue;
+      if (command.name === "model" && input.local.botControlled) continue;
       // Opens the Usage tab; sent as text, the provider would not know it.
       if (command.name === USAGE_LIMITS_COMMAND.name) {
         if (input.local.offersUsageLimits) local("usage", command.description ?? "");
@@ -914,6 +918,14 @@ function MenuPopover(props: {
       void props.local.forkLatest?.(() => props.onEdit(trigger, "", props.draftKey));
       return;
     }
+    if (
+      (item.type === "model-picker" ||
+        (item.type === "command" && item.command === "clear") ||
+        (item.type === "provider-slash-command" &&
+          ["model", "clear"].includes(item.command.name))) &&
+      (props.local.botControlled || isBotComposerThread(props.threadRef))
+    )
+      return;
     props.onEdit(trigger, replacementFor(item));
     if (item.type === "model-picker") openModelPicker(props.threadRef);
     if (item.type === "command" && item.command === "clear") {

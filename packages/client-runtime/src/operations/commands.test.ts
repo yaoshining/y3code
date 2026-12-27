@@ -305,14 +305,21 @@ describe("V2 environment commands", () => {
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];
       const supervisor = yield* makeSupervisor({ commands, projects: [] });
-      for (const botAssigned of [true, false]) {
+      for (const [index, [threadId, botAssigned, dispatchMode]] of (
+        [
+          [v2ThreadId, true, "steer"],
+          [v2ThreadId, false, "steer"],
+          [ThreadId.make("y3-bot-home-thread:home"), false, "start"],
+          [ThreadId.make("y3-bot-job-thread:job"), false, "queue"],
+        ] as const
+      ).entries()) {
         yield* startThreadTurn({
-          commandId: CommandId.make(`authority-${botAssigned}`),
-          threadId: v2ThreadId,
+          commandId: CommandId.make(`authority-${index}`),
+          threadId,
           botAssigned,
           expectedAuthorityEpoch: botAssigned ? 1 : 2,
           message: {
-            messageId: MessageId.make(`authority-${botAssigned}`),
+            messageId: MessageId.make(`authority-${index}`),
             role: "user",
             text: "Review",
             attachments: [],
@@ -321,7 +328,7 @@ describe("V2 environment commands", () => {
           freshContext: true,
           runtimeMode: "full-access",
           interactionMode: "default",
-          dispatchMode: "steer",
+          dispatchMode,
         }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
       }
       expect(commands[0]).toMatchObject({
@@ -339,6 +346,12 @@ describe("V2 environment commands", () => {
         deliveryIntent: "steer",
         freshContext: true,
       });
+      for (const command of commands.slice(2)) {
+        expect(command).toMatchObject({ type: "message.dispatch" });
+        expect(command).not.toHaveProperty("modelSelection");
+        expect(command).not.toHaveProperty("freshContext");
+      }
+      expect(commands).toHaveLength(4);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

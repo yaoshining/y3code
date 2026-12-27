@@ -35,6 +35,7 @@ import {
   BotIdentityFields,
   BotPermissionSelect,
   BotRuntimeFields,
+  BotHomeModelSyncNotice,
   BotModelDisplay,
   useBotGatewayAvailable,
   useBotProviders,
@@ -350,7 +351,10 @@ export function BotSettingsTab({
                 <T>Saved chat runtimes</T>
               </h3>
               <p className="text-xs text-muted-foreground">
-                <T>Existing chats keep their model and options.</T>
+                <T>
+                  Home Chat follows Bot Settings. Existing Job Chats keep their model until
+                  migrated.
+                </T>
               </p>
               {detail.chats
                 .filter(({ kind }) => kind !== "assigned")
@@ -369,7 +373,11 @@ export function BotSettingsTab({
                       disabled={!canMigrate || bot.status !== "active" || chat.status !== "active"}
                       onClick={() => setMigrating(chat)}
                     >
-                      <T>Migrate chat runtime</T>
+                      {chat.kind === "home" ? (
+                        <T>Adjust permission ceiling</T>
+                      ) : (
+                        <T>Migrate chat runtime</T>
+                      )}
                     </Button>
                   </div>
                 ))}
@@ -509,10 +517,14 @@ export function BotSettingsTab({
                 </h3>
                 <p className="text-sm text-muted-foreground">
                   <T>
-                    New chats use these defaults. Existing chats keep their model and options.
-                    Lowering the Bot ceiling also limits existing chats.
+                    Home Chat and new chats use the Bot's model and options. Existing Job Chats keep
+                    their runtime until migrated. Lowering the Bot ceiling also limits existing
+                    chats.
                   </T>
                 </p>
+                {detail.chats.some((chat) => chat.kind === "home" && chat.homeModelSyncPending) && (
+                  <BotHomeModelSyncNotice />
+                )}
                 <BotRuntimeFields
                   environmentId={environmentId}
                   providers={providers}
