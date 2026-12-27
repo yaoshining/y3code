@@ -19,6 +19,7 @@ import {
   Y3BotsError,
   type BotIndexEvent,
   type BotMcpCompatibilityReport,
+  type BotSkillCompatibilityReport,
   type BotSummary,
   type ServerConfig,
 } from "@t3tools/contracts";
@@ -51,6 +52,7 @@ import {
   botBackingProjectIds,
   botAvatarGenerationFailureReason,
   botMcpIssues,
+  botSkillIssues,
   createBotBackingProjectCache,
   createY3BotsEnvironmentAtoms,
   isOrdinaryProject,
@@ -392,6 +394,7 @@ type TestBotRpc =
   | typeof methods.listAvatarProposals
   | typeof methods.generateAvatarCandidates
   | typeof methods.cancelAvatarGeneration
+  | typeof methods.checkSkillCompatibility
   | typeof methods.checkMcpCompatibility
   | typeof methods.resume;
 type TestBotClient = {
@@ -1062,6 +1065,125 @@ effectIt.effect(
     }),
 );
 
+effectIt.effect("does not publish a stale skill check after switching project grants", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("skills-host");
+    const from = ProjectId.make("previous-project");
+    const to = ProjectId.make("next-project");
+    const started = yield* Queue.unbounded<ProjectId>();
+    const finished = yield* Queue.unbounded<ProjectId>();
+    const stale = yield* Deferred.make<BotSkillCompatibilityReport>();
+    const supported = {
+      maxBytes: 131072,
+      skills: [{ name: "review", sizeBytes: 131072, maxBytes: 131072, status: "supported" }],
+    } as const;
+    const { bots, registry } = yield* mountBotClient(environmentId, {
+      [methods.subscribeIndex]: () => Stream.never,
+      [methods.checkSkillCompatibility]: ({ authorizedProjectIds: [id] = [] }) => {
+        if (id === undefined) return Effect.die("missing project");
+        return Effect.uninterruptible(
+          Queue.offer(started, id).pipe(
+            Effect.andThen(id === from ? Deferred.await(stale) : Effect.succeed(supported)),
+            Effect.tap(() => Queue.offer(finished, id)),
+          ),
+        );
+      },
+    });
+    const project = Atom.make(from);
+    const current = Atom.make((get) =>
+      get(
+        bots.checkSkillCompatibility({
+          environmentId,
+          input: { authorizedProjectIds: [get(project)], selectedSkills: ["review"] },
+        }),
+      ),
+    );
+    registry.mount(current);
+    expect(yield* Queue.take(started)).toBe(from);
+    registry.set(project, to);
+    expect(yield* Queue.take(started)).toBe(to);
+    expect(yield* Queue.take(finished)).toBe(to);
+    expect(yield* AtomRegistry.getResult(registry, current, { suspendOnWaiting: true })).toEqual(
+      supported,
+    );
+    const issue = {
+      name: "review",
+      sizeBytes: 138445,
+      maxBytes: 131072,
+      status: "unsupported",
+      reason: "too_large",
+    } as const;
+    yield* Deferred.succeed(stale, { maxBytes: 131072, skills: [issue] });
+    expect(yield* Queue.take(finished)).toBe(from);
+    yield* TestClock.adjust(0);
+    expect(AsyncResult.getOrElse(registry.get(current), () => null)).toEqual(supported);
+    expect(
+      botSkillIssues(Cause.fail(new Y3BotsError({ code: "invalid_input", skillIssues: [issue] }))),
+    ).toEqual([issue]);
+    expect(
+      botSkillIssues(
+        Cause.fail(new Y3BotsError({ code: "invalid_input", detail: "review: too_large" })),
+      ),
+    ).toEqual([]);
+  }),
+);
+
+effectIt.effect(
+  "rechecks a selected skill when host config, project authority, or a write refusal changes",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("host");
+      const summary = bot("skills");
+      const projectId = ProjectId.make("skills-project");
+      const events = yield* Queue.unbounded<BotIndexEvent>();
+      const reads = yield* Queue.unbounded<number>();
+      const issue = {
+        name: "review",
+        maxBytes: 131072,
+        status: "unsupported",
+        reason: "unreadable",
+      } as const;
+      let readsIssued = 0;
+      const { bots, config, registry } = yield* mountBotClient(environmentId, {
+        [methods.subscribeIndex]: () => Stream.fromQueue(events),
+        [methods.checkSkillCompatibility]: () =>
+          Queue.offer(reads, ++readsIssued).pipe(Effect.as({ maxBytes: 131072, skills: [issue] })),
+        [methods.authorizeProject]: () =>
+          Effect.fail(new Y3BotsError({ code: "invalid_input", skillIssues: [issue] })),
+      });
+      const index = bots.index(environmentId);
+      registry.mount(index);
+      yield* Queue.offer(events, { type: "snapshot", revision: 1, bots: [summary] });
+      yield* AtomRegistry.getResult(registry, index);
+      const query = bots.checkSkillCompatibility({
+        environmentId,
+        input: { botId: summary.id, selectedSkills: [issue.name] },
+      });
+      registry.mount(query);
+      expect(yield* Queue.take(reads)).toBe(1);
+      registry.set(config, { ...registry.get(config), providers: [] });
+      expect(yield* Queue.take(reads)).toBe(2);
+      yield* Queue.offer(events, {
+        type: "delta",
+        fromRevision: 1,
+        revision: 2,
+        upserted: [
+          { ...summary, authVersion: summary.authVersion + 1, authorizedProjectIds: [projectId] },
+        ],
+        removed: [],
+      });
+      expect(yield* Queue.take(reads)).toBe(3);
+      const failure = yield* Effect.flip(
+        bots.authorizeProject.run(registry, {
+          environmentId,
+          input: { botId: summary.id, projectId, confirmed: true },
+        }),
+      );
+      expect(botSkillIssues(Cause.fail(failure))).toEqual([issue]);
+      expect(yield* Queue.take(reads)).toBe(4);
+    }),
+);
+
 effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
   Effect.gen(function* () {
     const environmentId = EnvironmentId.make("disabled");
@@ -1104,6 +1226,7 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       bots.listAvatarProposals(target),
       bots.listCreateProposals(target),
       bots.checkMcpCompatibility({ environmentId, input: { selectedServers: ["docs"] } }),
+      bots.checkSkillCompatibility({ environmentId, input: { selectedSkills: ["review"] } }),
     ];
     for (const atom of extensionQueries) registry.mount(atom);
     bots.retryIndex(environmentId, registry);

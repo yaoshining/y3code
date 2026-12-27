@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  type CodeyBotProtocol,
+  selectCodeyBotProtocol,
   NodeId,
   ProviderInstanceId,
   ProviderSessionId,
@@ -18,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { openCodeyBotAcpSession } from "./botAcpLane.ts";
 import { makeBotAcpProbe, runBotAcpProbe } from "./botAcpProbe.ts";
 
@@ -38,6 +41,14 @@ const strictWritable = {
   mcpIsolation: "gateway_only",
   skillsIsolation: "allowlist_only",
 } as const;
+const strictPermissions = {
+  ...strictWritable,
+  protocolVersion: 3,
+  approval: "bounded_permission_modes",
+  permissionSemantics: "workspace_bound",
+} as const;
+const permissionModes = ["approval-required", "auto-accept-edits", "auto", "full-access"] as const;
+
 const instanceId = ProviderInstanceId.make("codey-test");
 const threadId = ThreadId.make("strict-bot-fixture");
 const providerSessionId = ProviderSessionId.make("strict-bot-session");
@@ -81,6 +92,11 @@ const flags = process.argv.slice(2);
 const scenario = process.env.SCENARIO;
 const strictWritable = ${JSON.stringify(strictWritable)};
 const v2 = flags.includes('--strict-bot-protocol=2');
+const v3 = flags.includes('--strict-bot-protocol=3');
+const writable = v2 || v3;
+const strictPermissions = ${JSON.stringify(strictPermissions)};
+const permissionModes = ${JSON.stringify(permissionModes)};
+const runtimeMode = flags.find((flag) => flag.startsWith('--bot-runtime-mode='))?.split('=')[1];
 const effectiveWorkspace = fs.realpathSync(process.cwd());
 const trace = (value) => fs.appendFileSync(process.env.TRACE_FILE, JSON.stringify(value) + '\\n');
 if (flags[1] === '--probe-bot-capabilities') {
@@ -95,10 +111,15 @@ if (flags[1] === '--probe-bot-capabilities') {
     mcpIsolation: scenario === 'no-mcp' ? 'unsupported' : 'gateway_only',
     skillsIsolation: scenario === 'missing-isolation' ? undefined : scenario === 'no-skills' ? 'unsupported' : 'allowlist_only',
     reasons: scenario === 'no-seatbelt' ? ['sandbox_preflight_failed'] : [],
-    strictWritable: scenario === 'v2-invalid' ? { protocolVersion: 2 } : scenario.startsWith('v2-') ? {
+    strictWritable: scenario === 'v2-invalid' ? { protocolVersion: 2 } : (scenario.startsWith('v2-') || scenario.startsWith('v3-')) ? {
       ...strictWritable, status: scenario === 'v2-unavailable' ? 'unavailable' : 'supported',
       runtimeModes: scenario === 'v2-unavailable' ? [] : ['approval-required'],
       reasons: scenario === 'v2-unavailable' ? ['writable_sandbox_preflight_failed'] : [],
+    } : undefined,
+    strictPermissions: scenario === 'v3-invalid' ? { protocolVersion: 3 } : scenario.startsWith('v3-') ? {
+      ...strictPermissions, status: scenario === 'v3-unavailable' ? 'unavailable' : 'supported',
+      runtimeModes: scenario === 'v3-unavailable' ? [] : permissionModes,
+      reasons: scenario === 'v3-unavailable' ? ['writable_sandbox_preflight_failed'] : [],
     } : undefined }));
 } else {
   const file = flags.find((flag) => flag.startsWith('--allowed-skills-file='))?.slice('--allowed-skills-file='.length);
@@ -108,11 +129,11 @@ if (flags[1] === '--probe-bot-capabilities') {
   const manifest = fs.readFileSync(file);
   const allowlist = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifest));
   const mode = fs.statSync(file).mode & 0o777;
-  if (!Array.isArray(allowlist) || allowlist.length > 64 || manifest.length > 64 * 1024 || (v2 && (mode & 0o077))) process.exit(4);
+  if (!Array.isArray(allowlist) || allowlist.length > 64 || manifest.length > 64 * 1024 || (writable && (mode & 0o077))) process.exit(4);
   const names = new Set();
   for (const entry of allowlist) {
     if (!entry || Array.isArray(entry) || typeof entry !== 'object' ||
-        !Object.keys(entry).every((key) => key === 'name' || key === 'path' || (v2 && key === 'sha256')) ||
+        !Object.keys(entry).every((key) => key === 'name' || key === 'path' || (writable && key === 'sha256')) ||
         typeof entry.name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name) || entry.name.length > 64 ||
         entry.name === 'project-skills' || names.has(entry.name) || typeof entry.path !== 'string' || !entry.path ||
         (entry.sha256 !== undefined && (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)))) process.exit(4);
@@ -120,12 +141,12 @@ if (flags[1] === '--probe-bot-capabilities') {
     const canonical = fs.realpathSync(path.resolve(path.dirname(file), entry.path));
     const relative = path.relative(effectiveWorkspace, canonical);
     const inside = relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-    if ((v2 && inside && !entry.sha256) || (entry.sha256 && entry.sha256 !== createHash('sha256').update(fs.readFileSync(canonical)).digest('hex'))) {
+    if ((writable && inside && !entry.sha256) || (entry.sha256 && entry.sha256 !== createHash('sha256').update(fs.readFileSync(canonical)).digest('hex'))) {
       trace('bad-skill-digest');
       process.exit(4);
     }
   }
-  trace({ ...(v2 ? { flags } : {}), allowlist, file, mode,
+  trace({ ...(writable ? { flags } : {}), allowlist, file, mode,
     ambientMcp: [process.env.T3_MCP_URL, process.env.T3_MCP_BEARER_TOKEN, process.env.T3_CODEY_MCP_GATEWAY_SERVERS].some(Boolean) });
   const output = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n');
   const once = [
@@ -149,7 +170,7 @@ if (flags[1] === '--probe-bot-capabilities') {
     if (typeof id === 'string' && id.startsWith('permission-')) {
       const index = Number(id.slice('permission-'.length));
       trace({ permission: index, result });
-      if (index < 4) permission(index + 1);
+      if (index < (v3 ? 2 : 4)) permission(index + 1);
       else output({ id: prompt.id, result: { stopReason: 'end_turn' } });
       return;
     }
@@ -159,9 +180,18 @@ if (flags[1] === '--probe-bot-capabilities') {
     const models = { currentModelId: 'mock-model', availableModels: [{ modelId: 'mock-model', name: 'Mock model' }] };
     if (method === 'initialize') {
       if (scenario === 'cwd-preflight') output({ id, error: { code: -32000, message: 'cwd preflight failed' } });
-      else output({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true,
-        mcpCapabilities: { http: true }, ...((scenario === 'missing-attestation') ? {} : { _meta: { y3BotStrict:
-          v2 && scenario !== 'v2-old-attestation' ? { ...strictWritable, workspace: scenario === 'v2-wrong-workspace' ? '/other' : effectiveWorkspace, runtimeMode: 'approval-required' } : ${JSON.stringify(strict)} } }) } } });
+      else {
+        const attestation = v3
+          ? { ...strictPermissions, workspace: effectiveWorkspace, runtimeMode }
+          : v2 && scenario !== 'v2-old-attestation'
+            ? { ...strictWritable, workspace: scenario === 'v2-wrong-workspace' ? '/other' : effectiveWorkspace, runtimeMode: 'approval-required' }
+            : ${JSON.stringify(strict)};
+        if (v3 && scenario.startsWith('v3-missing-')) delete attestation[scenario.slice('v3-missing-'.length)];
+        if (v3 && scenario === 'v3-wrong-runtime') attestation.runtimeMode = 'approval-required';
+        if (v3 && scenario === 'v3-wrong-workspace') attestation.workspace = '/other';
+        output({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true,
+          mcpCapabilities: { http: true }, ...((scenario === 'missing-attestation') ? {} : { _meta: { y3BotStrict: attestation } }) } } });
+      }
     } else if (method === 'session/new') output({ id, result: { sessionId: 'native-strict', models } });
     else if (method === 'session/load') {
       output({ method: 'session/update', params: { sessionId: params.sessionId, update: {
@@ -169,9 +199,11 @@ if (flags[1] === '--probe-bot-capabilities') {
       } } });
       output({ id, result: { models } });
     } else if (method === 'session/prompt') {
-      if (v2) {
+      if (writable) {
         prompt = { id, sessionId: params.sessionId };
-        permission(0);
+        const first = v3 ? permissionModes.indexOf(runtimeMode) : 0;
+        if (first < 3) permission(first);
+        else output({ id, result: { stopReason: 'end_turn' } });
         return;
       }
       if (process.platform === 'darwin') {
@@ -329,6 +361,56 @@ it.live.each(["v2-supported", "v2-unavailable", "v2-invalid"])(
     }).pipe(Effect.provide(testLayer())),
 );
 
+it.live.each(["v3-supported", "v3-unavailable", "v3-invalid"] as const)(
+  "negotiates %s without falling back to an advertised v2",
+  (scenario) =>
+    Effect.gen(function* () {
+      const fake = yield* fixture(scenario);
+      const capability = yield* runBotAcpProbe(fake.executable, "darwin", fake.environment);
+      assert.equal(capability.strictWritable?.status, "supported");
+      assert.equal(selectCodeyBotProtocol(capability, "read-only"), 1);
+      if (scenario === "v3-invalid") {
+        assert.isUndefined(capability.strictPermissions);
+        assert.include(capability.reasons ?? [], "codey_strict_permissions_invalid");
+      } else {
+        const available = scenario === "v3-supported";
+        assert.deepEqual(capability.strictPermissions, {
+          ...strictPermissions,
+          status: available ? "supported" : "unavailable",
+          runtimeModes: available ? permissionModes : [],
+          reasons: available ? [] : ["writable_sandbox_preflight_failed"],
+        });
+      }
+      for (const mode of permissionModes)
+        assert.equal(
+          selectCodeyBotProtocol(capability, mode),
+          scenario === "v3-supported" ? 3 : undefined,
+        );
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.effect("re-probes a transient unavailable v3 without replacing the binary", () =>
+  Effect.gen(function* () {
+    const fake = yield* fixture("v3-unavailable");
+    const fs = yield* FileSystem.FileSystem;
+    const marker = `${fake.cwd}/available`;
+    const script = (yield* fs.readFileString(fake.executable)).replace(
+      "const scenario = process.env.SCENARIO;",
+      `const scenario = fs.existsSync(${JSON.stringify(marker)}) ? 'v3-supported' : 'v3-unavailable';`,
+    );
+    yield* fs.writeFileString(fake.executable, script, { mode: 0o700 });
+    const probe = yield* makeBotAcpProbe(fake.executable, fake.environment).pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+    assert.equal((yield* probe.capabilities).strictPermissions?.status, "unavailable");
+    yield* fs.writeFileString(marker, "");
+    assert.equal((yield* probe.capabilities).strictPermissions?.status, "unavailable");
+    yield* TestClock.adjust("31 seconds");
+    assert.equal((yield* probe.capabilities).strictPermissions?.status, "supported");
+    assert.deepEqual(yield* fake.readTrace, ["probe", "probe"]);
+  }).pipe(Effect.provide(testLayer())),
+);
+
 const prepare = Effect.fnUntraced(function* (scenario: string, serverCount = 1) {
   const fake = yield* fixture(scenario);
   const mcp = yield* McpProviderSessions.McpProviderSessions;
@@ -372,12 +454,17 @@ const prepare = Effect.fnUntraced(function* (scenario: string, serverCount = 1) 
   return {
     ...fake,
     input,
-    open: (input: ProviderAdapterOpenSessionInput) =>
+    open: (
+      input: ProviderAdapterOpenSessionInput,
+      protocol: CodeyBotProtocol = input.botPolicy?.ceiling === "read-only" ? 1 : 2,
+    ) =>
       openCodeyBotAcpSession({
         ...fake,
         instanceId,
         selfInvocation: { command: process.execPath, entrypoint: undefined },
         input,
+        protocol,
+        runtimeMode: input.runtimePolicy.runtimeMode,
       }),
   };
 });
@@ -442,6 +529,99 @@ it.live(
       assert.equal(changed._tag, "ProviderAdapterOpenSessionError");
       assert.deepEqual(yield* fake.readTrace, ["bad-skill-digest"]);
     }).pipe(Effect.provide(testLayer())),
+);
+
+const permissionsInput = (
+  input: ProviderAdapterOpenSessionInput,
+  mode: (typeof permissionModes)[number],
+) => ({
+  ...writableInput(input),
+  runtimePolicy: { ...input.runtimePolicy, runtimeMode: mode, interactionMode: "default" as const },
+  botPolicy: { ...input.botPolicy!, ceiling: mode },
+  botPolicyFingerprint: `strict-v3:${mode}`,
+});
+
+it.live.each(permissionModes)("launches and attests v3 %s", (mode) =>
+  Effect.gen(function* () {
+    const fake = yield* prepare("v3-supported");
+    const fs = yield* FileSystem.FileSystem;
+    const workspace = yield* fs.realPath(fake.cwd);
+    const input = permissionsInput(fake.input, mode);
+    const requests: string[] = [];
+    yield* Effect.gen(function* () {
+      const runtime = yield* fake.open(input, 3);
+      const providerThread = yield* runtime.ensureThread(input);
+      const now = yield* DateTime.now;
+      yield* runtime.startTurn({
+        ...input,
+        appThread: appThread({ threadId, modelSelection, now }),
+        providerThread,
+        message: turnMessage("Request remaining approvals"),
+        runId: RunId.make("strict-v3-run"),
+        attemptId: RunAttemptId.make("strict-v3-attempt"),
+        rootNodeId: NodeId.make("strict-v3-root"),
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+      });
+      yield* runtime.events.pipe(
+        Stream.runForEachWhile((event) =>
+          Effect.gen(function* () {
+            if (event.type === "turn.terminal") {
+              assert.equal(event.status, "completed");
+              return false;
+            }
+            if (
+              event.type === "runtime_request.updated" &&
+              event.runtimeRequest.status === "pending"
+            ) {
+              const requestId = event.runtimeRequest.id;
+              requests.push(requestId);
+              yield* runtime.respondToRuntimeRequest({ requestId, decision: "accept" });
+            }
+            return true;
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped);
+    const [launch, initialize, activate, ...trace] = yield* fake.readTrace;
+    const firstApproval = permissionModes.indexOf(mode);
+    assert.lengthOf(requests, permissionModes.length - firstApproval - 1);
+    assert.deepEqual(
+      trace.filter((entry) => typeof entry === "object" && entry !== null && "permission" in entry),
+      [0, 1, 2].slice(firstApproval).map((permission) => ({
+        permission,
+        result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+      })),
+    );
+    assert.include(launch as object, { mode: 0o600, ambientMcp: false });
+    const flags = (launch as { flags: string[] }).flags;
+    assert.includeMembers(flags, [
+      "--strict-bot-protocol=3",
+      "--sandbox=workspace-write",
+      `--bot-runtime-mode=${mode}`,
+      `--workspace=${workspace}`,
+      "--bot-mcp-gateway=http://127.0.0.1:9771",
+    ]);
+    assert.deepInclude(initialize as object, { method: "initialize" });
+    assert.deepInclude(activate as object, { method: "session/new" });
+  }).pipe(Effect.provide(testLayer())),
+);
+
+it.live.each([
+  "v3-wrong-runtime",
+  "v3-wrong-workspace",
+  ...Object.keys(strictPermissions).map((field) => `v3-missing-${field}`),
+])("rejects %s before opening a native session", (scenario) =>
+  Effect.gen(function* () {
+    const fake = yield* prepare(scenario);
+    const failure = yield* fake
+      .open(permissionsInput(fake.input, "auto"), 3)
+      .pipe(Effect.scoped, Effect.flip);
+    assert.equal(failure._tag, "ProviderAdapterOpenSessionError");
+    const trace = yield* fake.readTrace;
+    assert.lengthOf(trace, 2);
+    assert.deepInclude(trace[1] as object, { method: "initialize" });
+  }).pipe(Effect.provide(testLayer())),
 );
 
 it.live.each(["MCP servers", "skills", "64 KiB"] as const)(
@@ -622,25 +802,38 @@ it.live(
     }).pipe(Effect.provide(testLayer())),
 );
 
-it.live.each([false, true])(
-  "does not resume ACP native history across strict lanes (writable first: %s)",
-  (writableFirst) =>
+it.live.each(["upgrade", "downgrade", "cross-tier"] as const)(
+  "does not resume ACP native history across strict lanes (%s)",
+  (change) =>
     Effect.gen(function* () {
-      const fake = yield* prepare("v2-supported");
-      const inputs = [fake.input, writableInput(fake.input)] as const;
-      const from = inputs[writableFirst ? 1 : 0];
-      const to = inputs[writableFirst ? 0 : 1];
+      const fake = yield* prepare("v3-supported");
+      const from =
+        change === "upgrade"
+          ? fake.input
+          : change === "downgrade"
+            ? writableInput(fake.input)
+            : permissionsInput(fake.input, "auto-accept-edits");
+      const to =
+        change === "upgrade"
+          ? writableInput(fake.input)
+          : change === "downgrade"
+            ? fake.input
+            : permissionsInput(fake.input, "full-access");
+      const protocol = change === "cross-tier" ? 3 : undefined;
       const { row, providerThread } = yield* Effect.gen(function* () {
-        const runtime = yield* fake.open(from);
+        const runtime = yield* fake.open(from, protocol);
         const providerThread = yield* runtime.ensureThread(from);
         return { row: runtime.providerSession, providerThread };
       }).pipe(Effect.scoped);
       yield* Effect.gen(function* () {
-        const runtime = yield* fake.open({
-          ...to,
-          initialNativeThreadId: "native-strict",
-          resumeFromSession: row,
-        });
+        const runtime = yield* fake.open(
+          {
+            ...to,
+            initialNativeThreadId: "native-strict",
+            resumeFromSession: row,
+          },
+          protocol,
+        );
         yield* runtime.resumeThread({ providerThread });
       }).pipe(Effect.scoped);
       const activations = (yield* fake.readTrace).flatMap((entry) =>

@@ -43,6 +43,8 @@ import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { useNonBotProjects } from "./state";
 import {
   botCapabilityResult,
+  botPermissionModeSupported,
+  hasCodeyWorkspacePermissions,
   isBotProviderAuthBlocked,
   type BotCapabilityResult,
 } from "./botCapability";
@@ -136,16 +138,42 @@ export function BotPermissionLabel({ mode }: { mode: BotPermissionCeiling }) {
   return m(permissionLabels[mode]);
 }
 
+const workspacePermissionHints = {
+  "read-only": msg("Read workspace files without changing them."),
+  "approval-required": msg("Ask for approval before making changes in the Bot workspace."),
+  "auto-accept-edits": msg(
+    "Accept workspace file edits automatically; other actions can still require approval.",
+  ),
+  auto: msg("Apply the provider’s automatic approval policy within the Bot workspace."),
+  "full-access": msg(
+    "Allow all actions within the Bot workspace without approval. Access outside it remains restricted.",
+  ),
+} satisfies Record<BotPermissionCeiling, string>;
+
+export function BotWorkspacePermissionHint({
+  mode,
+  provider,
+}: {
+  mode: BotPermissionCeiling;
+  provider: ServerProvider | undefined;
+}) {
+  const m = useMessages();
+  if (!hasCodeyWorkspacePermissions(provider)) return null;
+  return <p className="text-xs text-muted-foreground">{m(workspacePermissionHints[mode])}</p>;
+}
+
 export function BotPermissionSelect({
   value,
   onChange,
   ceiling,
+  provider,
   disabled = false,
   includeReadOnly = true,
 }: {
   value: BotPermissionCeiling;
   onChange: (value: BotPermissionCeiling) => void;
   ceiling?: BotPermissionCeiling;
+  provider?: ServerProvider | undefined;
   disabled?: boolean;
   includeReadOnly?: boolean;
 }) {
@@ -157,13 +185,20 @@ export function BotPermissionSelect({
       : ceiling !== "read-only" && !isRuntimeModeAbove(mode, ceiling),
   );
   return (
-    <BotSelect
-      label={gt`Permission ceiling`}
-      value={value}
-      disabled={disabled}
-      choices={choices.map((mode) => ({ value: mode, label: m(permissionLabels[mode]) }))}
-      onChange={onChange}
-    />
+    <div className="grid gap-1">
+      <BotSelect
+        label={gt`Permission ceiling`}
+        value={value}
+        disabled={disabled}
+        choices={choices.map((mode) => ({
+          value: mode,
+          label: m(permissionLabels[mode]),
+          disabled: !botPermissionModeSupported(provider, mode),
+        }))}
+        onChange={onChange}
+      />
+      <BotWorkspacePermissionHint mode={value} provider={provider} />
+    </div>
   );
 }
 
@@ -385,6 +420,46 @@ export function BotRuntimeFields({
   );
 }
 
+export function BotSkillChoices({
+  options,
+  skills,
+  disabled,
+  onSkills,
+}: {
+  options: Iterable<string>;
+  skills: readonly string[];
+  disabled: boolean;
+  onSkills: (values: readonly string[]) => void;
+}) {
+  const names = [...new Set([...skills, ...options])];
+  return (
+    <fieldset className="min-w-0 rounded-lg border p-2">
+      <legend className="px-1 text-xs font-medium">
+        <T>Enabled skills</T>
+      </legend>
+      <div className="grid max-h-28 gap-2 overflow-auto px-1 py-0.5">
+        {names.map((name) => (
+          <label key={name} className="flex min-w-0 items-start gap-2 text-xs">
+            <Checkbox
+              checked={skills.includes(name)}
+              disabled={disabled}
+              onCheckedChange={(enabled) =>
+                onSkills(enabled ? [...skills, name] : skills.filter((item) => item !== name))
+              }
+            />
+            <span className="wrap-anywhere">{name}</span>
+          </label>
+        ))}
+        {names.length === 0 && (
+          <p className="text-xs text-muted-foreground">
+            <T>No skills discovered</T>
+          </p>
+        )}
+      </div>
+    </fieldset>
+  );
+}
+
 export function BotAllowlistFields({
   environmentId,
   providers,
@@ -438,28 +513,12 @@ export function BotAllowlistFields({
   );
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      <fieldset className="min-w-0 rounded-lg border p-2">
-        <legend className="px-1 text-xs font-medium">
-          <T>Enabled skills</T>
-        </legend>
-        <div className="grid max-h-28 gap-2 overflow-auto px-1 py-0.5">
-          {[...skillOptions].map((value) => (
-            <label key={value} className="flex min-w-0 items-center gap-2 text-xs">
-              <Checkbox
-                checked={skills.includes(value)}
-                disabled={disabled}
-                onCheckedChange={(enabled) => onSkills(change(skills, value, enabled))}
-              />
-              <span className="truncate">{value}</span>
-            </label>
-          ))}
-          {skillOptions.size === 0 && (
-            <p className="text-xs text-muted-foreground">
-              <T>No skills discovered</T>
-            </p>
-          )}
-        </div>
-      </fieldset>
+      <BotSkillChoices
+        options={skillOptions}
+        skills={skills}
+        disabled={disabled}
+        onSkills={onSkills}
+      />
       <fieldset className="min-w-0 rounded-lg border p-2">
         <legend className="px-1 text-xs font-medium">
           <T>Enabled MCP servers</T>

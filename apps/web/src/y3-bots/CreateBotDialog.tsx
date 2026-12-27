@@ -55,6 +55,7 @@ import {
   useBotProviders,
 } from "./BotControls";
 import { BotMcpCompatibilityNotice, useBotMcpCompatibility } from "./BotMcpCompatibility";
+import { BotSkillCompatibilityNotice, useBotSkillCompatibility } from "./BotSkillCompatibility";
 import { BotRolePresetsDialog } from "./BotRolePresetsDialog";
 import { useBotsEnabledHosts, useBotWritableHosts, y3Bots } from "./state";
 import { useCopyBotAvatarCandidate } from "./useBotAvatarUpload";
@@ -167,6 +168,11 @@ export function CreateBotDialog({
     },
     true,
   );
+  const skillCompatibility = useBotSkillCompatibility(environmentId, {
+    ...(selection && { providerInstanceId: selection.providerInstanceId }),
+    authorizedProjectIds,
+    selectedSkills: skills,
+  });
   const refreshStamp = useAtomValue(providerManualRefreshStampAtom(environmentId));
   const rejectionKey = JSON.stringify([
     environmentId,
@@ -203,6 +209,7 @@ export function CreateBotDialog({
     !pending &&
     !creation.blocked &&
     !compatibility.blocked &&
+    !skillCompatibility.blocked &&
     name.trim() !== "" &&
     capability === "supported" &&
     (ceiling === "read-only" || confirmedCeiling === ceiling);
@@ -298,8 +305,16 @@ export function CreateBotDialog({
       }}
       status={
         <div className="grid shrink-0 gap-2 px-6 pb-2 empty:hidden">
+          {proposal?.status === "expired" && (
+            <Alert variant="warning">
+              <AlertDescription>
+                <BotCreateProposalExpired />
+              </AlertDescription>
+            </Alert>
+          )}
           <BotCreateOutcomeNotice {...creation} />
           <BotMcpCompatibilityNotice compatibility={compatibility} />
+          <BotSkillCompatibilityNotice compatibility={skillCompatibility} />
         </div>
       }
       footer={
@@ -336,7 +351,11 @@ export function CreateBotDialog({
                 },
               }),
             (cause) => {
-              if (compatibility.showRejection(cause) || showCapabilityFailure(cause, rejectionKey))
+              if (
+                skillCompatibility.showRejection(cause) ||
+                compatibility.showRejection(cause) ||
+                showCapabilityFailure(cause, rejectionKey)
+              )
                 return true;
               if (!isBotProposalConflict(cause)) return false;
               setConflicted(true);
@@ -358,7 +377,9 @@ export function CreateBotDialog({
                 input: { ...input, avatar, clientRequestId, hostEnvironmentId: environmentId },
               }),
             (cause) =>
-              compatibility.showRejection(cause) || showCapabilityFailure(cause, rejectionKey),
+              skillCompatibility.showRejection(cause) ||
+              compatibility.showRejection(cause) ||
+              showCapabilityFailure(cause, rejectionKey),
           );
         }
       }}
@@ -520,6 +541,7 @@ export function CreateBotDialog({
       />
       <BotPermissionSelect
         value={ceiling}
+        provider={providers.find(({ instanceId }) => instanceId === selection?.providerInstanceId)}
         disabled={creation.pending}
         onChange={(value) => {
           setConfirmedCeiling(null);
@@ -545,6 +567,10 @@ export function CreateBotDialog({
       )}
     </BotDialog>
   );
+}
+
+export function BotCreateProposalExpired() {
+  return <T>Bot creation proposal expired</T>;
 }
 
 export function BotCreateProposalConflict() {

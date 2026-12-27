@@ -6,7 +6,6 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { T, Var, msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
-import { useThreadBotCreateProposals } from "../y3-bots/BotCreateProposalCard";
 import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
@@ -431,8 +430,8 @@ import {
 import { useBotThreadAuthority, y3Bots } from "../y3-bots/state";
 import { MarkBotChatRead } from "../y3-bots/MarkBotChatRead";
 import { BotThreadAssignmentActions } from "../y3-bots/BotThreadAssignmentDialog";
-import { useAssignedBotAvatarTimelineItems } from "../y3-bots/useBotAvatarTimelineItems";
-import type { ExtraTimelineItem } from "./chat/MessagesTimeline.logic";
+import { useBotProposalTimelineItems } from "../y3-bots/useBotProposalTimelineItems";
+import type { BotAvatarTimelineItem } from "../y3-bots/useBotAvatarTimelineItems";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
@@ -537,7 +536,7 @@ export interface ChatWorkspaceOptions {
   detailsTriggerContainer?: HTMLElement | null;
   detailsAnchor?: RefObject<HTMLElement | null>;
   timelineAfter?: ReactNode;
-  extraTimelineItems?: ReadonlyArray<ExtraTimelineItem>;
+  extraTimelineItems?: readonly BotAvatarTimelineItem[];
   modelSelection?: ModelSelection;
   sendBlock?: string;
 }
@@ -4081,15 +4080,14 @@ export default function ChatView(props: ChatViewProps) {
       .join(" · ") || null;
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
-  const createProposalsFooter = useThreadBotCreateProposals(
-    isServerThread && !backgroundThread ? activeThreadRef : null,
-    activeActivityRun ? `${activeActivityRun.runId}:${activeActivityRun.status}` : null,
-  );
-  const assignedExtraTimelineItems = useAssignedBotAvatarTimelineItems(
-    workspace?.extraTimelineItems === undefined && isServerThread ? activeThreadRef : null,
-    assignment ?? null,
-    activeActivityRun ? `${activeActivityRun.runId}:${activeActivityRun.status}` : null,
-  );
+  const botProposals = useBotProposalTimelineItems({
+    thread: isServerThread && !backgroundThread ? activeThreadRef : null,
+    assignment: assignment ?? null,
+    avatarItems: workspace?.extraTimelineItems,
+    runRevision: activeActivityRun
+      ? `${activeActivityRun.runId}:${activeActivityRun.status}`
+      : null,
+  });
   const timelineFooter =
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -4303,6 +4301,7 @@ export default function ChatView(props: ChatViewProps) {
       {embedded ? null : (
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
       )}
+      {botProposals.controllers}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
       <div
         className={cn(
@@ -4464,7 +4463,7 @@ export default function ChatView(props: ChatViewProps) {
                   </div>
                 ) : null}
                 <ThreadTimeline
-                  extraTimelineItems={workspace?.extraTimelineItems ?? assignedExtraTimelineItems}
+                  extraTimelineItems={botProposals.items}
                   turnNavigationRef={turnNavigationRef}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
@@ -4524,10 +4523,9 @@ export default function ChatView(props: ChatViewProps) {
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
                   isPreparingWorktree={isPreparingWorktree}
                   footer={
-                    createProposalsFooter || workspace?.timelineAfter ? (
+                    workspace?.timelineAfter ? (
                       <>
                         {timelineFooter}
-                        {createProposalsFooter}
                         {workspace?.timelineAfter}
                       </>
                     ) : (

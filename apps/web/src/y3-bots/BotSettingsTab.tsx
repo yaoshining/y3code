@@ -45,6 +45,7 @@ import { BotPageBody, BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { y3Bots } from "./state";
 import { BotProjectAuthorizations } from "./BotProjectAuthorizations";
 import { BotMcpCompatibilityNotice, useBotMcpCompatibility } from "./BotMcpCompatibility";
+import { BotSkillCompatibilityNotice, useBotSkillCompatibility } from "./BotSkillCompatibility";
 import { botProjectIds } from "./botProjectScope";
 import { BotDeletionReportsButton } from "./BotDeletionReports";
 
@@ -171,6 +172,12 @@ export function BotSettingsTab({
     },
     true,
   );
+  const skillCompatibility = useBotSkillCompatibility(environmentId, {
+    botId: bot.id,
+    ...(model && { providerInstanceId: model.providerInstanceId }),
+    authorizedProjectIds: botProjectIds(detail),
+    selectedSkills: skills,
+  });
   const editing = Object.values(draft).some((value) => value !== undefined);
   const [pending, setPending] = useState(false);
   const editField = <K extends keyof typeof draft>(field: K, value: (typeof draft)[K]) => {
@@ -269,7 +276,8 @@ export function BotSettingsTab({
       : {}),
   };
   const settingsChanged = conflicted || (editing && updatedAtEdit !== bot.updatedAt);
-  const canSaveToolAuthority = capability === "supported" && !compatibility.blocked;
+  const canSaveToolAuthority =
+    capability === "supported" && !compatibility.blocked && !skillCompatibility.blocked;
   const canReauthorize =
     canUpdate &&
     !editing &&
@@ -282,7 +290,10 @@ export function BotSettingsTab({
     compatibility.clearRejection();
     const result = await update({ environmentId, input });
     if (result._tag === "Success") return true;
-    if (!compatibility.showRejection(result.cause)) {
+    if (
+      !skillCompatibility.showRejection(result.cause) &&
+      !compatibility.showRejection(result.cause)
+    ) {
       const error = Option.getOrUndefined(Cause.findErrorOption(result.cause));
       if (error?._tag === "Y3BotsError" && error.code === "conflict") setConflicted(true);
       else setSaveFailed(true);
@@ -317,8 +328,8 @@ export function BotSettingsTab({
   const savesToolAuthority =
     patch.defaultModelSelection !== undefined ||
     patch.permissionCeiling !== undefined ||
-    patch.enabledSkills !== undefined ||
-    patch.enabledMcpServers !== undefined;
+    patch.enabledMcpServers?.some((name) => !bot.enabledMcpServers.includes(name)) ||
+    patch.enabledSkills?.some((name) => !bot.enabledSkills.includes(name));
   const enabled =
     canUpdate &&
     !pending &&
@@ -516,6 +527,9 @@ export function BotSettingsTab({
                 />
                 <BotPermissionSelect
                   value={ceiling}
+                  provider={providers.find(
+                    ({ instanceId }) => instanceId === model?.providerInstanceId,
+                  )}
                   onChange={(value) =>
                     editField(
                       "permissionCeiling",
@@ -549,6 +563,7 @@ export function BotSettingsTab({
                   }
                 />
                 <BotMcpCompatibilityNotice compatibility={compatibility} />
+                <BotSkillCompatibilityNotice compatibility={skillCompatibility} />
                 {bot.enabledSkills.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
                     <Button

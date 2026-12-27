@@ -5,6 +5,7 @@ import {
   type BotRunState,
   CODEY_STRICT_BOT_UPGRADE_REQUIRED,
   BotProviderCapabilityReason,
+  evaluateCodeyBotMode,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { evaluateBotProviderCapability, isExternalBotMcp } from "@t3tools/y3-bots/permissions";
@@ -34,7 +35,9 @@ const messages = {
   ),
   bot_mcp_gateway_unavailable: msg("The Bot MCP gateway is unavailable."),
   non_readonly_unsupported: msg("This provider supports only read-only Bot sessions."),
-  runtime_mode_unsupported: msg("Strict Codey Bots support only Read-only or Approval required."),
+  runtime_mode_unsupported: msg(
+    "This Codey version does not support the selected Bot permission tier.",
+  ),
   writable_sandbox_unavailable: msg(
     "Codey failed to verify the writable sandbox on this host. Use a read-only Bot or check the Codey sandbox and refresh the provider.",
   ),
@@ -119,6 +122,25 @@ export function botActivationCapability(
   return (
     savedBotProviderReason(bot.defaultModelSelection, bot.defaultModelSelection, serverReason) ??
     (local === "supported" ? (serverReason ?? local) : local)
+  );
+}
+
+export function hasCodeyWorkspacePermissions(provider: ServerProvider | undefined) {
+  const permissions = provider?.botCapabilities?.strictPermissions;
+  return (
+    provider?.driver === "codey" &&
+    permissions?.protocolVersion === 3 &&
+    permissions.status === "supported"
+  );
+}
+
+export function botPermissionModeSupported(
+  provider: ServerProvider | undefined,
+  mode: BotPermissionCeiling,
+) {
+  return (
+    provider?.driver !== "codey" ||
+    evaluateCodeyBotMode(provider.botCapabilities, mode) === "supported"
   );
 }
 

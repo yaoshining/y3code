@@ -1,7 +1,9 @@
 import {
+  BotStrictPermissionsCapability,
   BotStrictWritableCapability,
   CODEY_STRICT_BOT_UPGRADE_REQUIRED,
   CODEY_STRICT_WRITABLE_INVALID,
+  CODEY_STRICT_PERMISSIONS_INVALID,
   type BotProviderCapabilities,
 } from "@t3tools/contracts";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
@@ -24,8 +26,10 @@ const ProbeResponse = Schema.Struct({
   skillsIsolation: Schema.Literals(["allowlist_only", "unsupported"]),
   reasons: Schema.Array(Schema.String),
   strictWritable: Schema.optionalKey(Schema.Unknown),
+  strictPermissions: Schema.optionalKey(Schema.Unknown),
 });
 const decodeWritable = Schema.decodeUnknownOption(BotStrictWritableCapability);
+const decodePermissions = Schema.decodeUnknownOption(BotStrictPermissionsCapability);
 const decodeProbe = Schema.decodeUnknownOption(Schema.fromJsonString(ProbeResponse));
 const decodeProbeVersion = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ protocolVersion: Schema.Literal(1) })),
@@ -78,6 +82,9 @@ export const runBotAcpProbe = Effect.fn("Codey.runBotAcpProbe")(function* (
       const writable = decodeWritable(parsed.value.strictWritable);
       const writableInvalid =
         Object.hasOwn(parsed.value, "strictWritable") && Option.isNone(writable);
+      const permissions = decodePermissions(parsed.value.strictPermissions);
+      const permissionsInvalid =
+        Object.hasOwn(parsed.value, "strictPermissions") && Option.isNone(permissions);
       const probeReasons =
         readOnlySandbox === "unavailable" && reasons.length === 0
           ? ["sandbox_preflight_failed"]
@@ -86,7 +93,14 @@ export const runBotAcpProbe = Effect.fn("Codey.runBotAcpProbe")(function* (
         readOnlySandbox,
         mcpIsolation,
         skillsIsolation,
-        reasons: writableInvalid ? [...probeReasons, CODEY_STRICT_WRITABLE_INVALID] : probeReasons,
+        reasons: [
+          ...probeReasons,
+          ...(writableInvalid ? [CODEY_STRICT_WRITABLE_INVALID] : []),
+          ...(permissionsInvalid ? [CODEY_STRICT_PERMISSIONS_INVALID] : []),
+        ],
+        ...(Option.isSome(permissions) && (code === 0 || permissions.value.status === "unavailable")
+          ? { strictPermissions: permissions.value }
+          : {}),
         ...(Option.isSome(writable) && (code === 0 || writable.value.status === "unavailable")
           ? { strictWritable: writable.value }
           : {}),
@@ -119,7 +133,9 @@ export const makeBotAcpProbe = Effect.fn("Codey.makeBotAcpProbe")(function* (
       timeToLive: (exit) =>
         exit._tag === "Success" &&
         exit.value.readOnlySandbox !== "unknown" &&
-        exit.value.strictWritable?.status !== "unavailable"
+        exit.value.strictWritable?.status !== "unavailable" &&
+        exit.value.strictPermissions?.status !== "unavailable" &&
+        !exit.value.reasons?.includes(CODEY_STRICT_PERMISSIONS_INVALID)
           ? Duration.infinity
           : "30 seconds",
     },

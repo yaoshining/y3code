@@ -93,7 +93,9 @@ export function useBotCreateOutcome({
       if (signal.aborted) return;
       const proposal =
         result._tag === "Success"
-          ? result.value.find((entry) => entry.proposalId === proposalId)
+          ? result.value.find(
+              (entry) => entry.proposalId === proposalId && entry.sourceThreadId === sourceThreadId,
+            )
           : undefined;
       if (!proposal) {
         setFeedback({ kind: "unverified" });

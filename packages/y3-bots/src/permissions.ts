@@ -50,6 +50,10 @@ export function evaluateBotProviderCapability(input: {
   if (isolation !== "supported") return isolation;
   if (input.externalMcpRequested && !input.gatewayAvailable) return "bot_mcp_gateway_unavailable";
   if (codeyMode !== "supported") return codeyMode;
+  if (provider.driver === "codey" && capabilities?.strictPermissions !== undefined) {
+    const effectiveMode = evaluateCodeyBotMode(capabilities, ceiling);
+    if (effectiveMode !== "supported") return effectiveMode;
+  }
   if (provider.driver === "codey" && ceiling !== "read-only") {
     if ((authState ?? provider.auth?.status) !== "authenticated") return "capability_unknown";
     if (!input.gatewayAvailable) return "bot_mcp_gateway_unavailable";

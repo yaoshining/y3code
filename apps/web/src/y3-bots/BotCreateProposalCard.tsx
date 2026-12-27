@@ -1,15 +1,14 @@
-import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { useNavigate } from "@tanstack/react-router";
+import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import type {
   BotAvatarCandidateId,
   BotCreateProposal,
   BotId,
   BotRecord,
   EnvironmentId,
-  ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BotCapabilityAlert } from "./BotStatusAlerts";
 import { botRuntimeLabel } from "./botModelDisplay";
 import { Badge } from "../components/ui/badge";
@@ -17,7 +16,6 @@ import { Button } from "../components/ui/button";
 import { useSidebarMobile } from "../components/ui/sidebar";
 import { useProjects } from "../state/entities";
 import { useEnvironmentIdentities } from "../state/environments";
-import { useEnvironmentQueryData } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarCandidates } from "./BotAvatarCandidates";
@@ -32,6 +30,8 @@ import { BotCreateOutcomeNotice, useBotCreateOutcome } from "./BotCreateOutcome"
 import {
   BotCard,
   BotPermissionLabel,
+  BotSkillChoices,
+  BotWorkspacePermissionHint,
   useBotGatewayAvailable,
   useBotProviders,
 } from "./BotControls";
@@ -43,53 +43,29 @@ import {
 } from "./botCreateProposal.logic";
 import {
   BotCreateProposalConflict,
+  BotCreateProposalExpired,
   BotElevatedPermissionConfirmation,
   CreateBotDialog,
 } from "./CreateBotDialog";
 import { y3Bots } from "./state";
 import { proposalProjectIds } from "./botProjectScope";
 import { useBotAvatarGeneration } from "./useBotAvatarGeneration";
-import { useRefreshBotProposals } from "./useRefreshBotProposals";
+import { BotSkillCompatibilityNotice, useBotSkillCompatibility } from "./BotSkillCompatibility";
 
-export function useThreadBotCreateProposals(
-  thread: ScopedThreadRef | null,
-  runRevision: string | null,
-) {
-  const atom = y3Bots.listCreateProposals(
-    thread
-      ? { environmentId: thread.environmentId, input: { sourceThreadId: thread.threadId } }
-      : null,
-  );
-  const proposals = useEnvironmentQueryData(atom);
-  const refresh = useAtomRefresh(atom);
-  useRefreshBotProposals(thread ? runRevision : null, refresh);
-  const visible = proposals?.filter(({ status }) => status !== "expired");
-  if (!thread || !visible?.length) return null;
-  return (
-    <div className="grid gap-2 py-2">
-      {visible.map((proposal) => (
-        <BotCreateProposalCard
-          key={`${thread.environmentId}:${proposal.proposalId}`}
-          environmentId={thread.environmentId}
-          proposal={proposal}
-          onConflict={refresh}
-        />
-      ))}
-    </div>
-  );
-}
+const deadlinePassed = (deadline: number) => Date.now() >= deadline;
 
-function BotCreateProposalCard({
+export function BotCreateProposalCard({
   environmentId,
   proposal,
+  visible,
   onConflict,
 }: {
   environmentId: EnvironmentId;
+  visible: boolean;
   proposal: BotCreateProposal;
   onConflict: () => void;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const providers = useBotProviders(environmentId);
   const gateway = useBotGatewayAvailable(environmentId);
@@ -116,6 +92,25 @@ function BotCreateProposalCard({
   const pending = cancelling || creation.pending;
   const serverProposal = proposal.status === "pending" ? (checkedProposal ?? proposal) : proposal;
   const createdId = serverProposal.createdBotId ?? created?.id;
+  const deadline = Date.parse(serverProposal.expiresAt);
+  const [elapsedDeadline, setElapsedDeadline] = useState(() =>
+    deadlinePassed(deadline) ? deadline : null,
+  );
+  const expired =
+    serverProposal.status === "expired" ||
+    (serverProposal.status === "pending" && elapsedDeadline === deadline);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Schedule the host deadline even when the timeline row is detached.
+  useEffect(() => {
+    if (serverProposal.status !== "pending" || !Number.isFinite(deadline)) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) setElapsedDeadline(deadline);
+      else timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647));
+    };
+    schedule();
+    return () => clearTimeout(timer);
+  }, [deadline, serverProposal.status]);
   const initialPrompt = gt`Avatar for ${{ name: proposal.name }}. ${{ role: proposal.role }}`;
   const generation = useBotAvatarGeneration({
     environmentId,
@@ -124,6 +119,7 @@ function BotCreateProposalCard({
     active:
       canGenerate &&
       !cancelled &&
+      !expired &&
       !createdId &&
       !conflicted &&
       !refine &&
@@ -143,9 +139,23 @@ function BotCreateProposalCard({
   const provider = providers.find(({ instanceId }) => selection.providerInstanceId === instanceId);
   const host = environments.find((entry) => entry.environmentId === environmentId);
   const projectIds = proposalProjectIds(proposal);
+  const actionable =
+    !refine && !cancelled && !expired && !createdId && serverProposal.status === "pending";
+  const [selectedSkills, setSelectedSkills] = useState<readonly string[] | null>(null);
+  const skills = selectedSkills ?? proposal.enabledSkills;
+  const skillCompatibility = useBotSkillCompatibility(
+    environmentId,
+    actionable
+      ? {
+          providerInstanceId: selection.providerInstanceId,
+          authorizedProjectIds: projectIds,
+          selectedSkills: skills,
+        }
+      : null,
+  );
   const compatibility = useBotMcpCompatibility(
     environmentId,
-    !refine && !cancelled && !createdId && serverProposal.status === "pending"
+    actionable
       ? {
           providerInstanceId: selection.providerInstanceId,
           model: selection.model,
@@ -188,12 +198,13 @@ function BotCreateProposalCard({
     !busy &&
     !creation.blocked &&
     !compatibility.blocked &&
-    serverProposal.status === "pending" &&
+    !skillCompatibility.blocked &&
+    actionable &&
     capability === "supported" &&
     (!elevated || acknowledged);
 
   function submit() {
-    if (!confirmEnabled || lock.current) return;
+    if (!confirmEnabled || lock.current || deadlinePassed(deadline)) return;
     setConflicted(false);
     compatibility.clearRejection();
     void creation.submit(
@@ -205,12 +216,14 @@ function BotCreateProposalCard({
             proposalId: proposal.proposalId,
             workspaceMode: "isolated",
             authorizedProjectIds: projectIds,
+            ...(selectedSkills === null ? {} : { enabledSkills: skills }),
             ...(elevated ? { confirmElevatedPermissions: true } : {}),
             ...createProposalAvatarInput(proposal, candidate),
           },
         }),
       (cause) => {
-        if (compatibility.showRejection(cause)) return true;
+        if (skillCompatibility.showRejection(cause) || compatibility.showRejection(cause))
+          return true;
         if (!isBotProposalConflict(cause)) return false;
         setConflicted(true);
         onConflict();
@@ -220,7 +233,7 @@ function BotCreateProposalCard({
   }
 
   async function cancelProposal() {
-    if (!canCancel || busy || creation.blocked || lock.current) return;
+    if (!canCancel || busy || creation.blocked || lock.current || deadlinePassed(deadline)) return;
     lock.current = true;
     setCancelling(true);
     const result = await cancel({ environmentId, input: { proposalId: proposal.proposalId } });
@@ -233,17 +246,31 @@ function BotCreateProposalCard({
     setCancelling(false);
   }
 
-  if (cancelled || serverProposal.status === "cancelled") {
-    return (
-      <BotCard className="p-3 text-sm">
-        <p role="status">
-          <T>Creation cancelled</T>
-        </p>
-      </BotCard>
-    );
-  }
-  return (
-    <BotCard className="grid min-w-0 gap-3 p-3 sm:p-4">
+  const terminalStatus =
+    cancelled || serverProposal.status === "cancelled" ? (
+      <T>Creation cancelled</T>
+    ) : expired ? (
+      <BotCreateProposalExpired />
+    ) : null;
+  const body = !visible ? null : terminalStatus &&
+    !refine &&
+    !pending &&
+    !creation.uncertain &&
+    !createdId ? (
+    <BotCard className="flex flex-wrap items-center gap-x-2 p-3 text-sm">
+      <strong className="wrap-anywhere">{proposal.name}</strong>
+      <span role="status" className="text-muted-foreground">
+        {terminalStatus}
+      </span>
+    </BotCard>
+  ) : (
+    <BotCard
+      className={
+        createdId
+          ? "flex flex-wrap items-center justify-between gap-2 p-3"
+          : "grid min-w-0 gap-3 p-3 sm:p-4"
+      }
+    >
       <header className="flex items-center gap-3">
         <BotAvatar
           avatar={
@@ -263,10 +290,10 @@ function BotCreateProposalCard({
             {createdId ? <T>Bot created and enabled</T> : <T>Bot creation proposal</T>}
           </p>
           <h3 className="wrap-anywhere font-semibold">{proposal.name}</h3>
-          {proposal.role && (
+          {!createdId && proposal.role && (
             <p className="wrap-anywhere text-sm text-muted-foreground">{proposal.role}</p>
           )}
-          {proposal.rolePresetName && (
+          {!createdId && proposal.rolePresetName && (
             <p className="wrap-anywhere text-xs text-muted-foreground">{gt`Proposed preset: ${{ name: proposal.rolePresetName }}`}</p>
           )}
         </div>
@@ -274,15 +301,16 @@ function BotCreateProposalCard({
       {createdId ? (
         <div>
           <Button
-            type="button"
             variant="silk"
+            render={
+              <Link
+                to="/bots/$environmentId/$botId"
+                params={{ environmentId, botId: createdId }}
+                search={{}}
+              />
+            }
             onClick={() => {
               if (isMobile) setOpenMobile(false);
-              void navigate({
-                to: "/bots/$environmentId/$botId",
-                params: { environmentId, botId: createdId },
-                search: {},
-              });
             }}
           >
             <T>Open Bot Home Chat</T>
@@ -328,6 +356,12 @@ function BotCreateProposalCard({
                 <Badge variant={elevated ? "warning" : "outline"}>
                   <BotPermissionLabel mode={proposal.permissionCeiling} />
                 </Badge>
+                {proposal.permissionCeiling !== "read-only" && (
+                  <BotWorkspacePermissionHint
+                    mode={proposal.permissionCeiling}
+                    provider={provider}
+                  />
+                )}
               </dd>
             </div>
           </dl>
@@ -351,7 +385,15 @@ function BotCreateProposalCard({
             />
           )}
           <div className="grid gap-1 text-xs text-muted-foreground">
-            <div className="wrap-anywhere">{gt`Skills: ${{ list: proposal.enabledSkills.join(", ") || gt`None` }}`}</div>
+            {proposal.enabledSkills.length > 0 && (
+              <BotSkillChoices
+                options={proposal.enabledSkills}
+                skills={skills}
+                disabled={busy}
+                onSkills={setSelectedSkills}
+              />
+            )}
+            <BotSkillCompatibilityNotice compatibility={skillCompatibility} />
             <div className="wrap-anywhere">{gt`MCP allowlist: ${{ list: proposal.enabledMcpServers.join(", ") || gt`None` }}`}</div>
           </div>
           {proposedServers.length > 0 && (
@@ -418,7 +460,7 @@ function BotCreateProposalCard({
               type="button"
               variant="outline"
               size="sm"
-              disabled={!canConfirm || busy || creation.blocked}
+              disabled={!canConfirm || busy || creation.blocked || expired}
               onClick={() => setRefine(true)}
             >
               <T>Refine in dialog</T>
@@ -427,7 +469,7 @@ function BotCreateProposalCard({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={!canCancel || busy || creation.blocked}
+              disabled={!canCancel || busy || creation.blocked || expired}
               onClick={() => void cancelProposal()}
             >
               <T>Cancel</T>
@@ -435,10 +477,19 @@ function BotCreateProposalCard({
           </div>
         </>
       )}
+    </BotCard>
+  );
+  return (
+    <>
+      {body}
       {refine && (
         <CreateBotDialog
           initialHost={environmentId}
-          proposal={serverProposal}
+          proposal={{
+            ...serverProposal,
+            status: expired ? "expired" : serverProposal.status,
+            enabledSkills: skills,
+          }}
           initialAvatar={avatar}
           initialCandidate={candidate}
           onConflict={onConflict}
@@ -446,6 +497,6 @@ function BotCreateProposalCard({
           onClose={() => setRefine(false)}
         />
       )}
-    </BotCard>
+    </>
   );
 }

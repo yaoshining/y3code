@@ -837,6 +837,9 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
             [rpc.list]: client[rpc.list]({}),
             [rpc.get]: client[rpc.get]({ botId }),
             [rpc.checkMcpCompatibility]: client[rpc.checkMcpCompatibility]({ selectedServers: [] }),
+            [rpc.checkSkillCompatibility]: client[rpc.checkSkillCompatibility]({
+              selectedSkills: [],
+            }),
             [rpc.create]: client[rpc.create](botInput(yield* identity.getEnvironmentId)),
             [rpc.getCreateReceipt]: client[rpc.getCreateReceipt]({ clientRequestId }),
             [rpc.update]: client[rpc.update]({ botId, name: "New name" }),
@@ -7972,6 +7975,7 @@ const codeyFixture = (
   options?: {
     readonly beforeApprovalSend?: Effect.Effect<void>;
     readonly beforeApprovalWrite?: Effect.Effect<void>;
+    readonly strictV3?: boolean;
     readonly skills?: ServerProvider["skills"];
     readonly opened?: ProviderAdapter.ProviderAdapterOpenSessionInput[];
     readonly onCapabilityProbe?: () => void;
@@ -8052,6 +8056,29 @@ const codeyFixture = (
                   runtimeModes: ["approval-required"],
                   reasons: [],
                 },
+                ...(options?.strictV3
+                  ? {
+                      strictPermissions: {
+                        protocolVersion: 3,
+                        sandbox: "workspace-write",
+                        backend: "darwin-seatbelt",
+                        approval: "bounded_permission_modes",
+                        permissionSemantics: "workspace_bound",
+                        approvalTools: ["edit", "write", "bash", "mcp"],
+                        mcpIsolation: "gateway_only",
+                        skillsIsolation: "allowlist_only",
+                        workerNetwork: "deny",
+                        status: "supported",
+                        runtimeModes: [
+                          "approval-required",
+                          "auto-accept-edits",
+                          "auto",
+                          "full-access",
+                        ],
+                        reasons: [],
+                      },
+                    }
+                  : {}),
               }) as const,
           ),
         ),
@@ -8187,6 +8214,141 @@ it.effect(
         yield* expectCode(delegate(readonly.id, "read-only", "approval-required"), "forbidden");
       }).pipe(Effect.provide(runtime.layer));
     }).pipe(Effect.provide(node)),
+);
+
+it.effect("isolates each Codey v3 tier on the same Bot thread", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const opened: ProviderAdapter.ProviderAdapterOpenSessionInput[] = [];
+    const runtime = codeyFixture(config, [], [], { strictV3: true, opened });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const fs = yield* FileSystem.FileSystem;
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create({
+        ...botInput(yield* identity.getEnvironmentId),
+        defaultModelSelection: codeyModel,
+        permissionCeiling: "full-access",
+      });
+      const { workspaceRoot: cwd } = Option.getOrThrow(yield* projects.get(home!.projectId!));
+      const canonicalWorkspace = yield* fs.realPath(cwd);
+      const providerSessionId = ProviderSessionId.make("strict-tier-isolation");
+      let previous: ProviderAdapter.ProviderAdapterSessionRuntime | undefined;
+      const fingerprints = new Set();
+      for (const ceiling of [
+        "full-access",
+        "auto",
+        "auto-accept-edits",
+        "approval-required",
+        "read-only",
+      ] as const) {
+        if (previous !== undefined)
+          yield* bots.migrateChatRuntime({
+            botId: bot.id,
+            chatId: home!.id,
+            permissionCeiling: ceiling,
+          });
+        const input = {
+          threadId: home!.threadId,
+          providerSessionId,
+          modelSelection: BotBridge.toModelSelection(codeyModel),
+          runtimePolicy: {
+            runtimeMode: ceiling === "read-only" ? ("approval-required" as const) : ceiling,
+            interactionMode: ceiling === "read-only" ? ("plan" as const) : ("default" as const),
+            cwd,
+          },
+        };
+        const session = yield* manager.open({
+          ...input,
+          ...(previous === undefined
+            ? {}
+            : {
+                resumeFromSession: previous.providerSession,
+                initialNativeThreadId: "previous-tier",
+              }),
+        });
+        expect(session).not.toBe(previous);
+        expect(opened.at(-1)).toMatchObject({
+          botPolicy:
+            ceiling === "read-only"
+              ? { ceiling, strictProtocol: 1 }
+              : { ceiling, canonicalWorkspace, strictProtocol: 3 },
+        });
+        expect(opened.at(-1)?.resumeFromSession).toBeUndefined();
+        expect(opened.at(-1)?.initialNativeThreadId).toBeUndefined();
+        fingerprints.add(opened.at(-1)?.botPolicyFingerprint);
+        previous = session;
+        expect(yield* manager.open(input)).toBe(session);
+      }
+      expect(opened).toHaveLength(5);
+      expect(fingerprints.size).toBe(5);
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect("keeps all thread-scoped creation proposals and revalidates skills on confirmation", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const proposals = yield* BotProposalStore.make;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+      const host = yield* identity.getEnvironmentId;
+      const { name, avatar, workspaceMode, permissionCeiling, soul } = botInput(host);
+      const sourceThreadId = ThreadId.make("many-create-proposals");
+      const at = yield* DateTime.now;
+      const draft = {
+        proposalId: BotCreateProposalId.make("oldest-draft"),
+        sourceThreadId,
+        status: "pending",
+        name,
+        avatar,
+        workspaceMode,
+        defaultModelSelection: codeyModel,
+        permissionCeiling,
+        soul,
+        role: "",
+        enabledSkills: ["missing"],
+        enabledMcpServers: [],
+        requiresElevatedConfirmation: false,
+        createdAt: DateTime.formatIso(at),
+        expiresAt: DateTime.formatIso(DateTime.add(at, { minutes: 1 })),
+      } as const;
+      yield* proposals.putCreate(draft);
+      for (let index = 0; index < 51; index++)
+        yield* proposals.putCreate({
+          ...draft,
+          proposalId: BotCreateProposalId.make(`draft-${index}`),
+        });
+      yield* proposals.putCreate({
+        ...draft,
+        proposalId: BotCreateProposalId.make("other-draft"),
+        sourceThreadId: ThreadId.make("other"),
+      });
+      const scoped = yield* client[rpc.listCreateProposals]({ sourceThreadId });
+      expect(scoped).toHaveLength(52);
+      expect(scoped.at(-1)?.proposalId).toBe(draft.proposalId);
+      expect(yield* client[rpc.listCreateProposals]({})).toHaveLength(50);
+      expect(
+        yield* client[rpc.confirmCreateProposal]({ proposalId: draft.proposalId }).pipe(
+          Effect.flip,
+        ),
+      ).toMatchObject({
+        code: "invalid_input",
+        skillIssues: [
+          { name: "missing", status: "unsupported", reason: "not_found", maxBytes: 131_072 },
+        ],
+      });
+      expect((yield* proposals.findCreate(draft.proposalId))?.status).toBe("pending");
+      expect((yield* bots.list()).bots).toEqual([]);
+    }).pipe(Effect.provide(codeyFixture(config, [], []).layer));
+  }).pipe(Effect.provide(node)),
 );
 
 const botThreadWrites = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -8418,6 +8580,31 @@ it.effect.each(["unchanged", "pause", "delete", "tighten", "after-dispatch"] as 
     }).pipe(Effect.provide(node)),
 );
 
+it.effect("validates retained skills when switching the default provider to Codey", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const runtime = codeyFixture(config, [], []);
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const { bot } = yield* bots.create({
+        ...botInput(yield* identity.getEnvironmentId),
+        enabledSkills: ["missing"],
+      });
+      const switchProvider = { botId: bot.id, defaultModelSelection: codeyModel };
+      expect(yield* bots.update(switchProvider).pipe(Effect.flip)).toMatchObject({
+        code: "invalid_input",
+        skillIssues: [{ name: "missing", status: "unsupported", reason: "not_found" }],
+      });
+      expect((yield* bots.get({ botId: bot.id })).bot.defaultModelSelection).toEqual(models[0]);
+      expect(yield* bots.update({ ...switchProvider, enabledSkills: [] })).toMatchObject({
+        defaultModelSelection: codeyModel,
+        enabledSkills: [],
+      });
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(Effect.provide(node)),
+);
+
 it.effect(
   "persists Codey skill digests and only re-pins retained skills on explicit re-authorization",
   () =>
@@ -8430,7 +8617,9 @@ it.effect(
       );
       const contents = (name: string, body: string) =>
         `---\nname: ${name}\ndescription: test skill\n---\n${body}\n`;
-      const original = contents("review", "Authorized contents");
+      const sized = (name: string, bytes: number) =>
+        contents(name, "x".repeat(bytes - contents(name, "").length));
+      const original = sized("review", 84_729);
       const changed = contents("review", "Changed without authorization");
       const reviewDir = path.join(config.baseDir, "review");
       yield* fs.makeDirectory(reviewDir);
@@ -8439,13 +8628,19 @@ it.effect(
       const otherDir = path.join(config.baseDir, "other");
       yield* fs.makeDirectory(otherDir);
       const other = path.join(otherDir, "SKILL.md");
-      yield* fs.writeFileString(other, contents("other", "A separate skill"));
+      yield* fs.writeFileString(other, sized("other", 55_780));
+      const boundary = path.join(config.baseDir, "boundary.md");
+      yield* fs.writeFileString(boundary, sized("boundary", 131_072));
+      const big = path.join(config.baseDir, "big.md");
+      yield* fs.writeFileString(big, sized("big", 131_073));
       const opened: ProviderAdapter.ProviderAdapterOpenSessionInput[] = [];
       const runtime = codeyFixture(config, [], [], {
         opened,
         skills: [
           { name: "review", path: review, enabled: true },
           { name: "other", path: other, enabled: true },
+          { name: "boundary", path: boundary, enabled: true },
+          { name: "big", path: big, enabled: true },
         ],
       });
       yield* Effect.gen(function* () {
@@ -8461,14 +8656,63 @@ it.effect(
           title: "Pinned skills",
           workspaceRoot: config.baseDir,
         });
-        const { bot } = yield* bots.create({
+        const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        const maxBytes = 131_072;
+        const tooLarge = {
+          name: "big",
+          status: "unsupported",
+          reason: "too_large",
+          sizeBytes: 131_073,
+          maxBytes,
+        } as const;
+        const missing = {
+          name: "missing",
+          status: "unsupported",
+          reason: "not_found",
+          maxBytes,
+        } as const;
+        const selection = {
+          providerInstanceId: codeyModel.providerInstanceId,
+          authorizedProjectIds: [projectId],
+        };
+        expect(
+          yield* client[rpc.checkSkillCompatibility]({
+            ...selection,
+            selectedSkills: ["review", "other", "boundary", "big", "missing"],
+          }),
+        ).toEqual({
+          maxBytes,
+          skills: [
+            { name: "review", sizeBytes: 84_729, status: "supported", maxBytes },
+            { name: "other", sizeBytes: 55_780, status: "supported", maxBytes },
+            { name: "boundary", sizeBytes: 131_072, status: "supported", maxBytes },
+            tooLarge,
+            missing,
+          ],
+        });
+        const input = {
           ...botInput(yield* identity.getEnvironmentId),
           workspaceMode: "project",
           projectId,
           defaultModelSelection: codeyModel,
           permissionCeiling: "approval-required",
-          enabledSkills: ["review", "other"],
+        } as const;
+        expect(
+          yield* client[rpc.create]({
+            ...input,
+            enabledSkills: ["big", "missing"],
+          }).pipe(Effect.flip),
+        ).toMatchObject({ code: "invalid_input", skillIssues: [tooLarge, missing] });
+        const { bot } = yield* bots.create({
+          ...input,
+          enabledSkills: ["review", "other", "boundary"],
         });
+        expect(
+          yield* client[rpc.update]({
+            botId: bot.id,
+            enabledSkills: ["review", "other", "boundary", "big"],
+          }).pipe(Effect.flip),
+        ).toMatchObject({ code: "invalid_input", skillIssues: [tooLarge] });
         const job = yield* bots.createChat({ botId: bot.id, projectId, title: "Pinned job" });
         const scopedPins = store
           .skillPins(bot.id)
@@ -8482,7 +8726,60 @@ it.effect(
         };
         expect(yield* scopedPins).toContainEqual(pin);
         yield* fs.writeFileString(review, changed);
+        expect(
+          (yield* client[rpc.checkSkillCompatibility]({
+            botId: bot.id,
+            selectedSkills: ["review"],
+          })).skills,
+        ).toEqual([
+          {
+            name: "review",
+            sizeBytes: changed.length,
+            status: "unsupported",
+            reason: "changed_since_pin",
+            maxBytes,
+          },
+        ]);
+        expect(
+          yield* client[rpc.authorizeProject]({
+            botId: bot.id,
+            projectId,
+            confirmed: true,
+          }).pipe(Effect.flip),
+        ).toMatchObject({
+          code: "invalid_input",
+          skillIssues: [{ name: "review", reason: "changed_since_pin", status: "unsupported" }],
+        });
+        yield* fs.remove(other);
         yield* bots.update({ botId: bot.id, enabledSkills: ["review"] });
+        const newProject = yield* initGitProject();
+        expect(
+          yield* client[rpc.authorizeProject]({
+            botId: bot.id,
+            projectId: newProject.id,
+            confirmed: true,
+          }).pipe(Effect.flip),
+        ).toMatchObject({
+          code: "invalid_input",
+          skillIssues: [{ name: "review", reason: "changed_since_pin", status: "unsupported" }],
+        });
+        expect(yield* store.isProjectAuthorized(bot.id, newProject.id)).toBe(false);
+        expect(yield* store.skillPins(bot.id)).not.toContainEqual(
+          expect.objectContaining({ projectId: newProject.id }),
+        );
+        yield* fs.writeFileString(review, sized("review", 131_073));
+        expect(
+          yield* client[rpc.authorizeProject]({
+            botId: bot.id,
+            projectId: newProject.id,
+            confirmed: true,
+          }).pipe(Effect.flip),
+        ).toMatchObject({
+          code: "invalid_input",
+          skillIssues: [{ ...tooLarge, name: "review" }],
+        });
+        expect(yield* store.isProjectAuthorized(bot.id, newProject.id)).toBe(false);
+        yield* fs.writeFileString(review, changed);
         expect(yield* scopedPins).toEqual([pin]);
         yield* threads.dispatch(nativeMessage(job.threadId, "pin-check"));
         yield* worker.drain();

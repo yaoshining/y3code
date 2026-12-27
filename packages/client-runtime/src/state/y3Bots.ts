@@ -13,6 +13,7 @@ import {
   type BotIndexSnapshot,
   type BotMemoryMutationResult,
   type BotMcpServerCompatibility,
+  type BotSkillCompatibility,
   type BotThreadAuthority,
   type EnvironmentId,
   type ServerConfig,
@@ -57,6 +58,11 @@ export function botAvatarGenerationFailureReason(cause: Cause.Cause<unknown>) {
 export function botMcpIssues(cause: Cause.Cause<unknown>): readonly BotMcpServerCompatibility[] {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
   return isY3BotsError(error) ? (error.mcpIssues ?? []) : [];
+}
+
+export function botSkillIssues(cause: Cause.Cause<unknown>): readonly BotSkillCompatibility[] {
+  const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+  return isY3BotsError(error) ? (error.skillIssues ?? []) : [];
 }
 
 export function isBotCreateOutcomeUnknown(result: AtomCommandResult<unknown, unknown>) {
@@ -303,7 +309,8 @@ type ReadMethod = (typeof methods)[
   | "previewThreadAssignment"
   | "getDeletionReport"
   | "listDeletionReports"
-  | "checkMcpCompatibility"];
+  | "checkMcpCompatibility"
+  | "checkSkillCompatibility"];
 type WriteMethod = Exclude<
   (typeof methods)[keyof typeof methods],
   ReadMethod | typeof methods.subscribeIndex
@@ -485,6 +492,20 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
+        if (tag === methods.checkSkillCompatibility) {
+          const botId = "botId" in input ? input.botId : undefined;
+          const authority =
+            botId == null
+              ? null
+              : Atom.map(visibleBot(environmentId)(botId), (bot) => bot?.authVersion);
+          return Atom.make((get) => [
+            get(serverConfigValueAtom(environmentId)),
+            get(availabilityVersion(environmentId)),
+            get(featureInvalidation(environmentId)(tag)),
+            authority === null ? undefined : get(authority),
+            botId ? get(invalidation(environmentId)(botId)) : undefined,
+          ]);
+        }
         if (tag === methods.checkMcpCompatibility) {
           return Atom.make((get) => [
             get(serverConfigValueAtom(environmentId)),
@@ -710,6 +731,19 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             (tag === methods.create ||
               tag === methods.update ||
               tag === methods.confirmCreateProposal ||
+              tag === methods.authorizeProject) &&
+            Exit.isFailure(exit) &&
+            botSkillIssues(exit.cause).length > 0
+          ) {
+            registry.update(
+              featureInvalidation(environmentId)(methods.checkSkillCompatibility),
+              (value) => value + 1,
+            );
+          }
+          if (
+            (tag === methods.create ||
+              tag === methods.update ||
+              tag === methods.confirmCreateProposal ||
               tag === methods.resume) &&
             Exit.isFailure(exit) &&
             botMcpIssues(exit.cause).length > 0
@@ -743,6 +777,12 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             return;
           }
           if (tag === methods.generateAvatarCandidates) return;
+          if (tag === methods.authorizeProject || tag === methods.revokeProjectAuthorization) {
+            registry.update(
+              featureInvalidation(environmentId)(methods.checkSkillCompatibility),
+              (value) => value + 1,
+            );
+          }
           if (
             tag === methods.applyAvatarProposal ||
             tag === methods.discardAvatarProposal ||
@@ -844,6 +884,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     list: query(methods.list),
     get: getBot,
     checkMcpCompatibility: query(methods.checkMcpCompatibility),
+    checkSkillCompatibility: query(methods.checkSkillCompatibility),
     // Reconciliation needs a fresh, single-shot read instead of a cached live query.
     getCreateReceipt: request(methods.getCreateReceipt),
     readCreateProposals: request(methods.listCreateProposals),

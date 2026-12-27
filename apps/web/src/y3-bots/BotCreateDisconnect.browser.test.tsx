@@ -433,7 +433,7 @@ it("reconciles a proposal without confirming again and opens the existing Bot", 
   await expect.element(confirmButton).toBeDisabled();
   const readsBeforeReconnect = list.mock.calls.length;
   await setHostConnected(true);
-  const open = page.getByRole("button", { name: "Open Bot Home Chat" });
+  const open = page.getByRole("link", { name: "Open Bot Home Chat" });
   await expect.element(open).toBeVisible();
   expect(list.mock.calls.slice(readsBeforeReconnect)).toContainEqual([
     { sourceThreadId: thread.id },

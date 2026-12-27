@@ -314,6 +314,7 @@ export function NewJobChatDialog({
       />
       <BotPermissionSelect
         value={effectiveCeiling}
+        provider={providers.find(({ instanceId }) => instanceId === model?.providerInstanceId)}
         onChange={setCeiling}
         ceiling={bot.permissionCeiling}
       />
@@ -411,6 +412,7 @@ export function MigrateChatDialog({
       )}
       <BotPermissionSelect
         value={effectiveCeiling}
+        provider={providers.find(({ instanceId }) => instanceId === model?.providerInstanceId)}
         onChange={(value) => {
           setCeiling(value);
           setFailure(null);
@@ -554,6 +556,7 @@ export function DelegateWorkerDialog({
       />
       <BotPermissionSelect
         value={ceiling}
+        provider={providers.find(({ instanceId }) => instanceId === model?.providerInstanceId)}
         onChange={(value) => {
           changed();
           setCeiling(value);

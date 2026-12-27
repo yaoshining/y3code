@@ -34,6 +34,7 @@ import {
   type BotUpsertAutomationInput,
   type ThreadId,
   type BotChat,
+  type BotCheckSkillCompatibilityInput,
   type BotChatIdInput,
   type BotCreateInput,
   type BotCreateReceipt,
@@ -104,7 +105,11 @@ import * as BotDeletionReclaimer from "./BotDeletionReclaimer.ts";
 import { BotDispatch, BotExecutionBridge, toModelSelection } from "./BotExecutionBridge.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotSessions from "./BotSessions.ts";
-import { makeSkillAuthorizer } from "./BotSkillAuthorizations.ts";
+import {
+  makeSkillAuthorizer,
+  type SkillAuthorizationTarget,
+  type SkillInspectionOptions,
+} from "./BotSkillAuthorizations.ts";
 import * as BotStore from "./BotStore.ts";
 import * as BotWorkers from "./BotWorkers.ts";
 
@@ -164,7 +169,7 @@ const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const bridge = yield* BotExecutionBridge;
-  const pinSkills = yield* makeSkillAuthorizer;
+  const inspectSkills = yield* makeSkillAuthorizer;
   const authorizationCommit = bridge.withAuthorizationCommit;
   const gateway = Option.getOrUndefined(yield* Effect.serviceOption(McpGateway.McpGateway));
   type Cleanup = ReturnType<McpGateway.McpGateway["Service"]["revokeBotRoutes"]>;
@@ -788,27 +793,33 @@ const make = Effect.gen(function* () {
     return { status: "created", bot: yield* detail(yield* ensurePrivateHome(bot)) };
   }, serialized);
   const avatars = yield* RolesAndAvatars.make({ now, serialized, needBot, publish, publicBot });
-  const resolveSkillPins = Effect.fn("BotService.resolveSkillPins")(function* (
-    bot: BotRecord,
-    allowed: readonly string[],
-    existing: boolean,
-    authorizedProjects?: readonly ProjectId[],
+  interface SkillTargetOptions {
+    readonly projectIds?: readonly ProjectId[] | undefined;
+    readonly includeExistingWorkspaces?: boolean;
+    readonly includeBacking?: boolean;
+  }
+  const resolveSkillTargets = Effect.fn("BotService.resolveSkillTargets")(function* (
+    instanceId: ProviderInstanceId | undefined,
+    bot: BotRecord | undefined,
+    { projectIds, includeExistingWorkspaces, includeBacking = true }: SkillTargetOptions,
   ) {
-    if (allowed.length === 0) return [];
-    const targets: Array<{ instanceId: ProviderInstanceId; cwd: string; projectId: ProjectId }> =
-      [];
+    const targets: SkillAuthorizationTarget[] = [];
+    if (instanceId === undefined) return targets;
     const authorized = new Set(
-      authorizedProjects ??
-        (yield* store.projectAuthorizations(bot.id)).map(({ projectId }) => projectId),
+      projectIds ??
+        (bot === undefined
+          ? []
+          : (yield* store.projectAuthorizations(bot.id)).map(({ projectId }) => projectId)),
     );
-    if (bot.backingProjectId !== undefined) authorized.add(bot.backingProjectId);
+    if (includeBacking && bot?.backingProjectId !== undefined) authorized.add(bot.backingProjectId);
     const readFailed = Effect.tapError((cause) =>
       Effect.logWarning("Could not resolve a Bot skill authorization target", {
-        botId: bot.id,
+        botId: bot?.id,
         cause,
       }),
     );
-    const internal = () => new Y3BotsError({ code: "internal", botId: bot.id });
+    const internal = () =>
+      new Y3BotsError({ code: "internal", ...(bot === undefined ? {} : { botId: bot.id }) });
     const add = Effect.fnUntraced(function* (
       instanceId: ProviderInstanceId,
       projectId: ProjectId | undefined,
@@ -824,8 +835,8 @@ const make = Effect.gen(function* () {
           targets.push({ instanceId, cwd: project.value.workspaceRoot, projectId });
       }
     });
-    for (const id of authorized) yield* add(bot.defaultModelSelection.providerInstanceId, id);
-    if (existing) {
+    for (const id of authorized) yield* add(instanceId, id);
+    if (includeExistingWorkspaces && bot !== undefined) {
       const chats = (yield* store.listChats(bot.id)).filter(
         ({ detachedAt }) => detachedAt === undefined,
       );
@@ -848,7 +859,43 @@ const make = Effect.gen(function* () {
           );
       }
     }
-    return yield* pinSkills(targets, allowed);
+    return targets;
+  });
+  const resolveSkillPins = Effect.fn("BotService.resolveSkillPins")(function* (
+    bot: BotRecord,
+    allowed: readonly string[],
+    options: SkillTargetOptions & SkillInspectionOptions = {},
+  ) {
+    if (allowed.length === 0) return [];
+    const instanceId = bot.defaultModelSelection.providerInstanceId;
+    const targets = yield* resolveSkillTargets(instanceId, bot, options);
+    const { report, pins } = yield* inspectSkills(instanceId, targets, allowed, options);
+    const skillIssues = report.skills.filter(({ status }) => status === "unsupported");
+    if (skillIssues.length > 0)
+      return yield* new Y3BotsError({
+        code: "invalid_input",
+        detail: "One or more selected Codey skills could not be authorized.",
+        skillIssues,
+      });
+    return pins;
+  });
+  const checkSkillCompatibility = Effect.fn("BotService.checkSkillCompatibility")(function* (
+    input: BotCheckSkillCompatibilityInput,
+  ) {
+    const bot = input.botId === undefined ? undefined : yield* needBot(input.botId);
+    const instanceId = input.providerInstanceId ?? bot?.defaultModelSelection.providerInstanceId;
+    const targets =
+      input.selectedSkills.length === 0
+        ? []
+        : yield* resolveSkillTargets(instanceId, bot, {
+            includeExistingWorkspaces: true,
+            projectIds: input.authorizedProjectIds,
+          });
+    const { report } = yield* inspectSkills(instanceId, targets, input.selectedSkills, {
+      readOnly: true,
+      existingPins: bot === undefined ? [] : yield* store.skillPins(bot.id),
+    });
+    return report;
   });
   const provisionBot = Effect.fn("BotService.provisionBot")(function* (
     input: BotCreateInput,
@@ -914,7 +961,9 @@ const make = Effect.gen(function* () {
           createdAt,
           updatedAt: createdAt,
         };
-        const pins = yield* resolveSkillPins(bot, bot.enabledSkills, false, authorizedProjectIds);
+        const pins = yield* resolveSkillPins(bot, bot.enabledSkills, {
+          projectIds: authorizedProjectIds,
+        });
         // Project and thread creation publish their own commits and must not inherit our transaction.
         const home = yield* sessions.launch({ bot, kind: "home", title: "Home" });
         homeThreadId = home.threadId;
@@ -1020,6 +1069,9 @@ const make = Effect.gen(function* () {
       return yield* new Y3BotsError({ code: "conflict", botId });
     const updated = { ...current, ...patch };
     const changedSkills = !sameAllowlist(updated.enabledSkills, current.enabledSkills);
+    const addedSkills = updated.enabledSkills.filter(
+      (name) => !current.enabledSkills.includes(name),
+    );
     if (reauthorizeSkills && (!patch.enabledSkills?.length || changedSkills))
       return yield* new Y3BotsError({ code: "invalid_input", botId });
     const addedMcp = updated.enabledMcpServers.some(
@@ -1030,16 +1082,26 @@ const make = Effect.gen(function* () {
       (patch.permissionCeiling !== undefined &&
         patch.permissionCeiling !== current.permissionCeiling);
     const mustValidateMcp = changedModelOrCeiling || addedMcp;
+    if (
+      !reauthorizeSkills &&
+      updated.defaultModelSelection.providerInstanceId !==
+        current.defaultModelSelection.providerInstanceId
+    ) {
+      const retainedSkills = updated.enabledSkills.filter((name) =>
+        current.enabledSkills.includes(name),
+      );
+      if (retainedSkills.length > 0)
+        yield* resolveSkillPins(updated, retainedSkills, {
+          readOnly: true,
+          existingPins: yield* store.skillPins(botId),
+        });
+    }
     // Revoking a skill must not bless edits made by the Bot to any skill that remains enabled.
-    const newPins = reauthorizeSkills
-      ? yield* resolveSkillPins(updated, updated.enabledSkills, true)
-      : changedSkills
-        ? yield* resolveSkillPins(
-            updated,
-            updated.enabledSkills.filter((name) => !current.enabledSkills.includes(name)),
-            true,
-          )
-        : [];
+    const newPins = yield* resolveSkillPins(
+      updated,
+      reauthorizeSkills ? updated.enabledSkills : addedSkills,
+      { includeExistingWorkspaces: true },
+    );
     const verifyMcp = mustValidateMcp
       ? yield* requireMcpSelection(
           toModelSelection(updated.defaultModelSelection),
@@ -1048,7 +1110,7 @@ const make = Effect.gen(function* () {
           (yield* projectAuthorizationFields(botId)).authorizedProjectIds,
         ).pipe(Effect.mapError((error) => new Y3BotsError({ ...error, botId })))
       : Effect.void;
-    if (mustValidateMcp || changedSkills) {
+    if (mustValidateMcp || addedSkills.length > 0 || reauthorizeSkills) {
       yield* bridge.requireCapability({
         model: toModelSelection(updated.defaultModelSelection),
         ceiling: updated.permissionCeiling,
@@ -1252,11 +1314,13 @@ const make = Effect.gen(function* () {
       return yield* new Y3BotsError({ code: "invalid_transition", botId });
     yield* sessions.requireExternalProject(projectId);
     const at = yield* now;
-    const newPins = (yield* store.isProjectAuthorized(bot.id, projectId))
-      ? []
-      : (yield* resolveSkillPins(bot, bot.enabledSkills, false, [projectId])).filter(
-          (pin) => pin.projectId === projectId,
-        );
+    const alreadyAuthorized = yield* store.isProjectAuthorized(bot.id, projectId);
+    const pins = yield* resolveSkillPins(bot, bot.enabledSkills, {
+      projectIds: [projectId],
+      includeBacking: false,
+      existingPins: yield* store.skillPins(bot.id),
+    });
+    const newPins = alreadyAuthorized ? [] : pins;
     const authorization = yield* authorizationCommit(
       store.transaction(
         Effect.gen(function* () {
@@ -2584,6 +2648,7 @@ const make = Effect.gen(function* () {
     cancelCreateProposal,
     confirmCreateProposal,
     checkMcpCompatibility,
+    checkSkillCompatibility,
     pause: (input: BotIdInput) => setStatus(input, "paused", ["active"]),
     resume: (input: BotIdInput) => setStatus(input, "active", ["paused"]),
     archive: (input: BotIdInput) => setStatus(input, "archived", ["active", "paused"]),

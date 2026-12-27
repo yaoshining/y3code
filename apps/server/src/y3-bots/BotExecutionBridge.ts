@@ -18,6 +18,8 @@ import {
   type BotChat,
   type BotModelSelection,
   type BotProviderCapabilities,
+  type CodeyBotProtocol,
+  selectCodeyBotProtocol,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -200,7 +202,7 @@ interface ExecutionBridge {
   }) => Check<McpGateway.BotMcpRouteAuthority>;
   readonly requireCapability: (
     input: Parameters<ExecutionBridge["capability"]>[0] & { readonly botId?: BotRecord["id"] },
-  ) => Check<void>;
+  ) => Check<CodeyBotProtocol | undefined>;
   readonly beforeTurn: (input: {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
@@ -870,7 +872,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => undefined));
     return yield* readBotCapabilities(adapter, provider);
   });
-  const capability = Effect.fn("BotExecutionBridge.capability")(function* ({
+  const negotiateCapability = Effect.fn("BotExecutionBridge.negotiateCapability")(function* ({
     model,
     ceiling,
     requestedCeiling,
@@ -887,7 +889,7 @@ const make = Effect.gen(function* () {
       lastAuth.set(model.instanceId, authState);
       yield* PubSub.publish(authChanges, model.instanceId);
     }
-    return evaluateBotProviderCapability({
+    const reason = evaluateBotProviderCapability({
       provider,
       model: model.model,
       capabilities,
@@ -902,7 +904,14 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => false),
         )),
     });
+    const protocol =
+      reason === "supported" && provider?.driver === "codey"
+        ? selectCodeyBotProtocol(capabilities, ceiling)
+        : undefined;
+    return { reason, protocol };
   });
+  const capability = (input: Parameters<ExecutionBridge["capability"]>[0]) =>
+    negotiateCapability(input).pipe(Effect.map(({ reason }) => reason));
   const resolveMcpCompatibility = Effect.fn("BotExecutionBridge.resolveMcpCompatibility")(
     function* (input: McpCompatibilityInput) {
       const current = yield* mcpSettings;
@@ -955,7 +964,7 @@ const make = Effect.gen(function* () {
     botId,
     ...input
   }: Parameters<ExecutionBridge["requireCapability"]>[0]) {
-    const reason = yield* capability(input);
+    const { reason, protocol } = yield* negotiateCapability(input);
     if (reason !== "supported")
       return yield* new Y3BotsError({
         code: "unavailable",
@@ -967,6 +976,7 @@ const make = Effect.gen(function* () {
             : {}),
         ...(botId === undefined ? {} : { botId }),
       });
+    return protocol;
   });
   const lookupNativeRun = (threadId: ThreadId, runId: RunId) =>
     projection.getRun(threadId, runId).pipe(Effect.catch(projectionError));

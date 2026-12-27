@@ -57,6 +57,7 @@ import {
 import { BotImageGenSettingsDialog } from "./BotImageGenSettingsDialog";
 import { y3Bots } from "./state";
 import { useBotAvatarGeneration } from "./useBotAvatarGeneration";
+import { useBotProposalTimelineItems } from "./useBotProposalTimelineItems";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep the UI, permission checks and query invalidation real; replace only the socket.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -270,6 +271,25 @@ function BotAvatarWorkspace({ entries = NO_ENTRIES }: { entries?: NativeRows }) 
       </section>
       <BotAvatarGenerationAction bot={bot} chatId={bot.homeChatId} environmentId={ENVIRONMENT_ID} />
       <AvatarTimeline timelineEntries={entries} extraTimelineItems={items} />
+    </>
+  );
+}
+
+function VirtualAvatarRow({ visible }: { visible: boolean }) {
+  const avatarItems = useBotAvatarTimelineItems(
+    { environmentId: ENVIRONMENT_ID, botId: original.id, chatId: original.homeChatId },
+    null,
+  );
+  const { items, controllers } = useBotProposalTimelineItems({
+    thread: scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("avatar-virtual-row")),
+    assignment: null,
+    avatarItems,
+    runRevision: null,
+  });
+  return (
+    <>
+      {controllers}
+      {visible && items[0]?.content}
     </>
   );
 }
@@ -728,6 +748,61 @@ it.each(["Cancel generation", "Cancel", "Escape"] as const)(
     expect(fixture.save).not.toHaveBeenCalled();
   },
 );
+
+it("preserves avatar selection and a failed regeneration across virtual row detachment", async () => {
+  using fixture = setup({ configured: false });
+  const proposal: BotAvatarProposal = {
+    proposalId: BotAvatarProposalId.make("offscreen-avatar"),
+    botId: original.id,
+    chatId: original.homeChatId,
+    sourceKind: "builtin_local",
+    sourceLabel: "Local",
+    prompt: "Round robot",
+    previousAvatar: original.avatar,
+    candidates,
+    status: "pending",
+    authVersion: original.authVersion,
+    createdAt: at,
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  };
+  const started = Promise.withResolvers<void>();
+  const reply = Deferred.makeUnsafe<BotAvatarProposal, Y3BotsError>();
+  using _generate = answerRpc(methods.generateAvatarCandidates, () => {
+    started.resolve();
+    return Deferred.await(reply);
+  });
+  using _list = answerRpc(methods.listAvatarProposals, () =>
+    Effect.succeed({ proposals: [proposal], undoableProposalId: null }),
+  );
+  using _get = answerRpc(methods.get, () => Effect.succeed({ bot: original }));
+  const cancel = vi.fn(() => Effect.void);
+  using _cancel = answerRpc(methods.cancelAvatarGeneration, cancel);
+  await using screen = await render(fixture.wrap(<VirtualAvatarRow visible />));
+  const candidate = page.getByRole("radio", { name: "Option 2" });
+  await candidate.click();
+  await expect.element(candidate).toBeChecked();
+  await button("Regenerate").click();
+  const dialog = page.getByRole("dialog", { name: "Regenerate" });
+  await dialog.getByRole("button", { name: "Regenerate", exact: true }).click();
+  await started.promise;
+
+  await screen.rerender(fixture.wrap(<VirtualAvatarRow visible={false} />));
+  expect(
+    page.getByRole("heading", { name: "Bot avatar proposal", exact: true }).query(),
+  ).toBeNull();
+  await expect.element(dialog.getByRole("button", { name: "Generating avatars…" })).toBeDisabled();
+  expect(cancel).not.toHaveBeenCalled();
+  await act(() =>
+    Deferred.doneUnsafe(reply, Effect.fail(new Y3BotsError({ code: "unavailable" }))),
+  );
+  const failure = dialog.getByText("Generation failed. The original avatar was not changed.");
+  await expect.element(failure).toBeVisible();
+  await screen.rerender(fixture.wrap(<VirtualAvatarRow visible />));
+  await expect.element(failure).toBeVisible();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect.element(candidate).toBeChecked();
+  expect(cancel).not.toHaveBeenCalled();
+});
 
 it("never offers a cancelled chat proposal, even across refreshes and a failed discard", async () => {
   using fixture = setup();

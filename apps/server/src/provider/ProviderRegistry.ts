@@ -119,6 +119,8 @@ export class ProviderRegistry extends Context.Service<
       /** Directory the driver scans; the snapshot stays keyed by `cwd`. Defaults to `cwd`. */
       readonly scanCwd?: string;
       readonly fresh?: boolean;
+      /** Return a fresh, transient scan without changing the registry or refreshing the provider. */
+      readonly publish?: false;
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /**
@@ -1401,6 +1403,7 @@ export const layer = Layer.effect(
       readonly cwd: string;
       readonly scanCwd?: string;
       readonly fresh?: boolean;
+      readonly publish?: false;
       // Set by an instance's own report that its workspace skills changed.
       readonly rescan?: ProviderInstance;
     }
@@ -1408,6 +1411,31 @@ export const layer = Layer.effect(
       input: WorkspaceSnapshotRefresh,
     ): Effect.Effect<ReadonlyArray<ServerProvider>, ProviderDriverError> =>
       refreshWorkspaceSnapshot(input);
+    const readWorkspaceSnapshot = Effect.fn("ProviderRegistry.readWorkspaceSnapshot")(function* (
+      input: WorkspaceSnapshotRefresh,
+    ) {
+      const providers = yield* Ref.get(providersRef);
+      if (
+        !providers.some((provider) => provider.instanceId === input.instanceId && provider.enabled)
+      )
+        return providers;
+      const instance = yield* instanceRegistry.getInstance(input.instanceId);
+      if (!instance?.enabled || !instance.snapshotForCwd) return providers;
+      const scanCwd = input.scanCwd ?? input.cwd;
+      const scopedSnapshot = yield* instance.snapshotForCwd(scanCwd).pipe(Effect.result);
+      return providers.map((provider) =>
+        provider.instanceId !== input.instanceId
+          ? provider
+          : scopedSnapshot._tag === "Failure"
+            ? dropProviderWorkspaceSnapshot(provider, input.cwd)
+            : upsertProviderWorkspaceSnapshot(
+                provider,
+                input.cwd,
+                scopedSnapshot.success,
+                scanCwd === input.cwd ? undefined : scanCwd,
+              ),
+      );
+    });
     const refreshWorkspaceSnapshot = Effect.fn("refreshWorkspaceSnapshot")(function* (
       input: WorkspaceSnapshotRefresh,
     ) {
@@ -1796,7 +1824,9 @@ export const layer = Layer.effect(
         );
       }),
       refreshWorkspaceSnapshot: (input) =>
-        refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
+        input.publish === false
+          ? readWorkspaceSnapshot(input)
+          : refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
       rescanWorkspace,
       prepareUpdate,
       refreshAfterUpdate,

@@ -644,9 +644,34 @@ export const BotMcpCompatibilityReport = Schema.Struct({
 });
 export type BotMcpCompatibilityReport = typeof BotMcpCompatibilityReport.Type;
 
+export const BotSkillCompatibilityReason = Schema.Literals([
+  "too_large",
+  "unreadable",
+  "not_found",
+  "invalid_file",
+  "changed_since_pin",
+]);
+export type BotSkillCompatibilityReason = typeof BotSkillCompatibilityReason.Type;
+
+export const BotSkillCompatibility = Schema.Struct({
+  name: Schema.String,
+  sizeBytes: Schema.optionalKey(NonNegativeInt),
+  maxBytes: PositiveInt,
+  status: Schema.Literals(["supported", "unsupported"]),
+  reason: Schema.optionalKey(BotSkillCompatibilityReason),
+});
+export type BotSkillCompatibility = typeof BotSkillCompatibility.Type;
+
+export const BotSkillCompatibilityReport = Schema.Struct({
+  skills: Schema.Array(BotSkillCompatibility),
+  maxBytes: PositiveInt,
+});
+export type BotSkillCompatibilityReport = typeof BotSkillCompatibilityReport.Type;
+
 export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError", {
   reason: Schema.optionalKey(BotProviderCapabilityReason),
   mcpIssues: Schema.optionalKey(Schema.Array(BotMcpServerCompatibility)),
+  skillIssues: Schema.optionalKey(Schema.Array(BotSkillCompatibility)),
   avatarGenerationReason: Schema.optionalKey(BotAvatarGenerationFailureReason),
   blockingReasonCode: Schema.optionalKey(BotThreadBlockingReason),
   authorizationReason: Schema.optionalKey(Schema.Literal("project_not_authorized")),
@@ -729,6 +754,14 @@ export const BotCheckMcpCompatibilityInput = Schema.Struct({
   selectedServers: ToolIds,
 });
 export type BotCheckMcpCompatibilityInput = typeof BotCheckMcpCompatibilityInput.Type;
+
+export const BotCheckSkillCompatibilityInput = Schema.Struct({
+  botId: Schema.optionalKey(BotId),
+  providerInstanceId: Schema.optionalKey(ProviderInstanceId),
+  authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+  selectedSkills: ToolIds,
+});
+export type BotCheckSkillCompatibilityInput = typeof BotCheckSkillCompatibilityInput.Type;
 
 export const BotGetCreateReceiptInput = Schema.Struct({ clientRequestId: BotCreateRequestId });
 export type BotGetCreateReceiptInput = typeof BotGetCreateReceiptInput.Type;
@@ -1165,6 +1198,7 @@ export const Y3_BOTS_WS_METHODS = {
   list: "y3Bots.list",
   get: "y3Bots.get",
   checkMcpCompatibility: "y3Bots.checkMcpCompatibility",
+  checkSkillCompatibility: "y3Bots.checkSkillCompatibility",
   create: "y3Bots.create",
   getCreateReceipt: "y3Bots.getCreateReceipt",
   update: "y3Bots.update",
@@ -1245,6 +1279,11 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.get, BotIdInput, BotDetail),
   botRpc(methods.create, BotCreateInput, BotDetail),
   botRpc(methods.checkMcpCompatibility, BotCheckMcpCompatibilityInput, BotMcpCompatibilityReport),
+  botRpc(
+    methods.checkSkillCompatibility,
+    BotCheckSkillCompatibilityInput,
+    BotSkillCompatibilityReport,
+  ),
   botRpc(methods.getCreateReceipt, BotGetCreateReceiptInput, BotCreateReceipt),
   botRpc(methods.update, BotUpdateInput, BotRecord),
   botRpc(methods.pause, BotIdInput, BotRecord),

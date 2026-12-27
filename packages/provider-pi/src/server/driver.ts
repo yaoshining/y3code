@@ -1,6 +1,7 @@
 import {
   evaluateBotIsolation,
   evaluateCodeyBotMode,
+  selectCodeyBotProtocol,
   type ServerProvider,
   Y3BotsError,
 } from "@t3tools/contracts";
@@ -196,6 +197,10 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                 const binary = yield* botAcp?.inspect() ?? Effect.undefined;
                 const isolation = evaluateBotIsolation(binary?.capabilities);
                 const mode = evaluateCodeyBotMode(binary?.capabilities, input.botPolicy.ceiling);
+                const protocol = selectCodeyBotProtocol(
+                  binary?.capabilities,
+                  input.botPolicy.ceiling,
+                );
                 const reason =
                   mode === "codey_strict_bot_upgrade_required" ||
                   mode === "writable_sandbox_unavailable"
@@ -206,6 +211,9 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                 if (
                   reason !== "supported" ||
                   binary === undefined ||
+                  protocol === undefined ||
+                  ("strictProtocol" in input.botPolicy &&
+                    input.botPolicy.strictProtocol !== protocol) ||
                   botSelfInvocation === undefined
                 ) {
                   return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
@@ -222,6 +230,8 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                 );
                 return yield* openCodeyBotAcpSession({
                   input,
+                  protocol,
+                  runtimeMode: input.runtimePolicy.runtimeMode,
                   instanceId,
                   executable: binary.executable,
                   environment: processEnv,

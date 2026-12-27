@@ -17,7 +17,9 @@ import {
   BotAuthorizeProjectInput,
   BotChat,
   BotCheckMcpCompatibilityInput,
+  BotCheckSkillCompatibilityInput,
   BotMcpCompatibilityReport,
+  BotSkillCompatibilityReport,
   Y3BotsError,
   BotCreateChatInput,
   BotCreateInput,
@@ -31,6 +33,7 @@ import {
 
 const isDeletionReport = Schema.is(BotDeletionReport);
 const decodeMcpCompatibility = Schema.decodeSync(BotMcpCompatibilityReport);
+const decodeSkillCompatibility = Schema.decodeSync(BotSkillCompatibilityReport);
 const decodeBotError = Schema.decodeSync(Y3BotsError);
 const decodeBotChat = Schema.decodeUnknownExit(BotChat);
 
@@ -162,6 +165,7 @@ describe("WebSocket RPC contracts", () => {
         methods.list,
         methods.get,
         methods.checkMcpCompatibility,
+        methods.checkSkillCompatibility,
         methods.getCreateReceipt,
         methods.markChatRead,
         methods.listTasks,
@@ -242,6 +246,30 @@ describe("WebSocket RPC contracts", () => {
         expect(clientRpcRequiredScopes(tag, undefined)).toEqual(scopes);
       }
     }
+  });
+
+  it("carries only safe metadata in Bot Skill checks and rejections", () => {
+    const method = WsRpcGroup.requests.get(Y3_BOTS_WS_METHODS.checkSkillCompatibility);
+    expect(method?.payloadSchema).toBe(BotCheckSkillCompatibilityInput);
+    expect(method?.successSchema).toBe(BotSkillCompatibilityReport);
+    const issue = {
+      name: "review",
+      status: "unsupported",
+      reason: "too_large",
+      maxBytes: 131_072,
+      sizeBytes: 131_073,
+    } as const;
+    const unsafe = { ...issue, path: "/private/SKILL.md", contents: "private", sha256: "private" };
+    expect(
+      decodeSkillCompatibility({
+        skills: [unsafe],
+        maxBytes: issue.maxBytes,
+      }),
+    ).toEqual({ skills: [issue], maxBytes: issue.maxBytes });
+    expect(
+      decodeBotError({ _tag: "Y3BotsError", code: "invalid_input", skillIssues: [unsafe] })
+        .skillIssues,
+    ).toEqual([issue]);
   });
 
   it("carries only safe metadata in Bot MCP checks and rejections", () => {

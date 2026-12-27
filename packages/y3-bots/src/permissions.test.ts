@@ -229,6 +229,32 @@ it("preserves legacy capability decoding and fails closed unless the writable la
   }
 });
 
+it("requires both requested and effective Codey v3 modes to be advertised", () => {
+  const strictPermissions = {
+    ...strictWritable,
+    protocolVersion: 3,
+    approval: "bounded_permission_modes",
+    permissionSemantics: "workspace_bound",
+    runtimeModes: ["auto"],
+  } as const;
+  const check = (override: Partial<Parameters<typeof evaluateBotProviderCapability>[0]> = {}) =>
+    evaluateBotProviderCapability({
+      ...admission,
+      capabilities: { ...capabilities, strictPermissions, strictWritable },
+      ceiling: "auto",
+      gatewayAvailable: true,
+      ...override,
+    });
+  expect(check()).toBe("supported");
+  expect(check({ ceiling: "approval-required" })).toBe("runtime_mode_unsupported");
+  expect(check({ ceiling: "approval-required", requestedCeiling: "auto" })).toBe(
+    "runtime_mode_unsupported",
+  );
+  expect(check({ requestedCeiling: "full-access" })).toBe("runtime_mode_unsupported");
+  expect(check({ ceiling: "read-only", gatewayAvailable: false })).toBe("supported");
+  expect(check({ gatewayAvailable: false })).toBe("bot_mcp_gateway_unavailable");
+});
+
 const baseline = {
   host: {
     ceiling: "auto",

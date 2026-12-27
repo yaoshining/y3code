@@ -146,6 +146,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [Y3_BOTS_WS_METHODS.list]: AuthOrchestrationReadScope,
   [Y3_BOTS_WS_METHODS.get]: AuthOrchestrationReadScope,
   [Y3_BOTS_WS_METHODS.checkMcpCompatibility]: AuthOrchestrationReadScope,
+  [Y3_BOTS_WS_METHODS.checkSkillCompatibility]: AuthOrchestrationReadScope,
   [Y3_BOTS_WS_METHODS.getCreateReceipt]: AuthOrchestrationReadScope,
   [Y3_BOTS_WS_METHODS.markChatRead]: AuthOrchestrationReadScope,
   [Y3_BOTS_WS_METHODS.listTasks]: AuthOrchestrationReadScope,

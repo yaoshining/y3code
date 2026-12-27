@@ -20,6 +20,7 @@ import {
   type BotDetail,
   type BotIndexEvent,
   type BotMigrateChatRuntimeInput,
+  type BotPermissionCeiling,
   type BotRolePreset,
   type BotRun,
   type BotTaskItem,
@@ -64,7 +65,11 @@ const providerId = ProviderInstanceId.make("codey");
 const subscription = "openai-codex/gpt-6.3-astra";
 const api = "openai/gpt-6.3-astra";
 
-async function renderCodeyRoute(stack: AsyncDisposableStack, start: "new" | "home" | "settings") {
+async function renderCodeyRoute(
+  stack: AsyncDisposableStack,
+  start: "new" | "home" | "settings",
+  permissionCeiling: BotPermissionCeiling = "read-only",
+) {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   stack.defer(() => page.viewport(viewport.width, viewport.height));
   await page.viewport(1250, 900);
@@ -103,7 +108,7 @@ async function renderCodeyRoute(stack: AsyncDisposableStack, start: "new" | "hom
         role: input.role ?? "",
         enabledSkills: input.enabledSkills ?? [],
         enabledMcpServers: input.enabledMcpServers ?? [],
-        permissionCeiling: "read-only",
+        permissionCeiling,
         homeChatId: chatId,
         authVersion: 0,
         createdAt: at,
@@ -322,11 +327,15 @@ it("preserves the exact Codey route when creating a Bot", async () => {
 
 it("preserves the exact Codey route when creating a job chat", async () => {
   await using stack = new AsyncDisposableStack();
-  const { createJob } = await renderCodeyRoute(stack, "home");
+  const { createJob } = await renderCodeyRoute(stack, "home", "full-access");
   const { modelPicker, pickModel, subLabel, apiOption } = codeyModels();
   await userEvent.click(page.getByRole("button", { name: "New Job Chat" }));
   const job = page.getByRole("dialog", { name: "New Job Chat" });
   await expect.element(modelPicker(job)).toHaveTextContent(subLabel);
+  await job.getByRole("combobox", { name: "Permission ceiling" }).click();
+  await expect.element(page.getByRole("option", { name: "Approval required" })).toBeDisabled();
+  await expect.element(page.getByRole("option", { name: "Full access" })).toBeDisabled();
+  await page.getByRole("option", { name: "Read-only", exact: true }).click();
   await userEvent.fill(
     job.getByRole("textbox", { name: "Chat title (optional)", exact: true }),
     "API job",
@@ -608,6 +617,12 @@ it("gates schedules and Worker sending by their saved targets, and re-authorizes
     runState: "idle",
   } as const;
   let current = detail;
+  using _skills = answerRpc(methods.checkSkillCompatibility, () =>
+    Effect.succeed({
+      maxBytes: 131072,
+      skills: [{ name: "review", maxBytes: 131072, status: "supported" }],
+    }),
+  );
   using _index = answerRpc(methods.subscribeIndex, () =>
     Stream.concat(
       Stream.succeed({ type: "snapshot", revision: 0, bots: [summary] } satisfies BotIndexEvent),

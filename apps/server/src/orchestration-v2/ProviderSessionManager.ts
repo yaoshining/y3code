@@ -1020,7 +1020,7 @@ export const layerWithOptions = (
           )
             return yield* denied("Bot policy unavailable.");
           const { botPolicy: policy, botBuiltinMcp } = access;
-          yield* bots
+          const strictProtocol = yield* bots
             .requireCapability({
               model: input.modelSelection,
               ceiling: policy.ceiling,
@@ -1037,8 +1037,7 @@ export const layerWithOptions = (
           const provider = (yield* botCatalog.value.getProviders).find(
             ({ instanceId }) => instanceId === input.modelSelection.instanceId,
           );
-          const writableCodey =
-            provider?.driver === "codey" && policy.ceiling === "approval-required";
+          const writableCodey = strictProtocol === 2 || strictProtocol === 3;
           if (
             writableCodey &&
             (input.cwd === null || Option.isNone(mcpGateway) || !(yield* mcpGatewayEnabled))
@@ -1082,7 +1081,12 @@ export const layerWithOptions = (
             ...(canonicalWorkspace === undefined ? {} : { canonicalWorkspace }),
           };
           const fingerprint = McpProviderSessions.hashToolInput({
-            lane: writableCodey ? "strict-bot-v2" : "strict-bot-v1",
+            lane:
+              strictProtocol === 3
+                ? `strict-bot-v3:${policy.ceiling}`
+                : writableCodey
+                  ? "strict-bot-v2"
+                  : "strict-bot-v1",
             authVersion: policy.authVersion,
             projectAuthorizationRevision: policy.projectAuthorizationRevision,
             ...(writableCodey ? { runtimeMode: policy.runtimeMode } : {}),
@@ -1093,7 +1097,15 @@ export const layerWithOptions = (
             tools: access.tools.fingerprint,
             mcpServers: [...policy.tools.mcpServers].sort(),
           });
-          return { access, botPolicy, fingerprint, writableCodey };
+          return {
+            access,
+            botPolicy: {
+              ...botPolicy,
+              ...(strictProtocol === undefined ? {} : { strictProtocol }),
+            },
+            fingerprint,
+            writableCodey,
+          };
         },
       );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
@@ -4296,6 +4308,11 @@ export const layerWithOptions = (
                       Effect.orElseSucceed(() => false),
                     )
                   : undefined;
+              const resumeMatchesBotPolicy =
+                botAccess === undefined ||
+                input.resumeFromSession?.botPolicyFingerprint === botAccess.fingerprint;
+              const allowNativeHistory =
+                botAccess?.botPolicy.strictProtocol === undefined || resumeMatchesBotPolicy;
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -4318,15 +4335,14 @@ export const layerWithOptions = (
                         }),
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
-                    ...(input.resumeFromSession === undefined ||
-                    (botAccess !== undefined &&
-                      input.resumeFromSession.botPolicyFingerprint !== botAccess.fingerprint)
+                    ...(input.resumeFromSession === undefined || !resumeMatchesBotPolicy
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),
-                    ...(input.initialNativeThreadId === undefined
+                    ...(input.initialNativeThreadId === undefined || !allowNativeHistory
                       ? {}
                       : { initialNativeThreadId: input.initialNativeThreadId }),
-                    ...(input.initialProviderItemIdentityVersion === undefined
+                    ...(input.initialProviderItemIdentityVersion === undefined ||
+                    !allowNativeHistory
                       ? {}
                       : {
                           initialProviderItemIdentityVersion:

@@ -1,11 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { BotDetail, EnvironmentId, ProjectId } from "@t3tools/contracts";
-import { T, Var, useGT } from "gt-react";
+import { T, Var, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotCard, BotDialog } from "./BotControls";
+import { BotSkillCompatibilityNotice, useBotSkillCompatibility } from "./BotSkillCompatibility";
 import { botProjectIds } from "./botProjectScope";
 import { useNonBotProjects, y3Bots } from "./state";
 
@@ -85,7 +87,9 @@ export function BotProjectAuthorizations({
   const ids = botProjectIds(detail);
   const canAuthorize = useAtomValue(y3Bots.authorizeProject.permissionAtom(environmentId));
   const canRevoke = useAtomValue(y3Bots.revokeProjectAuthorization.permissionAtom(environmentId));
-  const authorize = useAtomCommand(y3Bots.authorizeProject);
+  const messages = useMessages();
+  const authorize = useAtomCommand(y3Bots.authorizeProject, { reportFailure: false });
+  const [authorizationFailure, setAuthorizationFailure] = useState<string | null>(null);
   const revoke = useAtomCommand(y3Bots.revokeProjectAuthorization);
   const [confirmation, setConfirmation] = useState<{
     kind: "authorize" | "revoke";
@@ -93,9 +97,19 @@ export function BotProjectAuthorizations({
     name: string;
   } | null>(null);
   const [pending, setPending] = useState(false);
+  const skillCompatibility = useBotSkillCompatibility(
+    environmentId,
+    confirmation?.kind === "authorize"
+      ? {
+          providerInstanceId: detail.bot.defaultModelSelection.providerInstanceId,
+          authorizedProjectIds: [confirmation.id],
+          selectedSkills: detail.bot.enabledSkills,
+        }
+      : null,
+  );
   const mayConfirm =
     confirmation?.kind === "authorize"
-      ? canAuthorize && !ids.includes(confirmation.id)
+      ? canAuthorize && !ids.includes(confirmation.id) && !skillCompatibility.blocked
       : confirmation !== null && canRevoke && ids.includes(confirmation.id);
   return (
     <BotCard className="grid gap-3 p-4">
@@ -167,7 +181,10 @@ export function BotProjectAuthorizations({
             )
           }
           onClose={() => {
-            if (!pending) setConfirmation(null);
+            if (!pending) {
+              setConfirmation(null);
+              setAuthorizationFailure(null);
+            }
           }}
           description={
             confirmation.kind === "authorize" ? (
@@ -196,6 +213,7 @@ export function BotProjectAuthorizations({
             event.preventDefault();
             if (pending || !mayConfirm) return;
             setPending(true);
+            setAuthorizationFailure(null);
             const input = { botId: detail.bot.id, projectId: confirmation.id };
             const result =
               confirmation.kind === "authorize"
@@ -203,9 +221,16 @@ export function BotProjectAuthorizations({
                 : await revoke({ environmentId, input });
             setPending(false);
             if (result._tag === "Success") setConfirmation(null);
+            else if (
+              confirmation.kind === "authorize" &&
+              !skillCompatibility.showRejection(result.cause)
+            ) {
+              setAuthorizationFailure(atomCommandFailureMessage(result, messages));
+            }
           }}
         >
-          {null}
+          <BotSkillCompatibilityNotice compatibility={skillCompatibility} />
+          {authorizationFailure && <p role="alert">{authorizationFailure}</p>}
         </BotDialog>
       )}
     </BotCard>

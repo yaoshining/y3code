@@ -13,13 +13,14 @@ import { y3Bots } from "./state";
 import { useRefreshBotProposals } from "./useRefreshBotProposals";
 
 type AvatarTimelineTarget = { environmentId: EnvironmentId; botId: BotId; chatId: BotChatId };
-const EMPTY_ITEMS: ReadonlyArray<ExtraTimelineItem> = [];
+export type BotAvatarTimelineItem = ExtraTimelineItem & { mountId: string };
+const EMPTY_ITEMS: readonly BotAvatarTimelineItem[] = [];
 
 export function useBotAvatarTimelineItems(
   target: AvatarTimelineTarget | null,
   runRevision: string | null,
   assignedThreadId?: ThreadId,
-): ReadonlyArray<ExtraTimelineItem> {
+): readonly BotAvatarTimelineItem[] {
   const { environmentId, botId, chatId } = target ?? {};
   const botTarget = environmentId && botId ? { environmentId, input: { botId } } : null;
   const proposalsAtom = y3Bots.listAvatarProposals(botTarget);
@@ -52,6 +53,7 @@ export function useBotAvatarTimelineItems(
     .filter((proposal) => proposal.botId === botId && proposal.chatId === chatId)
     .map((proposal) => ({
       id: `bot-avatar:${proposal.proposalId}`,
+      mountId: JSON.stringify([environmentId, botId, proposal.proposalId]),
       createdAt: proposal.createdAt,
       content: (
         <BotAvatarProposalCard
@@ -70,7 +72,7 @@ export function useAssignedBotAvatarTimelineItems(
   thread: ScopedThreadRef | null,
   assignment: BotThreadAssignment | null,
   runRevision: string | null,
-): ReadonlyArray<ExtraTimelineItem> {
+): readonly BotAvatarTimelineItem[] {
   const target =
     thread &&
     assignment?.environmentId === thread.environmentId &&

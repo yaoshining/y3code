@@ -8,12 +8,14 @@ import {
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
   type BotCheckMcpCompatibilityInput,
+  type BotCheckSkillCompatibilityInput,
   type BotConfirmCreateProposalInput,
   type BotCreateInput,
   type BotCreateProposal,
   type BotDetail,
   type BotMcpCompatibilityReport,
   type BotMcpServerCompatibility,
+  type BotSkillCompatibility,
   type BotSummary,
   type BotUpdateInput,
 } from "@t3tools/contracts";
@@ -109,6 +111,18 @@ function detail(servers: readonly string[] = [], skills: readonly string[] = [])
   };
 }
 
+const pinnedSkill = "Pinned Review Skill";
+const testProvider = {
+  ...CODEX_PROVIDER,
+  displayName: "Codex",
+  skills: [{ name: pinnedSkill, path: "/skills/review/SKILL.md", enabled: true }],
+  botCapabilities: {
+    readOnlySandbox: "supported",
+    mcpIsolation: "gateway_only",
+    skillsIsolation: "allowlist_only",
+  },
+} as const;
+
 async function mountApp(
   stack: AsyncDisposableStack,
   {
@@ -128,17 +142,7 @@ async function mountApp(
     installFakeEnvironment([thread], {
       botsEnabled: true,
       settings: { mcpGatewayEnabled: gatewayEnabled },
-      providers: [
-        {
-          ...CODEX_PROVIDER,
-          displayName: "Codex",
-          botCapabilities: {
-            readOnlySandbox: "supported",
-            mcpIsolation: "gateway_only",
-            skillsIsolation: "allowlist_only",
-          },
-        },
-      ],
+      providers: [testProvider],
     }),
   );
   const bots: BotSummary[] = settings
@@ -273,6 +277,20 @@ it("keeps vanished and disabled selections removable without locking unrelated s
   const disabled = { name: "disabled", status: "unsupported", reason: "server_disabled" } as const;
   const current = detail([removed.name, disabled.name], ["review"]);
   stack.use(
+    answerRpc(
+      methods.checkSkillCompatibility,
+      ({ selectedSkills }: BotCheckSkillCompatibilityInput) =>
+        Effect.succeed({
+          maxBytes: 131072,
+          skills: selectedSkills.map((name) => ({
+            name,
+            maxBytes: 131072,
+            status: "supported",
+          })),
+        }),
+    ),
+  );
+  stack.use(
     answerRpc(methods.checkMcpCompatibility, ({ selectedServers }: BotCheckMcpCompatibilityInput) =>
       Effect.succeed({
         servers: [
@@ -305,6 +323,10 @@ it("keeps vanished and disabled selections removable without locking unrelated s
   await expect.element(save).toBeDisabled();
   expect(update.mock.calls[0]?.[0]).toMatchObject({ role: "Profile-only edit" });
   expect(update.mock.calls[0]?.[0]).not.toHaveProperty("enabledMcpServers");
+  await option(pinnedSkill).click();
+  await expect.element(option(pinnedSkill)).toBeChecked();
+  await expect.element(save).toBeDisabled();
+  await option(pinnedSkill).click();
   await option(docs.name).click();
   await expect.element(option(docs.name)).toBeChecked();
   await expect.element(save).toBeDisabled();
@@ -367,7 +389,7 @@ it("blocks incompatible proposal confirmation, lets Refine remove it, and confir
   compatible = true;
   await act(() => setFakeMcpGatewayEnabled(true));
   await button.click();
-  await expect.element(page.getByRole("button", { name: "Open Bot Home Chat" })).toBeVisible();
+  await expect.element(page.getByRole("link", { name: "Open Bot Home Chat" })).toBeVisible();
   expect(confirm).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ proposalId: proposal.proposalId }),
   );
@@ -442,9 +464,132 @@ it("renders the submit refusal instead of raw server details and rechecks the sa
   expect(create).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the exact-limit skill and requires an explicit override for the oversized skill", async () => {
+  await using stack = new AsyncDisposableStack();
+  const supported = {
+    name: "Boundary Skill",
+    sizeBytes: 131072,
+    maxBytes: 131072,
+    status: "supported",
+  } as const;
+  const oversized = {
+    name: "Large Review Skill",
+    sizeBytes: 138445,
+    maxBytes: 131072,
+    status: "unsupported",
+    reason: "too_large",
+  } as const satisfies BotSkillCompatibility;
+  const proposal: BotCreateProposal = {
+    ...draft,
+    enabledSkills: [supported.name, oversized.name],
+    proposalId: BotCreateProposalId.make("skill-proposal"),
+    sourceThreadId: thread.id,
+    status: "pending",
+    requiresElevatedConfirmation: false,
+    createdAt: at,
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  };
+  stack.use(answerRpc(methods.listCreateProposals, () => Effect.succeed([proposal])));
+  const check = vi.fn(({ selectedSkills }: { selectedSkills: readonly string[] }) =>
+    Effect.succeed({
+      maxBytes: supported.maxBytes,
+      skills: [supported, oversized].filter(({ name }) => selectedSkills.includes(name)),
+    }),
+  );
+  stack.use(answerRpc(methods.checkSkillCompatibility, check));
+  const confirm = vi.fn(() => Effect.succeed(detail([], [supported.name])));
+  stack.use(answerRpc(methods.confirmCreateProposal, confirm));
+  await mountApp(stack);
+  const button = page.getByRole("button", { name: "Confirm creation and enable" });
+  await expect
+    .element(
+      page.getByText(
+        /Large Review Skill: 135.2 KiB \/ 128 KiB · This skill exceeds the size limit/,
+      ),
+    )
+    .toBeVisible();
+  await expect.element(button).toBeDisabled();
+  await page.getByRole("checkbox", { name: oversized.name }).click();
+  await expect.element(page.getByRole("checkbox", { name: supported.name })).toBeChecked();
+  await button.click();
+  await expect.element(page.getByRole("link", { name: "Open Bot Home Chat" })).toBeVisible();
+  expect(check).toHaveBeenCalledWith(expect.objectContaining({ selectedSkills: [supported.name] }));
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ enabledSkills: [supported.name] }),
+  );
+});
+
+it("shows structured skill drift and requires a successful retry before re-authorizing", async () => {
+  await using stack = new AsyncDisposableStack();
+  const name = pinnedSkill;
+  const supported = { name, sizeBytes: 131072, maxBytes: 131072, status: "supported" } as const;
+  const changed = { ...supported, status: "unsupported", reason: "changed_since_pin" } as const;
+  let drifted = false;
+  stack.use(
+    answerRpc(methods.checkSkillCompatibility, () =>
+      Effect.succeed({
+        maxBytes: supported.maxBytes,
+        skills: [drifted ? changed : supported],
+      }),
+    ),
+  );
+  const update = vi.fn((_input: BotUpdateInput) => {
+    drifted = true;
+    return Effect.fail(
+      new Y3BotsError({ code: "invalid_input", detail: "internal path", skillIssues: [changed] }),
+    );
+  });
+  stack.use(answerRpc(methods.update, update));
+  await mountApp(stack, { current: detail([], [name]), settings: true });
+  const authorize = page.getByRole("button", { name: "Re-authorize skills", exact: true });
+  await authorize.click();
+  await page
+    .getByRole("alertdialog", { name: "Re-authorize the current skill files?" })
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect
+    .element(page.getByText(/Pinned Review Skill: 128 KiB \/ 128 KiB · This skill changed since/))
+    .toBeVisible();
+  await expect.element(authorize).toBeDisabled();
+  const nameField = page.getByRole("textbox", { name: "Name", exact: true });
+  await nameField.fill("Profile edits are still allowed");
+  await expect.element(page.getByRole("button", { name: "Save settings" })).toBeEnabled();
+  await nameField.fill(draft.name);
+  const save = page.getByRole("button", { name: "Save settings" });
+  const model = page.getByRole("combobox", { name: "Model", exact: true });
+  await model.click();
+  await page.getByRole("option", { name: "GPT-5.5", exact: true }).click();
+  await expect.element(save).toBeDisabled();
+  await model.click();
+  await page.getByRole("option", { name: "GPT-5.4", exact: true }).click();
+  const ceiling = page.getByRole("combobox", { name: "Permission ceiling", exact: true });
+  await ceiling.click();
+  await page.getByRole("option", { name: "Approval required", exact: true }).click();
+  await expect.element(save).toBeDisabled();
+  await ceiling.click();
+  await page.getByRole("option", { name: "Read-only", exact: true }).click();
+  await page.getByRole("checkbox", { name, exact: true }).click();
+  await expect.element(save).toBeEnabled();
+  await page.getByRole("checkbox", { name, exact: true }).click();
+  drifted = false;
+  await page.getByRole("button", { name: "Retry skill check" }).click();
+  await expect.element(authorize).toBeEnabled();
+  expect(update).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ reauthorizeSkills: true }),
+  );
+});
+
 it("rechecks MCP drift after skill re-authorization without logging the raw refusal", async () => {
   await using stack = new AsyncDisposableStack();
   const current = detail([docs.name], ["review"]);
+  stack.use(
+    answerRpc(methods.checkSkillCompatibility, () =>
+      Effect.succeed({
+        maxBytes: 131072,
+        skills: [{ name: "review", maxBytes: 131072, status: "supported" }],
+      }),
+    ),
+  );
   const issue = { ...docs, status: "unsupported", reason: "missing_secret" } as const;
   let compatible = true;
   stack.use(

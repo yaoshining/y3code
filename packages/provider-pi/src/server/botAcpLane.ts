@@ -1,5 +1,8 @@
 import {
   CodeyStrictWritableIsolation,
+  CodeyStrictPermissionsIsolation,
+  type CodeyBotProtocol,
+  RuntimeMode,
   McpServerName,
   type ProviderInstanceId,
   Y3BotsError,
@@ -33,6 +36,14 @@ const attestsStrictWritableBot = Schema.is(
     ...fields,
     workspace: Schema.String,
     runtimeMode: Schema.Literal("approval-required"),
+  })),
+);
+
+const attestsStrictPermissionsBot = Schema.is(
+  CodeyStrictPermissionsIsolation.mapFields((fields) => ({
+    ...fields,
+    workspace: Schema.String,
+    runtimeMode: RuntimeMode,
   })),
 );
 
@@ -112,8 +123,10 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
   readonly environment: NodeJS.ProcessEnv;
   readonly selfInvocation: SelfInvocation;
   readonly input: ProviderAdapter.ProviderAdapterOpenSessionInput;
+  readonly protocol: CodeyBotProtocol;
+  readonly runtimeMode: RuntimeMode;
 }) {
-  const { input } = options;
+  const { input, protocol, runtimeMode } = options;
   const fail = (cause: unknown) =>
     new ProviderAdapter.ProviderAdapterOpenSessionError({
       driver: PI_FAMILY.codey.driver,
@@ -122,10 +135,12 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
     });
   const policy = input.botPolicy;
   const cwd = input.runtimePolicy.cwd;
-  const writable = policy?.ceiling === "approval-required";
+  const writable = protocol !== 1;
   if (
-    (policy?.ceiling !== "read-only" && !writable) ||
-    input.runtimePolicy.runtimeMode !== "approval-required" ||
+    policy === undefined ||
+    (writable ? policy.ceiling !== runtimeMode : policy.ceiling !== "read-only") ||
+    (protocol !== 3 && runtimeMode !== "approval-required") ||
+    input.runtimePolicy.runtimeMode !== runtimeMode ||
     cwd === null
   ) {
     return yield* fail(
@@ -225,7 +240,7 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
                   (kind === "allow_once" || kind === "reject_once") && optionId === kind,
               ),
             permissionDisposition: (runtimePolicy, request) =>
-              runtimePolicy.runtimeMode === "approval-required" &&
+              runtimePolicy.runtimeMode === runtimeMode &&
               Boolean(request.toolCall.name) &&
               request.toolCall.rawInput !== undefined &&
               request.options.length === 2 &&
@@ -270,9 +285,9 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
               ? [
                   "acp",
                   "--strict-bot",
-                  "--strict-bot-protocol=2",
+                  `--strict-bot-protocol=${protocol}`,
                   "--sandbox=workspace-write",
-                  "--bot-runtime-mode=approval-required",
+                  `--bot-runtime-mode=${runtimeMode}`,
                   `--workspace=${workspace}`,
                   `--allowed-skills-file=${allowlist}`,
                   `--bot-mcp-gateway=${new URL(session.endpoint).origin}`,
@@ -310,16 +325,18 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
           onInitialized: (result) => {
             const attestation = result.agentCapabilities?._meta?.y3BotStrict;
             return (
-              writable
-                ? attestsStrictWritableBot(attestation) &&
+              protocol === 1
+                ? attestsStrictBot(attestation)
+                : ((attestsStrictWritableBot(attestation) && protocol === 2) ||
+                    (attestsStrictPermissionsBot(attestation) && protocol === 3)) &&
                   attestation.workspace === workspace &&
+                  attestation.runtimeMode === runtimeMode &&
                   result.agentCapabilities?.mcpCapabilities?.http === true
-                : attestsStrictBot(attestation)
             )
               ? Effect.void
               : AcpRuntime.rejectSessionPolicy(
                   "initialize",
-                  `Codey did not attest the strict Bot ACP v${writable ? 2 : 1} session policy.`,
+                  `Codey did not attest the strict Bot ACP v${protocol} session policy.`,
                 );
           },
         }).pipe(

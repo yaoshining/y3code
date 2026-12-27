@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { RuntimeMode } from "./providerPolicy.ts";
 
 export const BotProviderAuthState = Schema.Literals([
   "authenticated",
@@ -31,6 +32,25 @@ export const BotStrictWritableCapability = CodeyStrictWritableIsolation.mapField
   reasons: Schema.Array(Schema.String),
 }));
 
+export type CodeyBotProtocol = 1 | 2 | 3;
+
+export const CodeyStrictPermissionsIsolation = CodeyStrictWritableIsolation.mapFields((fields) => ({
+  ...fields,
+  protocolVersion: Schema.Literal(3),
+  approval: Schema.Literal("bounded_permission_modes"),
+  permissionSemantics: Schema.Literal("workspace_bound"),
+}));
+
+export const BotStrictPermissionsCapability = CodeyStrictPermissionsIsolation.mapFields(
+  (fields) => ({
+    ...fields,
+    status: Schema.Literals(["supported", "unavailable"]),
+    runtimeModes: Schema.Array(RuntimeMode),
+    reasons: Schema.Array(Schema.String),
+  }),
+);
+
+export const CODEY_STRICT_PERMISSIONS_INVALID = "codey_strict_permissions_invalid";
 export const CODEY_STRICT_BOT_UPGRADE_REQUIRED = "codey_strict_bot_upgrade_required";
 export const CODEY_STRICT_WRITABLE_INVALID = "codey_strict_writable_invalid";
 
@@ -41,6 +61,7 @@ export const BotProviderCapabilities = Schema.Struct({
   skillsIsolation: Schema.Literals(["allowlist_only", "unsupported", "unknown"]),
   reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   strictWritable: Schema.optionalKey(BotStrictWritableCapability),
+  strictPermissions: Schema.optionalKey(BotStrictPermissionsCapability),
 });
 export type BotProviderCapabilities = typeof BotProviderCapabilities.Type;
 
@@ -62,6 +83,8 @@ export const BotProviderCapabilityReason = Schema.Literals([
 export type BotProviderCapabilityReason = typeof BotProviderCapabilityReason.Type;
 
 const isStrictWritable = Schema.is(BotStrictWritableCapability);
+const isStrictPermissions = Schema.is(BotStrictPermissionsCapability);
+const isRuntimeMode = Schema.is(RuntimeMode);
 
 export function evaluateCodeyBotMode(
   capabilities: Partial<BotProviderCapabilities> | undefined,
@@ -70,6 +93,18 @@ export function evaluateCodeyBotMode(
   if (capabilities?.reasons?.includes(CODEY_STRICT_BOT_UPGRADE_REQUIRED))
     return CODEY_STRICT_BOT_UPGRADE_REQUIRED;
   if (mode === "read-only") return "supported";
+  if (capabilities?.reasons?.includes(CODEY_STRICT_PERMISSIONS_INVALID))
+    return "capability_unknown";
+  const permissions = capabilities?.strictPermissions;
+  if (permissions !== undefined) {
+    if (!isStrictPermissions(permissions)) return "capability_unknown";
+    if (permissions.status === "unavailable") return "writable_sandbox_unavailable";
+    if (permissions.reasons.length > 0 || permissions.runtimeModes.length === 0)
+      return "capability_unknown";
+    return isRuntimeMode(mode) && permissions.runtimeModes.includes(mode)
+      ? "supported"
+      : "runtime_mode_unsupported";
+  }
   const writable = capabilities?.strictWritable;
   if (writable === undefined)
     return capabilities?.reasons?.includes(CODEY_STRICT_WRITABLE_INVALID)
@@ -80,6 +115,14 @@ export function evaluateCodeyBotMode(
   if (writable.reasons.length > 0 || !writable.runtimeModes.includes("approval-required"))
     return "capability_unknown";
   return mode === "approval-required" ? "supported" : "runtime_mode_unsupported";
+}
+
+export function selectCodeyBotProtocol(
+  capabilities: Partial<BotProviderCapabilities> | undefined,
+  mode: string,
+): CodeyBotProtocol | undefined {
+  if (evaluateCodeyBotMode(capabilities, mode) !== "supported") return undefined;
+  return mode === "read-only" ? 1 : capabilities?.strictPermissions !== undefined ? 3 : 2;
 }
 
 export function evaluateBotIsolation(

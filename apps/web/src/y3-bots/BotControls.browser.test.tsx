@@ -5,9 +5,11 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { useState } from "react";
 import { expect, it } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 import { render } from "../../test/render";
-import { BotRuntimeFields } from "./BotControls";
+import { BotPermissionSelect, BotRuntimeFields } from "./BotControls";
 import { botCapabilityResult } from "./botCapability";
 
 const provider = {
@@ -128,9 +130,7 @@ it("renders distinct Chinese Bot capability warnings and clears them only for a 
   await expect.element(warning).not.toBeInTheDocument();
   await screen.rerender(runtime(v2, true, "full-access"));
   await expect
-    .element(
-      warning.getByText("严格模式下的 Codey Bot 仅支持「只读」或「需要审批」。", { exact: true }),
-    )
+    .element(warning.getByText("此 Codey 版本不支持所选的 Bot 权限级别。", { exact: true }))
     .toBeVisible();
   const noWritable = {
     ...v2,
@@ -164,3 +164,71 @@ it("renders distinct Chinese Bot capability warnings and clears them only for a 
     .element(warning.getByText("请使用只读 Bot", { exact: false }))
     .not.toBeInTheDocument();
 });
+
+const writable = {
+  sandbox: "workspace-write",
+  backend: "darwin-seatbelt",
+  approvalTools: ["edit", "write", "bash", "mcp"],
+  mcpIsolation: "gateway_only",
+  skillsIsolation: "allowlist_only",
+  workerNetwork: "deny",
+  status: "supported",
+  reasons: [],
+} as const;
+
+it.each([
+  ["v1", verified, 1],
+  [
+    "v2",
+    {
+      ...verified,
+      strictWritable: {
+        ...writable,
+        protocolVersion: 2,
+        approval: "acp_request_permission_once",
+        runtimeModes: ["approval-required"],
+      },
+    },
+    2,
+  ],
+  [
+    "v3",
+    {
+      ...verified,
+      strictPermissions: {
+        ...writable,
+        protocolVersion: 3,
+        approval: "bounded_permission_modes",
+        permissionSemantics: "workspace_bound",
+        runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+      },
+    },
+    5,
+  ],
+] as const)(
+  "offers exactly the advertised strict Codey %s permissions",
+  async (_, botCapabilities, supported) => {
+    const selectedProvider = { ...provider, botCapabilities };
+    function Picker() {
+      const [mode, setMode] = useState<BotPermissionCeiling>("read-only");
+      return <BotPermissionSelect value={mode} onChange={setMode} provider={selectedProvider} />;
+    }
+    await using screen = await render(<Picker />, { locale: "en" });
+    const picker = screen.getByRole("combobox", { name: "Permission ceiling" });
+    await picker.click();
+    const labels = ["Read-only", "Approval required", "Auto-accept edits", "Auto", "Full access"];
+    for (const [index, name] of labels.entries()) {
+      const option = page.getByRole("option", { name, exact: true });
+      if (index < supported) await expect.element(option).toBeEnabled();
+      else await expect.element(option).toBeDisabled();
+    }
+    await page.getByRole("option", { name: labels[supported - 1]!, exact: true }).click();
+    await expect.element(picker).toHaveTextContent(labels[supported - 1]!);
+    if (supported === 5) {
+      await expect.element(screen.getByText(/Access outside it remains restricted/)).toBeVisible();
+      expect(botCapabilityResult([selectedProvider], selection, "full-access", [], true)).toBe(
+        "supported",
+      );
+    }
+  },
+);

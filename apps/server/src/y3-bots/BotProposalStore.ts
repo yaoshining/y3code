@@ -71,7 +71,9 @@ export const make = Effect.gen(function* () {
     }, Effect.mapError(avatarStorageError)),
     listCreates: (threadId?: BotCreateProposal["sourceThreadId"]) =>
       creates.read(
-        sql`SELECT record FROM y3_bot_create_proposals ${threadId === undefined ? sql`` : sql`WHERE source_thread_id = ${threadId}`} ORDER BY rowid DESC LIMIT ${recentProposalLimit}`,
+        threadId === undefined
+          ? sql`SELECT record FROM y3_bot_create_proposals ORDER BY rowid DESC LIMIT ${recentProposalLimit}`
+          : sql`SELECT record FROM y3_bot_create_proposals WHERE source_thread_id = ${threadId} ORDER BY rowid DESC`,
       ),
     findCreate: (id: BotCreateProposal["proposalId"]) =>
       creates

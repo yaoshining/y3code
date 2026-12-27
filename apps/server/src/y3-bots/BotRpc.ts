@@ -25,6 +25,7 @@ const layerHandlers = (
         [methods.subscribeIndex]: () => service?.subscribeIndex ?? Stream.fail(error),
         [methods.list]: service?.list ?? unavailable,
         [methods.checkMcpCompatibility]: service?.checkMcpCompatibility ?? unavailable,
+        [methods.checkSkillCompatibility]: service?.checkSkillCompatibility ?? unavailable,
         [methods.get]: service?.get ?? unavailable,
         [methods.create]: service?.create ?? unavailable,
         [methods.getCreateReceipt]: service?.getCreateReceipt ?? unavailable,
