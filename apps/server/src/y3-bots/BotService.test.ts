@@ -53,6 +53,7 @@ import {
   EventId,
   BotMemoryTopicSlug,
   McpServerName,
+  NodeId,
   RunId,
   MessageId,
   ProjectId,
@@ -108,6 +109,7 @@ import * as Option from "effect/Option";
 import { RpcClient, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -128,6 +130,7 @@ import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { agentTools } from "../mcp/resolveAgentTools.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
+import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import { botOccurrenceId } from "@t3tools/y3-bots/admission";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -314,6 +317,7 @@ const harness = (
       void,
       Orchestrator.OrchestratorDispatchError | Orchestrator.OrchestratorProviderSelectionBusyError
     >;
+    readonly liveMcpRegistry?: boolean;
     readonly providerEnabled?: (id: ProviderInstanceId) => boolean;
     readonly additionalProviders?: readonly ServerProvider[];
     readonly providerSkills?: ServerProvider["skills"];
@@ -412,7 +416,30 @@ const harness = (
     ProviderInstanceRegistry.layerEmpty,
     ProviderContinuationRequests.layer,
     McpProviderSessions.layer,
-    McpSessionRegistryTestkit.layer,
+    options?.liveMcpRegistry
+      ? Layer.effect(
+          McpSessionRegistry.McpSessionRegistry,
+          McpSessionRegistry.__testing.make({ now: () => 0 }),
+        ).pipe(
+          Layer.provide(
+            NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
+          ),
+          Layer.provide(
+            Layer.effect(
+              ServerEnvironment.ServerEnvironment,
+              Effect.gen(function* () {
+                const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+                return {
+                  getEnvironmentId: identity.getEnvironmentId,
+                  getDescriptor: identity.getEnvironmentId.pipe(
+                    Effect.map((id) => descriptorOf(id, "Bot MCP test")),
+                  ),
+                };
+              }),
+            ).pipe(Layer.provide(ServerEnvironment.layerIdentity)),
+          ),
+        )
+      : McpSessionRegistryTestkit.layer,
     McpGateway.layer.pipe(
       Layer.provide(McpClientOAuth.layer),
       Layer.provide(Layer.merge(ServerSecretStore.layer, FetchHttpClient.layer)),
@@ -4978,7 +5005,11 @@ it.effect("deletes only after active Home and Job Chat runs stop and queued mess
   }).pipe(Effect.provide(node)),
 );
 
-const launchOrdinaryThread = Effect.fnUntraced(function* (name: string, checkout?: string) {
+const launchOrdinaryThread = Effect.fnUntraced(function* (
+  name: string,
+  checkout?: string,
+  useWorktree = false,
+) {
   const project = yield* initGitProject(name, checkout);
   const launch = yield* ThreadLaunchService.ThreadLaunchService;
   return yield* launch.launch({
@@ -4989,7 +5020,9 @@ const launchOrdinaryThread = Effect.fnUntraced(function* (name: string, checkout
     modelSelection: BotBridge.toModelSelection(models[0]),
     runtimeMode: "approval-required",
     interactionMode: "default",
-    workspaceStrategy: { type: "root" },
+    workspaceStrategy: useWorktree
+      ? { type: "worktree", baseRef: "main", branch: name }
+      : { type: "root" },
     createdBy: "user",
     creationSource: "web",
   });
@@ -7276,7 +7309,7 @@ it.effect("publishes a deletion delta for an already archived Bot", () =>
   }).pipe(Effect.provide(node)),
 );
 
-it.live("syncs Bot creation, Home model changes, and deletion over two WebSockets", () =>
+it.live("syncs Home and idle Job models over two WebSockets", () =>
   Effect.gen(function* () {
     const config = yield* makeConfig;
     const captured = yield* Ref.make<readonly CapturingCodex.CapturedTurn[]>([]);
@@ -7446,15 +7479,37 @@ it.live("syncs Bot creation, Home model changes, and deletion over two WebSocket
       expect(yield* Ref.get(captured)).toHaveLength(1);
       const botId = detail.bot.id;
       const job = yield* creator[rpc.createChat]({ botId, title: "Frozen Job" });
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* creator[dispatchCommand](nativeMessage(job.threadId, "job-before-model-sync"));
+      yield* worker.drain();
+      yield* waitFor(
+        job.threadId,
+        0,
+        (event) => event.type === "run.updated" && event.payload.status === "completed",
+      );
+      yield* worker.drain();
+      const priorJob = yield* orchestrator.getThreadRecords(job.threadId, [
+        "messages",
+        "providerSessions",
+        "runs",
+      ]);
+      const priorSession = priorJob.providerSessions[0]!.id;
       const codexWithOptions = {
         ...models[0],
         options: [{ id: "reasoningEffort", value: "high" }],
       };
       for (const [index, model] of [codexWithOptions, models[1]].entries()) {
         const selection = BotBridge.toModelSelection(model);
-        expect(yield* creator[rpc.update]({ botId, defaultModelSelection: model })).toMatchObject({
+        expect(
+          yield* creator[rpc.update]({
+            botId,
+            defaultModelSelection: model,
+            modelSyncScope: "home_only",
+          }),
+        ).toMatchObject({
           authVersion: detail.bot.authVersion,
           defaultModelSelection: model,
+          modelSync: { home: "applied", jobs: [] },
         });
         for (const { client, shell, index: botIndex } of clients) {
           expect(
@@ -7523,6 +7578,86 @@ it.live("syncs Bot creation, Home model changes, and deletion over two WebSocket
         );
         yield* worker.drain();
       }
+      const selection = BotBridge.toModelSelection(models[1]);
+      const beforeBulkRevision = (yield* creator[rpc.list]({})).revision;
+      expect(
+        yield* creator[rpc.update]({
+          botId,
+          defaultModelSelection: models[1],
+          modelSyncScope: "home_and_idle_jobs",
+        }),
+      ).toMatchObject({
+        authVersion: detail.bot.authVersion,
+        modelSync: { home: "unchanged", jobs: [{ chatId: job.id, status: "synced" }] },
+      });
+      for (const { client, shell, index } of clients) {
+        expect(
+          yield* Stream.fromQueue(index).pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "delta" &&
+                event.revision > beforeBulkRevision &&
+                event.upserted.some((row) => row.id === botId),
+            ),
+            Stream.runHead,
+          ),
+        ).toMatchObject({ _tag: "Some" });
+        expect(
+          yield* Stream.fromQueue(shell).pipe(
+            Stream.filter(
+              (event) =>
+                (event.kind === "thread.updated" &&
+                  event.thread.id === job.threadId &&
+                  modelSelectionsEqual(event.thread.modelSelection, selection)) ||
+                (event.kind === "thread.patched" &&
+                  event.threadId === job.threadId &&
+                  event.patch.modelSelection !== undefined &&
+                  modelSelectionsEqual(event.patch.modelSelection, selection)),
+            ),
+            Stream.runHead,
+          ),
+        ).toMatchObject({ _tag: "Some" });
+        const { chats } = yield* client[rpc.get]({ botId });
+        expect(chats.find(({ id }) => id === job.id)).toMatchObject({
+          id: job.id,
+          threadId: job.threadId,
+          projectId: job.projectId,
+          frozenModelSelection: models[1],
+          permissionCeiling: job.permissionCeiling,
+        });
+      }
+      const migratedJob = yield* orchestrator.getThreadRecords(job.threadId, [
+        "messages",
+        "providerSessions",
+        "runs",
+      ]);
+      expect(migratedJob).toMatchObject({
+        thread: { modelSelection: selection, worktreePath: priorJob.thread.worktreePath },
+        messages: priorJob.messages,
+        runs: priorJob.runs,
+        providerSessions: [],
+      });
+      yield* clients[1]!.client[dispatchCommand](
+        nativeMessage(job.threadId, "job-after-model-sync"),
+      );
+      yield* worker.drain();
+      const migratedTurn = claudeTurns.at(-1)!;
+      expect(migratedTurn.turn).toMatchObject({
+        threadId: job.threadId,
+        modelSelection: selection,
+      });
+      expect(migratedTurn.turn.providerThread.providerSessionId).not.toBe(priorSession);
+      expect(migratedTurn.turn.message.text).toContain("job-before-model-sync");
+      yield* finishTurn(migratedTurn, "New Job model reply");
+      yield* waitFor(
+        job.threadId,
+        0,
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === migratedTurn.turn.runId &&
+          event.payload.status === "completed",
+      );
+      yield* worker.drain();
       yield* creator[rpc.archive]({ botId });
       const archiveRevisions = yield* Effect.forEach(clients, ({ index }) =>
         Effect.gen(function* () {
@@ -7548,6 +7683,825 @@ it.live("syncs Bot creation, Home model changes, and deletion over two WebSocket
         });
       }
     }).pipe(Effect.provide(runtime.layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect.each(["job", "assigned"] as const)(
+  "migrates %s chats with fresh native bindings, even on the same provider",
+  (kind) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const opens: ProviderAdapter.ProviderAdapterOpenSessionInput[] = [];
+      const resumes: ProviderSessionId[] = [];
+      const runtime = harness(config, {
+        active: true,
+        liveMcpRegistry: true,
+        settings: { mcpServers: { notes: fixtureMcpHttp } },
+        adapters: ([0, 1] as const).map((i) => {
+          const adapter = scripted(i, config.baseDir, turns);
+          return {
+            ...adapter,
+            openSession: (input) =>
+              Effect.map(adapter.openSession(input), (session) => {
+                opens.push(input);
+                return {
+                  ...session,
+                  ensureThread: (thread) =>
+                    Effect.map(session.ensureThread(thread), (native) => ({
+                      ...native,
+                      nativeThreadRef: {
+                        ...native.nativeThreadRef!,
+                        nativeId: `native:${input.providerSessionId}`,
+                      },
+                    })),
+                  resumeThread: (request) =>
+                    session.resumeThread!(request).pipe(
+                      Effect.tap(() => Effect.sync(() => resumes.push(input.providerSessionId))),
+                    ),
+                };
+              }),
+          } satisfies ProviderAdapter.ProviderAdapter["Service"];
+        }),
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const workers = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const sql = yield* SqlClient.SqlClient;
+        const { threadId } = yield* launchOrdinaryThread(
+          `migrate-${kind}`,
+          undefined,
+          kind === "assigned",
+        );
+        if (kind === "assigned") {
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          yield* tracker.awaitWorkspaceRelease(threadId);
+        }
+        const { thread: original } = yield* orchestrator.getThreadRecords(threadId, []);
+        const { projectId } = original;
+        if (kind === "assigned") expect(original.worktreePath).not.toBeNull();
+        const { bot } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          workspaceMode: "project",
+          projectId,
+          enabledMcpServers: ["notes", "t3-code/t3_thread_read"],
+        });
+        const botId = bot.id;
+        const key = BotClientRequestId.make;
+        const getChat = (chatId: BotChatId) =>
+          bots
+            .get({ botId })
+            .pipe(Effect.map(({ chats }) => chats.find(({ id }) => id === chatId)!));
+        let chat;
+        if (kind === "job") {
+          chat = yield* bots.createChat({ botId, title: "Model migration Job" });
+        } else {
+          const { eligibleBots } = yield* bots.listEligibleBotsForProject({ threadId });
+          const assigned = yield* bots.assignThread({
+            botId,
+            threadId,
+            expectedAuthorityEpoch: 0,
+            clientRequestId: key("model-test-assign"),
+            expectedConfirmationVersion: eligibleBots.find(({ botId: id }) => id === botId)!
+              .confirmationVersion,
+          });
+          chat = yield* getChat(assigned.assignment!.chatId);
+        }
+        const target = { botId, chatId: chat.id };
+        const records = () =>
+          orchestrator.getThreadRecords(chat.threadId, [
+            "runs",
+            "messages",
+            "providerSessions",
+            "runtimeRequests",
+            "contextTransfers",
+          ]);
+        const send = Effect.fnUntraced(function* (text: string) {
+          yield* bots.sendChatMessage({ ...target, clientRequestId: key(text), text });
+          yield* workers.drain();
+          return turns.at(-1)!;
+        });
+        const finish = Effect.fnUntraced(function* (
+          started: McpToolkitSupport.ScriptedStartedTurn,
+        ) {
+          yield* finishTurn(started, "Portable reply marker");
+          yield* waitFor(
+            chat.threadId,
+            0,
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === started.turn.runId &&
+              event.payload.status === "completed",
+          );
+          yield* workers.drain();
+        });
+        const first = yield* send("private conversation marker");
+        const firstSession = first.turn.providerThread.providerSessionId!;
+        const approval = yield* emitRequest(first, "command", firstSession);
+        yield* waitFor(
+          chat.threadId,
+          0,
+          (event) => event.type === "runtime-request.updated" && event.payload.id === approval,
+        );
+        const pending = (yield* records()).runtimeRequests.find(({ id }) => id === approval)!;
+        yield* Queue.offer(first.events, {
+          type: "runtime_request.updated",
+          driver: first.turn.providerThread.driver,
+          runtimeRequest: {
+            ...pending,
+            status: "resolved",
+            decision: "accept",
+            resolvedAt: yield* DateTime.now,
+          },
+        });
+        yield* waitFor(
+          chat.threadId,
+          0,
+          (event) =>
+            event.type === "runtime-request.updated" &&
+            event.payload.id === approval &&
+            event.payload.status === "resolved",
+        );
+        yield* finish(first);
+        const before = yield* records();
+        expect(before.providerSessions.map(({ id }) => id)).toEqual([firstSession]);
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const gateway = yield* McpGateway.McpGateway;
+        const credential = (yield* mcpSessions.read(chat.threadId))!;
+        const token = credential.authorizationHeader.slice("Bearer ".length);
+        const scope = (yield* registry.resolve(token))!;
+        const route = yield* gateway.upstream(scope, "notes");
+        expect(route?.isActiveNow?.()).toBe(true);
+        const bridge = yield* BotBridge.BotExecutionBridge;
+        const services = yield* Effect.context<
+          | McpSessionRegistry.McpSessionRegistry
+          | ServerSettings.ServerSettingsService
+          | ThreadManagementService.ThreadManagementService
+        >();
+        const routes = McpHttpServer.layerMcpTransport(threadReadTestRegistration).pipe(
+          Layer.provide(Layer.succeedContext(services)),
+          Layer.provide(Layer.succeed(BotBridge.BotExecutionBridge, bridge)),
+        );
+        const { handler } = yield* Effect.acquireRelease(
+          Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
+          ({ dispose }) => Effect.promise(dispose),
+        );
+        const call = Effect.promise(() =>
+          handler(
+            new Request("http://127.0.0.1/mcp", {
+              method: "POST",
+              headers: {
+                authorization: credential.authorizationHeader,
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                "mcp-method": "tools/call",
+                "mcp-name": "t3_thread_read",
+                "mcp-protocol-version": "2026-07-28",
+              },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/call",
+                params: {
+                  name: "t3_thread_read",
+                  arguments: { threadId: chat.threadId },
+                  _meta: {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": { name: "mcp-test", version: "1.0.0" },
+                  },
+                },
+              }),
+            }),
+          ),
+        );
+        const baseline = yield* call;
+        expect(baseline.status).toBe(200);
+        expect(yield* Effect.promise(() => baseline.text())).toContain('"forwarded":true');
+        const staleMessage = yield* bridge.beforeDispatch(
+          nativeMessage(
+            chat.threadId,
+            "admitted-before-model-migration",
+            undefined,
+            BotBridge.toModelSelection(models[0]),
+            chat.authorityEpoch,
+          ),
+        );
+        const sameProvider = { ...models[0], options: [{ id: "reasoningEffort", value: "high" }] };
+        const updatedBot = yield* bots.update({
+          botId,
+          defaultModelSelection: sameProvider,
+          modelSyncScope: kind === "assigned" ? "home_and_idle_jobs" : "home_only",
+        });
+        expect(updatedBot.modelSync?.jobs).toEqual([]);
+        yield* expectCode(
+          bots.migrateChatRuntime({ ...target, expectedAuthorityEpoch: 9, useBotDefault: true }),
+          "conflict",
+        );
+        yield* expectCode(
+          bots.migrateChatRuntime({
+            ...target,
+            expectedUpdatedAt: "2020-01-01T00:00:00.000Z",
+            useBotDefault: true,
+          }),
+          "conflict",
+        );
+        if (kind === "assigned") {
+          yield* expectCode(
+            bots.migrateChatRuntime({
+              ...target,
+              permissionCeiling: "approval-required",
+              useBotDefault: true,
+            }),
+            "invalid_transition",
+          );
+        }
+        const guards = {
+          expectedAuthorityEpoch: chat.authorityEpoch ?? 0,
+          expectedUpdatedAt: chat.updatedAt,
+        };
+        yield* sql`CREATE TRIGGER fail_write_bot_model BEFORE UPDATE OF frozen_model_selection ON y3_bot_chats
+        WHEN NEW.frozen_model_selection != OLD.frozen_model_selection
+        BEGIN SELECT RAISE(ABORT, 'model write failed'); END`;
+        yield* expectCode(
+          bots.migrateChatRuntime({ ...target, ...guards, useBotDefault: true }),
+          "internal",
+        );
+        expect(yield* records()).toEqual(before);
+        expect(yield* sessions.isLive(firstSession)).toBe(true);
+        expect((yield* call).status).toBe(200);
+        expect(route?.isActiveNow?.()).toBe(true);
+        expect((yield* getChat(chat.id)).frozenModelSelection).toEqual(models[0]);
+        yield* sql`DROP TRIGGER fail_write_bot_model`;
+        let migrated;
+        {
+          const entered = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          const acquire = bridge.withToolAuthority;
+          using _gate = vi
+            .spyOn(bridge, "withToolAuthority")
+            .mockImplementation(
+              <A, E, R>(
+                threadId: ThreadId,
+                epoch: number,
+                effect: Effect.Effect<A, E, R>,
+                isCurrent?: Effect.Effect<boolean>,
+              ) =>
+                Deferred.succeed(entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(resume)),
+                  Effect.andThen(acquire(threadId, epoch, effect, isCurrent)),
+                ),
+            );
+          const waiting = yield* call.pipe(Effect.forkScoped);
+          expect(yield* Effect.race(Deferred.await(entered), Fiber.join(waiting))).toBeUndefined();
+          migrated = yield* bots.migrateChatRuntime({
+            ...target,
+            ...guards,
+            useBotDefault: true,
+          });
+          yield* Deferred.succeed(resume, undefined);
+          const rejected = yield* Fiber.join(waiting);
+          expect(yield* Effect.promise(() => rejected.text())).toContain(
+            "Bot policy does not allow 't3_thread_read'",
+          );
+        }
+        expect(yield* sessions.isLive(firstSession)).toBe(true);
+        expect((yield* call).status).toBe(401);
+        expect(yield* registry.resolve(token)).toBeUndefined();
+        expect(yield* gateway.upstream(scope, "notes")).toBeUndefined();
+        expect(route?.isActiveNow?.()).toBe(false);
+        expect((yield* bots.get({ botId })).bot.authVersion).toBe(bot.authVersion);
+        expect(migrated).toMatchObject({
+          id: chat.id,
+          threadId: chat.threadId,
+          projectId: chat.projectId,
+          workspaceLabel: chat.workspaceLabel,
+          permissionCeiling: chat.permissionCeiling,
+          frozenModelSelection: sameProvider,
+        });
+        expect(yield* records()).toMatchObject({
+          thread: {
+            modelSelection: BotBridge.toModelSelection(sameProvider),
+            projectId: before.thread.projectId,
+            worktreePath: before.thread.worktreePath,
+            runtimeMode: before.thread.runtimeMode,
+            interactionMode: before.thread.interactionMode,
+            ...(before.thread.authorityEpoch === undefined
+              ? {}
+              : { authorityEpoch: before.thread.authorityEpoch }),
+            activeProviderThreadId: null,
+          },
+          runs: before.runs,
+          messages: before.messages,
+          runtimeRequests: before.runtimeRequests,
+          providerSessions: [],
+        });
+        expect(yield* orchestrator.dispatch(staleMessage).pipe(Effect.flip)).toMatchObject({
+          cause: { code: "conflict" },
+        });
+        expect((yield* records()).runs).toEqual(before.runs);
+        const second = yield* send("after-same-provider-model");
+        const secondSession = second.turn.providerThread.providerSessionId!;
+        expect(secondSession).not.toBe(firstSession);
+        expect(yield* sessions.isLive(firstSession)).toBe(false);
+        expect(second.turn.modelSelection).toEqual(BotBridge.toModelSelection(sameProvider));
+        expect(second.turn.message.text).toContain("private conversation marker");
+        const freshRequest = yield* emitRequest(second, "command", secondSession);
+        yield* waitFor(
+          chat.threadId,
+          0,
+          (event) => event.type === "runtime-request.updated" && event.payload.id === freshRequest,
+        );
+        expect(
+          (yield* records()).runtimeRequests.find(({ id }) => id === freshRequest),
+        ).toMatchObject({ status: "pending" });
+        yield* finish(second);
+        yield* bots.migrateChatRuntime({ ...target, modelSelection: models[1] });
+        const third = yield* send("after-cross-provider-model");
+        const thirdSession = third.turn.providerThread.providerSessionId!;
+        expect(third.turn.modelSelection).toEqual(BotBridge.toModelSelection(models[1]));
+        expect(third.turn.message.text).toContain("after-same-provider-model");
+        expect(yield* sessions.isLive(secondSession)).toBe(false);
+        expect(new Set([firstSession, secondSession, thirdSession]).size).toBe(3);
+        expect(resumes).toEqual([]);
+        for (const sessionId of [secondSession, thirdSession]) {
+          const open = opens.find(({ providerSessionId }) => sessionId === providerSessionId)!;
+          expect(open.botPolicy).toBeDefined();
+          expect(open.resumeFromSession).toBeUndefined();
+          expect(open.initialNativeThreadId).toBeUndefined();
+        }
+        yield* finish(third);
+        if (kind === "assigned") {
+          yield* bots.unassignThread({
+            threadId,
+            expectedChatId: chat.id,
+            expectedAuthorityEpoch: chat.authorityEpoch!,
+            clientRequestId: key("model-test-unassign"),
+          });
+          expect((yield* records()).thread).toMatchObject({
+            modelSelection: original.modelSelection,
+            runtimeMode: original.runtimeMode,
+            interactionMode: original.interactionMode,
+            projectId: original.projectId,
+            worktreePath: original.worktreePath,
+            botAssigned: false,
+          });
+        }
+      }).pipe(Effect.provide(runtime.layer));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "rejects native deletion of Home, Job, and assigned threads even when deletion races assignment",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const atProbe = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const gate = yield* Ref.make(false);
+      const adapter = {
+        ...adapters[0]!,
+        botCapabilities: Effect.gen(function* () {
+          if (yield* Ref.get(gate)) {
+            yield* Deferred.succeed(atProbe, undefined);
+            yield* Deferred.await(release);
+          }
+          return yield* verifiedBotCapabilities;
+        }),
+      };
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const {
+          threadId,
+          projection: {
+            thread: { projectId },
+          },
+        } = yield* launchOrdinaryThread("assign-delete-race");
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          workspaceMode: "project",
+          projectId,
+        });
+        const job = yield* bots.createChat({ botId: bot.id, title: "Protected job" });
+        const nativeDelete = (id: ThreadId, command: string) =>
+          orchestrator
+            .dispatch({
+              type: "thread.delete",
+              threadId: id,
+              commandId: CommandId.make(command),
+            })
+            .pipe(Effect.flip);
+        for (const chat of [home!, job]) {
+          expect(yield* nativeDelete(chat.threadId, `native-delete-${chat.kind}`)).toMatchObject({
+            cause: { code: "forbidden" },
+          });
+          expect(
+            (yield* orchestrator.getThreadRecords(chat.threadId, [])).thread.deletedAt,
+          ).toBeNull();
+        }
+        const {
+          eligibleBots: [preview],
+        } = yield* bots.listEligibleBotsForProject({ threadId });
+        yield* Ref.set(gate, true);
+        const assigning = yield* bots
+          .assignThread({
+            threadId,
+            botId: bot.id,
+            clientRequestId: BotClientRequestId.make("assign-delete-race"),
+            expectedAuthorityEpoch: 0,
+            expectedConfirmationVersion: preview!.confirmationVersion,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(atProbe);
+        const deleting = yield* nativeDelete(threadId, "native-delete-racing-assignment").pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        expect(deleting.pollUnsafe()).toBeUndefined();
+        yield* Deferred.succeed(release, undefined);
+        const assigned = yield* Fiber.join(assigning);
+        expect(assigned.assignment).toMatchObject({ threadId, botId: bot.id });
+        expect(yield* Fiber.join(deleting)).toMatchObject({ cause: { code: "forbidden" } });
+        expect(yield* nativeDelete(threadId, "native-delete-assigned")).toMatchObject({
+          cause: { code: "forbidden" },
+        });
+        expect((yield* orchestrator.getThreadRecords(threadId, [])).thread).toMatchObject({
+          botAssigned: true,
+          deletedAt: null,
+          authorityEpoch: assigned.authorityEpoch,
+        });
+      }).pipe(Effect.provide(harness(config, { adapters: [adapter, ...adapters.slice(1)] }).layer));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "bulk sync skips busy, approval-only, and incompatible Jobs without changing their state",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const incompatibleProject = ProjectId.make("migration-incompatible-project");
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = harness(config, {
+        active: true,
+        adapters: [scripted(0, config.baseDir, turns), scripted(1, config.baseDir, turns)],
+        settings: {
+          projectSettingsOverrides: {
+            [incompatibleProject]: {
+              providerInstances: { [models[1].providerInstanceId]: { enabled: false } },
+            },
+          },
+        },
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const project = yield* initGitProject(incompatibleProject);
+        const { bot } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          workspaceMode: "project",
+          projectId: project.id,
+        });
+        const botId = bot.id;
+        const idle = yield* bots.createChat({ botId, title: "Idle" });
+        const busy = yield* bots.createChat({ botId, title: "Busy" });
+        const pending = yield* bots.createChat({ botId, title: "Pending approval" });
+        const incompatible = yield* bots.createChat({
+          botId,
+          projectId: project.id,
+          title: "Incompatible",
+        });
+        const archived = yield* bots.createChat({ botId, title: "Archived" });
+        yield* bots.archiveChat({ botId, chatId: archived.id });
+        yield* bots.upsertAutomation({
+          ...scheduled(botId),
+          destination: { type: "job_chat", jobChatId: idle.id },
+        });
+        const beforeAutomations = (yield* bots.get({ botId })).automations;
+        const send = (chatId: BotChatId, key: string) =>
+          bots.sendChatMessage({
+            botId,
+            chatId,
+            clientRequestId: BotClientRequestId.make(key),
+            text: key,
+          });
+        yield* send(pending.id, "completed-before-approval");
+        yield* worker.drain();
+        const started = turns.find(({ turn }) => turn.threadId === pending.threadId)!;
+        yield* finishTurn(started, "Finished");
+        yield* waitFor(
+          pending.threadId,
+          0,
+          (event) => event.type === "run.updated" && event.payload.status === "completed",
+        );
+        yield* worker.drain();
+        const now = yield* DateTime.now;
+        const approval = RuntimeRequestId.make("pending-without-active-run");
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(approval),
+              occurredAt: now,
+              threadId: pending.threadId,
+              type: "runtime-request.updated",
+              payload: {
+                id: approval,
+                nodeId: started.turn.rootNodeId,
+                providerTurnId: ProviderTurnId.make(`provider-turn:${started.turn.attemptId}`),
+                nativeRequestRef: null,
+                kind: "command",
+                status: "pending",
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: started.turn.providerThread.providerSessionId!,
+                },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            },
+          ],
+        });
+        expect(
+          (yield* orchestrator.getThreadShell(pending.threadId))?.activityRunStatus,
+        ).toBeNull();
+        yield* send(busy.id, "busy-active");
+        yield* worker.drain();
+        yield* send(busy.id, "busy-queued");
+        const fields = ["runs", "runtimeRequests", "providerSessions"] as const;
+        const skipped = [busy, pending, incompatible, archived];
+        const before = yield* Effect.forEach(skipped, ({ threadId }) =>
+          orchestrator.getThreadRecords(threadId, fields),
+        );
+        expect(before[0]!.runs.map(({ status }) => status)).toEqual(["running", "queued"]);
+        const updated = yield* bots.update({
+          botId,
+          defaultModelSelection: models[1],
+          modelSyncScope: "home_and_idle_jobs",
+        });
+        expect(updated.authVersion).toBe(bot.authVersion);
+        expect(updated.modelSync?.home).toBe("applied");
+        expect(
+          Object.fromEntries(updated.modelSync!.jobs.map(({ chatId, status }) => [chatId, status])),
+        ).toEqual({
+          [idle.id]: "synced",
+          [busy.id]: "busy",
+          [pending.id]: "pending_approval",
+          [incompatible.id]: "incompatible",
+        });
+        expect(
+          yield* Effect.forEach(skipped, ({ threadId }) =>
+            orchestrator.getThreadRecords(threadId, fields),
+          ),
+        ).toEqual(before);
+        const detail = yield* bots.get({ botId });
+        expect(detail.automations).toEqual(beforeAutomations);
+        for (const chat of skipped)
+          expect(detail.chats.find(({ id }) => id === chat.id)?.frozenModelSelection).toEqual(
+            models[0],
+          );
+        expect(detail.chats.find(({ id }) => id === idle.id)).toMatchObject({
+          frozenModelSelection: models[1],
+          threadId: idle.threadId,
+          projectId: idle.projectId,
+          permissionCeiling: idle.permissionCeiling,
+        });
+      }).pipe(Effect.provide(runtime.layer));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect.each([
+  { kind: "command", timing: "commit" },
+  { kind: "command", timing: "worker query" },
+  { kind: "user_input", timing: "commit" },
+  { kind: "user_input", timing: "worker query" },
+  { kind: "outbox", timing: "commit" },
+  { kind: "parked", timing: "pre-check" },
+  { kind: "parked", timing: "commit" },
+] as const)("blocks Job migration on completed Worker $kind at $timing", ({ kind, timing }) =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+    const adapter = scripted(0, config.baseDir, turns);
+    let onProbe = Effect.void;
+    const runtime = harness(config, {
+      active: true,
+      adapters: [
+        {
+          ...adapter,
+          openSession: (input) =>
+            adapter.openSession(input).pipe(
+              Effect.map((session) => ({
+                ...session,
+                hasPendingBackgroundWorkForThread: () =>
+                  Effect.suspend(() => onProbe).pipe(Effect.as(false)),
+              })),
+            ),
+        },
+        adapters[1]!,
+      ],
+    });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const effects = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const workers = yield* makeWorkerStore;
+      const { threadId: workerThreadId } = yield* launchOrdinaryThread("late-worker-projection");
+      const { bot } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const botId = bot.id;
+      const job = yield* bots.createChat({ botId, title: "Job with a completed Worker" });
+      const target = { botId, chatId: job.id };
+      yield* bots.sendChatMessage({
+        ...target,
+        clientRequestId: BotClientRequestId.make("job-before-late-work"),
+        text: "Set up the idle Job session",
+      });
+      yield* effects.drain();
+      const started = turns.find(({ turn }) => turn.threadId === job.threadId)!;
+      yield* finishTurn(started, "Idle Job");
+      yield* waitFor(
+        job.threadId,
+        0,
+        (event) => event.type === "run.updated" && event.payload.status === "completed",
+      );
+      yield* effects.drain();
+      const now = yield* DateTime.now;
+      const workerId = BotWorkerId.make("completed-with-late-work");
+      yield* workers.insert(
+        {
+          id: workerId,
+          botId,
+          chatId: job.id,
+          originThreadId: job.threadId,
+          workerThreadId,
+          taskId: null,
+          title: "Completed Worker",
+          providerInstanceId: models[0].providerInstanceId,
+          model: models[0].model,
+          permissionCeiling: "read-only",
+          status: "completed",
+          waitingReason: null,
+          summary: null,
+          worktreePath: null,
+          branch: null,
+          prUrl: null,
+          reportedBackAt: null,
+          createdAt: DateTime.formatIso(now),
+          updatedAt: DateTime.formatIso(now),
+          autonomousRunId: null,
+          authVersion: bot.authVersion,
+          toolAllowlist: { skills: [], mcpServers: [] },
+          authorityRevoked: 0,
+          commandId: null,
+        },
+        BotClientRequestId.make("completed-worker"),
+      );
+      const requestEvent = (
+        kind: "command" | "user_input",
+        status: "pending" | "cancelled",
+        key: string,
+      ) => ({
+        id: EventId.make(`${key}:${status}`),
+        occurredAt: now,
+        threadId: workerThreadId,
+        type: "runtime-request.updated" as const,
+        payload: {
+          id: RuntimeRequestId.make(key),
+          nodeId: started.turn.rootNodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind,
+          status,
+          responseCapability: { type: "not_resumable" as const, reason: "Completed Worker" },
+          createdAt: now,
+          resolvedAt: status === "pending" ? null : now,
+        },
+      });
+      const subagentEvent = (parked: boolean, key: string): OrchestrationV2DomainEvent => ({
+        id: EventId.make(`${key}:${parked}`),
+        occurredAt: now,
+        threadId: workerThreadId,
+        type: "subagent.updated",
+        payload: {
+          id: NodeId.make(key),
+          threadId: workerThreadId,
+          runId: null,
+          parentNodeId: started.turn.rootNodeId,
+          origin: "provider_native",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: models[0].providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Wait for further work",
+          title: null,
+          model: null,
+          status: parked ? "idle" : "completed",
+          ...(parked ? { parked: true } : {}),
+          result: null,
+          startedAt: now,
+          completedAt: parked ? null : now,
+          updatedAt: now,
+        },
+      });
+      const pending = kind === "command" || kind === "user_input";
+      const reason = pending ? "runtime_request_pending" : "worker_active";
+      const detail = kind === "user_input" ? "Pending runtime request: user_input." : undefined;
+      for (const bulk of [false, true]) {
+        const key = `late-${kind}-${bulk ? "bulk" : "single"}`;
+        const insert =
+          kind === "outbox"
+            ? outbox
+                .enqueue([
+                  {
+                    id: key,
+                    commandId: CommandId.make(key),
+                    threadId: workerThreadId,
+                    request: { type: "terminal.cleanup" },
+                  },
+                ])
+                .pipe(Effect.orDie)
+            : eventSink
+                .write({
+                  events: [
+                    kind === "parked"
+                      ? subagentEvent(true, key)
+                      : requestEvent(kind, "pending", key),
+                  ],
+                })
+                .pipe(Effect.asVoid, Effect.orDie);
+        let probes = 0;
+        let insertedAtWorkerQuery = false;
+        // Land the request after any separate request read, just before the Worker busy query.
+        const atWorkerQuery = Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          const [query] = statement.compile();
+          if (
+            timing !== "worker query" ||
+            insertedAtWorkerQuery ||
+            !query.includes("FROM y3_bot_workers AS worker") ||
+            !query.includes("orchestration_v2_projection_runs AS run")
+          )
+            return Effect.succeed(statement);
+          insertedAtWorkerQuery = true;
+          return insert.pipe(Effect.as(statement));
+        });
+        if (timing === "pre-check") yield* insert;
+        if (timing === "commit")
+          onProbe = Effect.suspend(() => (++probes === 2 ? insert : Effect.void));
+        if (bulk) {
+          const updated = yield* bots
+            .update({
+              botId,
+              defaultModelSelection: models[1],
+              modelSyncScope: "home_and_idle_jobs",
+            })
+            .pipe(atWorkerQuery);
+          expect(updated.modelSync?.jobs).toEqual([
+            expect.objectContaining({
+              chatId: job.id,
+              status: kind === "command" ? "pending_approval" : "busy",
+              reason: detail ?? reason,
+            }),
+          ]);
+        } else {
+          const error = yield* bots
+            .migrateChatRuntime({ ...target, modelSelection: models[1] })
+            .pipe(atWorkerQuery, Effect.flip);
+          expect(error.blockingReasonCode).toBe(reason);
+          expect(error.detail).toBe(detail);
+        }
+        if (timing === "commit") expect(probes).toBe(2);
+        if (timing === "worker query") expect(insertedAtWorkerQuery).toBe(true);
+        expect((yield* workers.find(botId, workerId))?.status).toBe("completed");
+        expect((yield* orchestrator.getThreadShell(job.threadId))?.modelSelection).toEqual(
+          BotBridge.toModelSelection(models[0]),
+        );
+        expect(
+          (yield* bots.get({ botId })).chats.find(({ id }) => id === job.id)?.frozenModelSelection,
+        ).toEqual(models[0]);
+        onProbe = Effect.void;
+        if (kind === "outbox") yield* effects.drain();
+        else
+          yield* eventSink.write({
+            events: [
+              kind === "parked" ? subagentEvent(false, key) : requestEvent(kind, "cancelled", key),
+            ],
+          });
+      }
+    }).pipe(Effect.provide(runtime.layer));
   }).pipe(Effect.provide(node)),
 );
 
@@ -9103,7 +10057,9 @@ it.effect("returns the committed Bot settings when the immediate Home model disp
       expect(updated.defaultModelSelection).toEqual(models[1]);
       expect(updated.updatedAt).not.toBe(bot.updatedAt);
       const detail = yield* client[rpc.get]({ botId: bot.id });
-      expect(detail.bot).toEqual(updated);
+      const { modelSync, ...updatedRecord } = updated;
+      expect(modelSync).toEqual({ home: "failed", jobs: [] });
+      expect(detail.bot).toEqual(updatedRecord);
       expect(detail.chats[0]).toMatchObject({
         frozenModelSelection: models[0],
         homeModelSyncPending: true,
@@ -9113,6 +10069,46 @@ it.effect("returns the committed Bot settings when the immediate Home model disp
       expect((yield* client[rpc.get]({ botId: bot.id })).chats[0]).toMatchObject({
         frozenModelSelection: models[1],
       });
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect("rolls back the Home thread model when clearing pending Home sync fails", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const runtime = harness(config);
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const sql = yield* SqlClient.SqlClient;
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const botId = bot.id;
+      yield* sql`CREATE TEMP TRIGGER fail_clear_pending_home_sync BEFORE UPDATE ON y3_bot_chats
+        WHEN OLD.kind = 'home' AND NEW.frozen_model_selection <> OLD.frozen_model_selection
+        BEGIN SELECT RAISE(ABORT, 'Home sync write failed'); END`;
+      const result = yield* bots.update({ botId, defaultModelSelection: models[1] });
+      expect(result.modelSync).toEqual({ home: "failed", jobs: [] });
+      const detail = yield* bots.get({ botId });
+      expect(detail.bot.defaultModelSelection).toEqual(models[1]);
+      expect(detail.chats[0]).toMatchObject({
+        frozenModelSelection: models[0],
+        homeModelSyncPending: true,
+      });
+      expect((yield* threads.getThreadShell(home!.threadId))?.modelSelection).toEqual(
+        BotBridge.toModelSelection(models[0]),
+      );
+      yield* sql`DROP TRIGGER fail_clear_pending_home_sync`;
+      yield* runtime.tick;
+      const reconciled = (yield* bots.get({ botId })).chats[0];
+      expect(reconciled?.frozenModelSelection).toEqual(models[1]);
+      expect(reconciled).not.toHaveProperty("homeModelSyncPending");
+      expect((yield* threads.getThreadShell(home!.threadId))?.modelSelection).toEqual(
+        BotBridge.toModelSelection(models[1]),
+      );
     }).pipe(Effect.provide(runtime.layer));
   }).pipe(Effect.provide(node)),
 );
@@ -10607,6 +11603,7 @@ const codeyFixture = (
     >["beforeHomeModelDispatch"];
     readonly strictV3?: boolean;
     readonly skills?: ServerProvider["skills"];
+    readonly workspaceSnapshots?: ServerProvider["workspaceSnapshots"];
     readonly opened?: ProviderAdapter.ProviderAdapterOpenSessionInput[];
     readonly onCapabilityProbe?: () => void;
     readonly freshAdapterWrappers?: boolean;
@@ -10652,6 +11649,9 @@ const codeyFixture = (
         version: null,
         checkedAt: "2026-01-01T00:00:00.000Z",
         skills: options?.skills ?? [],
+        ...(options?.workspaceSnapshots === undefined
+          ? {}
+          : { workspaceSnapshots: options.workspaceSnapshots }),
         slashCommands: [],
         auth: { status: "authenticated" },
         models: [
@@ -10808,6 +11808,87 @@ it.effect.each(["Skill", "MCP"] as const)(
         expect(reconciled?.frozenModelSelection).toEqual(models[1]);
         expect(reconciled).not.toHaveProperty("homeModelSyncPending");
         expect(yield* store.skillPins(botId)).toEqual(pins);
+      }).pipe(Effect.provide(BotStore.layer.pipe(Layer.provideMerge(runtime.layer))));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect.each(["home_only", "home_and_idle_jobs"] as const)(
+  "syncs Home with %s despite a changed Skill pin scoped to a Job checkout",
+  (modelSyncScope) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const checkout = yield* fs
+        .makeTempDirectoryScoped({ prefix: "bot-model-skill-job-" })
+        .pipe(Effect.flatMap(fs.realPath));
+      const homeSkill = path.join(config.baseDir, "home-skill.md");
+      const jobSkill = path.join(checkout, "job-skill.md");
+      const skill = "---\nname: review\ndescription: Review changes.\n---\nReview carefully.\n";
+      yield* fs.writeFileString(homeSkill, skill);
+      yield* fs.writeFileString(jobSkill, skill);
+      const runtime = codeyFixture(config, [], [], {
+        skills: [{ name: "review", path: homeSkill, enabled: true }],
+        workspaceSnapshots: [
+          {
+            cwd: checkout,
+            checkedAt: "2026-01-01T00:00:00.000Z",
+            slashCommands: [],
+            skills: [{ name: "review", path: jobSkill, enabled: true, scope: "project" }],
+          },
+        ],
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const store = yield* BotStore.BotStore;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const project = yield* initGitProject("model-skill-job", checkout);
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          defaultModelSelection: codeyModel,
+          enabledSkills: ["review"],
+          authorizedProjectIds: [project.id],
+        });
+        const botId = bot.id;
+        const job = yield* bots.createChat({ botId, projectId: project.id, title: "Project Job" });
+        expect(yield* store.skillPins(botId)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              projectId: home!.projectId,
+              path: yield* fs.realPath(homeSkill),
+            }),
+            expect.objectContaining({ projectId: project.id, path: jobSkill }),
+          ]),
+        );
+        if (modelSyncScope === "home_only") {
+          const switched = yield* bots.update({ botId, defaultModelSelection: models[1] });
+          expect(switched.modelSync?.home).toBe("applied");
+        }
+        yield* fs.writeFileString(jobSkill, `${skill}Unauthorized edit.`);
+        const selection = { ...codeyModel, options: [{ id: "reasoningEffort", value: "high" }] };
+        const updated = yield* bots.update({
+          botId,
+          defaultModelSelection: selection,
+          modelSyncScope,
+        });
+        expect(updated.modelSync).toMatchObject({
+          home: "applied",
+          jobs: modelSyncScope === "home_only" ? [] : [{ chatId: job.id, status: "incompatible" }],
+        });
+        const chats = (yield* bots.get({ botId })).chats;
+        expect(chats.find(({ id }) => id === home!.id)?.frozenModelSelection).toEqual(selection);
+        expect(chats.find(({ id }) => id === home!.id)).not.toHaveProperty("homeModelSyncPending");
+        expect(chats.find(({ id }) => id === job.id)?.frozenModelSelection).toEqual(codeyModel);
+        expect((yield* threads.getThreadShell(home!.threadId))?.modelSelection).toEqual(
+          BotBridge.toModelSelection(selection),
+        );
+        expect((yield* threads.getThreadShell(job.threadId))?.modelSelection).toEqual(
+          BotBridge.toModelSelection(codeyModel),
+        );
       }).pipe(Effect.provide(BotStore.layer.pipe(Layer.provideMerge(runtime.layer))));
     }).pipe(Effect.provide(node)),
 );

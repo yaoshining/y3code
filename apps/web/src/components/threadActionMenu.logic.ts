@@ -37,6 +37,7 @@ export type ThreadActionMenuId =
   | "copy-thread-id"
   | "archive"
   | "delete"
+  | "retry-bot-delete-check"
   | BotThreadMenuAction;
 
 /** `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself. */

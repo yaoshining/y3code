@@ -6532,6 +6532,7 @@
     ]
   ],
   "e45dcf348dd8213e": "Den här anslutningen kan inte ändra trådar.",
+  "cba01e7b5580672b": "Synkroniserar chattmodellen…",
   "4cf9f622f256004d": "Arbetsmappen saknas",
   "4a57287a5c4bd4c6": "Förbereder dator",
   "0d6d366bbbfd7ebe": "Spolar tillbaka konversationen",
@@ -10477,6 +10478,7 @@
   "6db1a671fe0d556c": "Datorns belastning",
   "a249c54a2e2de3b4": "Processor",
   "15166c1be00d83be": "Inte tillgänglig",
+  "cfab4492c4e1d9a2": "Synkroniseringen misslyckades",
   "9086c514bf648d6b": [
     [
       "count",
@@ -11008,6 +11010,14 @@
   "9d4f4cb0e6d3c956": "Skapa jobbchatt",
   "199cb6b2b345102f": "Justera behörighetstaket",
   "d335f92d05760b37": "Migrera chattens körmiljö",
+  "abbb107322f116f0": [
+    "Byt modell för ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " utan att ändra behörigheter eller historik. Chatten måste vara ledig."
+  ],
   "f22c635837c9693d": "Ändra behörighetstaket för huvudchatten. Chatten måste vara inaktiv.",
   "4b99925807201300": [
     "Ändra den sparade körmiljön för ",
@@ -11300,6 +11310,9 @@
   "bae6185cea3dbcb6": "Identitet",
   "5ad6016b1cec137f": "Förvald körmiljö",
   "81fd6e0070bc1de2": "Huvudchatten och nya chattar använder botens modell och alternativ. Befintliga jobbchattar behåller sina körinställningar tills de migreras. Ett lägre behörighetstak för boten begränsar även befintliga chattar.",
+  "41f1c3bf9f74ed47": "Tillämpa modelländringar på",
+  "3f169b1b9f8481db": "Endast hemchatten och nya chattar",
+  "e76fa85f08e169da": "Synkronisera även befintliga lediga jobbchattar",
   "6769d95831ddd2d2": "Bas",
   "8a26eab2f53bfc4e": "Sökväg",
   "dc60a55261658ce6": "Konfiguration",
@@ -12137,6 +12150,7 @@
       "v": "v"
     }
   ],
+  "d3f800d9a970516b": "Upptagna chattar och chattar som väntar på godkännande ändrades inte. Synkronisera dem från chatten när den är ledig.",
   "09a9981e86938b4b": "Aktivera enhetshubben",
   "65c8a5ecb362f4c0": "Kontrollera simulatorstöd",
   "3bc2fb870ee200fe": "Tillåt agentstyrning",
@@ -12846,7 +12860,21 @@
   "323b93b51d29aeed": "Rollmallen har sparats.",
   "3fedcb38d41908e0": "Ta bort den här rollmallen?",
   "766a1413cc1c8acb": "Befintliga botar behåller sina inställningar. Du kan inte återställa mallen när den har tagits bort.",
+  "fda52e944dabf61c": "Upptagen",
+  "de491e22da68e077": "Väntar på godkännande",
+  "e1ccabd570ce3a09": "Inkompatibel modell",
   "68712616f17777c0": "Auktorisera de aktuella färdighetsfilerna igen? Granska ändringarna i filerna innan du bekräftar.",
+  "94ae7561b216b0ab": "Tillämpa modelländringar på",
+  "5919fd489f9b74e3": "Värden rapporterade inte om befintliga jobbchattar synkroniserades.",
+  "dd695a46d43baa32": [
+    "Synkroniserade jobbchattar: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5d72090dcc8e0505": "Synkroniseringen av modellen för hemchatten väntar.",
+  "a4bcb7418d9fbf85": "Det gick inte att synkronisera modellen för hemchatten.",
   "5409427d66947407": "Redigera beskrivning",
   "0b1272e86761a7d9": "_Ingen beskrivning angiven._",
   "7a35b2050efbd057": ["Aktivitet (", ["count"], ")"],
@@ -13881,6 +13909,10 @@
   "b6683275b33b2d21": "Botens arbetsyta är okänd eller matchar inte längre den här tråden.",
   "d91052e4f526d227": "Botens privata katalog är inte tillgänglig.",
   "5e7b571ab5f58bce": "Behörigheten för det här projektet har återkallats.",
+  "b6e072fd8b7885a5": "Kontrollera bottilldelningen igen",
+  "c8accde43a36cb31": "Hantera botchattar från botens arbetsyta.",
+  "a918df52c7a22069": "Kontrollerar bottilldelning…",
+  "e7c9ee70b9a11327": "Det gick inte att kontrollera bottilldelningen. Försök igen.",
   "dbc954df14582e7e": "Den här projektarbetsytan är inte tillgänglig.",
   "3972142970587062": "Avatargenereringen avbröts. Den ursprungliga avataren ändrades inte.",
   "d19f2232a7d0e80c": "Tidsgränsen för avatargenereringen överskreds. Den ursprungliga avataren ändrades inte.",
@@ -21236,6 +21268,7 @@
   "745975a3581da25c": "Rensa transkriptioner",
   "5d9225bd1bc83965": "Av som standard. Skickar transkriptionen och närliggande utkasttext, aldrig ljud, till rensningsmodellen.",
   "0e41d5b23fff4d46": "Instruktioner",
+  "c3b05fd578faed35": "Synkroniserar chattmodellen…",
   "e68a3af3a0547ccc": "Det gick inte att arkivera jobbchatten. Försök igen.",
   "5c6095c76f91d9f1": "Det gick inte att återställa jobbchatten. Försök igen.",
   "a624b8ed6e545eb1": "Byt namn på jobbchatten",
@@ -23760,6 +23793,13 @@
   "d1d36efbfd21f1a4": "Behåll den ursprungliga avataren",
   "2c3fc42dfcb37ce6": "Din nuvarande avatar ändras först när du väljer att använda ett förslag.",
   "6dc08bf91276db99": "Boten har ändrats sedan förslaget skapades. Uppdatera vyn eller generera nya alternativ innan du byter avatar.",
+  "4dd0ee6dfdf759be": "Byt modell",
+  "22b8a5aa6bf0a421": "Synkronisera med botens standardmodell",
+  "48bae99f11529af2": "Svara på den väntande godkännandebegäran innan du byter modell.",
+  "6669b065a5bea14e": "Chatten är upptagen. Vänta tills den är ledig innan du byter modell.",
+  "bfc6d4ab2af064db": "Chatten ändrades någon annanstans. Öppna modellmenyn igen och försök på nytt.",
+  "4528d5c41d5a3a53": "Den valda modellen är inte kompatibel med den här chatten.",
+  "09a450b62597621c": "Det gick inte att uppdatera chattmodellen. Försök igen.",
   "d4c47382ef1d381e": "Uppdaterar jobbchatten…",
   "950c353f7c5f0ccf": "Åtgärder för jobbchatten",
   "91476e5113922511": "Chattens titel",

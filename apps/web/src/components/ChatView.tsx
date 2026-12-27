@@ -429,7 +429,11 @@ import {
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useBotThreadAuthority, y3Bots } from "../y3-bots/state";
 import { MarkBotChatRead } from "../y3-bots/MarkBotChatRead";
-import { BotThreadAssignmentActions } from "../y3-bots/BotThreadAssignmentDialog";
+import { botChatModelSyncing } from "../y3-bots/BotChatDialogs";
+import {
+  BotThreadAssignmentActions,
+  useAssignedThreadModelTarget,
+} from "../y3-bots/BotThreadAssignmentDialog";
 import { useBotProposalTimelineItems } from "../y3-bots/useBotProposalTimelineItems";
 import type { ExtraTimelineItem } from "./chat/MessagesTimeline.logic";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
@@ -538,7 +542,9 @@ export interface ChatWorkspaceOptions {
   timelineAfter?: ReactNode;
   extraTimelineItems?: readonly ExtraTimelineItem[];
   modelSelection?: ModelSelection;
+  modelControl?: ReactNode;
   sendBlock?: string;
+  modelSyncing?: boolean;
 }
 
 type ChatViewProps = { workspace?: ChatWorkspaceOptions | undefined } & (
@@ -736,6 +742,11 @@ export default function ChatView(props: ChatViewProps) {
     botsEnabled,
   );
   const assignment = execution.assignment;
+  const assignedModel = useAssignedThreadModelTarget(assignment ?? null);
+  const botModelSyncing =
+    workspace?.modelSyncing === true ||
+    (assignedModel.chat !== undefined &&
+      botChatModelSyncing(assignedModel.chat, serverThread?.modelSelection));
   const botOwned =
     routeKind === "server" &&
     (execution.syncing || hasBotExecutionAuthority(threadId, execution.botAssigned));
@@ -3783,6 +3794,7 @@ export default function ChatView(props: ChatViewProps) {
     botOwned,
     botAssigned: execution.botAssigned,
     authoritySyncing: execution.syncing,
+    botModelSyncing,
     expectedAuthorityEpoch: isServerThread ? (execution.epoch ?? 0) : undefined,
     botInteractionMode: botOwned ? serverThread?.interactionMode : undefined,
     isLocalDraftThread,
@@ -4388,7 +4400,7 @@ export default function ChatView(props: ChatViewProps) {
                 Assigned to <Var>{assignment.botName}</Var>
               </T>
             </span>
-            <BotThreadAssignmentActions assignment={assignment} />
+            <BotThreadAssignmentActions assignment={assignment} showModel />
             <MarkBotChatRead
               key={`${assignment.botId}:${assignment.chatId}`}
               environmentId={assignment.environmentId}
@@ -4696,6 +4708,7 @@ export default function ChatView(props: ChatViewProps) {
                                 reportedModelSelection={
                                   workspace?.modelSelection ?? reportedModelSelection
                                 }
+                                fixedModelControl={workspace?.modelControl}
                                 fixedModelSelection={
                                   workspace?.modelSelection ??
                                   (botOwned ? serverThread?.modelSelection : undefined)
@@ -4747,6 +4760,7 @@ export default function ChatView(props: ChatViewProps) {
                                         ? messages(BOT_AUTHORITY_SYNCING)
                                         : null) ??
                                       workspace?.sendBlock ??
+                                      (botModelSyncing ? gt`Syncing chat model…` : null) ??
                                       (botOwned && activeProject === null ? gt`Loading…` : null) ??
                                       (missingWorkspace && !queuedRunEdit.isEditing
                                         ? gt`Workspace folder missing`

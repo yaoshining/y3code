@@ -229,6 +229,7 @@ export class BotStore extends Context.Service<
     readonly revokeNativeMessages: (chat: BotChatId) => Query<void>;
     readonly insertChat: (chat: StoredBotChat) => Query<void>;
     readonly updateChat: (chat: StoredBotChat) => Query<void>;
+    readonly updateChatRuntime: (chat: StoredBotChat, updateCeiling: boolean) => Query<void>;
     readonly memoryRevisions: (
       botId: BotId,
       path: BotMemoryPath,
@@ -927,6 +928,13 @@ const make = Effect.gen(function* () {
       (chat: StoredBotChat) =>
         sql`UPDATE y3_bot_chats SET ${sql.update(chatValues(chat), ["id", "bot_id"])},
           revocation_generation = revocation_generation + (status = 'active' AND ${chat.status} = 'archived')
+          WHERE id = ${chat.id} AND bot_id = ${chat.botId}`.pipe(Effect.asVoid),
+      mapStorageError,
+    ),
+    updateChatRuntime: Effect.fn("BotStore.updateChatRuntime")(
+      (chat: StoredBotChat, updateCeiling: boolean) =>
+        sql`UPDATE y3_bot_chats SET frozen_model_selection = ${JSON.stringify(chat.frozenModelSelection)},
+          updated_at = ${chat.updatedAt}${updateCeiling ? sql`, permission_ceiling = ${chat.permissionCeiling}` : sql``}
           WHERE id = ${chat.id} AND bot_id = ${chat.botId}`.pipe(Effect.asVoid),
       mapStorageError,
     ),

@@ -6655,6 +6655,7 @@
     ]
   ],
   "e45dcf348dd8213e": "Diese Verbindung kann keine Threads ändern.",
+  "cba01e7b5580672b": "Chatmodell wird synchronisiert…",
   "4cf9f622f256004d": "Arbeitsordner fehlt",
   "4a57287a5c4bd4c6": "Rechner wird vorbereitet",
   "0d6d366bbbfd7ebe": "Unterhaltung wird zurückgespult",
@@ -10563,6 +10564,7 @@
   "6db1a671fe0d556c": "Rechnerauslastung",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Nicht verfügbar",
+  "cfab4492c4e1d9a2": "Synchronisierung fehlgeschlagen",
   "9086c514bf648d6b": [
     [
       "count",
@@ -12166,6 +12168,7 @@
       "v": "v"
     }
   ],
+  "d3f800d9a970516b": "Beschäftigte Chats und Chats mit ausstehender Genehmigung blieben unverändert. Synchronisiere sie direkt im Chat, sobald er frei ist.",
   "09a9981e86938b4b": "Geräte-Hub aktivieren",
   "65c8a5ecb362f4c0": "Simulator-Unterstützung prüfen",
   "3bc2fb870ee200fe": "Agentensteuerung erlauben",
@@ -12860,7 +12863,21 @@
   "323b93b51d29aeed": "Rollenvorlage gespeichert.",
   "3fedcb38d41908e0": "Diese Rollenvorlage löschen?",
   "766a1413cc1c8acb": "Vorhandene Bots behalten ihre Konfiguration. Gelöschte Vorlagen lassen sich nicht wiederherstellen.",
+  "fda52e944dabf61c": "Beschäftigt",
+  "de491e22da68e077": "Genehmigung ausstehend",
+  "e1ccabd570ce3a09": "Inkompatibles Modell",
   "68712616f17777c0": "Aktuelle Skill-Dateien erneut autorisieren? Prüfe sie vor dem Bestätigen auf Änderungen.",
+  "94ae7561b216b0ab": "Modelländerungen anwenden auf",
+  "5919fd489f9b74e3": "Dieser Host hat nicht gemeldet, ob bestehende Job-Chats synchronisiert wurden.",
+  "dd695a46d43baa32": [
+    "Synchronisierte Job-Chats: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5d72090dcc8e0505": "Die Modellsynchronisierung für den Home-Chat steht noch aus.",
+  "a4bcb7418d9fbf85": "Die Modellsynchronisierung für den Home-Chat ist fehlgeschlagen.",
   "5409427d66947407": "Beschreibung bearbeiten",
   "0b1272e86761a7d9": "_Keine Beschreibung angegeben._",
   "7a35b2050efbd057": ["Aktivität (", ["count"], ")"],
@@ -20830,6 +20847,7 @@
   "745975a3581da25c": "Transkripte bereinigen",
   "5d9225bd1bc83965": "Standardmäßig aus. Sendet das Transkript und angrenzenden Entwurfstext, nie Audio, an das Bereinigungsmodell.",
   "0e41d5b23fff4d46": "Anweisungen",
+  "c3b05fd578faed35": "Chatmodell wird synchronisiert…",
   "e68a3af3a0547ccc": "Der Job-Chat konnte nicht archiviert werden. Versuche es erneut.",
   "5c6095c76f91d9f1": "Der Job-Chat konnte nicht wiederhergestellt werden. Versuche es erneut.",
   "a624b8ed6e545eb1": "Job-Chat umbenennen",
@@ -23389,6 +23407,13 @@
   "d1d36efbfd21f1a4": "Ursprünglichen Avatar beibehalten",
   "2c3fc42dfcb37ce6": "Dein aktueller Avatar bleibt unverändert, bis du einen Vorschlag übernimmst.",
   "6dc08bf91276db99": "Der Bot hat sich seit diesem Vorschlag geändert. Aktualisiere die Ansicht oder erzeuge vor dem Ersetzen neue Vorschläge.",
+  "4dd0ee6dfdf759be": "Modell wechseln",
+  "22b8a5aa6bf0a421": "Mit dem Bot-Standardmodell synchronisieren",
+  "48bae99f11529af2": "Beantworte zuerst die ausstehende Genehmigungsanfrage, bevor du das Modell wechselst.",
+  "6669b065a5bea14e": "Dieser Chat ist beschäftigt. Warte, bis er frei ist, bevor du das Modell wechselst.",
+  "bfc6d4ab2af064db": "Der Chat wurde an anderer Stelle geändert. Öffne das Modellmenü erneut und versuche es noch einmal.",
+  "4528d5c41d5a3a53": "Das ausgewählte Modell ist mit diesem Chat nicht kompatibel.",
+  "09a450b62597621c": "Das Chatmodell konnte nicht aktualisiert werden. Versuche es erneut.",
   "d4c47382ef1d381e": "Job-Chat wird aktualisiert…",
   "950c353f7c5f0ccf": "Job-Chat-Aktionen",
   "91476e5113922511": "Chat-Titel",
@@ -24939,6 +24964,14 @@
   "9d4f4cb0e6d3c956": "Auftragschat erstellen",
   "199cb6b2b345102f": "Berechtigungsobergrenze anpassen",
   "d335f92d05760b37": "Chatlaufzeit migrieren",
+  "abbb107322f116f0": [
+    "Wechsle das Modell für ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", ohne Berechtigungen oder Verlauf zu ändern. Der Chat muss frei sein."
+  ],
   "f22c635837c9693d": "Ändere die Berechtigungsobergrenze für den Home-Chat. Der Chat muss inaktiv sein.",
   "4b99925807201300": [
     "Gespeicherte Laufzeit für ",
@@ -25021,6 +25054,9 @@
   "bae6185cea3dbcb6": "Identität",
   "5ad6016b1cec137f": "Standardlaufzeit",
   "81fd6e0070bc1de2": "Der Hauptchat und neue Chats verwenden das Modell und die Optionen des Bots. Bestehende Aufgabenchats behalten ihre Laufzeiteinstellungen, bis sie migriert werden. Eine niedrigere Berechtigungsobergrenze des Bots gilt auch für bestehende Chats.",
+  "41f1c3bf9f74ed47": "Modelländerungen anwenden auf",
+  "3f169b1b9f8481db": "Nur Home-Chat und neue Chats",
+  "e76fa85f08e169da": "Auch bestehende inaktive Job-Chats synchronisieren",
   "33db9717f03232b4": "Ungelesen",
   "711bf03c92e5e404": "Avatarvorschläge",
   "9334479a3136da72": "Option auswählen",
@@ -25169,6 +25205,10 @@
   "b6683275b33b2d21": "Der Bot-Arbeitsbereich ist unbekannt oder passt nicht mehr zu diesem Thread.",
   "d91052e4f526d227": "Das private Bot-Verzeichnis ist nicht verfügbar.",
   "5e7b571ab5f58bce": "Die Freigabe für dieses Projekt wurde widerrufen.",
+  "b6e072fd8b7885a5": "Bot-Zuweisung erneut prüfen",
+  "c8accde43a36cb31": "Verwalte Bot-Chats im Bot-Arbeitsbereich.",
+  "a918df52c7a22069": "Bot-Zuweisung wird geprüft…",
+  "e7c9ee70b9a11327": "Bot-Zuweisung konnte nicht geprüft werden. Versuche es erneut.",
   "dbc954df14582e7e": "Dieser Projektarbeitsbereich ist nicht verfügbar.",
   "3972142970587062": "Die Avatar-Generierung wurde abgebrochen. Der ursprüngliche Avatar wurde nicht geändert.",
   "d19f2232a7d0e80c": "Die Avatar-Generierung hat das Zeitlimit überschritten. Der ursprüngliche Avatar wurde nicht geändert.",

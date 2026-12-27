@@ -494,6 +494,61 @@ const mountBotClient = Effect.fnUntraced(function* (
   return { bots, config, registry, supervisor, session };
 });
 
+effectIt.effect(
+  "requires a Bot index snapshot from the current session before allowing generic deletion",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("delete-host");
+      const events = yield* Queue.unbounded<BotIndexEvent>();
+      const nextEvents = yield* Queue.unbounded<BotIndexEvent>();
+      const { bots, registry, supervisor, session } = yield* mountBotClient(environmentId, {
+        [methods.subscribeIndex]: () => Stream.fromQueue(events),
+      });
+      const readiness = bots.deleteIndexReadiness(environmentId);
+      yield* AtomRegistry.mount(registry, readiness);
+      const waitFor = (expected: "syncing" | "error" | null) =>
+        AtomRegistry.getResult(
+          registry,
+          Atom.map(readiness, (state) =>
+            state === expected ? AsyncResult.success(true) : AsyncResult.initial(true),
+          ),
+          { suspendOnWaiting: true },
+        );
+      yield* waitFor("syncing");
+      yield* Queue.offer(events, { type: "snapshot", revision: 0, bots: [] });
+      yield* waitFor(null);
+      const current = registry.get(bots.index(environmentId));
+      expect(AsyncResult.isSuccess(current) && current.waiting).toBe(true);
+
+      yield* SubscriptionRef.set(
+        supervisor.session,
+        Option.some({
+          ...session,
+          client: {
+            ...session.client,
+            [methods.subscribeIndex]: () => Stream.fromQueue(nextEvents),
+          } as RpcSession["client"],
+        }),
+      );
+      yield* waitFor("syncing");
+      expect(AsyncResult.isSuccess(registry.get(bots.index(environmentId)))).toBe(true);
+      yield* Queue.offer(nextEvents, { type: "snapshot", revision: 0, bots: [] });
+      yield* waitFor(null);
+
+      yield* Queue.offer(nextEvents, {
+        type: "delta",
+        fromRevision: 1,
+        revision: 2,
+        upserted: [],
+        removed: [],
+      });
+      yield* waitFor("error");
+      yield* TestClock.adjust(250);
+      yield* Queue.offer(nextEvents, { type: "snapshot", revision: 2, bots: [] });
+      yield* waitFor(null);
+    }),
+);
+
 effectIt.effect.each(BotAvatarGenerationFailureReason.literals)(
   "forwards avatar request and chat IDs and preserves the structured %s reason",
   (avatarGenerationReason) =>

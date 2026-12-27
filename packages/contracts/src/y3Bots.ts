@@ -919,9 +919,34 @@ export const BotUpdateInput = Schema.Struct({
   avatar: Schema.optionalKey(BotAvatar),
   role: Schema.optionalKey(BotRole),
   defaultModelSelection: Schema.optionalKey(BotModelSelection),
+  modelSyncScope: Schema.optionalKey(Schema.Literals(["home_only", "home_and_idle_jobs"])),
   permissionCeiling: Schema.optionalKey(BotPermissionCeiling),
   enabledSkills: Schema.optionalKey(ToolIds),
   enabledMcpServers: Schema.optionalKey(ToolIds),
+});
+export const BotModelSyncReport = Schema.Struct({
+  home: Schema.Literals(["applied", "pending", "unchanged", "failed"]),
+  jobs: Schema.Array(
+    Schema.Struct({
+      chatId: BotChatId,
+      title: Schema.String,
+      status: Schema.Literals([
+        "synced",
+        "already_current",
+        "busy",
+        "pending_approval",
+        "incompatible",
+        "unavailable",
+        "failed",
+      ]),
+      reason: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+export type BotModelSyncReport = typeof BotModelSyncReport.Type;
+export const BotUpdateResult = Schema.Struct({
+  ...BotRecord.fields,
+  modelSync: Schema.optionalKey(BotModelSyncReport),
 });
 export const BotDeleteInput = Schema.Struct({
   botId: BotId,
@@ -1014,8 +1039,18 @@ export const BotMarkChatReadInput = Schema.Struct({
 export const BotMigrateChatRuntimeInput = Schema.Struct({
   ...BotChatIdInput.fields,
   modelSelection: Schema.optionalKey(BotModelSelection),
+  useBotDefault: Schema.optionalKey(Schema.Boolean),
+  expectedAuthorityEpoch: Schema.optionalKey(NonNegativeInt),
+  expectedUpdatedAt: Schema.optionalKey(IsoDateTime),
   permissionCeiling: Schema.optionalKey(BotPermissionCeiling),
-});
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.useBotDefault !== true ||
+      input.modelSelection === undefined ||
+      "Choose either the Bot default or an explicit model.",
+  ),
+);
 export const BotSendChatMessageInput = Schema.Struct({
   ...BotChatIdInput.fields,
   clientRequestId: BotClientRequestId,
@@ -1475,7 +1510,7 @@ export const Y3BotsRpcGroup = RpcGroup.make(
     BotSkillCompatibilityReport,
   ),
   botRpc(methods.getCreateReceipt, BotGetCreateReceiptInput, BotCreateReceipt),
-  botRpc(methods.update, BotUpdateInput, BotRecord),
+  botRpc(methods.update, BotUpdateInput, BotUpdateResult),
   botRpc(methods.pause, BotIdInput, BotRecord),
   botRpc(methods.resume, BotIdInput, BotRecord),
   botRpc(methods.archive, BotIdInput, BotRecord),

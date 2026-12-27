@@ -4,12 +4,14 @@ import {
   CommandId,
   EventId,
   OrchestrationV2AppThread,
+  ProviderRequestKind,
   Y3BotsError,
   isBotBackingProjectId,
   type BotAssignThreadInput,
   type BotEligiblePreview,
   type BotId,
   type BotIndexDelta,
+  type BotModelSelection,
   type BotThreadBlockingReason,
   type BotPermissionCeiling,
   type BotRecord,
@@ -21,6 +23,8 @@ import {
   type OrchestrationV2DomainEvent,
   type ThreadId,
 } from "@t3tools/contracts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -28,6 +32,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeUtil from "node:util";
 import type { PendingOrchestrationEffectV2 } from "../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -49,8 +54,14 @@ const decodeReceipt = Schema.decodeEffect(AuthorityReceipt);
 const encodeReceipt = Schema.encodeEffect(AuthorityReceipt);
 const encodeConfirmation = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const fault = () => new Y3BotsError({ code: "internal" });
+const isY3BotsError = Schema.is(Y3BotsError);
+const isApprovalRequestKind = Schema.is(ProviderRequestKind);
 const blocked = (code: "conflict" | "forbidden", blockingReasonCode: BotThreadBlockingReason) =>
   new Y3BotsError({ code, blockingReasonCode });
+const busy = (
+  blockingReasonCode: NonNullable<BotPreviewThreadAssignmentResult["busyReasonCode"]>,
+  detail?: string,
+) => ({ blockingReasonCode, ...(detail === undefined ? {} : { detail }) });
 const conflict = (detail: string) => new Y3BotsError({ code: "conflict", detail });
 const changeInput = (
   input: BotAssignThreadInput | BotUnassignThreadInput | BotTransferThreadInput,
@@ -80,6 +91,25 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
 
+  const readIdleRecords = (threadId: ThreadId) =>
+    orchestrator
+      .getThreadRecords(
+        threadId,
+        [
+          "runs",
+          "runtimeRequests",
+          "subagents",
+          "contextTransfers",
+          "providerSessions",
+          "providerThreads",
+        ],
+        {
+          runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+          runtimeRequestStatuses: ["pending"],
+        },
+      )
+      .pipe(Effect.mapError(fault));
+
   const readState = Effect.fn("BotAssignedThreads.readState")(function* (threadId: ThreadId) {
     if (
       isBotThread(threadId) ||
@@ -93,22 +123,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
     }
     const shell = yield* orchestrator.getThreadShell(threadId).pipe(Effect.mapError(fault));
     if (shell === null) return yield* new Y3BotsError({ code: "not_found" });
-    const records = yield* orchestrator
-      .getThreadRecords(
-        threadId,
-        [
-          "runs",
-          "runtimeRequests",
-          "subagents",
-          "contextTransfers",
-          "providerSessions",
-          "providerThreads",
-        ],
-        {
-          runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
-        },
-      )
-      .pipe(Effect.mapError(fault));
+    const records = yield* readIdleRecords(threadId);
     const chat = yield* store.findChatByThread(threadId);
     const bot = chat === undefined ? undefined : yield* store.find(chat.botId);
     const authority = yield* store.authority(threadId);
@@ -130,40 +145,52 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
   });
   type State = Effect.Success<ReturnType<typeof readState>>;
 
-  const busyReason = Effect.fn("BotAssignedThreads.busyReason")(function* (
-    state: State,
+  const busyBlocker = Effect.fn("BotAssignedThreads.busyBlocker")(function* (
+    state: Pick<State, "records" | "chat">,
     probeRuntime: boolean,
     deleting = false,
   ) {
     const {
       records: { thread, runs, runtimeRequests, contextTransfers, subagents, providerThreads },
     } = state;
-    if (runtimeRequests.some(({ status }) => status === "pending"))
-      return "runtime_request_pending" as const;
-    if (runs.length > 0) return "turn_active" as const;
-    if (bridge.hasActiveToolCall(thread.id)) return "tool_call_active" as const;
+    const workerActivity =
+      state.chat?.kind === "assigned" || state.chat?.kind === "job"
+        ? yield* sql<{ kind: string | null }>`SELECT DISTINCT request.kind
+            FROM y3_bot_workers AS worker
+            LEFT JOIN orchestration_v2_projection_runtime_requests AS request
+              ON request.thread_id = worker.worker_thread_id AND request.status = 'pending'
+            WHERE worker.chat_id = ${state.chat.id} AND (
+              request.kind IS NOT NULL OR
+              EXISTS (SELECT 1 FROM orchestration_v2_projection_runs AS run
+                WHERE run.thread_id = worker.worker_thread_id
+                  AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')) OR
+              EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents AS subagent
+                WHERE subagent.thread_id = worker.worker_thread_id
+                  AND (subagent.status IN ('pending', 'running', 'waiting')
+                    OR json_extract(subagent.payload_json, '$.parked') = 1)) OR
+              EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+                WHERE effect.thread_id = worker.worker_thread_id AND effect.status IN ('pending', 'running')
+                  AND (${deleting ? 1 : 0} = 0 OR effect.effect_type NOT IN ('provider-session.detach', 'thread-title.generate')))
+            )`
+        : [];
+    const pendingKinds = [
+      ...runtimeRequests.filter(({ status }) => status === "pending").map(({ kind }) => kind),
+      ...workerActivity.flatMap(({ kind }) => (kind === null ? [] : [kind])),
+    ];
+    if (pendingKinds.some(isApprovalRequestKind)) return busy("runtime_request_pending");
+    if (pendingKinds.length > 0)
+      return busy("runtime_request_pending", `Pending runtime request: ${pendingKinds[0]}.`);
+    if (runs.length > 0) return busy("turn_active");
+    if (bridge.hasActiveToolCall(thread.id)) return busy("tool_call_active");
     if (!deleting && thread.worktreePath === null) {
       const unresolved = yield* sql`SELECT 1 FROM orchestration_v2_projection_runs
         WHERE thread_id = ${thread.id} AND ordinal >= ${thread.authorityProviderBoundary ?? 0}
           AND status IN ('failed', 'interrupted')
           AND json_extract(payload_json, '$.startedAt') IS NULL
           AND json_extract(payload_json, '$.workspacePreparation.type') = 'worktree' LIMIT 1`;
-      if (unresolved.length > 0) return "workspace_preparation_pending" as const;
+      if (unresolved.length > 0) return busy("workspace_preparation_pending");
     }
-    if (state.chat?.kind === "assigned") {
-      const busyWorker = yield* sql`SELECT 1 FROM y3_bot_workers AS worker
-        WHERE worker.chat_id = ${state.chat.id} AND (
-          EXISTS (SELECT 1 FROM orchestration_v2_projection_runs AS run
-            WHERE run.thread_id = worker.worker_thread_id
-              AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')) OR
-          EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests AS request
-            WHERE request.thread_id = worker.worker_thread_id AND request.status = 'pending') OR
-          EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox AS effect
-            WHERE effect.thread_id = worker.worker_thread_id AND effect.status IN ('pending', 'running')
-              AND (${deleting ? 1 : 0} = 0 OR effect.effect_type NOT IN ('provider-session.detach', 'thread-title.generate')))
-        ) LIMIT 1`;
-      if (busyWorker.length > 0) return "worker_active" as const;
-    }
+    if (workerActivity.length > 0) return busy("worker_active");
     if (
       subagents.some(
         ({ status, parked }) =>
@@ -173,17 +200,215 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
         ({ pendingBackgroundTasks }) => (pendingBackgroundTasks?.length ?? 0) > 0,
       )
     )
-      return "child_work_active" as const;
+      return busy("child_work_active");
     if (contextTransfers.some(({ status }) => status === "pending") || thread.handoff !== undefined)
-      return "handoff_pending" as const;
+      return busy("handoff_pending");
     const unsettled = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
       WHERE thread_id = ${thread.id} AND status IN ('pending', 'running')
         AND (${deleting ? 1 : 0} = 0 OR effect_type NOT IN ('provider-session.detach', 'thread-title.generate')) LIMIT 1`;
-    if (unsettled.length > 0) return "effect_settling" as const;
+    if (unsettled.length > 0) return busy("effect_settling");
     if (probeRuntime && (yield* orchestrator.threadAuthorityBackgroundBusy(thread.id)))
-      return "provider_work_active" as const;
+      return busy("provider_work_active");
     return null;
   }, Effect.mapError(fault));
+
+  const migrateIdleModel = Effect.fn("BotAssignedThreads.migrateIdleModel")(function* <R>(
+    chat: BotStore.StoredBotChat,
+    model: BotModelSelection,
+    modelOnly: boolean,
+    fenceMcp: Effect.Effect<void, never, R>,
+    verify: (thread: OrchestrationV2AppThread) => Effect.Effect<
+      | {
+          permissionCeiling: BotPermissionCeiling;
+          runtimeMode: OrchestrationV2AppThread["runtimeMode"];
+          interactionMode: OrchestrationV2AppThread["interactionMode"];
+        }
+      | undefined,
+      Y3BotsError
+    >,
+  ) {
+    const { threadId, botId } = chat;
+    const unavailable = () =>
+      new Y3BotsError({
+        code: "unavailable",
+        botId,
+        detail: "The Bot chat workspace is unavailable.",
+      });
+    const ensureIdle = Effect.fn("BotAssignedThreads.ensureModelMigrationIdle")(function* (
+      probeRuntime: boolean,
+    ) {
+      const shell = yield* orchestrator.getThreadShell(threadId).pipe(Effect.mapError(fault));
+      const current = yield* store.findChat(botId, chat.id);
+      if (
+        current?.status !== "active" ||
+        current.detachedAt !== undefined ||
+        shell === null ||
+        shell.archivedAt !== null ||
+        shell.deletedAt !== null ||
+        shell.projectId !== chat.projectId
+      )
+        return yield* unavailable();
+      const records = yield* readIdleRecords(threadId);
+      if (
+        current.updatedAt !== chat.updatedAt ||
+        current.authorityEpoch !== chat.authorityEpoch ||
+        (records.thread.authorityEpoch ?? 0) !== (chat.authorityEpoch ?? 0)
+      )
+        return yield* conflict("The Bot chat changed before its model could be updated.");
+      const blocker = yield* busyBlocker({ records, chat }, probeRuntime);
+      if (blocker !== null) return yield* new Y3BotsError({ code: "conflict", ...blocker });
+      const workerThreads = yield* sql<{
+        threadId: ThreadId;
+      }>`SELECT worker.worker_thread_id AS "threadId"
+        FROM y3_bot_workers AS worker
+        JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = worker.worker_thread_id
+        WHERE worker.chat_id = ${chat.id} AND thread.deleted_at IS NULL`.pipe(
+        Effect.mapError(fault),
+      );
+      for (const id of [threadId, ...workerThreads.map((row) => row.threadId)]) {
+        const background = yield* orchestrator
+          .getThreadRecords(id, ["turnItems", "providerThreads"], {
+            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+            turnItemStatuses: ["pending", "running", "waiting"],
+          })
+          .pipe(Effect.mapError(fault));
+        if (
+          pendingBackgroundTurnItems(background).length > 0 ||
+          background.providerThreads.some(
+            ({ pendingBackgroundTasks }) => pendingBackgroundTasks?.length,
+          )
+        )
+          return yield* blocked("conflict", "provider_work_active");
+      }
+      const work = yield* sql`SELECT 1 FROM orchestration_v2_projection_provider_turns
+        WHERE status IN ('pending', 'starting', 'running', 'waiting')
+          AND (thread_id = ${threadId} OR thread_id IN (
+            SELECT worker_thread_id FROM y3_bot_workers WHERE chat_id = ${chat.id}
+          ))
+        UNION ALL SELECT 1 FROM y3_bot_runs
+        WHERE chat_id = ${chat.id} AND status IN ('queued', 'running', 'needs_you')
+        UNION ALL SELECT 1 FROM y3_bot_workers
+        WHERE chat_id = ${chat.id} AND status IN ('queued', 'running', 'needs_you') LIMIT 1`.pipe(
+        Effect.mapError(fault),
+      );
+      if (work.length > 0 || shell.activityRunStatus != null || shell.status === "queued")
+        return yield* blocked("conflict", "turn_active");
+      return records;
+    });
+    const lastRunOrdinal = sql<{ ordinal: number }>`SELECT COALESCE(MAX(ordinal), 0) AS ordinal
+      FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}`.pipe(
+      Effect.map(([row]) => row?.ordinal ?? 0),
+      Effect.mapError(fault),
+    );
+    return yield* orchestrator.withThreadAuthorityLocks(
+      [threadId],
+      bridge.withAuthorizationCommit(
+        Effect.gen(function* () {
+          const { thread, providerSessions } = yield* ensureIdle(true);
+          const selection = toModelSelection(model);
+          const sameModel =
+            modelSelectionsEqual(selection, thread.modelSelection) &&
+            modelSelectionsEqual(selection, toModelSelection(chat.frozenModelSelection));
+          if (modelOnly && sameModel) return { status: "already_current", chat } as const;
+          const modes = yield* verify(thread);
+          if (
+            sameModel &&
+            modes?.permissionCeiling === chat.permissionCeiling &&
+            modes.runtimeMode === thread.runtimeMode &&
+            modes.interactionMode === thread.interactionMode
+          )
+            return { status: "already_current", chat } as const;
+          const lastRun = yield* lastRunOrdinal;
+          const now = yield* DateTime.now;
+          const commandId = CommandId.make(`y3-bot-model:${yield* random.uuidV4()}`);
+          const updated = {
+            ...chat,
+            frozenModelSelection: model,
+            permissionCeiling: modes?.permissionCeiling ?? chat.permissionCeiling,
+            updatedAt: BotStore.nextBotUpdatedAt(chat.updatedAt, DateTime.formatIso(now)),
+          };
+          const events: OrchestrationV2DomainEvent[] = [
+            {
+              id: EventId.make(yield* random.uuidV4()),
+              type:
+                thread.providerInstanceId === selection.instanceId
+                  ? "thread.model-selection-updated"
+                  : "thread.provider-switched",
+              threadId,
+              providerInstanceId: selection.instanceId,
+              occurredAt: now,
+              payload: {
+                ...thread,
+                modelSelection: selection,
+                runtimeMode: modes?.runtimeMode ?? thread.runtimeMode,
+                interactionMode: modes?.interactionMode ?? thread.interactionMode,
+                providerInstanceId: selection.instanceId,
+                activeProviderThreadId: null,
+                providerBindingBoundary: lastRun + 1,
+                updatedAt: now,
+              },
+            },
+          ];
+          const effects: PendingOrchestrationEffectV2[] = [];
+          for (const session of providerSessions) {
+            events.push({
+              id: EventId.make(yield* random.uuidV4()),
+              type: "provider-session.detached",
+              threadId,
+              providerInstanceId: session.providerInstanceId,
+              driver: session.driver,
+              occurredAt: now,
+              payload: {
+                providerSessionId: session.id,
+                detachedAt: now,
+                reason: "Bot model changed",
+              },
+            });
+            effects.push({
+              id: `effect:${commandId}:provider-session.detach:${session.id}`,
+              commandId,
+              threadId,
+              request: {
+                type: "provider-session.detach",
+                providerSessionId: session.id,
+                revokeMcpCredential: true,
+              },
+            });
+          }
+          yield* ensureIdle(true);
+          yield* Effect.gen(function* () {
+            const result = yield* orchestrator
+              .commitThreadAuthority({
+                commandId,
+                threadId,
+                commandType: "y3-bots.model-migration",
+                acceptedAt: now,
+                events,
+                effects,
+                beforeCommit: Effect.gen(function* () {
+                  const latest = yield* ensureIdle(false);
+                  if (
+                    !NodeUtil.isDeepStrictEqual(latest.thread, thread) ||
+                    !NodeUtil.isDeepStrictEqual(latest.providerSessions, providerSessions) ||
+                    (yield* lastRunOrdinal) !== lastRun
+                  )
+                    return yield* conflict("The thread changed before its model could be updated.");
+                }),
+                onAccepted: () =>
+                  store.updateChatRuntime(
+                    updated,
+                    updated.permissionCeiling !== chat.permissionCeiling,
+                  ),
+              })
+              .pipe(Effect.mapError(({ cause }) => (isY3BotsError(cause) ? cause : fault())));
+            if (!result.committed) return yield* fault();
+            yield* fenceMcp;
+          }).pipe(Effect.uninterruptible);
+          return { status: "synced", chat: updated } as const;
+        }),
+      ),
+    );
+  });
 
   const ineligibleReason = (state: State, at: DateTime.Utc) => {
     const {
@@ -297,7 +522,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
         Effect.gen(function* () {
           const state = yield* readState(threadId);
           const eligibilityReasonCode = ineligibleReason(state, yield* DateTime.now);
-          const busyReasonCode = yield* busyReason(state, true);
+          const busyReasonCode = (yield* busyBlocker(state, true))?.blockingReasonCode ?? null;
           const eligibleBots: BotEligiblePreview[] = [];
           if (busyReasonCode === null && eligibilityReasonCode === null)
             for (const bot of yield* store.list()) {
@@ -334,7 +559,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
         Effect.gen(function* () {
           const state = yield* readState(threadId);
           const projectId = state.records.thread.projectId;
-          const busyReasonCode = yield* busyReason(state, true);
+          const busyReasonCode = (yield* busyBlocker(state, true))?.blockingReasonCode ?? null;
           const eligibilityReasonCode = ineligibleReason(state, yield* DateTime.now);
           const candidates = yield* Effect.forEach(
             yield* store.list(),
@@ -549,8 +774,8 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
           ({ result }) =>
             Effect.gen(function* () {
               const state = yield* readState(result.threadId);
-              const busy = yield* busyReason(state, false, deleting);
-              if (busy !== null) return yield* blocked("conflict", busy);
+              const blocker = yield* busyBlocker(state, false, deleting);
+              if (blocker !== null) return yield* new Y3BotsError({ code: "conflict", ...blocker });
               if (state.authority.epoch + 1 !== result.authorityEpoch)
                 return yield* conflict("Thread authority changed.");
               if (result.assignment !== null) {
@@ -595,8 +820,8 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
           ) {
             return yield* conflict("Thread authority changed.");
           }
-          const busy = yield* busyReason(state, true);
-          if (busy !== null) return yield* blocked("conflict", busy);
+          const blocker = yield* busyBlocker(state, true);
+          if (blocker !== null) return yield* new Y3BotsError({ code: "conflict", ...blocker });
           let target: Effect.Success<ReturnType<typeof candidate>> = undefined;
           let authorize = Effect.void as Effect.Effect<void, Y3BotsError>;
           if ("expectedConfirmationVersion" in input) {
@@ -681,8 +906,8 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
               state.authority.restore === null
             )
               return yield* conflict("Thread authority changed.");
-            const reason = yield* busyReason(state, true, true);
-            if (reason !== null) return yield* blocked("conflict", reason);
+            const blocker = yield* busyBlocker(state, true, true);
+            if (blocker !== null) return yield* new Y3BotsError({ code: "conflict", ...blocker });
             plans.push(yield* planChange(state, undefined, commandId, at));
           }
           yield* commit(plans, commandId, at, persistDeletionGuard, true);
@@ -694,5 +919,11 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
     );
   });
 
-  return { listEligibleBotsForProject, previewThreadAssignment, change, detachForDelete };
+  return {
+    listEligibleBotsForProject,
+    previewThreadAssignment,
+    change,
+    detachForDelete,
+    migrateIdleModel,
+  };
 });

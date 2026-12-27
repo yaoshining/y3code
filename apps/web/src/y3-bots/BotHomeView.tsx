@@ -70,6 +70,9 @@ import { BotAutomationsTab, BotCadence } from "./BotAutomationsTab";
 import {
   ChatHistoryDialog,
   DelegateWorkerDialog,
+  BotChatModelBadge,
+  BotChatModelFeedback,
+  useBotChatModelControls,
   JobChatActions,
   MigrateChatDialog,
   NewJobChatDialog,
@@ -345,6 +348,12 @@ function BotHome({
   const canCreateChat = useAtomValue(y3Bots.createChat.permissionAtom(environmentId));
   const canDelegate = useAtomValue(y3Bots.delegateWorker.permissionAtom(environmentId));
   const active = bot.status === "active";
+  const modelControls = useBotChatModelControls({
+    ref: scopeThreadRef(environmentId, chat.threadId),
+    detail,
+    chat,
+    fresh: detailFresh && connected,
+  });
   const title =
     worker?.title ?? (tab === "chat" ? chat.title : m(tabs.find(({ id }) => id === tab)!.label));
   function openChat(target: BotChat) {
@@ -443,6 +452,7 @@ function BotHome({
                 environmentId={environmentId}
                 chat={chat}
                 botActive={active}
+                modelControls={modelControls}
                 onDialog={onJobDialog}
                 onArchived={onArchived}
               />
@@ -573,7 +583,8 @@ function BotHome({
             canDelegate={active && chat.status === "active" && canDelegate}
             onDelegate={() => setDialog("delegate")}
             onHistory={() => setDialog("history")}
-            onMigrate={() => setDialog("migrate")}
+            onMigrate={chat.kind === "job" ? modelControls.switchModel : () => setDialog("migrate")}
+            modelControls={modelControls}
             onSettings={openSettings}
             onChat={openChat}
             onWorker={openWorker}
@@ -906,6 +917,7 @@ function BotChatView({
   onDelegate,
   onHistory,
   onMigrate,
+  modelControls,
   onSettings,
   onChat,
   onWorker,
@@ -923,6 +935,7 @@ function BotChatView({
   onDelegate: () => void;
   onHistory: () => void;
   onMigrate: () => void;
+  modelControls: ReturnType<typeof useBotChatModelControls>;
   onSettings: () => void;
   onChat: (chat: BotChat) => void;
   onWorker: (worker: BotWorker) => void;
@@ -982,7 +995,7 @@ function BotChatView({
   const homeActionsActive =
     homeControlsReady && connected && bot.status === "active" && chat.status === "active";
   const homeReadOnly = ceiling === "read-only" || homeIndexReadOnly;
-  const shellSelection = chat.kind === "home" ? shell?.modelSelection : undefined;
+  const shellSelection = shell?.modelSelection;
   const model = shellSelection
     ? {
         providerInstanceId: shellSelection.instanceId,
@@ -1016,11 +1029,13 @@ function BotChatView({
         ? gt`Resume the Bot to continue chatting.`
         : chat.status === "archived"
           ? gt`Restore this job chat from history to continue.`
-          : chatProjectId && botWorkspace?.kind === "blocked"
-            ? botWorkspace.reason
-            : connected && capability !== "supported"
-              ? botCapabilityMessage(resolve, capability, provider?.driver)
-              : undefined;
+          : chat.kind === "job" && modelControls.syncing
+            ? gt`Syncing chat model…`
+            : chatProjectId && botWorkspace?.kind === "blocked"
+              ? botWorkspace.reason
+              : connected && capability !== "supported"
+                ? botCapabilityMessage(resolve, capability, provider?.driver)
+                : undefined;
   const isActiveWorker = (worker: BotWorker) =>
     worker.status === "running" || worker.status === "needs_you";
   const selectedWorkers = workers
@@ -1041,7 +1056,9 @@ function BotChatView({
                   {
                     id: "frozen-model",
                     label: <T>Saved chat model</T>,
-                    value: (
+                    value: modelControls.syncing ? (
+                      <T>Syncing chat model…</T>
+                    ) : (
                       <BotModelDisplay
                         environmentId={environmentId}
                         selection={chat.frozenModelSelection}
@@ -1137,6 +1154,13 @@ function BotChatView({
                 />
               </>
             )}
+            {chat.kind === "job" && (
+              <BotChatModelFeedback
+                environmentId={environmentId}
+                detail={detail}
+                controls={modelControls}
+              />
+            )}
             {chat.kind === "home" && chat.homeModelSyncPending && <BotHomeModelSyncNotice />}
             {connected && recovery !== "supported" && bot.status !== "archived" && (
               <BotCapabilityAlert
@@ -1206,6 +1230,18 @@ function BotChatView({
                 detailsTriggerContainer,
                 detailsAnchor,
                 modelSelection: toThreadSelection(model),
+                ...(chat.kind === "job"
+                  ? {
+                      modelSyncing: modelControls.syncing,
+                      modelControl: (
+                        <BotChatModelBadge
+                          environmentId={environmentId}
+                          chat={chat}
+                          controls={modelControls}
+                        />
+                      ),
+                    }
+                  : {}),
                 ...(sendBlock ? { sendBlock } : {}),
                 extraTimelineItems,
                 timelineAfter: (

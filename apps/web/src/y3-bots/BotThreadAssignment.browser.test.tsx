@@ -168,7 +168,12 @@ const echo = makeBot("Echo");
 
 async function openApp(
   stack: AsyncDisposableStack,
-  options: { enabled?: boolean; home?: boolean; worker?: boolean; avatarHistory?: boolean } = {},
+  options: {
+    enabled?: boolean | "legacy";
+    home?: boolean;
+    worker?: boolean;
+    avatarHistory?: boolean;
+  } = {},
 ) {
   const viewport = [window.innerWidth, window.innerHeight] as const;
   stack.defer(() => page.viewport(...viewport));
@@ -178,7 +183,7 @@ async function openApp(
     installFakeEnvironment(
       [thread, home, ...(options.worker ? [{ ...workerThread, runtimeRequests: [approval] }] : [])],
       {
-        botsEnabled: options.enabled ?? true,
+        ...(options.enabled === "legacy" ? {} : { botsEnabled: options.enabled ?? true }),
         acceptCommands: true,
         providers: [
           {
@@ -470,7 +475,7 @@ async function openApp(
       );
     }
   }
-  if (options.enabled === false) prohibitBotRpcs();
+  if (options.enabled === false || options.enabled === "legacy") prohibitBotRpcs();
   if (options.home || options.worker) remote(atlas);
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: at });
   const router = getRouter(
@@ -484,7 +489,7 @@ async function openApp(
   );
   await router.load();
   stack.use(await render(<AppRoot router={router} />, { router: false, locale: false }));
-  if (options.enabled !== false) await indexReady.promise;
+  if (options.enabled !== false && options.enabled !== "legacy") await indexReady.promise;
   return {
     router,
     disabledCalls,
@@ -715,18 +720,31 @@ it("lists assigned project threads separately from Home and Job chats", async ()
   expect(app.get).toHaveBeenCalled();
 });
 
-it("shows no assignment menu and makes zero Bot RPCs when Bots are disabled", async () => {
-  await using stack = new AsyncDisposableStack();
-  const app = await openApp(stack, { enabled: false });
-  await click(stack, header);
-  await observe(
-    stack,
-    () => document.querySelector('[data-context-menu="true"][data-level="0"]') !== null,
-  );
-  expect(page.getByRole("menuitem", { name: "Assign to Bot" }).query()).toBeNull();
-  expect(row.getByText(/^Assigned to /).query()).toBeNull();
-  expect(app.disabledCalls).toEqual([]);
-});
+it.each([false, "legacy"] as const)(
+  "allows ordinary deletion without Bot RPCs on a %s host",
+  async (enabled) => {
+    await using stack = new AsyncDisposableStack();
+    const app = await openApp(stack, { enabled });
+    await click(stack, header);
+    await observe(
+      stack,
+      () => document.querySelector('[data-context-menu="true"][data-level="0"]') !== null,
+    );
+    expect(page.getByRole("menuitem", { name: "Assign to Bot" }).query()).toBeNull();
+    expect(row.getByText(/^Assigned to /).query()).toBeNull();
+    const remove = page.getByRole("menuitem", { name: /^Delete/ });
+    await expect.element(remove).toBeEnabled();
+    await remove.click();
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Confirm", exact: true })
+      .click();
+    await expect
+      .poll(() => dispatchedCommands().filter(({ type }) => type === "thread.delete"))
+      .toEqual([expect.objectContaining({ threadId: thread.id })]);
+    expect(app.disabledCalls).toEqual([]);
+  },
+);
 
 it.each(["shell", "index"] as const)(
   "preserves the draft and blocks send with %s first",

@@ -253,6 +253,7 @@ interface ComposerSendInput {
   readonly isServerThread: boolean;
   readonly botOwned: boolean;
   readonly authoritySyncing: boolean;
+  readonly botModelSyncing?: boolean;
   readonly botAssigned: boolean;
   readonly expectedAuthorityEpoch: number | undefined;
   readonly isLocalDraftThread: boolean;
@@ -489,7 +490,7 @@ export function useComposerSend(input: ComposerSendInput) {
     },
   ) => {
     e?.preventDefault();
-    if (authoritySyncing) return;
+    if (authoritySyncing || input.botModelSyncing) return;
     const dispatchMode = botOwned
       ? phase === "running" || phase === "connecting"
         ? "queue"

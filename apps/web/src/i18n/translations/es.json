@@ -6584,6 +6584,7 @@
     ]
   ],
   "e45dcf348dd8213e": "Esta conexión no puede cambiar hilos.",
+  "cba01e7b5580672b": "Sincronizando el modelo del chat…",
   "4cf9f622f256004d": "Falta la carpeta de trabajo",
   "4a57287a5c4bd4c6": "Preparando la máquina",
   "0d6d366bbbfd7ebe": "Volviendo atrás en la conversación",
@@ -10459,6 +10460,7 @@
   "6db1a671fe0d556c": "Carga del equipo",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "No disponible",
+  "cfab4492c4e1d9a2": "Error de sincronización",
   "9086c514bf648d6b": [
     [
       "count",
@@ -12046,6 +12048,7 @@
       "v": "v"
     }
   ],
+  "d3f800d9a970516b": "Los chats ocupados o pendientes de aprobación no se modificaron. Sincronízalos desde el chat cuando esté disponible.",
   "09a9981e86938b4b": "Activa el device hub",
   "65c8a5ecb362f4c0": "Comprueba la compatibilidad con simuladores",
   "3bc2fb870ee200fe": "Permite el control de los agentes",
@@ -12732,7 +12735,21 @@
   "323b93b51d29aeed": "Se guardó la plantilla de rol.",
   "3fedcb38d41908e0": "¿Eliminar esta plantilla de rol?",
   "766a1413cc1c8acb": "Los Bots existentes conservan su configuración. No podrás recuperar esta plantilla después de eliminarla.",
+  "fda52e944dabf61c": "Ocupado",
+  "de491e22da68e077": "Pendiente de aprobación",
+  "e1ccabd570ce3a09": "Modelo incompatible",
   "68712616f17777c0": "¿Volver a autorizar los archivos de habilidades actuales? Revísalos para detectar cambios antes de confirmar.",
+  "94ae7561b216b0ab": "Aplicar los cambios de modelo a",
+  "5919fd489f9b74e3": "Este servidor no indicó si se sincronizaron los chats de tareas existentes.",
+  "dd695a46d43baa32": [
+    "Chats de tareas sincronizados: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5d72090dcc8e0505": "La sincronización del modelo del chat principal está pendiente.",
+  "a4bcb7418d9fbf85": "No se pudo sincronizar el modelo del chat principal.",
   "5409427d66947407": "Editar descripción",
   "0b1272e86761a7d9": "_No se proporcionó ninguna descripción._",
   "7a35b2050efbd057": ["Actividad (", ["count"], ")"],
@@ -20762,6 +20779,7 @@
   "745975a3581da25c": "Limpiar transcripciones",
   "5d9225bd1bc83965": "Desactivado por defecto. Envía la transcripción y el texto cercano del borrador, nunca el audio, al modelo de limpieza.",
   "0e41d5b23fff4d46": "Instrucciones",
+  "c3b05fd578faed35": "Sincronizando el modelo del chat…",
   "e68a3af3a0547ccc": "No se pudo archivar el chat de trabajo. Inténtalo de nuevo.",
   "5c6095c76f91d9f1": "No se pudo restaurar el chat de trabajo. Inténtalo de nuevo.",
   "a624b8ed6e545eb1": "Renombrar chat de trabajo",
@@ -23334,6 +23352,13 @@
   "d1d36efbfd21f1a4": "Conservar avatar original",
   "2c3fc42dfcb37ce6": "Tu avatar actual no cambiará hasta que apliques una de las opciones.",
   "6dc08bf91276db99": "El Bot ha cambiado desde esta propuesta. Actualiza la vista o genera otras opciones antes de sustituir el avatar.",
+  "4dd0ee6dfdf759be": "Cambiar modelo",
+  "22b8a5aa6bf0a421": "Sincronizar con el modelo predeterminado del bot",
+  "48bae99f11529af2": "Responde a la solicitud de aprobación pendiente antes de cambiar el modelo.",
+  "6669b065a5bea14e": "Este chat está ocupado. Espera a que quede inactivo antes de cambiar el modelo.",
+  "bfc6d4ab2af064db": "El chat se modificó en otro lugar. Vuelve a abrir el menú del modelo e inténtalo de nuevo.",
+  "4528d5c41d5a3a53": "El modelo seleccionado no es compatible con este chat.",
+  "09a450b62597621c": "No se pudo actualizar el modelo del chat. Inténtalo de nuevo.",
   "d4c47382ef1d381e": "Actualizando el chat de trabajo…",
   "950c353f7c5f0ccf": "Acciones del chat de trabajo",
   "91476e5113922511": "Título del chat",
@@ -24877,6 +24902,14 @@
   "9d4f4cb0e6d3c956": "Crear chat de trabajo",
   "199cb6b2b345102f": "Ajustar el límite de permisos",
   "d335f92d05760b37": "Migrar el entorno del chat",
+  "abbb107322f116f0": [
+    "Cambia el modelo de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sin modificar los permisos ni el historial. El chat debe estar inactivo."
+  ],
   "f22c635837c9693d": "Cambia el límite de permisos del chat principal. El chat debe estar inactivo.",
   "4b99925807201300": [
     "Cambia el entorno de ejecución guardado de ",
@@ -24958,6 +24991,9 @@
   "bae6185cea3dbcb6": "Identidad",
   "5ad6016b1cec137f": "Entorno de ejecución predeterminado",
   "81fd6e0070bc1de2": "El chat principal y los chats nuevos usan el modelo y las opciones del bot. Los chats de trabajo existentes conservan su entorno de ejecución hasta que se migren. Reducir el límite de permisos del bot también restringe los chats existentes.",
+  "41f1c3bf9f74ed47": "Aplicar los cambios de modelo a",
+  "3f169b1b9f8481db": "Solo el chat principal y los chats nuevos",
+  "e76fa85f08e169da": "Sincronizar también los chats de tareas existentes que estén inactivos",
   "33db9717f03232b4": "Sin leer",
   "711bf03c92e5e404": "Avatares propuestos",
   "9334479a3136da72": "Selecciona una opción",
@@ -25107,6 +25143,10 @@
   "b6683275b33b2d21": "No se conoce el espacio de trabajo del Bot o ya no corresponde a esta conversación.",
   "d91052e4f526d227": "El directorio privado del Bot no está disponible.",
   "5e7b571ab5f58bce": "Se revocó la autorización de este proyecto.",
+  "b6e072fd8b7885a5": "Volver a comprobar la asignación al bot",
+  "c8accde43a36cb31": "Gestiona los chats del bot desde su espacio de trabajo.",
+  "a918df52c7a22069": "Comprobando la asignación al bot…",
+  "e7c9ee70b9a11327": "No se pudo comprobar la asignación al bot. Vuelve a intentarlo.",
   "dbc954df14582e7e": "El espacio de trabajo de este proyecto no está disponible.",
   "3972142970587062": "Se canceló la generación del avatar. El avatar original no se modificó.",
   "d19f2232a7d0e80c": "Se agotó el tiempo para generar el avatar. El avatar original no se modificó.",

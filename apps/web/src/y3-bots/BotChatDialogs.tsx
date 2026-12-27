@@ -10,6 +10,7 @@ import { BotChatRegenerateTitleButton } from "./BotChatRegenerateTitleButton";
 import {
   BotClientRequestId,
   isRuntimeModeAbove,
+  Y3BotsError,
   type BotChat,
   type BotDetail,
   type BotModelSelection,
@@ -17,15 +18,25 @@ import {
   type BotProviderCapabilityReason,
   type EnvironmentId,
   type ProjectId,
+  type ModelSelection,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";
 import { useManagedPolicy } from "../state/managedPolicy";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { T, Var, useGT } from "gt-react";
+import { msg, T, Var, useGT, useMessages } from "gt-react";
+import * as Schema from "effect/Schema";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { useQuietThreadShellSelector } from "../state/entities";
+import { botRuntimeLabel } from "./botModelDisplay";
 import {
   ArchiveIcon,
   EllipsisIcon,
   HomeIcon,
+  LockIcon,
   MessageSquareIcon,
   PencilIcon,
   PlusIcon,
@@ -60,6 +71,206 @@ export const toThreadSelection = (selection: BotModelSelection) => ({
   ...(selection.options === undefined ? {} : { options: selection.options }),
 });
 
+export const switchBotModelLabel = msg("Switch model");
+export const syncBotDefaultModelLabel = msg("Sync to Bot default model");
+
+const isBotError = Schema.is(Y3BotsError);
+export function botModelUpdateFailure(cause: Cause.Cause<unknown>) {
+  const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+  if (isBotError(error)) {
+    if (error.blockingReasonCode === "runtime_request_pending" && error.detail === undefined)
+      return msg("Respond to the pending approval before changing the model.");
+    if (error.blockingReasonCode !== undefined || error.code === "invalid_transition")
+      return msg("This chat is busy. Wait until it is idle before changing the model.");
+    if (error.code === "conflict")
+      return msg("The chat changed elsewhere. Reopen the model menu and try again.");
+    if (error.reason !== undefined || error.code === "invalid_input")
+      return msg("The selected model is incompatible with this chat.");
+  }
+  return msg("Could not update the chat model. Try again.");
+}
+
+export function botChatModelSyncing(chat: BotChat, shellModel: ModelSelection | null | undefined) {
+  return (
+    shellModel != null &&
+    !modelSelectionsEqual(shellModel, toThreadSelection(chat.frozenModelSelection))
+  );
+}
+
+export function canSyncBotDefaultModel(detail: BotDetail, chat: BotChat) {
+  return !modelSelectionsEqual(
+    toThreadSelection(chat.frozenModelSelection),
+    toThreadSelection(detail.bot.defaultModelSelection),
+  );
+}
+
+function modelUpdateVersion(chat: BotChat) {
+  return { expectedAuthorityEpoch: chat.authorityEpoch ?? 0, expectedUpdatedAt: chat.updatedAt };
+}
+
+export function syncBotDefaultModel(environmentId: EnvironmentId, chat: BotChat) {
+  return runAtomCommand(
+    appAtomRegistry,
+    y3Bots.migrateChatRuntime,
+    {
+      environmentId,
+      input: {
+        botId: chat.botId,
+        chatId: chat.id,
+        useBotDefault: true,
+        ...modelUpdateVersion(chat),
+      },
+    },
+    { reportFailure: false },
+  );
+}
+
+export function useBotChatModelControls({
+  ref,
+  detail,
+  chat,
+  fresh,
+}: {
+  ref: ScopedThreadRef;
+  detail: BotDetail | undefined;
+  chat: BotChat | undefined;
+  fresh: boolean;
+}) {
+  const shellModel = useQuietThreadShellSelector(ref, (shell) => shell?.modelSelection);
+  const permitted = useAtomValue(y3Bots.migrateChatRuntime.permissionAtom(ref.environmentId));
+  const [action, setAction] = useState<{
+    chat: BotChat;
+    status: "editing" | "pending" | "failed";
+    failure?: string;
+  } | null>(null);
+  if (action && action.chat.id !== chat?.id) setAction(null);
+  const current = action?.chat.id === chat?.id ? action : null;
+  const pending = current?.status === "pending";
+  const syncing = !chat || botChatModelSyncing(chat, shellModel);
+  const enabled =
+    fresh &&
+    permitted &&
+    !syncing &&
+    !pending &&
+    detail?.bot.status === "active" &&
+    chat?.status === "active";
+  return {
+    shellModel,
+    syncing,
+    enabled,
+    pending,
+    failure: current?.failure,
+    editing: current?.status === "editing" ? current.chat : null,
+    showSync: !!detail && !!chat && canSyncBotDefaultModel(detail, chat),
+    switchModel: () => {
+      if (enabled && chat) setAction({ chat, status: "editing" });
+    },
+    closeEditor: () => setAction((latest) => (latest === current ? null : latest)),
+    syncModel: async () => {
+      if (!enabled || !chat) return;
+      const started = { chat, status: "pending" } as const;
+      setAction(started);
+      const result = await syncBotDefaultModel(ref.environmentId, chat);
+      setAction((current) =>
+        current !== started
+          ? current
+          : result._tag === "Failure"
+            ? { chat, status: "failed", failure: botModelUpdateFailure(result.cause) }
+            : null,
+      );
+    },
+  };
+}
+
+type ChatModelControls = ReturnType<typeof useBotChatModelControls>;
+
+function BotChatModelMenuItems({ controls }: { controls: ChatModelControls }) {
+  const m = useMessages();
+  return (
+    <>
+      <MenuItem disabled={!controls.enabled} onClick={controls.switchModel}>
+        {m(switchBotModelLabel)}
+      </MenuItem>
+      {controls.showSync && (
+        <MenuItem disabled={!controls.enabled} onClick={() => void controls.syncModel()}>
+          {m(syncBotDefaultModelLabel)}
+        </MenuItem>
+      )}
+    </>
+  );
+}
+
+export function BotChatModelBadge({
+  environmentId,
+  chat,
+  controls,
+}: {
+  environmentId: EnvironmentId;
+  chat: BotChat | undefined;
+  controls: ChatModelControls;
+}) {
+  const providers = useBotProviders(environmentId);
+  const selection = controls.shellModel
+    ? { providerInstanceId: controls.shellModel.instanceId, model: controls.shellModel.model }
+    : chat?.frozenModelSelection;
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={!controls.enabled}
+            aria-busy={controls.syncing || controls.pending}
+          />
+        }
+      >
+        <LockIcon aria-hidden />
+        {selection && <span className="truncate">{botRuntimeLabel(providers, selection)}</span>}
+        {controls.syncing && (
+          <span className="text-muted-foreground">
+            <T>Syncing chat model…</T>
+          </span>
+        )}
+      </MenuTrigger>
+      <MenuPopup align="start">
+        <BotChatModelMenuItems controls={controls} />
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+export function BotChatModelFeedback({
+  environmentId,
+  detail,
+  controls,
+}: {
+  environmentId: EnvironmentId;
+  detail: BotDetail | undefined;
+  controls: ChatModelControls;
+}) {
+  const m = useMessages();
+  return (
+    <>
+      {controls.failure && (
+        <p role="alert" className="text-xs text-destructive">
+          {m(controls.failure)}
+        </p>
+      )}
+      {controls.editing && detail && (
+        <MigrateChatDialog
+          key={controls.editing.id}
+          environmentId={environmentId}
+          detail={detail}
+          chat={controls.editing}
+          modelOnly
+          onClose={controls.closeEditor}
+        />
+      )}
+    </>
+  );
+}
+
 export type JobChatDialogTarget = { kind: "rename" | "delete"; chat: BotChat };
 
 export function JobChatActions({
@@ -68,10 +279,12 @@ export function JobChatActions({
   botActive,
   onDialog,
   onArchived,
+  modelControls,
 }: {
   environmentId: EnvironmentId;
   chat: BotChat;
   botActive: boolean;
+  modelControls?: ChatModelControls;
   onDialog: (target: JobChatDialogTarget) => void;
   onArchived: (chat: BotChat) => void;
 }) {
@@ -124,6 +337,7 @@ export function JobChatActions({
           <EllipsisIcon aria-hidden />
         </MenuTrigger>
         <MenuPopup align="end">
+          {modelControls && !archived && <BotChatModelMenuItems controls={modelControls} />}
           <MenuItem disabled={!canRename} onClick={() => onDialog({ kind: "rename", chat })}>
             <PencilIcon /> <T>Rename Job Chat</T>
           </MenuItem>
@@ -474,13 +688,16 @@ export function MigrateChatDialog({
   environmentId,
   detail,
   chat,
+  modelOnly = false,
   onClose,
 }: {
   environmentId: EnvironmentId;
   detail: BotDetail;
   chat: BotChat;
+  modelOnly?: boolean;
   onClose: () => void;
 }) {
+  const m = useMessages();
   const isHome = chat.kind === "home";
   const [jobModel, setModel] = useState<BotModelSelection | null>(chat.frozenModelSelection);
   const model = isHome ? chat.frozenModelSelection : jobModel;
@@ -488,9 +705,16 @@ export function MigrateChatDialog({
   const [pending, setPending] = useState(false);
   const providers = useBotProviders(environmentId);
   const permitted = useAtomValue(y3Bots.migrateChatRuntime.permissionAtom(environmentId));
-  const migrate = useAtomCommand(y3Bots.migrateChatRuntime);
-  const [failure, setFailure] = useState<BotProviderCapabilityReason | null>(null);
-  const effectiveCeiling = detail.bot.permissionCeiling === "read-only" ? "read-only" : ceiling;
+  const migrate = useAtomCommand(y3Bots.migrateChatRuntime, { reportFailure: false });
+  const [failure, setFailure] = useState<string | null>(null);
+  const [capabilityFailure, setCapabilityFailure] = useState<BotProviderCapabilityReason | null>(
+    null,
+  );
+  const effectiveCeiling = modelOnly
+    ? narrowerBotCeiling(detail.bot.permissionCeiling, chat.permissionCeiling)
+    : detail.bot.permissionCeiling === "read-only"
+      ? "read-only"
+      : ceiling;
   const gatewayAvailable = useBotGatewayAvailable(environmentId);
   const capability =
     savedBotProviderReason(model, detail.bot.defaultModelSelection, detail.capabilityReason) ??
@@ -506,12 +730,31 @@ export function MigrateChatDialog({
     !pending &&
     detail.bot.status === "active" &&
     chat.status === "active" &&
+    (!modelOnly ||
+      (model !== null &&
+        !modelSelectionsEqual(
+          toThreadSelection(model),
+          toThreadSelection(chat.frozenModelSelection),
+        ))) &&
     capability === "supported";
   return (
     <BotDialog
-      title={isHome ? <T>Adjust permission ceiling</T> : <T>Migrate chat runtime</T>}
+      title={
+        modelOnly ? (
+          m(switchBotModelLabel)
+        ) : isHome ? (
+          <T>Adjust permission ceiling</T>
+        ) : (
+          <T>Migrate chat runtime</T>
+        )
+      }
       description={
-        isHome ? (
+        modelOnly ? (
+          <T>
+            Change the model for <Var>{chat.title}</Var> without changing permissions or history.
+            The chat must be idle.
+          </T>
+        ) : isHome ? (
           <T>Change the permission ceiling for Home Chat. The chat must be idle.</T>
         ) : (
           <T>
@@ -525,7 +768,7 @@ export function MigrateChatDialog({
       }}
       footer={
         <Button type="submit" disabled={!enabled}>
-          {isHome ? <T>Save</T> : <T>Migrate runtime</T>}
+          {modelOnly || isHome ? <T>Save</T> : <T>Migrate runtime</T>}
         </Button>
       }
       onSubmit={async (event) => {
@@ -533,18 +776,24 @@ export function MigrateChatDialog({
         if (!enabled || model === null) return;
         setPending(true);
         setFailure(null);
+        setCapabilityFailure(null);
         const result = await migrate({
           environmentId,
           input: {
             botId: detail.bot.id,
             chatId: chat.id,
             ...(isHome ? {} : { modelSelection: model }),
-            permissionCeiling: effectiveCeiling,
+            ...modelUpdateVersion(chat),
+            ...(modelOnly ? {} : { permissionCeiling: effectiveCeiling }),
           },
         });
         setPending(false);
         if (result._tag === "Success") onClose();
-        else setFailure(botCapabilityFailureReason(result.cause));
+        else {
+          const reason = botCapabilityFailureReason(result.cause);
+          if (reason === null) setFailure(botModelUpdateFailure(result.cause));
+          else setCapabilityFailure(reason);
+        }
       }}
     >
       {isHome ? (
@@ -560,25 +809,34 @@ export function MigrateChatDialog({
           onChange={(value) => {
             setModel(value);
             setFailure(null);
+            setCapabilityFailure(null);
           }}
         />
       )}
-      {failure && failure !== capability && (
+      {failure && (
+        <p role="alert" className="text-sm text-destructive">
+          {m(failure)}
+        </p>
+      )}
+      {capabilityFailure && capabilityFailure !== capability && (
         <BotCapabilityAlert
-          reason={failure}
+          reason={capabilityFailure}
           environmentId={environmentId}
           provider={providers.find(({ instanceId }) => instanceId === model?.providerInstanceId)}
         />
       )}
-      <BotPermissionSelect
-        value={effectiveCeiling}
-        provider={providers.find(({ instanceId }) => instanceId === model?.providerInstanceId)}
-        onChange={(value) => {
-          setCeiling(value);
-          setFailure(null);
-        }}
-        ceiling={detail.bot.permissionCeiling}
-      />
+      {!modelOnly && (
+        <BotPermissionSelect
+          value={effectiveCeiling}
+          provider={providers.find(({ instanceId }) => instanceId === model?.providerInstanceId)}
+          onChange={(value) => {
+            setCeiling(value);
+            setFailure(null);
+            setCapabilityFailure(null);
+          }}
+          ceiling={detail.bot.permissionCeiling}
+        />
+      )}
     </BotDialog>
   );
 }

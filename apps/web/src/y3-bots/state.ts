@@ -2,10 +2,12 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
+  AuthOrchestrationOperateScope,
   isBotBackingProjectId,
   type BotChat,
   type BotDetail,
   type BotSummary,
+  type ContextMenuItem,
   type EnvironmentId,
   type ProjectId,
   type ScopedProjectRef,
@@ -20,6 +22,10 @@ import {
 } from "@t3tools/client-runtime/state/y3Bots";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { msg, type M } from "gt-react";
+import { environmentThreadShells } from "../state/threads";
+import { environmentSession, sessionHasScope } from "../state/session";
+import { unassignFirstLabel } from "../lib/chatThreadActions";
 
 import {
   readProject,
@@ -72,16 +78,115 @@ export function readBotControlledThread(
   );
 }
 
+type GenericThreadDeleteBlock = "bot-chat" | "assigned" | "syncing" | "error";
+const emptyDeleteBlock = Atom.make(null);
+const deleteBlockByHost = Atom.family((environmentId: EnvironmentId) => {
+  const readiness = Atom.make((get): "syncing" | "error" | null => {
+    const config = get(environmentServerConfigsAtom).get(environmentId);
+    if (config != null && config.botsEnabled !== true) return null;
+    if (get(environmentPresentations.connectionPhaseAtom(environmentId)) !== "connected")
+      return "syncing";
+    if (config == null) return "syncing";
+    return get(y3Bots.deleteIndexReadiness(environmentId));
+  });
+  return Atom.family((threadId: ThreadId) =>
+    Atom.make((get): GenericThreadDeleteBlock | null => {
+      if (isBotOriginatedThread(threadId)) return "bot-chat";
+      const ref = { environmentId, threadId };
+      if (
+        get(environmentThreadShells.threadShellAtom(ref))?.source?.botAssigned === true ||
+        get(y3Bots.threadAuthority(environmentId)(threadId))?.assignment != null
+      )
+        return "assigned";
+      return get(readiness);
+    }),
+  );
+});
+
+function genericThreadDeleteBlockAtom(ref: ScopedThreadRef) {
+  return deleteBlockByHost(ref.environmentId)(ref.threadId);
+}
+
+function withShellDeleteEvidence(
+  block: GenericThreadDeleteBlock | null,
+  thread?: ThreadAuthorityMetadata | null,
+): GenericThreadDeleteBlock | null {
+  return block !== "bot-chat" && thread?.source?.botAssigned === true ? "assigned" : block;
+}
+
+export function useGenericThreadDeleteBlock(
+  ref: ScopedThreadRef | null,
+  thread?: ThreadAuthorityMetadata | null,
+) {
+  const block = useAtomValue(ref ? genericThreadDeleteBlockAtom(ref) : emptyDeleteBlock);
+  return withShellDeleteEvidence(block, thread);
+}
+
 export function readGenericThreadDeleteBlock(
   ref: ScopedThreadRef,
   thread?: ThreadAuthorityMetadata,
-): "controlled" | "syncing" | null {
-  if (readBotControlledThread(ref, thread)) return "controlled";
-  const config = appAtomRegistry.get(environmentServerConfigsAtom).get(ref.environmentId);
-  if (config == null) return "syncing";
-  if (config.botsEnabled !== true) return null;
-  const index = appAtomRegistry.get(y3Bots.index(ref.environmentId));
-  return !AsyncResult.isSuccess(index) || index.waiting ? "syncing" : null;
+) {
+  const current = readThreadShell(ref);
+  return withShellDeleteEvidence(
+    withShellDeleteEvidence(appAtomRegistry.get(genericThreadDeleteBlockAtom(ref)), current),
+    thread ?? (current === null ? readArchivedThreadShell(ref) : null),
+  );
+}
+
+const operatePermissionAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.map(environmentSession.sessionStateAtom(environmentId), (result) =>
+    sessionHasScope(result, AuthOrchestrationOperateScope),
+  ),
+);
+
+export function subscribeGenericThreadDeleteBlock(
+  refs: readonly ScopedThreadRef[],
+  refresh: () => void,
+) {
+  const unsubscribes = refs.map((ref) =>
+    appAtomRegistry.subscribe(genericThreadDeleteBlockAtom(ref), refresh),
+  );
+  for (const environmentId of new Set(refs.map((ref) => ref.environmentId))) {
+    unsubscribes.push(appAtomRegistry.subscribe(operatePermissionAtom(environmentId), refresh));
+  }
+  return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
+}
+
+export const retryBotDeleteCheckLabel = msg("Retry Bot assignment check");
+
+export function retryBotDeleteCheck(environmentId: EnvironmentId) {
+  y3Bots.retryIndex(environmentId, appAtomRegistry);
+}
+
+export function genericThreadDeleteBlockLabel(block: GenericThreadDeleteBlock, m: M) {
+  switch (block) {
+    case "assigned":
+      return m(unassignFirstLabel);
+    case "bot-chat":
+      return m(msg("Manage Bot Chats from the Bot workspace."));
+    case "syncing":
+      return m(msg("Checking Bot assignment…"));
+    case "error":
+      return m(msg("Could not check Bot assignment. Retry the check."));
+  }
+}
+
+export function applyGenericThreadDeletePolicy<T extends string>(
+  items: readonly ContextMenuItem<T>[],
+  block: GenericThreadDeleteBlock | null,
+  m: M,
+  hideAssigned = true,
+): ContextMenuItem<T | "retry-bot-delete-check">[] {
+  return items.flatMap((item): ContextMenuItem<T | "retry-bot-delete-check">[] => {
+    if (item.id !== "delete" || block === null) return [item];
+    if (hideAssigned && (block === "bot-chat" || block === "assigned")) return [];
+    return [
+      { ...item, disabled: true, detail: genericThreadDeleteBlockLabel(block, m) },
+      ...(block === "error"
+        ? [{ id: "retry-bot-delete-check" as const, label: m(retryBotDeleteCheckLabel) }]
+        : []),
+    ];
+  });
 }
 
 const enabledHostsAtom = Atom.make((get) =>

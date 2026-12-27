@@ -1787,12 +1787,12 @@ function conversationProviderThread(
   );
   if (
     active === undefined ||
-    providerThreadPredatesBoundary(active, projection.thread.authorityProviderBoundary ?? 0)
+    providerThreadPredatesBoundary(active, providerBindingBoundary(projection.thread))
   )
     return undefined;
   const boundary = Math.max(
     contextBoundaryOrdinal(projection),
-    projection.thread.authorityProviderBoundary ?? 0,
+    providerBindingBoundary(projection.thread),
   );
   // A pre-clear session that is still alive (background work) can become active again on its updates.
   if (!startedByScheduledFreshRun(active) && !providerThreadPredatesBoundary(active, boundary)) {
@@ -1829,10 +1829,7 @@ function dispatchProviderThread(
     return projection.providerThreads.find(
       (candidate) =>
         candidate.id === projection.thread.activeProviderThreadId &&
-        !providerThreadPredatesBoundary(
-          candidate,
-          projection.thread.authorityProviderBoundary ?? 0,
-        ),
+        !providerThreadPredatesBoundary(candidate, providerBindingBoundary(projection.thread)),
     );
   }
   const parentRunId = message.delegatedCompletion?.parentRunId;
@@ -1846,16 +1843,17 @@ function dispatchProviderThread(
   return parentProviderThread !== undefined &&
     !providerThreadPredatesBoundary(
       parentProviderThread,
-      Math.max(
-        contextBoundaryOrdinal(projection),
-        projection.thread.authorityProviderBoundary ?? 0,
-      ),
+      Math.max(contextBoundaryOrdinal(projection), providerBindingBoundary(projection.thread)),
     )
     ? parentProviderThread
     : conversationProviderThread(projection);
 }
 
 /** Threads with no started run (imported, or reserved by another queued run) never cross it. */
+function providerBindingBoundary(thread: OrchestrationV2AppThread): number {
+  return Math.max(thread.authorityProviderBoundary ?? 0, thread.providerBindingBoundary ?? 0);
+}
+
 function providerThreadPredatesBoundary(
   providerThread: Pick<OrchestrationV2ProviderThread, "firstRunOrdinal">,
   boundary: number,
@@ -1899,7 +1897,7 @@ function rootProviderThreadsForProvider(
 ): ReadonlyArray<OrchestrationV2ProviderThread> {
   const boundary = Math.max(
     contextBoundaryOrdinal(projection),
-    projection.thread.authorityProviderBoundary ?? 0,
+    providerBindingBoundary(projection.thread),
   );
   return projection.providerThreads
     .filter(
@@ -1915,6 +1913,10 @@ function rootProviderThreadsForProvider(
         (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0) ||
         DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
     );
+}
+
+function portableConversationItem(item: object): boolean {
+  return "type" in item && (item.type === "user_message" || item.type === "assistant_message");
 }
 
 function isHandoffSourceRun(run: OrchestrationV2Run): boolean {
@@ -2099,7 +2101,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSessionIdFor = Effect.fnUntraced(function* (input: {
     readonly adapter?: ProviderAdapter.ProviderAdapter["Service"];
     readonly providerInstanceId: ProviderInstanceId;
-    readonly thread: Pick<OrchestrationV2AppThread, "id" | "authorityProviderBoundary">;
+    readonly thread: Pick<
+      OrchestrationV2AppThread,
+      "id" | "authorityProviderBoundary" | "providerBindingBoundary"
+    >;
     readonly existing?: ProviderSessionId | null | undefined;
   }) {
     const shared = idAllocator.derive.providerSession({
@@ -2107,6 +2112,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const dedicated =
       input.thread.authorityProviderBoundary !== undefined ||
+      input.thread.providerBindingBoundary !== undefined ||
       (isBotThread(input.thread.id) && (yield* bots.ownsThread(input.thread.id)));
     if (input.existing != null && (!dedicated || input.existing !== shared)) return input.existing;
     if (
@@ -3143,6 +3149,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? pendingForkTransferForThread(projection)
           : undefined;
       const activeProviderThread = dispatchProviderThread(projection, queuedMessage, freshContext);
+      const needsFreshBinding =
+        !freshContext &&
+        activeProviderThread === undefined &&
+        projection.thread.providerBindingBoundary !== undefined;
       const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
       // Read at delivery: another instance may have compacted since this run reserved its session.
       const retiredByCompaction = yield* readProviderThreadsRetiredByCompaction(projection);
@@ -3151,7 +3161,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !freshContext &&
         (followsCurrent ||
           storedProviderThread.providerInstanceId !== queuedRun.providerInstanceId ||
-          providerThreadPredatesBoundary(storedProviderThread, contextBoundary) ||
+          providerThreadPredatesBoundary(
+            storedProviderThread,
+            Math.max(contextBoundary, providerBindingBoundary(projection.thread)),
+          ) ||
           retiredByCompaction.has(storedProviderThread.id));
       const targetProviderThread = followsLatestContext
         ? activeProviderThread?.providerInstanceId === queuedRun.providerInstanceId &&
@@ -3207,6 +3220,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Another provider is handed what ran since it last saw the thread, so a provider switch
       // reads the whole history before planning the handoff.
       if (
+        needsFreshBinding ||
         activeProviderDiffers ||
         (selectionChanged &&
           projection.thread.modelSelection.instanceId !== queuedRun.providerInstanceId)
@@ -3324,7 +3338,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         freshContext ||
         canResumeAcrossInstances ||
         latestHandoffRun === undefined ||
-        latestHandoffRun.providerInstanceId === queuedRun.providerInstanceId
+        (!needsFreshBinding && latestHandoffRun.providerInstanceId === queuedRun.providerInstanceId)
           ? []
           : projection.runs.filter(
               (run) =>
@@ -3422,10 +3436,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     : []),
                   ...(coveredRuns.length === 0
                     ? []
-                    : yield* readProviderSwitchItems(
+                    : (yield* readProviderSwitchItems(
                         threadId,
                         coveredRuns.map((run) => run.id),
-                      )),
+                      )).filter((item) => !needsFreshBinding || portableConversationItem(item))),
                 ],
                 createdAt: now,
               })
@@ -5634,7 +5648,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           targetModelSelection: command.modelSelection,
         })
         .pipe(mapDispatchError(command));
-      if (command.type === "thread.model-selection.set" && (yield* BotHomeModelSync)) {
+      const homeSync =
+        command.type === "thread.model-selection.set" ? yield* BotHomeModelSync : undefined;
+      if (homeSync?.threadId === command.threadId && homeSync.commandId === command.commandId) {
         const work = yield* loadProjectionForCommand(command, ["runs", "runtimeRequests"], {
           runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
           runtimeRequestStatuses: ["pending"],
@@ -8489,7 +8505,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Another provider is handed what ran since it last saw the thread, which can be older than
     // the recent runs, so a provider switch reads the whole history.
     if (
-      (projection.thread.authorityProviderBoundary !== undefined &&
+      (providerBindingBoundary(projection.thread) > 0 &&
         conversationProviderThread(projection) === undefined) ||
       (activeProviderInstanceId !== undefined &&
         activeProviderInstanceId !==
@@ -8498,17 +8514,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     }
     if (
-      projection.thread.authorityProviderBoundary !== undefined &&
       keepRunIds.some((id) =>
         projection.runs.some(
-          (run) => run.id === id && run.ordinal < projection.thread.authorityProviderBoundary!,
+          (run) => run.id === id && run.ordinal < providerBindingBoundary(projection.thread),
         ),
       )
     )
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "The referenced turn belongs to a previous thread authority.",
+        cause: "The referenced turn belongs to a previous thread authority or provider binding.",
       });
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
@@ -9801,9 +9816,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
         : [];
-    const newAuthorityConversation =
-      projection.thread.authorityProviderBoundary !== undefined &&
-      activeProviderThread === undefined;
+    const needsPortableConversation =
+      providerBindingBoundary(projection.thread) > 0 && activeProviderThread === undefined;
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
@@ -9863,7 +9877,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       pendingForkTransfer === undefined &&
       pendingMergeBackTransfer === undefined &&
-      (!newAuthorityConversation || freshContext) &&
+      (!needsPortableConversation || freshContext) &&
       (!isProviderSwitch || freshContext)
     ) {
       const reusableProviderThread = freshContext ? undefined : activeProviderThread;
@@ -10560,7 +10574,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? undefined
         : lastDeliveredRunForProviderThread(projection, targetProviderThread.id);
     const providerSwitchCoveredRuns =
-      (!isProviderSwitch && !newAuthorityConversation) ||
+      (!isProviderSwitch && !needsPortableConversation) ||
       canResumeAcrossInstances ||
       latestHandoffRun === undefined
         ? []
@@ -10577,7 +10591,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread.nativeThreadRef === null ||
       requiresFullProviderSwitchContext;
     const providerSwitchInheritedItems =
-      (isProviderSwitch || newAuthorityConversation) &&
+      (isProviderSwitch || needsPortableConversation) &&
       !canResumeAcrossInstances &&
       providerSwitchNeedsFullContext &&
       contextBoundary === 0 &&
@@ -10587,17 +10601,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const hasProviderSwitchHistory =
       providerSwitchCoveredRuns.length > 0 ||
       providerSwitchInheritedItems.length > 0 ||
-      (newAuthorityConversation && legacyImportItems.length > 0);
+      (needsPortableConversation && legacyImportItems.length > 0);
     const providerSwitchFromProviderInstanceId =
       providerSwitchCoveredRuns.length > 0
         ? latestHandoffRun?.providerInstanceId
         : (activeProviderThread?.providerInstanceId ??
-          (newAuthorityConversation ? projection.thread.providerInstanceId : undefined));
+          (needsPortableConversation ? projection.thread.providerInstanceId : undefined));
     const providerSwitchItems = !hasProviderSwitchHistory
       ? []
       : [
           ...providerSwitchInheritedItems,
-          ...((latestCompletedRun !== undefined || newAuthorityConversation) &&
+          ...((latestCompletedRun !== undefined || needsPortableConversation) &&
           providerSwitchNeedsFullContext
             ? legacyImportItems
             : []),
@@ -10608,11 +10622,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 providerSwitchCoveredRuns.map((run) => run.id),
               )),
         ];
-    const portableProviderSwitchItems = newAuthorityConversation
-      ? providerSwitchItems.filter(
-          (item) =>
-            "type" in item && (item.type === "user_message" || item.type === "assistant_message"),
-        )
+    const portableProviderSwitchItems = needsPortableConversation
+      ? providerSwitchItems.filter(portableConversationItem)
       : providerSwitchItems;
     const providerSwitchTransferId =
       !hasProviderSwitchHistory || providerSwitchFromProviderInstanceId === undefined
@@ -11484,6 +11495,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           parentThread: Struct.omit(parentProjection.thread, [
             "authorityEpoch",
             "authorityProviderBoundary",
+            "providerBindingBoundary",
           ]),
           childThreadId,
           parentNodeId: taskNodeId,
@@ -19394,6 +19406,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined;
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const botLaunch = command.type === "thread.create" ? yield* BotThreadLaunch : undefined;
+    const homeSync =
+      command.type === "thread.model-selection.set" ? yield* BotHomeModelSync : undefined;
     const commit = eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -19420,20 +19434,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }
           : command.type === "prepared-run.release"
             ? { onAccepted: (events) => bots.onWorkspacePrepared(command.threadId, events) }
-            : botLaunch !== undefined &&
-                command.type === "thread.create" &&
-                botLaunch.threadId === command.threadId &&
-                botLaunch.commandId === command.commandId
-              ? {
-                  onAccepted: (events) =>
-                    events.some(
-                      (event) =>
-                        event.type === "thread.created" && event.threadId === botLaunch.threadId,
-                    )
-                      ? botLaunch.record
-                      : Effect.fail("Bot launch did not create its backing thread."),
-                }
-              : {}),
+            : homeSync?.threadId === commandThreadId(command) &&
+                homeSync.commandId === command.commandId
+              ? { onAccepted: () => homeSync.record }
+              : botLaunch !== undefined &&
+                  command.type === "thread.create" &&
+                  botLaunch.threadId === command.threadId &&
+                  botLaunch.commandId === command.commandId
+                ? {
+                    onAccepted: (events) =>
+                      events.some(
+                        (event) =>
+                          event.type === "thread.created" && event.threadId === botLaunch.threadId,
+                      )
+                        ? botLaunch.record
+                        : Effect.fail("Bot launch did not create its backing thread."),
+                  }
+                : {}),
         beforeCommit: bots.beforeThreadMutation(command, [
           ...cascadeIds,
           ...plan.events.map(({ threadId }) => threadId),

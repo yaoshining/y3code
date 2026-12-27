@@ -49,8 +49,11 @@ import {
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
 import { unassignFirstLabel } from "../lib/chatThreadActions";
-import { BOT_AUTHORITY_SYNCING } from "@t3tools/client-runtime/state/composer-dispatch";
-import { readBotControlledThread, readGenericThreadDeleteBlock } from "../y3-bots/state";
+import {
+  genericThreadDeleteBlockLabel,
+  readBotControlledThread,
+  readGenericThreadDeleteBlock,
+} from "../y3-bots/state";
 import { readLocalApi } from "../localApi";
 import {
   readDelegatedUnderParent,
@@ -536,34 +539,36 @@ export function useThreadActions() {
     return archiveResult;
   };
 
+  function checkDeleteSelection(targets: readonly ScopedThreadRef[]) {
+    for (const target of targets) {
+      const block = readGenericThreadDeleteBlock(target);
+      if (block)
+        return AsyncResult.failure(Cause.fail(new Error(genericThreadDeleteBlockLabel(block, m))));
+      const failure = threadOperationFailure(target, m);
+      if (failure) return failure;
+    }
+    return null;
+  }
+
   const deleteThread = async (
     target: ScopedThreadRef,
-    opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
+    opts: {
+      deletedThreadKeys?: ReadonlySet<string>;
+      deleteSelection?: readonly ScopedThreadRef[];
+    } = {},
   ) => {
-    function botDeleteFailure(ref: ScopedThreadRef) {
-      const blocked = readGenericThreadDeleteBlock(ref);
-      return (
-        blocked &&
-        AsyncResult.failure(
-          Cause.fail(
-            new Error(m(blocked === "syncing" ? BOT_AUTHORITY_SYNCING : unassignFirstLabel)),
-          ),
-        )
-      );
-    }
+    const selection = opts.deleteSelection ?? [target];
     function submitDelete(ref: ScopedThreadRef) {
       return Promise.resolve(
-        botDeleteFailure(ref) ||
+        checkDeleteSelection(selection) ??
           deleteThreadMutation({
             environmentId: ref.environmentId,
             input: { threadId: ref.threadId },
           }),
       );
     }
-    const blocked = botDeleteFailure(target);
+    const blocked = checkDeleteSelection(selection);
     if (blocked) return blocked;
-    const permissionFailure = threadOperationFailure(target, m);
-    if (permissionFailure) return permissionFailure;
     const liveResolved = resolveThreadTarget(target);
     const archivedThread = liveResolved === null ? readArchivedThreadShell(target) : null;
     const resolved =
@@ -768,7 +773,7 @@ export function useThreadActions() {
       shouldDeleteWorktree = confirmationResult.value;
     }
 
-    const newlyBlocked = botDeleteFailure(threadRef);
+    const newlyBlocked = checkDeleteSelection(selection);
     if (newlyBlocked) return newlyBlocked;
     if (thread.runtime !== null) {
       await stopThreadSession({
@@ -1237,8 +1242,8 @@ export function useThreadActions() {
   };
 
   const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
-    const permissionFailure = threadOperationFailure(target, m);
-    if (permissionFailure) return permissionFailure;
+    const failure = checkDeleteSelection([target]);
+    if (failure) return failure;
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);
 
@@ -1271,6 +1276,7 @@ export function useThreadActions() {
     archiveThread,
     unarchiveThread,
     deleteThread,
+    checkDeleteSelection,
     confirmAndDeleteThread,
     settleThread,
     unsettleThread,

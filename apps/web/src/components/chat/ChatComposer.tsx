@@ -108,6 +108,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { createPortal, flushSync } from "react-dom";
@@ -562,6 +563,7 @@ export interface ChatComposerProps {
   activeThreadModelSelection: ModelSelection | null | undefined;
   reportedModelSelection?: ModelSelection | null;
   fixedModelSelection?: ModelSelection | undefined;
+  fixedModelControl?: ReactNode;
   activeProjectId: ProjectId | null;
   projectName?: string | undefined;
 
@@ -3348,16 +3350,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? 0
       : expandedControlsIconOnlyBlockCount;
   const composerControls = props.fixedModelSelection ? (
-    <span className="min-w-0 px-2 text-xs whitespace-normal text-muted-foreground">
-      <BotModelDisplay
-        environmentId={environmentId}
-        selection={{
-          providerInstanceId: props.fixedModelSelection.instanceId,
-          model: props.fixedModelSelection.model,
-        }}
-      />
-    </span>
-  ) : (
+    (props.fixedModelControl ?? (
+      <span className="min-w-0 px-2 text-xs whitespace-normal text-muted-foreground">
+        <BotModelDisplay
+          environmentId={environmentId}
+          selection={{
+            providerInstanceId: props.fixedModelSelection.instanceId,
+            model: props.fixedModelSelection.model,
+          }}
+        />
+      </span>
+    ))
+  ) : props.botOwned ? null : (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
         environmentId={environmentId}

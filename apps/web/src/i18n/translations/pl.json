@@ -7325,6 +7325,7 @@
     ]
   ],
   "e45dcf348dd8213e": "To połączenie nie może zmieniać wątków.",
+  "cba01e7b5580672b": "Synchronizowanie modelu czatu…",
   "4cf9f622f256004d": "Brak folderu roboczego",
   "4a57287a5c4bd4c6": "Przygotowywanie komputera",
   "0d6d366bbbfd7ebe": "Cofanie rozmowy",
@@ -11537,6 +11538,7 @@
   "6db1a671fe0d556c": "Obciążenie maszyny",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Niedostępne",
+  "cfab4492c4e1d9a2": "Synchronizacja nie powiodła się",
   "9086c514bf648d6b": [
     [
       "count",
@@ -12074,6 +12076,14 @@
   "9d4f4cb0e6d3c956": "Utwórz czat zadania",
   "199cb6b2b345102f": "Zmień limit uprawnień",
   "d335f92d05760b37": "Przenieś czat do innego środowiska",
+  "abbb107322f116f0": [
+    "Zmień model czatu ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " bez zmiany uprawnień lub historii. Czat musi być bezczynny."
+  ],
   "f22c635837c9693d": "Zmień limit uprawnień czatu głównego. Czat musi być nieaktywny.",
   "4b99925807201300": [
     "Zmień zapisane środowisko wykonawcze czatu ",
@@ -12368,6 +12378,9 @@
   "bae6185cea3dbcb6": "Tożsamość",
   "5ad6016b1cec137f": "Domyślne środowisko wykonawcze",
   "81fd6e0070bc1de2": "Czat główny i nowe czaty korzystają z modelu i opcji bota. Istniejące czaty zadań zachowują swoje ustawienia wykonawcze do czasu migracji. Obniżenie limitu uprawnień bota ogranicza również istniejące czaty.",
+  "41f1c3bf9f74ed47": "Zastosuj zmiany modelu do",
+  "3f169b1b9f8481db": "Tylko czat główny i nowe czaty",
+  "e76fa85f08e169da": "Synchronizuj również bezczynne istniejące czaty zadań",
   "6769d95831ddd2d2": "Baza",
   "8a26eab2f53bfc4e": "Ścieżka",
   "dc60a55261658ce6": "Konfiguracja",
@@ -13271,6 +13284,7 @@
       "v": "v"
     }
   ],
+  "d3f800d9a970516b": "Zajęte czaty i czaty oczekujące na zatwierdzenie pozostały bez zmian. Zsynchronizuj je z poziomu czatu, gdy będą bezczynne.",
   "09a9981e86938b4b": "Włącz centrum urządzeń",
   "65c8a5ecb362f4c0": "Sprawdź obsługę symulatorów",
   "3bc2fb870ee200fe": "Zezwól na sterowanie przez agenta",
@@ -14008,7 +14022,21 @@
   "323b93b51d29aeed": "Zapisano szablon roli.",
   "3fedcb38d41908e0": "Usunąć ten szablon roli?",
   "766a1413cc1c8acb": "Istniejące boty zachowają swoją konfigurację. Usuniętego szablonu nie można przywrócić.",
+  "fda52e944dabf61c": "Zajęty",
+  "de491e22da68e077": "Oczekuje na zatwierdzenie",
+  "e1ccabd570ce3a09": "Niezgodny model",
   "68712616f17777c0": "Ponownie autoryzować obecne pliki umiejętności? Przed potwierdzeniem sprawdź, co się w nich zmieniło.",
+  "94ae7561b216b0ab": "Zastosuj zmiany modelu do",
+  "5919fd489f9b74e3": "Ten host nie zgłosił, czy istniejące czaty zadań zostały zsynchronizowane.",
+  "dd695a46d43baa32": [
+    "Zsynchronizowane czaty zadań: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5d72090dcc8e0505": "Synchronizacja modelu czatu głównego oczekuje na wykonanie.",
+  "a4bcb7418d9fbf85": "Nie udało się zsynchronizować modelu czatu głównego.",
   "5409427d66947407": "Edytuj opis",
   "0b1272e86761a7d9": "_Brak opisu._",
   "7a35b2050efbd057": ["Aktywność (", ["count"], ")"],
@@ -15089,6 +15117,10 @@
   "b6683275b33b2d21": "Obszar roboczy bota jest nieznany lub nie odpowiada już temu wątkowi.",
   "d91052e4f526d227": "Prywatny katalog bota jest niedostępny.",
   "5e7b571ab5f58bce": "Uprawnienie do tego projektu zostało cofnięte.",
+  "b6e072fd8b7885a5": "Sprawdź ponownie przypisanie do bota",
+  "c8accde43a36cb31": "Zarządzaj czatami bota w jego obszarze roboczym.",
+  "a918df52c7a22069": "Sprawdzanie przypisania do bota…",
+  "e7c9ee70b9a11327": "Nie udało się sprawdzić przypisania do bota. Spróbuj ponownie.",
   "dbc954df14582e7e": "Obszar roboczy tego projektu jest niedostępny.",
   "3972142970587062": "Anulowano generowanie awatara. Dotychczasowy awatar pozostał bez zmian.",
   "d19f2232a7d0e80c": "Upłynął limit czasu generowania awatara. Dotychczasowy awatar pozostał bez zmian.",
@@ -22861,6 +22893,7 @@
   "745975a3581da25c": "Czyszczenie transkrypcji",
   "5d9225bd1bc83965": "Domyślnie wyłączone. Wysyła transkrypcję i pobliski tekst szkicu, nigdy audio, do modelu czyszczenia.",
   "0e41d5b23fff4d46": "Instrukcje",
+  "c3b05fd578faed35": "Synchronizowanie modelu czatu…",
   "e68a3af3a0547ccc": "Nie udało się zarchiwizować czatu zadania. Spróbuj ponownie.",
   "5c6095c76f91d9f1": "Nie udało się przywrócić czatu zadania. Spróbuj ponownie.",
   "a624b8ed6e545eb1": "Zmień nazwę czatu zadania",
@@ -25578,6 +25611,13 @@
   "d1d36efbfd21f1a4": "Zachowaj oryginalny awatar",
   "2c3fc42dfcb37ce6": "Obecny awatar nie zmieni się, dopóki nie zastosujesz propozycji.",
   "6dc08bf91276db99": "Bot zmienił się od czasu tej propozycji. Odśwież widok lub wygeneruj nowe propozycje przed zastąpieniem jego awatara.",
+  "4dd0ee6dfdf759be": "Zmień model",
+  "22b8a5aa6bf0a421": "Zsynchronizuj z domyślnym modelem bota",
+  "48bae99f11529af2": "Przed zmianą modelu odpowiedz na oczekującą prośbę o zatwierdzenie.",
+  "6669b065a5bea14e": "Ten czat jest zajęty. Przed zmianą modelu poczekaj, aż będzie bezczynny.",
+  "bfc6d4ab2af064db": "Czat zmienił się w innym miejscu. Otwórz ponownie menu modelu i spróbuj jeszcze raz.",
+  "4528d5c41d5a3a53": "Wybrany model nie jest zgodny z tym czatem.",
+  "09a450b62597621c": "Nie udało się zaktualizować modelu czatu. Spróbuj ponownie.",
   "d4c47382ef1d381e": "Aktualizowanie czatu zadania…",
   "950c353f7c5f0ccf": "Czynności czatu zadania",
   "91476e5113922511": "Tytuł czatu",

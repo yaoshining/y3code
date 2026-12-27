@@ -21,7 +21,7 @@ import {
 } from "../threadDetailsExpandedStore";
 
 const state = vi.hoisted(() => ({
-  serverConfig: { shellThreadFamilies: false },
+  serverConfig: { botsEnabled: false, shellThreadFamilies: false },
   familyLookupFails: false,
   scopes: new Map<string, Set<string>>(),
   threads: [] as {
@@ -145,7 +145,8 @@ vi.mock("../state/server", async (importOriginal) => {
     environmentServerConfigsAtom: Atom.make(new Map([["secondary", state.serverConfig]])),
   };
 });
-vi.mock("../state/threads", () => ({
+vi.mock("../state/threads", async () => ({
+  environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
   threadEnvironment: Object.fromEntries(
     [
       "archive",

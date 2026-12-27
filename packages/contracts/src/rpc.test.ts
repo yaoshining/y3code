@@ -306,6 +306,58 @@ describe("WebSocket RPC contracts", () => {
     expect(Exit.isSuccess(decodeReport(null))).toBe(true);
   });
 
+  it("keeps Bot update responses backward compatible and validates model-only migration intent", () => {
+    const update = WsRpcGroup.requests.get(Y3_BOTS_WS_METHODS.update);
+    const migrate = WsRpcGroup.requests.get(Y3_BOTS_WS_METHODS.migrateChatRuntime);
+    if (!update || !migrate) throw new Error("Bot model RPCs are not registered");
+    const defaults = { providerInstanceId: "codex", model: "fixture-model" };
+    const now = "2026-08-03T01:00:00.000Z";
+    const legacy = {
+      id: "bot-1",
+      name: "Atlas",
+      avatar: { kind: "emoji", value: "🧭" },
+      role: "",
+      status: "active",
+      hostEnvironmentId: "host-1",
+      workspaceMode: "isolated",
+      homeChatId: "home-1",
+      defaultModelSelection: defaults,
+      permissionCeiling: "read-only",
+      enabledSkills: [],
+      enabledMcpServers: [],
+      authVersion: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const modelSync = {
+      home: "pending",
+      jobs: [{ chatId: "job-1", title: "Release", status: "pending_approval" }],
+    };
+    const decodeUpdate = Schema.decodeUnknownSync(update.successSchema);
+    expect(decodeUpdate(legacy)).toEqual(legacy);
+    expect(decodeUpdate({ ...legacy, modelSync })).toEqual({ ...legacy, modelSync });
+    const request = { botId: legacy.id, defaultModelSelection: defaults };
+    const decodeRequest = Schema.decodeUnknownSync(update.payloadSchema);
+    expect(decodeRequest(request)).toEqual(request);
+    expect(decodeRequest({ ...request, modelSyncScope: "home_and_idle_jobs" })).toMatchObject({
+      modelSyncScope: "home_and_idle_jobs",
+    });
+    const target = { botId: legacy.id, chatId: "job-1" };
+    const decodeMigration = Schema.decodeUnknownExit(migrate.payloadSchema);
+    const guarded = {
+      ...target,
+      useBotDefault: true,
+      expectedAuthorityEpoch: 1,
+      expectedUpdatedAt: now,
+    };
+    expect(decodeMigration(guarded)).toMatchObject({ _tag: "Success", value: guarded });
+    expect(Exit.isFailure(decodeMigration({ ...guarded, modelSelection: defaults }))).toBe(true);
+    expect(Exit.isSuccess(decodeMigration({ ...target, modelSelection: defaults }))).toBe(true);
+    expect(
+      Exit.isSuccess(decodeMigration({ ...target, permissionCeiling: "approval-required" })),
+    ).toBe(true);
+  });
+
   it("decodes passive Home job reports without a user-action target on terminal events", () => {
     const decode = Schema.decodeUnknownSync(BotHomeJobReport);
     const report = {

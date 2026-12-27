@@ -6463,6 +6463,7 @@
     ]
   ],
   "e45dcf348dd8213e": "This connection cannot change threads.",
+  "cba01e7b5580672b": "Syncing chat model…",
   "4cf9f622f256004d": "Workspace folder missing",
   "4a57287a5c4bd4c6": "Preparing machine",
   "0d6d366bbbfd7ebe": "Rewinding conversation",
@@ -10310,6 +10311,7 @@
   "6db1a671fe0d556c": "Machine load",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Unavailable",
+  "cfab4492c4e1d9a2": "Sync failed",
   "9086c514bf648d6b": [
     [
       "count",
@@ -11861,6 +11863,7 @@
       "v": "v"
     }
   ],
+  "d3f800d9a970516b": "Busy chats and chats awaiting approval were left unchanged. Sync them from the chat once it is idle.",
   "09a9981e86938b4b": "Enable the device hub",
   "65c8a5ecb362f4c0": "Check simulator support",
   "3bc2fb870ee200fe": "Allow agent control",
@@ -12547,7 +12550,21 @@
   "323b93b51d29aeed": "Role preset saved.",
   "3fedcb38d41908e0": "Delete this role preset?",
   "766a1413cc1c8acb": "Existing Bots keep their configuration. You cannot restore this preset after deleting it.",
+  "fda52e944dabf61c": "Busy",
+  "de491e22da68e077": "Pending approval",
+  "e1ccabd570ce3a09": "Incompatible model",
   "68712616f17777c0": "Re-authorize the current skill files? Review them for changes before confirming.",
+  "94ae7561b216b0ab": "Apply model changes to",
+  "5919fd489f9b74e3": "This host did not report whether existing Job Chats synced.",
+  "dd695a46d43baa32": [
+    "Job Chats synced: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5d72090dcc8e0505": "Home Chat model sync is pending.",
+  "a4bcb7418d9fbf85": "Home Chat model sync failed.",
   "5409427d66947407": "Edit description",
   "0b1272e86761a7d9": "_No description provided._",
   "7a35b2050efbd057": ["Activity (", ["count"], ")"],
@@ -20525,6 +20542,7 @@
   "745975a3581da25c": "Clean up transcripts",
   "5d9225bd1bc83965": "Off by default. Sends the transcript and nearby draft text, never audio, to the cleanup model.",
   "0e41d5b23fff4d46": "Instructions",
+  "c3b05fd578faed35": "Syncing chat model…",
   "e68a3af3a0547ccc": "Could not archive Job Chat. Try again.",
   "5c6095c76f91d9f1": "Could not restore Job Chat. Try again.",
   "a624b8ed6e545eb1": "Rename Job Chat",
@@ -23044,6 +23062,13 @@
   "d1d36efbfd21f1a4": "Keep original avatar",
   "2c3fc42dfcb37ce6": "Your current avatar stays unchanged until you apply a candidate.",
   "6dc08bf91276db99": "The Bot changed since this proposal. Refresh or generate new candidates before replacing its avatar.",
+  "4dd0ee6dfdf759be": "Switch model",
+  "22b8a5aa6bf0a421": "Sync to Bot default model",
+  "48bae99f11529af2": "Respond to the pending approval before changing the model.",
+  "6669b065a5bea14e": "This chat is busy. Wait until it is idle before changing the model.",
+  "bfc6d4ab2af064db": "The chat changed elsewhere. Reopen the model menu and try again.",
+  "4528d5c41d5a3a53": "The selected model is incompatible with this chat.",
+  "09a450b62597621c": "Could not update the chat model. Try again.",
   "d4c47382ef1d381e": "Updating Job Chat…",
   "950c353f7c5f0ccf": "Job Chat actions",
   "91476e5113922511": "Chat title",
@@ -24583,6 +24608,14 @@
   "9d4f4cb0e6d3c956": "Create job chat",
   "199cb6b2b345102f": "Adjust permission ceiling",
   "d335f92d05760b37": "Migrate chat runtime",
+  "abbb107322f116f0": [
+    "Change the model for ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " without changing permissions or history. The chat must be idle."
+  ],
   "f22c635837c9693d": "Change the permission ceiling for Home Chat. The chat must be idle.",
   "4b99925807201300": [
     "Change the saved runtime for ",
@@ -24664,6 +24697,9 @@
   "bae6185cea3dbcb6": "Identity",
   "5ad6016b1cec137f": "Default runtime",
   "81fd6e0070bc1de2": "Home Chat and new chats use the Bot's model and options. Existing Job Chats keep their runtime until migrated. Lowering the Bot ceiling also limits existing chats.",
+  "41f1c3bf9f74ed47": "Apply model changes to",
+  "3f169b1b9f8481db": "Home and new chats only",
+  "e76fa85f08e169da": "Also sync idle existing Job Chats",
   "33db9717f03232b4": "Unread",
   "711bf03c92e5e404": "Avatar candidates",
   "9334479a3136da72": "Select an option",
@@ -24813,6 +24849,10 @@
   "b6683275b33b2d21": "The Bot workspace is unknown or no longer matches this thread.",
   "d91052e4f526d227": "The Bot private directory is unavailable.",
   "5e7b571ab5f58bce": "Authorization for this project was revoked.",
+  "b6e072fd8b7885a5": "Retry Bot assignment check",
+  "c8accde43a36cb31": "Manage Bot Chats from the Bot workspace.",
+  "a918df52c7a22069": "Checking Bot assignment…",
+  "e7c9ee70b9a11327": "Could not check Bot assignment. Retry the check.",
   "dbc954df14582e7e": "This project workspace is unavailable.",
   "3972142970587062": "Avatar generation cancelled. The original avatar was not changed.",
   "d19f2232a7d0e80c": "Avatar generation timed out before completing. The original avatar was not changed.",

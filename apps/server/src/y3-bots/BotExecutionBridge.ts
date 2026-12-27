@@ -120,9 +120,10 @@ export const BotThreadLaunch = Context.Reference<
   | undefined
 >("t3/y3-bots/BotThreadLaunch", { defaultValue: () => undefined });
 
-export const BotHomeModelSync = Context.Reference<boolean>("t3/y3-bots/BotHomeModelSync", {
-  defaultValue: () => false,
-});
+export const BotHomeModelSync = Context.Reference<typeof BotThreadLaunch.Service>(
+  "t3/y3-bots/BotHomeModelSync",
+  { defaultValue: () => undefined },
+);
 
 type WithHomeMessageDispatch = <A, E, R>(
   threadId: ThreadId,
@@ -196,6 +197,7 @@ interface ExecutionBridge {
     threadId: ThreadId,
     epoch: number,
     effect: Effect.Effect<A, E, R>,
+    credentialIsCurrent?: Effect.Effect<boolean>,
   ) => Effect.Effect<A, E | Y3BotsError, R>;
   readonly hasActiveToolCall: (threadId: ThreadId) => boolean;
   readonly isThreadDeleted: (threadId: ThreadId) => Check<boolean>;
@@ -560,11 +562,18 @@ const make = Effect.gen(function* () {
   const withAuthorizationCommit = authorization.withPermits(1);
   const activeToolCalls = new Map<ThreadId, number>();
   // Pin the caller through side effects without holding the authorization semaphore across dispatch.
-  const withToolAuthority: ExecutionBridge["withToolAuthority"] = (threadId, epoch, effect) =>
+  const withToolAuthority: ExecutionBridge["withToolAuthority"] = (
+    threadId,
+    epoch,
+    effect,
+    credentialIsCurrent,
+  ) =>
     Effect.acquireUseRelease(
       withAuthorizationCommit(
         Effect.gen(function* () {
           yield* assertAuthorityEpoch(authorityEpoch, threadId, epoch);
+          if (credentialIsCurrent !== undefined && !(yield* credentialIsCurrent))
+            return yield* new Y3BotsError({ code: "forbidden" });
           const owner = (yield* workers.findByThread(threadId))?.originThreadId ?? threadId;
           activeToolCalls.set(owner, (activeToolCalls.get(owner) ?? 0) + 1);
           return owner;
@@ -652,6 +661,15 @@ const make = Effect.gen(function* () {
           return yield* workspaceDenied("Bot-managed threads cannot change workspace.");
         yield* checkChat(worker.originThreadId);
       }
+      if (
+        command.type === "thread.delete" &&
+        ((yield* store.findChatByThread(threadId)) !== undefined ||
+          (yield* workers.findByThread(threadId)) !== undefined)
+      )
+        return yield* new Y3BotsError({
+          code: "forbidden",
+          detail: "Use Y3 Bots to delete Bot threads.",
+        });
       const changesTitle =
         command.type === "thread.metadata.update" &&
         (command.title !== undefined || command.regenerateTitle === true);
@@ -1758,6 +1776,28 @@ const make = Effect.gen(function* () {
             });
         }),
       );
+      if (command.type === "message.dispatch") {
+        const admitted = command[BotMessageAdmission];
+        if (
+          admitted !== undefined &&
+          admitted.workerId === undefined &&
+          command.modelSelection !== undefined
+        ) {
+          const chat = yield* store.findChatByThread(command.threadId);
+          if (
+            chat?.id === admitted.chatId &&
+            !modelSelectionsEqual(
+              command.modelSelection,
+              toModelSelection(chat.frozenModelSelection),
+            )
+          )
+            return yield* new Y3BotsError({
+              code: "conflict",
+              botId: chat.botId,
+              detail: "The Bot chat model changed before the message was accepted. Send it again.",
+            });
+        }
+      }
       if (
         command.type === "message.dispatch" ||
         command.type === "queued-run.start" ||
@@ -2137,12 +2177,14 @@ const make = Effect.gen(function* () {
               : command;
           }),
         );
-      } else if (command.type !== "delegated_task.request")
+      } else if (command.type !== "delegated_task.request") {
+        const homeSync =
+          command.type === "thread.model-selection.set" ? yield* BotHomeModelSync : undefined;
         yield* checkChat(
           command.threadId,
-          command.type === "thread.model-selection.set" && (yield* BotHomeModelSync),
+          homeSync?.threadId === command.threadId && homeSync.commandId === command.commandId,
         );
-      else {
+      } else {
         const workerThreadId = ThreadId.make(
           `${BOT_WORKER_THREAD_PREFIX}${derive.delegatedTaskThread({ commandId: command.commandId })}`,
         );
@@ -2314,6 +2356,11 @@ const makeDisabled = Effect.gen(function* () {
               command.title !== undefined ||
               command.regenerateTitle !== undefined)
             ? ensureUnowned(command.threadId)
+            : Effect.void,
+        ),
+        Effect.andThen(
+          command.type === "thread.delete"
+            ? Effect.forEach([command.threadId, ...cascadeIds], ensureUnowned, { discard: true })
             : Effect.void,
         ),
         Effect.andThen(checkAuthorityCommit(authorityEpoch, command, ensureNotAssigned)),

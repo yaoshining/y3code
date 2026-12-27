@@ -614,6 +614,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   authorityEpoch: Schema.optionalKey(NonNegativeInt),
   botAssigned: Schema.optionalKey(Schema.Boolean),
   authorityProviderBoundary: Schema.optionalKey(PositiveInt),
+  /** Native bindings from before this run are retired; portable history is retained. */
+  providerBindingBoundary: Schema.optionalKey(PositiveInt),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),

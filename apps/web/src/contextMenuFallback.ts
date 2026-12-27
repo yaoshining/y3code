@@ -275,12 +275,18 @@ export function dismissContextMenu(restoreFocus = true): void {
   activeContextMenuDismiss = null;
 }
 
+export type ContextMenuItemsWatch<T extends string> = {
+  read: () => readonly ContextMenuItem<T>[];
+  subscribe: (refresh: () => void) => () => void;
+};
+
 export function showContextMenuFallback<T extends string>(
   items: readonly ContextMenuItem<T>[],
   position?: { x: number; y: number },
   source?: ContextMenuSource,
   m: M = mSource,
   minWidth?: number,
+  watchItems?: ContextMenuItemsWatch<T>,
 ): Promise<T | null> {
   dismissContextMenu();
   return new Promise<T | null>((resolve) => {
@@ -305,6 +311,7 @@ export function showContextMenuFallback<T extends string>(
     const safePolygonByLevel: Array<SubmenuSafePolygon | undefined> = [];
     let isDisposed = false;
     let canDismissFromPointer = false;
+    let unsubscribeItems: (() => void) | undefined;
 
     const stopSafePolygonFromLevel = (minLevel: number) => {
       for (let index = minLevel; index < safePolygonByLevel.length; index += 1) {
@@ -323,6 +330,7 @@ export function showContextMenuFallback<T extends string>(
         return;
       }
       isDisposed = true;
+      unsubscribeItems?.();
       stopSafePolygonFromLevel(0);
       if (activeContextMenuDismiss === dismiss) {
         activeContextMenuDismiss = null;
@@ -509,6 +517,7 @@ export function showContextMenuFallback<T extends string>(
 
         const button = document.createElement("button");
         button.type = "button";
+        button.dataset.menuItemId = item.id;
         const isDisabled = item.disabled === true;
         button.disabled = isDisabled;
         button.tabIndex = -1;
@@ -567,9 +576,9 @@ export function showContextMenuFallback<T extends string>(
           // The comma gives screen readers a pause between label and detail.
           button.setAttribute("aria-label", `${item.label}, ${item.detail}`);
           const detail = document.createElement("span");
-          detail.className = "ms-auto shrink-0 ps-4 text-muted-foreground text-xs";
+          detail.className = "ms-auto max-w-[70%] shrink-0 ps-4 text-muted-foreground text-xs";
           detail.style.cssText =
-            "margin-inline-start:auto;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-muted-foreground);font-size:0.75rem;";
+            "margin-inline-start:auto;max-width:70%;flex-shrink:0;padding-inline-start:1rem;color:var(--contrast-muted-foreground);font-size:0.75rem;";
           detail.textContent = item.detail;
           button.appendChild(detail);
         }
@@ -781,7 +790,9 @@ export function showContextMenuFallback<T extends string>(
     ownerDocument.addEventListener("keydown", onKeyDown, true);
     ownerDocument.addEventListener("pointerdown", onPointerDown, true);
     ownerDocument.addEventListener("contextmenu", onContextMenu, true);
-    openMenu(items, position?.x ?? 0, position?.y ?? 0, 0);
+    const openRoot = (entries: readonly ContextMenuItem<T>[]) =>
+      openMenu(entries, position?.x ?? 0, position?.y ?? 0, 0);
+    openRoot(watchItems?.read() ?? items);
     menuButton?.setAttribute("aria-expanded", "true");
     activeContextMenuDismiss = dismiss;
     // A keyboard-opened menu starts on its first action, a pointer-opened one on the menu itself.
@@ -797,6 +808,16 @@ export function showContextMenuFallback<T extends string>(
     (firstAction ?? menuStack[0])?.focus({ preventScroll: true });
     ownerDocument.addEventListener("focusin", onFocusIn);
     view.addEventListener("blur", onWindowBlur);
+    unsubscribeItems = watchItems?.subscribe(() => {
+      if (isDisposed || !watchItems) return;
+      const focusedId = ownerDocument.activeElement?.getAttribute("data-menu-item-id");
+      openRoot(watchItems.read());
+      const root = menuStack[0];
+      const next = [
+        ...(root?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []),
+      ].find((button) => button.dataset.menuItemId === focusedId);
+      (next ?? root)?.focus({ preventScroll: true });
+    });
 
     requestAnimationFrame(() => {
       canDismissFromPointer = true;

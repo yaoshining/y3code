@@ -32,16 +32,19 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import {
   EnvironmentRpcUnavailableError,
+  subscribeDynamicMapped,
   type EnvironmentRpcInput,
   type EnvironmentRpcSuccess,
 } from "../rpc/client.ts";
 import { translatableMessage } from "../errors/translatable.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 import {
   type AtomCommandResult,
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
-  createEnvironmentRpcSubscriptionAtomFamily,
+  createEnvironmentSubscriptionAtomFamily,
   isAtomCommandOutcomeUnknown,
   requestScopedEnvironmentRead,
   squashAtomCommandFailure,
@@ -197,7 +200,10 @@ interface RecoveredBotIndex {
   readonly snapshotVersion: object;
 }
 
-export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>) {
+export function recoverBotIndex<E, R, Gap = never>(
+  stream: Stream.Stream<BotIndexEvent, E, R>,
+  reportGap?: (error: Y3BotsError) => Stream.Stream<Gap>,
+) {
   const gap = new Y3BotsError({ code: "internal", detail: "Bot index revision gap." });
   const apply = stream.pipe(
     Stream.mapAccumEffect(
@@ -279,16 +285,19 @@ export function recoverBotIndex<E, R>(stream: Stream.Stream<BotIndexEvent, E, R>
     ),
   );
   // Each resubscription must start from a fresh snapshot, not from the last applied delta.
-  const attempt = (retries: number): Stream.Stream<RecoveredBotIndex, E | Y3BotsError, R> =>
+  const attempt = (retries: number): Stream.Stream<RecoveredBotIndex | Gap, E | Y3BotsError, R> =>
     retries === 6
       ? apply
       : apply.pipe(
           Stream.catchIf(
             (error) => error === gap,
             () =>
-              Stream.unwrap(
-                Effect.sleep(Math.min(250 * 2 ** retries, 4000)).pipe(
-                  Effect.as(attempt(retries + 1)),
+              Stream.concat(
+                reportGap?.(gap) ?? Stream.empty,
+                Stream.unwrap(
+                  Effect.sleep(Math.min(250 * 2 ** retries, 4000)).pipe(
+                    Effect.as(attempt(retries + 1)),
+                  ),
                 ),
               ),
           ),
@@ -338,26 +347,71 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           ...translatableMessage(msg`Environment ${{ environmentId }} is blocked.`),
         });
   const read = createCommandPermissions(runtime, methods.subscribeIndex);
+  const sessions = createEnvironmentSessionAtoms(runtime);
   const canReadAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => get(enabledAtom(environmentId)) && get(read.permissionAtom(environmentId))),
   );
-  const rawIndex = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+  const rawIndex = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "y3-bots:index",
-    tag: methods.subscribeIndex,
     idleTtlMs: 0,
-    transform: recoverBotIndex,
+    subscribe: (_input: typeof emptyInput) =>
+      subscribeDynamicMapped(
+        methods.subscribeIndex,
+        () => Effect.succeed(emptyInput),
+        (session, _input, stream) => {
+          const failed = (error: Y3BotsError) => Stream.make({ error });
+          const ended = new Y3BotsError({ code: "internal", detail: "Bot index stream ended." });
+          return recoverBotIndex(stream, failed).pipe(
+            Stream.map((index) => ("error" in index ? index : { ...index, session })),
+            Stream.concat(failed(ended)),
+            Stream.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Stream.failCause(cause)
+                : Stream.concat(failed(ended), Stream.failCause(cause)),
+            ),
+          );
+        },
+      ),
   });
   const recoveredIndex = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) =>
-      get(canReadAtom(environmentId))
-        ? get(rawIndex({ environmentId, input: emptyInput }))
-        : get(initial),
-    ),
+    Atom.make((get) => {
+      if (!get(canReadAtom(environmentId))) return get(initial);
+      // Keep the session observed for as long as the live index is in use, not just while a menu is open.
+      get(sessions.transportSessionAtom(environmentId));
+      const result = get(rawIndex({ environmentId, input: emptyInput }));
+      const index = AsyncResult.flatMap(result, (value, { waiting, timestamp }) =>
+        "error" in value
+          ? AsyncResult.failure<RecoveredBotIndex & { session: RpcSession }, Y3BotsError>(
+              Cause.fail(value.error),
+            )
+          : AsyncResult.success(value, { waiting, timestamp }),
+      );
+      return AsyncResult.isFailure(index) && Option.isNone(index.previousSuccess)
+        ? AsyncResult.replacePrevious(index, get.self<typeof index>())
+        : index;
+    }),
   );
   const index = Atom.family((environmentId: EnvironmentId) =>
     Atom.map(recoveredIndex(environmentId), (result) =>
       AsyncResult.map(result, ({ snapshot }) => snapshot),
     ),
+  );
+  const deleteIndexReadiness = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): "syncing" | "error" | null => {
+      if (!get(canReadAtom(environmentId))) {
+        return AsyncResult.isInitial(get(sessions.sessionStateAtom(environmentId)))
+          ? "syncing"
+          : "error";
+      }
+      const result = get(recoveredIndex(environmentId));
+      const session = Option.getOrUndefined(
+        AsyncResult.getOrElse(get(sessions.transportSessionAtom(environmentId)), Option.none),
+      );
+      if (session === undefined) return "syncing";
+      if (AsyncResult.isFailure(result)) return "error";
+      // A live stream stays waiting after its first frame; only the session identifies staleness.
+      return AsyncResult.isSuccess(result) && result.value.session === session ? null : "syncing";
+    }),
   );
   const threadAuthority = Atom.family((environmentId: EnvironmentId) =>
     Atom.family((threadId: ThreadId) =>
@@ -792,6 +846,16 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             return;
           }
           if (tag === methods.generateAvatarCandidates) return;
+          if (
+            (tag === methods.grantThreadReferenceDelivery ||
+              tag === methods.revokeThreadReference ||
+              tag === methods.recordAcceptanceVerdict) &&
+            "botId" in input &&
+            input.botId != null
+          ) {
+            registry.refresh(getBot({ environmentId, input: { botId: input.botId } }));
+            return;
+          }
           if (tag === methods.authorizeProject || tag === methods.revokeProjectAuthorization) {
             registry.update(
               featureInvalidation(environmentId, methods.checkSkillCompatibility),
@@ -877,6 +941,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     enabledAtom,
     canReadAtom,
     index,
+    deleteIndexReadiness,
     threadAuthority,
     listEligibleBotsPermissionAtom: Atom.family((id: EnvironmentId) => {
       const permission = createCommandPermissions(runtime, methods.previewThreadAssignment);

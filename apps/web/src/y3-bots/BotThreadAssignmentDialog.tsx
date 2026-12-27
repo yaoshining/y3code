@@ -7,6 +7,8 @@ import {
   Y3BotsError,
   isBotBackingProjectId,
   type BotPreviewThreadAssignmentResult,
+  type BotChat,
+  type BotDetail,
   type BotThreadBlockingReason,
   type BotThreadAssignment,
   type ContextMenuItem,
@@ -24,6 +26,21 @@ import type { MessageResolver } from "../i18n/messages";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects } from "../state/entities";
+import { environmentThreadShells } from "../state/threads";
+import { useEnvironmentQuery } from "../state/query";
+import { toastManager } from "../components/ui/toast";
+import {
+  BotChatModelBadge,
+  BotChatModelFeedback,
+  MigrateChatDialog,
+  botChatModelSyncing,
+  botModelUpdateFailure,
+  canSyncBotDefaultModel,
+  switchBotModelLabel,
+  syncBotDefaultModel,
+  syncBotDefaultModelLabel,
+  useBotChatModelControls,
+} from "./BotChatDialogs";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotDialog, BotModelDisplay, BotPermissionLabel } from "./BotControls";
 import { readBotThreadAuthority, y3Bots } from "./state";
@@ -60,15 +77,123 @@ const candidateMessages = {
 } satisfies Record<NonNullable<AssignmentCandidate["ineligibleReason"]>, string>;
 
 type AssignmentMode = "bot-assign" | "bot-transfer" | "bot-unassign";
-export type BotThreadMenuAction = AssignmentMode | "bot-open";
-const dialogAtom = Atom.make<{
-  threadRef: ScopedThreadRef;
-  mode: AssignmentMode;
-  id: string;
-} | null>(null).pipe(Atom.keepAlive);
+type AssignedModelMenuAction = "bot-switch-model" | "bot-sync-model";
+function isAssignedModelMenuAction(action: string | null): action is AssignedModelMenuAction {
+  return action === "bot-switch-model" || action === "bot-sync-model";
+}
+export type BotThreadMenuAction = AssignmentMode | "bot-open" | AssignedModelMenuAction;
+type DialogRequest = { threadRef: ScopedThreadRef; id: string } & (
+  | { mode: AssignmentMode }
+  | { mode: "bot-switch-model"; detail: BotDetail; chat: BotChat }
+);
+const dialogAtom = Atom.make<DialogRequest | null>(null).pipe(Atom.keepAlive);
 
 export function openBotThreadAssignment(threadRef: ScopedThreadRef, mode: AssignmentMode) {
   appAtomRegistry.set(dialogAtom, { threadRef, mode, id: randomUUID() });
+}
+
+function assignedChat(detail: BotDetail | undefined, assignment: BotThreadAssignment) {
+  return detail?.chats.find(
+    (chat) =>
+      chat.kind === "assigned" &&
+      chat.id === assignment.chatId &&
+      chat.threadId === assignment.threadId &&
+      (chat.authorityEpoch === undefined || chat.authorityEpoch === assignment.authorityEpoch),
+  );
+}
+
+const assignedModelTargetAtom = Atom.family((environmentId: ScopedThreadRef["environmentId"]) =>
+  Atom.family((threadId: ThreadId) =>
+    Atom.make((get) => {
+      const assignment = get(y3Bots.threadAuthority(environmentId)(threadId))?.assignment;
+      if (!assignment) return undefined;
+      const result = get(y3Bots.get({ environmentId, input: { botId: assignment.botId } }));
+      const detail = AsyncResult.getOrElse(result, () => undefined);
+      const chat = assignedChat(detail, assignment);
+      const shell = get(environmentThreadShells.threadShellAtom({ environmentId, threadId }));
+      const permitted = get(y3Bots.migrateChatRuntime.permissionAtom(environmentId));
+      return {
+        assignment,
+        detail,
+        chat,
+        enabled:
+          AsyncResult.isSuccess(result) &&
+          !result.waiting &&
+          permitted &&
+          chat?.status === "active" &&
+          detail?.bot.status === "active" &&
+          !botChatModelSyncing(chat, shell?.modelSelection),
+      };
+    }),
+  ),
+);
+
+type AssignedModelTarget = Atom.Type<ReturnType<ReturnType<typeof assignedModelTargetAtom>>>;
+const emptyModelTarget = Atom.make(undefined);
+
+export function useAssignedModelMenu(ref: ScopedThreadRef | null) {
+  const target = useAtomValue(
+    ref ? assignedModelTargetAtom(ref.environmentId)(ref.threadId) : emptyModelTarget,
+  );
+  return ref ? createAssignedModelMenu(ref, target) : undefined;
+}
+
+export function createAssignedModelMenu(ref: ScopedThreadRef, initial?: AssignedModelTarget) {
+  const atom = assignedModelTargetAtom(ref.environmentId)(ref.threadId);
+  let opened = initial?.assignment;
+  let version = initial?.chat?.updatedAt;
+  function read() {
+    const target = appAtomRegistry.get(atom);
+    if (!target) return undefined;
+    const { assignment, chat } = target;
+    opened ??= assignment;
+    const sameOwner =
+      opened.botId === assignment.botId &&
+      opened.chatId === assignment.chatId &&
+      opened.authorityEpoch === assignment.authorityEpoch;
+    if (sameOwner && chat) version ??= chat.updatedAt;
+    return { ...target, enabled: target.enabled && sameOwner && version === chat?.updatedAt };
+  }
+
+  async function run(action: AssignedModelMenuAction, m: MessageResolver) {
+    if (version === undefined) return;
+    const target = read();
+    if (!target?.enabled || !target.chat || !target.detail) return;
+    const { detail, chat } = target;
+    if (action === "bot-switch-model") {
+      appAtomRegistry.set(dialogAtom, {
+        threadRef: ref,
+        mode: action,
+        id: randomUUID(),
+        detail,
+        chat,
+      });
+    } else if (canSyncBotDefaultModel(detail, chat)) {
+      const result = await syncBotDefaultModel(ref.environmentId, chat);
+      if (result._tag === "Failure")
+        toastManager.add({ type: "error", title: m(botModelUpdateFailure(result.cause)) });
+    }
+  }
+
+  return {
+    read,
+    run,
+    subscribe: (refresh: () => void) => appAtomRegistry.subscribe(atom, refresh),
+    mount: (): Disposable => ({ [Symbol.dispose]: appAtomRegistry.mount(atom) }),
+    async choose<T extends string>(show: () => Promise<T | null>, m: MessageResolver) {
+      const unmount = appAtomRegistry.mount(atom);
+      try {
+        const choice = await show();
+        if (isAssignedModelMenuAction(choice)) {
+          await run(choice, m);
+          return null;
+        }
+        return choice;
+      } finally {
+        unmount();
+      }
+    },
+  };
 }
 
 export function botThreadMenuItems(
@@ -80,15 +205,35 @@ export function botThreadMenuItems(
     source?: { botAssigned?: boolean };
   },
   m: MessageResolver,
+  modelMenu: ReturnType<typeof createAssignedModelMenu>,
 ): ContextMenuItem<BotThreadMenuAction>[] {
   const { environmentId } = threadRef;
   if (!appAtomRegistry.get(y3Bots.enabledAtom(environmentId))) return [];
   const assignment = readBotThreadAuthority(threadRef)?.assignment;
   const canPreview = appAtomRegistry.get(y3Bots.listEligibleBotsPermissionAtom(environmentId));
   if (assignment || thread.source?.botAssigned === true) {
+    const model = modelMenu.read();
     return [
       ...(assignment
         ? [{ id: "bot-open" as const, label: m(openBotLabel), separatorBefore: true }]
+        : []),
+      ...(assignment
+        ? [
+            {
+              id: "bot-switch-model" as const,
+              label: m(switchBotModelLabel),
+              disabled: !model?.enabled,
+            },
+          ]
+        : []),
+      ...(model?.detail && model.chat && canSyncBotDefaultModel(model.detail, model.chat)
+        ? [
+            {
+              id: "bot-sync-model" as const,
+              label: m(syncBotDefaultModelLabel),
+              disabled: !model.enabled,
+            },
+          ]
         : []),
       ...(assignment &&
       canPreview &&
@@ -120,9 +265,11 @@ export function botThreadMenuItems(
 export function BotThreadAssignmentActions({
   assignment,
   showBot = true,
+  showModel = false,
 }: {
   assignment: BotThreadAssignment;
   showBot?: boolean;
+  showModel?: boolean;
 }) {
   const m = useMessages();
   const navigate = useNavigate();
@@ -134,6 +281,12 @@ export function BotThreadAssignmentActions({
   if (!enabled) return null;
   return (
     <div className="flex flex-wrap items-center gap-1">
+      {showModel && (
+        <AssignedThreadModelControl
+          key={`${assignment.chatId}:${assignment.authorityEpoch}`}
+          assignment={assignment}
+        />
+      )}
       {showBot && (
         <Button
           size="xs"
@@ -167,6 +320,41 @@ export function BotThreadAssignmentActions({
   );
 }
 
+export function useAssignedThreadModelTarget(assignment: BotThreadAssignment | null) {
+  const query = useEnvironmentQuery(
+    y3Bots.get(
+      assignment
+        ? {
+            environmentId: assignment.environmentId,
+            input: { botId: assignment.botId },
+          }
+        : null,
+    ),
+  );
+  const detail = assignment && query.data?.bot.id === assignment.botId ? query.data : undefined;
+  const chat = assignment ? assignedChat(detail, assignment) : undefined;
+  return { detail, chat, fresh: query.isSuccess && !query.isPending };
+}
+
+function AssignedThreadModelControl({ assignment }: { assignment: BotThreadAssignment }) {
+  const target = useAssignedThreadModelTarget(assignment);
+  const controls = useBotChatModelControls({ ref: assignment, ...target });
+  return (
+    <>
+      <BotChatModelBadge
+        environmentId={assignment.environmentId}
+        chat={target.chat}
+        controls={controls}
+      />
+      <BotChatModelFeedback
+        environmentId={assignment.environmentId}
+        detail={target.detail}
+        controls={controls}
+      />
+    </>
+  );
+}
+
 export function BotThreadAssignmentDialogHost() {
   const registry = useContext(RegistryContext);
   const request = useAtomValue(dialogAtom);
@@ -176,11 +364,21 @@ export function BotThreadAssignmentDialogHost() {
   };
   return (
     <DialogWindow key={request.id} onWindowClosed={close}>
-      <BotThreadAssignmentDialog
-        threadRef={request.threadRef}
-        mode={request.mode}
-        onClose={close}
-      />
+      {request.mode === "bot-switch-model" ? (
+        <MigrateChatDialog
+          environmentId={request.threadRef.environmentId}
+          detail={request.detail}
+          chat={request.chat}
+          modelOnly
+          onClose={close}
+        />
+      ) : (
+        <BotThreadAssignmentDialog
+          threadRef={request.threadRef}
+          mode={request.mode}
+          onClose={close}
+        />
+      )}
     </DialogWindow>
   );
 }

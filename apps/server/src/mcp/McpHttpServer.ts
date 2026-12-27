@@ -458,14 +458,18 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   ) {
     const authorization = request.headers.authorization;
     const token = parseBearerToken(request) ?? "";
-    const providerCredential = yield* registry.resolve(token);
-    if (
-      providerCredential !== undefined &&
-      !(yield* bots.authorityEpoch(providerCredential.thread.threadId).pipe(
-        Effect.map((epoch) => epoch === (providerCredential.thread.authorityEpoch ?? 0)),
-        Effect.orElseSucceed(() => false),
-      ))
-    )
+    const providerCredential = yield* bots.withAuthorizationCommit(
+      Effect.gen(function* () {
+        const credential = yield* registry.resolve(token);
+        if (credential === undefined) return undefined;
+        const current = yield* bots.authorityEpoch(credential.thread.threadId).pipe(
+          Effect.map((epoch) => epoch === (credential.thread.authorityEpoch ?? 0)),
+          Effect.orElseSucceed(() => false),
+        );
+        return current ? credential : null;
+      }),
+    );
+    if (providerCredential === null)
       return unauthorized({ publicBaseUrl: undefined, presentedToken: true, offerOAuth: false });
     const invocation =
       providerCredential ??
@@ -527,8 +531,19 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const credentialIsCurrent =
+      admitted.client === undefined && admitted.thread !== undefined
+        ? registry
+            .resolve(parseBearerToken(request) ?? "")
+            .pipe(
+              Effect.map(
+                (scope) => scope?.thread.providerSessionId === admitted.thread?.providerSessionId,
+              ),
+            )
+        : undefined;
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+      Effect.provideService(CurrentProviderCredential, credentialIsCurrent),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -543,6 +558,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
   }) satisfies McpAuthMiddleware;
 }).pipe(Effect.withSpan("McpHttpServer.makeAuthMiddleware"));
+
+const CurrentProviderCredential = Context.Reference<Effect.Effect<boolean> | undefined>(
+  "t3/mcp/McpHttpServer/CurrentProviderCredential",
+  { defaultValue: () => undefined },
+);
 
 const layerMcpAuthMiddleware = HttpRouter.middleware<{
   provides: McpInvocationContext.McpInvocationContext;
@@ -1585,6 +1605,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                       };
                       return BotHandlers.coordinatorRefusal(result);
                     }),
+                    Context.get(fiber.context, CurrentProviderCredential),
                   )
                   .pipe(Effect.catchTags({ Y3BotsError: () => Effect.fail(denied()) }));
               }),

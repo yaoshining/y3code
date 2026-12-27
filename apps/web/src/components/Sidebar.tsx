@@ -151,10 +151,17 @@ import {
   startNewThreadFromContext,
   unassignFirstLabel,
 } from "../lib/chatThreadActions";
-import { botThreadMenuItems, openBotThreadAssignment } from "../y3-bots/BotThreadAssignmentDialog";
+import {
+  botThreadMenuItems,
+  openBotThreadAssignment,
+  createAssignedModelMenu,
+} from "../y3-bots/BotThreadAssignmentDialog";
 import {
   readBotControlledThread,
+  applyGenericThreadDeletePolicy,
   readGenericThreadDeleteBlock,
+  retryBotDeleteCheck,
+  subscribeGenericThreadDeleteBlock,
   readBotThreadAuthority,
   readCanRegenerateThreadTitle,
 } from "../y3-bots/state";
@@ -1065,6 +1072,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     markThreadUnread,
     archiveThread,
     deleteThread,
+    checkDeleteSelection,
   } = useThreadActions();
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -3061,92 +3069,121 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         messages,
       );
       const groups = joinableGroups(selectedThreads);
-      const hideDelete = selectedThreads.some((thread) =>
-        readGenericThreadDeleteBlock(scopeThreadRef(thread.environmentId, thread.id), thread),
-      );
-      const clicked = await settlePromise(() =>
-        api.contextMenu.show(
-          // Same groups as the single-thread menu: status, edit and organize, remove.
-          joinMenuGroups([
-            [
-              ...(unpinMenuItem
-                ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
-                : []),
-              ...(canSnoozeSelection
-                ? [
-                    {
-                      id: "snooze",
-                      label: gt`Snooze (${{ count }})`,
-                      disabled: !canOperateThreads(selectedThreads, true),
-                      children: [
-                        ...snoozePresets.map((preset) => ({
-                          id: `snooze:${preset.id}`,
-                          label: preset.label,
-                          detail: preset.whenLabel,
-                          disabled: !canOperateThreads(selectedThreads, true),
-                        })),
-                        {
-                          id: "snooze:custom",
-                          label: gt`Custom…`,
-                          separatorBefore: snoozePresets.length > 0,
-                          disabled: !canOperateThreads(selectedThreads, true),
-                        },
-                      ],
-                    },
-                  ]
-                : []),
-              {
-                id: "settle",
-                label: gt`Settle (${{ count: settlingThreads.length }})`,
-                disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
-              },
-              ...(markUnreadThreads.length > 0
-                ? [
-                    {
-                      id: "mark-unread",
-                      label: gt`Mark unread (${{ count: markUnreadThreads.length }})`,
-                    },
-                  ]
-                : []),
-            ],
-            [
-              ...(titleRegenerationMenuItem
-                ? [
-                    {
-                      ...titleRegenerationMenuItem,
-                      disabled:
-                        titleRegenerationMenuItem.disabled ||
-                        !canOperateThreads(regeneratableTitleThreads),
-                    },
-                  ]
-                : []),
-              ...(groups
-                ? buildGroupMenuItems(
-                    {
-                      grouped: selectedThreads.some((thread) => thread.group),
-                      groups,
-                      disabled: !canOperateThreads(selectedThreads),
-                    },
-                    messages,
-                  )
-                : []),
-            ],
-            hideDelete
-              ? []
-              : [
+      // A shelf or host can disappear while its thread key is still selected.
+      const deleteCount = selectedThreadKeys.length;
+      const selection = selectedThreadKeys.flatMap((key) => parseScopedThreadKey(key) ?? []);
+      const validDeleteSelection = selection.length === deleteCount;
+      const readDeleteBlock = () => {
+        let unsettled: "syncing" | "error" | null = null;
+        for (const ref of selection) {
+          const block = readGenericThreadDeleteBlock(ref);
+          if (block === "assigned" || block === "bot-chat") return block;
+          if (block === "error" || (block === "syncing" && unsettled === null)) unsettled = block;
+        }
+        return unsettled;
+      };
+      // Same groups as the single-thread menu: status, edit and organize, remove.
+      const readItems = () =>
+        joinMenuGroups([
+          [
+            ...(unpinMenuItem
+              ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
+              : []),
+            ...(canSnoozeSelection
+              ? [
                   {
-                    id: "delete",
-                    label: gt`Delete (${{ count }})`,
-                    destructive: true,
+                    id: "snooze",
+                    label: gt`Snooze (${{ count }})`,
+                    disabled: !canOperateThreads(selectedThreads, true),
+                    children: [
+                      ...snoozePresets.map((preset) => ({
+                        id: `snooze:${preset.id}`,
+                        label: preset.label,
+                        detail: preset.whenLabel,
+                        disabled: !canOperateThreads(selectedThreads, true),
+                      })),
+                      {
+                        id: "snooze:custom",
+                        label: gt`Custom…`,
+                        separatorBefore: snoozePresets.length > 0,
+                        disabled: !canOperateThreads(selectedThreads, true),
+                      },
+                    ],
+                  },
+                ]
+              : []),
+            {
+              id: "settle",
+              label: gt`Settle (${{ count: settlingThreads.length }})`,
+              disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
+            },
+            ...(markUnreadThreads.length > 0
+              ? [
+                  {
+                    id: "mark-unread",
+                    label: gt`Mark unread (${{ count: markUnreadThreads.length }})`,
+                  },
+                ]
+              : []),
+          ],
+          [
+            ...(titleRegenerationMenuItem
+              ? [
+                  {
+                    ...titleRegenerationMenuItem,
+                    disabled:
+                      titleRegenerationMenuItem.disabled ||
+                      !canOperateThreads(regeneratableTitleThreads),
+                  },
+                ]
+              : []),
+            ...(groups
+              ? buildGroupMenuItems(
+                  {
+                    grouped: selectedThreads.some((thread) => thread.group),
+                    groups,
                     disabled: !canOperateThreads(selectedThreads),
                   },
-                ],
-          ]),
-          position,
-          source,
-        ),
+                  messages,
+                )
+              : []),
+          ],
+          applyGenericThreadDeletePolicy(
+            [
+              {
+                id: "delete" as const,
+                label: gt`Delete (${{ count: deleteCount }})`,
+                destructive: true,
+                disabled: !validDeleteSelection || !canOperateThreads(selection),
+                ...(!validDeleteSelection
+                  ? { detail: messages(msg("This thread has not loaded yet.")) }
+                  : {}),
+              },
+            ],
+            readDeleteBlock(),
+            messages,
+            false,
+          ),
+        ]);
+      const clicked = await settlePromise(() =>
+        api.contextMenu.show(readItems(), position, source, {
+          watchItems: {
+            read: readItems,
+            subscribe: (refresh) => subscribeGenericThreadDeleteBlock(selection, refresh),
+          },
+        }),
       );
       if (clicked._tag === "Failure" || clicked.value === null) return;
+      if (clicked.value === "retry-bot-delete-check") {
+        for (const environmentId of new Set(
+          selection
+            .filter((ref) => readGenericThreadDeleteBlock(ref) === "error")
+            .map((ref) => ref.environmentId),
+        )) {
+          retryBotDeleteCheck(environmentId);
+        }
+        return;
+      }
       const actionTargets =
         clicked.value === "unpin"
           ? pinnedSelectedThreads
@@ -3163,6 +3200,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (clicked.value === "settle" && actionTargets.length === 0) return;
       if (
         clicked.value !== "mark-unread" &&
+        clicked.value !== "delete" &&
         !checkThreadOperations(actionTargets, isThreadTriageAction(clicked.value), messages)
       )
         return;
@@ -3234,16 +3272,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         clearSelection();
         return;
       }
-      if (clicked.value !== "delete") return;
+      if (clicked.value !== "delete" || !validDeleteSelection) return;
       if (confirmThreadDelete) {
         const confirmed = await settlePromise(() =>
           api.dialogs.confirm(
             [
               gt`${plural(
-                { count },
+                { count: deleteCount },
                 {
-                  one: part`Delete ${{ count }} thread?`,
-                  other: part`Delete ${{ count }} threads?`,
+                  one: part`Delete ${{ count: deleteCount }} thread?`,
+                  other: part`Delete ${{ count: deleteCount }} threads?`,
                 },
               )}`,
               gt`This permanently clears conversation history for these threads.`,
@@ -3253,27 +3291,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         if (confirmed._tag === "Failure" || !confirmed.value) return;
       }
-      if (
-        !checkThreadOperations(
-          threadKeys.flatMap((threadKey) => {
-            const thread = threadByKeyRef.current.get(threadKey);
-            return thread ? [thread] : [];
-          }),
-          undefined,
-          messages,
-        )
-      )
-        return;
-      const { deletedThreadKeys, firstFailure } = await deleteSelectedThreadEntries({
-        entries: threadKeys.map((threadKey) => ({ threadKey })),
-        delete: async ({ threadKey }, deletedThreadKeys) => {
-          const thread = threadByKeyRef.current.get(threadKey);
-          if (!thread) return null;
-          return deleteThread(scopeThreadRef(thread.environmentId, thread.id), {
-            deletedThreadKeys,
+      const preflight = checkDeleteSelection(selection);
+      const { deletedThreadKeys, firstFailure } = preflight
+        ? { deletedThreadKeys: new Set<string>(), firstFailure: preflight }
+        : await deleteSelectedThreadEntries({
+            entries: selection.map((ref) => ({ threadKey: scopedThreadKey(ref), ref })),
+            stopOnFailure: true,
+            delete: ({ ref }, deletedThreadKeys) =>
+              deleteThread(ref, {
+                deletedThreadKeys,
+                deleteSelection: selection,
+              }),
           });
-        },
-      });
       if (firstFailure !== null) {
         const firstError = squashAtomCommandFailure(firstFailure);
         toastManager.add(
@@ -3391,12 +3420,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
-        const botControlled = readBotControlledThread(threadRef, thread);
-        const hideDelete = readGenericThreadDeleteBlock(threadRef, thread) !== null;
-        const clicked = await settlePromise(() =>
-          api.contextMenu.show(
-            [
-              ...buildSidebarThreadMenuItems(
+        const modelMenu = createAssignedModelMenu(threadRef);
+        const readItems = () => {
+          const current = readThreadShell(threadRef) ?? thread;
+          const botControlled = readBotControlledThread(threadRef, current);
+          return [
+            ...applyGenericThreadDeletePolicy(
+              buildSidebarThreadMenuItems(
                 {
                   canOperate: readEnvironmentScope(
                     threadRef.environmentId,
@@ -3439,21 +3469,45 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   confirmsDelete: confirmThreadDelete,
                 },
                 messages,
-              )
-                .filter((item) => item.id !== "delete" || !hideDelete)
-                .map((item) =>
-                  botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
-                    ? { ...item, disabled: true, detail: messages(unassignFirstLabel) }
-                    : item,
-                ),
-              ...botThreadMenuItems(threadRef, thread, messages),
-            ],
-            position,
-            source,
-            { minWidth: 176 },
+              ),
+              readGenericThreadDeleteBlock(threadRef, current),
+              messages,
+            ).map((item) =>
+              botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
+                ? { ...item, disabled: true, detail: messages(unassignFirstLabel) }
+                : item,
+            ),
+            ...botThreadMenuItems(threadRef, current, messages, modelMenu),
+          ];
+        };
+        const clicked = await settlePromise(() =>
+          modelMenu.choose(
+            () =>
+              api.contextMenu.show(readItems(), position, source, {
+                minWidth: 176,
+                watchItems: {
+                  read: readItems,
+                  subscribe: (refresh) => {
+                    const unsubscribeDeleteBlock = subscribeGenericThreadDeleteBlock(
+                      [threadRef],
+                      refresh,
+                    );
+                    const unsubscribeModel = modelMenu.subscribe(refresh);
+                    return () => {
+                      unsubscribeDeleteBlock();
+                      unsubscribeModel();
+                    };
+                  },
+                },
+              }),
+            messages,
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (clicked.value === "retry-bot-delete-check") {
+          retryBotDeleteCheck(threadRef.environmentId);
+          return;
+        }
         if (
           clicked.value === "bot-assign" ||
           clicked.value === "bot-transfer" ||

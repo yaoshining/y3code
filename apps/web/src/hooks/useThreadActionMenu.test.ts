@@ -56,9 +56,15 @@ vi.mock("react", () => ({
 vi.mock("../threadPopoutActions", () => ({ popOutThread: vi.fn() }));
 vi.mock("../y3-bots/BotThreadAssignmentDialog", () => ({
   botThreadMenuItems: () => [],
+  createAssignedModelMenu: () => ({
+    choose: (show: () => Promise<unknown>) => show(),
+    subscribe: () => () => {},
+  }),
   openBotThreadAssignment: vi.fn(),
 }));
 vi.mock("../y3-bots/state", () => ({
+  applyGenericThreadDeletePolicy: (items: unknown) => items,
+  subscribeGenericThreadDeleteBlock: () => () => {},
   readBotControlledThread: () => false,
   readGenericThreadDeleteBlock: () => null,
   readBotThreadAuthority: () => undefined,

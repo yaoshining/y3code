@@ -18,11 +18,13 @@ import type {
   BotChat,
   BotDetail,
   BotModelSelection,
+  BotModelSyncReport,
   BotUpdateInput,
   BotUpsertRolePresetInput,
   EnvironmentId,
 } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { Radio, RadioGroup } from "../components/ui/radio-group";
 import { requestConfirmDialog } from "../confirmDialog";
 import { ArchiveIcon, PauseIcon, PlayIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -49,6 +51,77 @@ import { BotMcpCompatibilityNotice, useBotMcpCompatibility } from "./BotMcpCompa
 import { BotSkillCompatibilityNotice, useBotSkillCompatibility } from "./BotSkillCompatibility";
 import { botProjectIds } from "./botProjectScope";
 import { BotDeletionReportsButton } from "./BotDeletionReports";
+
+const modelSyncSkipLabels = {
+  busy: msg("Busy"),
+  pending_approval: msg("Pending approval"),
+  incompatible: msg("Incompatible model"),
+  unavailable: msg("Unavailable"),
+  failed: msg("Sync failed"),
+};
+
+type ModelSyncSummary = {
+  report: BotModelSyncReport | "unreported";
+  showJobs: boolean;
+};
+
+function BotModelSyncSummary({ report, showJobs }: ModelSyncSummary) {
+  const m = useMessages();
+  if (report === "unreported")
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        <T>This host did not report whether existing Job Chats synced.</T>
+      </p>
+    );
+  const count = report.jobs.filter(({ status }) => status === "synced").length;
+  const skipped = report.jobs.flatMap(({ status, chatId, title }) =>
+    status === "synced" || status === "already_current" ? [] : [{ status, chatId, title }],
+  );
+  return (
+    <BotCard className="grid gap-2 p-4">
+      <div role="status" className="grid gap-2 text-sm">
+        {showJobs && (
+          <p className="font-medium">
+            <T>
+              Job Chats synced: <Var>{count}</Var>
+            </T>
+          </p>
+        )}
+        {report.home === "pending" && (
+          <p>
+            <T>Home Chat model sync is pending.</T>
+          </p>
+        )}
+        {report.home === "failed" && (
+          <p>
+            <T>Home Chat model sync failed.</T>
+          </p>
+        )}
+        {showJobs && skipped.length > 0 && (
+          <>
+            <ul className="list-disc space-y-1 ps-5 text-muted-foreground">
+              {skipped.map(({ chatId, status, title }) => (
+                <li key={chatId}>
+                  <T>
+                    <Var>{title}</Var>: <Var>{m(modelSyncSkipLabels[status])}</Var>
+                  </T>
+                </li>
+              ))}
+            </ul>
+            {skipped.some(({ status }) => status === "busy" || status === "pending_approval") && (
+              <p className="text-muted-foreground">
+                <T>
+                  Busy chats and chats awaiting approval were left unchanged. Sync them from the
+                  chat once it is idle.
+                </T>
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </BotCard>
+  );
+}
 
 export function BotPauseButton({
   environmentId,
@@ -151,6 +224,9 @@ export function BotSettingsTab({
   const [updatedAtEdit, setUpdatedAtEdit] = useState<string | null>(null);
   const [conflicted, setConflicted] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [modelSyncScope, setModelSyncScope] =
+    useState<NonNullable<BotUpdateInput["modelSyncScope"]>>("home_only");
+  const [modelSyncReport, setModelSyncReport] = useState<ModelSyncSummary | null>(null);
   const reload = useAtomRefresh(y3Bots.get({ environmentId, input: { botId: bot.id } }));
   const name = draft.name ?? bot.name;
   const role = draft.role ?? bot.role;
@@ -264,7 +340,7 @@ export function BotSettingsTab({
     ...(draft.role !== undefined && role.trim() !== bot.role ? { role: role.trim() } : {}),
     ...(draft.avatar !== undefined && !isBotAvatar(avatar) ? { avatar } : {}),
     ...(draft.defaultModelSelection !== undefined && differentModel && model !== null
-      ? { defaultModelSelection: model }
+      ? { defaultModelSelection: model, modelSyncScope }
       : {}),
     ...(draft.permissionCeiling !== undefined && ceiling !== bot.permissionCeiling
       ? { permissionCeiling: ceiling }
@@ -289,8 +365,17 @@ export function BotSettingsTab({
   async function saveSettings(input: BotUpdateInput) {
     setSaveFailed(false);
     compatibility.clearRejection();
+    if (input.defaultModelSelection !== undefined) setModelSyncReport(null);
     const result = await update({ environmentId, input });
-    if (result._tag === "Success") return true;
+    if (result._tag === "Success") {
+      const report = result.value.modelSync;
+      if (input.modelSyncScope === "home_and_idle_jobs") {
+        setModelSyncReport({ report: report ?? "unreported", showJobs: true });
+      } else if (report?.home === "pending" || report?.home === "failed") {
+        setModelSyncReport({ report, showJobs: false });
+      }
+      return true;
+    }
     if (
       !skillCompatibility.showRejection(result.cause) &&
       !compatibility.showRejection(result.cause)
@@ -462,6 +547,7 @@ export function BotSettingsTab({
                 ) {
                   setDraft((current) => (current === draft ? {} : current));
                   setUpdatedAtEdit(null);
+                  setModelSyncScope("home_only");
                 }
                 setPending(false);
               }}
@@ -482,6 +568,7 @@ export function BotSettingsTab({
                       setUpdatedAtEdit(null);
                       setConflicted(false);
                       setSaveFailed(false);
+                      setModelSyncScope("home_only");
                     }}
                   >
                     <T>Discard draft and reload</T>
@@ -537,6 +624,30 @@ export function BotSettingsTab({
                     )
                   }
                 />
+                {patch.defaultModelSelection !== undefined && (
+                  <div className="grid gap-2 text-sm">
+                    <p className="font-medium">
+                      <T>Apply model changes to</T>
+                    </p>
+                    <RadioGroup
+                      aria-label={gt`Apply model changes to`}
+                      value={modelSyncScope}
+                      disabled={!canUpdate || pending}
+                      onValueChange={(value) =>
+                        setModelSyncScope(value === "home_and_idle_jobs" ? value : "home_only")
+                      }
+                    >
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <Radio value="home_only" />
+                        <T>Home and new chats only</T>
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <Radio value="home_and_idle_jobs" />
+                        <T>Also sync idle existing Job Chats</T>
+                      </label>
+                    </RadioGroup>
+                  </div>
+                )}
                 <BotPermissionSelect
                   value={ceiling}
                   provider={providers.find(
@@ -595,6 +706,7 @@ export function BotSettingsTab({
                   </div>
                 )}
               </BotCard>
+              {modelSyncReport && <BotModelSyncSummary {...modelSyncReport} />}
               {saveFailed && (
                 <p role="alert" className="text-sm text-destructive-foreground">
                   {resolve(msg("Could not save. Try again."))}
@@ -654,8 +766,9 @@ export function BotSettingsTab({
         <MigrateChatDialog
           environmentId={environmentId}
           detail={detail}
+          key={migrating.id}
           chat={migrating}
-          onClose={() => setMigrating(null)}
+          onClose={() => setMigrating((current) => (current === migrating ? null : current))}
         />
       )}
     </>

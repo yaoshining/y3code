@@ -34,6 +34,10 @@ const archivedSnapshotsAtom = createArchivedThreadSnapshotsAtomFamily({
   labelPrefix: "web:archived-thread-snapshots",
 });
 
+export function subscribeArchivedThreads(environmentId: EnvironmentId, refresh: () => void) {
+  return appAtomRegistry.subscribe(archivedSnapshotAtom(environmentId), refresh);
+}
+
 export function refreshArchivedThreadsForEnvironment(environmentId: EnvironmentId): void {
   appAtomRegistry.refresh(archivedSnapshotAtom(environmentId));
 }

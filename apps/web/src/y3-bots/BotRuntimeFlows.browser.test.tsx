@@ -77,6 +77,7 @@ async function renderCodeyRoute(
   permissionCeiling: BotPermissionCeiling = "read-only",
   homeBusy = false,
   homeHistoryCount = 0,
+  homeSyncStatus: "applied" | "pending" | "failed" = "applied",
 ) {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   stack.defer(() => page.viewport(viewport.width, viewport.height));
@@ -254,7 +255,40 @@ async function renderCodeyRoute(
     };
     if (!homeBusy) publishHomeModel(selection);
     publishDetail();
-    return Effect.succeed(detail.bot);
+    return Effect.succeed({
+      ...detail.bot,
+      ...(input.modelSyncScope === "home_and_idle_jobs"
+        ? {
+            modelSync: {
+              home: homeSyncStatus,
+              jobs: [
+                {
+                  chatId: BotChatId.make("routed-job"),
+                  title: "Saved job",
+                  status: "synced" as const,
+                },
+                { chatId: BotChatId.make("busy-job"), title: "Busy job", status: "busy" as const },
+                {
+                  chatId: BotChatId.make("awaiting-job"),
+                  title: "Job awaiting approval",
+                  status: "pending_approval" as const,
+                },
+                {
+                  chatId: BotChatId.make("incompatible-job"),
+                  title: "Incompatible job",
+                  status: "incompatible" as const,
+                },
+                {
+                  chatId: BotChatId.make("unavailable-job"),
+                  title: "Unavailable job",
+                  status: "unavailable" as const,
+                  reason: "Private sync details",
+                },
+              ],
+            },
+          }
+        : {}),
+    });
   });
   const migrateRuntime = vi.fn((input: BotMigrateChatRuntimeInput) => {
     const target = detail?.chats.find((chat) => chat.id === input.chatId);
@@ -441,9 +475,9 @@ it("applies the saved Codey route to Home sends and keeps existing Job models un
   const saveSettings = page.getByRole("button", { name: "Save settings" });
   await userEvent.click(saveSettings);
   await expect.element(saveSettings).toBeDisabled();
-  expect(update.mock.lastCall?.[0].defaultModelSelection).toEqual({
-    providerInstanceId: providerId,
-    model: api,
+  expect(update.mock.lastCall?.[0]).toMatchObject({
+    defaultModelSelection: { providerInstanceId: providerId, model: api },
+    modelSyncScope: "home_only",
   });
 
   const tabs = page.getByRole("navigation", { name: "Bot sections" });
@@ -480,6 +514,11 @@ it("applies the saved Codey route to Home sends and keeps existing Job models un
   await userEvent.click(adjust.getByRole("button", { name: "Save", exact: true }));
   await expect.element(adjust).not.toBeInTheDocument();
   expect(migrateRuntime.mock.lastCall?.[0]).not.toHaveProperty("modelSelection");
+  expect(migrateRuntime.mock.lastCall?.[0]).toMatchObject({
+    expectedAuthorityEpoch: 0,
+    expectedUpdatedAt: "2026-01-01T00:00:00.000Z",
+    permissionCeiling: "read-only",
+  });
   const savedJobTitle = runtimes.getByText("Saved job", { exact: true });
   await expect.element(savedJobTitle).toBeVisible();
   const savedJob = page.elementLocator(savedJobTitle.element().parentElement!);
@@ -493,11 +532,51 @@ it("applies the saved Codey route to Home sends and keeps existing Job models un
   await expect.element(modelPicker(migrate)).toHaveTextContent(apiLabel);
   await userEvent.click(migrate.getByRole("button", { name: "Migrate runtime", exact: true }));
   await expect.element(migrate).not.toBeInTheDocument();
-  expect(migrateRuntime.mock.lastCall?.[0].modelSelection).toEqual({
-    providerInstanceId: providerId,
-    model: api,
+  expect(migrateRuntime.mock.lastCall?.[0]).toMatchObject({
+    expectedAuthorityEpoch: 0,
+    expectedUpdatedAt: "2026-01-01T00:00:00.000Z",
+    permissionCeiling: "read-only",
+    modelSelection: { providerInstanceId: providerId, model: api },
   });
 });
+
+it.each([
+  ["pending", "Home Chat model sync is pending."],
+  ["failed", "Home Chat model sync failed."],
+] as const)(
+  "reports %s Home model sync alongside idle Job Chat results",
+  async (homeStatus, homeMessage) => {
+    await using stack = new AsyncDisposableStack();
+    const { update } = await renderCodeyRoute(stack, "settings", "read-only", false, 0, homeStatus);
+    const { pickModel, apiOption } = codeyModels();
+    await pickModel(page, apiOption);
+    const homeOnly = page.getByRole("radio", { name: "Home and new chats only" });
+    const bulk = page.getByRole("radio", { name: "Also sync idle existing Job Chats" });
+    await expect.element(homeOnly).toBeChecked();
+    await bulk.click();
+    await page.getByRole("button", { name: "Save settings", exact: true }).click();
+    await expect.element(page.getByText("Job Chats synced: 1", { exact: true })).toBeVisible();
+    await expect.element(page.getByText(homeMessage, { exact: true })).toBeVisible();
+    expect(page.getByText("Private sync details", { exact: true }).query()).toBeNull();
+    await expect.element(page.getByText("Busy job: Busy", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByText("Job awaiting approval: Pending approval", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByText("Incompatible job: Incompatible model", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByText("Unavailable job: Unavailable", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByText(/Busy chats and chats awaiting approval were left unchanged/))
+      .toBeVisible();
+    expect(update.mock.lastCall?.[0]).toMatchObject({
+      modelSyncScope: "home_and_idle_jobs",
+      defaultModelSelection: { providerInstanceId: providerId, model: api },
+    });
+  },
+);
 
 it("gates Home sends on the shell model before Bot Detail catches up and opens model recovery", async () => {
   await using stack = new AsyncDisposableStack();

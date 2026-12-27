@@ -68,10 +68,17 @@ import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 import { botBlocksThreadAction, unassignFirstLabel } from "../lib/chatThreadActions";
-import { botThreadMenuItems, openBotThreadAssignment } from "../y3-bots/BotThreadAssignmentDialog";
 import {
+  botThreadMenuItems,
+  openBotThreadAssignment,
+  createAssignedModelMenu,
+} from "../y3-bots/BotThreadAssignmentDialog";
+import {
+  applyGenericThreadDeletePolicy,
   readBotControlledThread,
   readGenericThreadDeleteBlock,
+  retryBotDeleteCheck,
+  subscribeGenericThreadDeleteBlock,
   readBotThreadAuthority,
   readCanRegenerateThreadTitle,
 } from "../y3-bots/state";
@@ -137,10 +144,16 @@ export function useThreadActionMenu(input: {
   });
 
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
-  const readMenu = (shortcutLabel?: ThreadActionMenuState["shortcutLabel"]) => {
+  const readMenu = (
+    shortcutLabel?: ThreadActionMenuState["shortcutLabel"],
+    reactiveDeleteBlock?: ReturnType<typeof readGenericThreadDeleteBlock>,
+    canOperate?: boolean,
+    assignedModelMenu?: ReturnType<typeof createAssignedModelMenu>,
+  ) => {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
+    const modelMenu = assignedModelMenu ?? createAssignedModelMenu(threadRef);
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
     const supports = {
@@ -156,50 +169,65 @@ export function useThreadActionMenu(input: {
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
     const botControlled = readBotControlledThread(threadRef, thread);
-    const hideDelete = readGenericThreadDeleteBlock(threadRef, thread) !== null;
+    const deleteBlock =
+      reactiveDeleteBlock === undefined
+        ? readGenericThreadDeleteBlock(threadRef, thread)
+        : reactiveDeleteBlock;
     const items = [
-      ...buildThreadActionMenuItems(
-        {
-          canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
-          canTriage: threadTriagePermitted(threadRef.environmentId),
-          canFind: onFind !== undefined,
-          // With Labs off, an open window still offers its way back.
-          canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
-          isPoppedOut: wasPoppedOut,
-          canRename: onStartRename !== undefined,
-          ...(groups ? { grouped: !!thread.group, groups } : {}),
-          branch: thread.branch ?? null,
-          isPinned: thread.pinnedAt != null,
-          isSettled: supports.settlement && thread.settledOverride === "settled",
-          autoSettleEnabled: thread.autoSettleDisabledAt == null,
-          isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
-          canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
-          isRegeneratingTitle,
-          isRunning: !threadRuntimeCanArchive(thread.runtime),
-          hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
-          supports,
-          snoozePresets,
-          canShareWithGuest,
-          canMoveWorkspace:
-            thread.lineage.relationshipToParent !== "subagent" &&
-            threadCanStartHandoff(thread.handoff) &&
-            readCanMoveThreadWorkspace(threadRef.environmentId),
-          canContinueElsewhere:
-            threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
-          canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-          ...(shortcutLabel ? { shortcutLabel } : {}),
-        },
-        m,
-      )
-        .filter((item) => item.id !== "delete" || !hideDelete)
-        .map((item) =>
-          botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
-            ? { ...item, disabled: true, detail: m(unassignFirstLabel) }
-            : item,
+      ...applyGenericThreadDeletePolicy(
+        buildThreadActionMenuItems(
+          {
+            canOperate:
+              canOperate ??
+              readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+            canTriage: threadTriagePermitted(threadRef.environmentId),
+            canFind: onFind !== undefined,
+            // With Labs off, an open window still offers its way back.
+            canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+            isPoppedOut: wasPoppedOut,
+            canRename: onStartRename !== undefined,
+            ...(groups ? { grouped: !!thread.group, groups } : {}),
+            branch: thread.branch ?? null,
+            isPinned: thread.pinnedAt != null,
+            isSettled: supports.settlement && thread.settledOverride === "settled",
+            autoSettleEnabled: thread.autoSettleDisabledAt == null,
+            isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
+            canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
+            isRegeneratingTitle,
+            isRunning: !threadRuntimeCanArchive(thread.runtime),
+            hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
+            supports,
+            snoozePresets,
+            canShareWithGuest,
+            canMoveWorkspace:
+              thread.lineage.relationshipToParent !== "subagent" &&
+              threadCanStartHandoff(thread.handoff) &&
+              readCanMoveThreadWorkspace(threadRef.environmentId),
+            canContinueElsewhere:
+              threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+            canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+            ...(shortcutLabel ? { shortcutLabel } : {}),
+          },
+          m,
         ),
-      ...botThreadMenuItems(threadRef, thread, m),
+        deleteBlock,
+        m,
+      ).map((item) =>
+        botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
+          ? { ...item, disabled: true, detail: m(unassignFirstLabel) }
+          : item,
+      ),
+      ...botThreadMenuItems(threadRef, thread, m, modelMenu),
     ];
     const run = async (action: ThreadActionMenuId) => {
+      if (action === "retry-bot-delete-check") {
+        retryBotDeleteCheck(threadRef.environmentId);
+        return;
+      }
+      if (action === "bot-switch-model" || action === "bot-sync-model") {
+        await modelMenu.run(action, m);
+        return;
+      }
       if (action === "bot-assign" || action === "bot-transfer" || action === "bot-unassign") {
         openBotThreadAssignment(threadRef, action);
         return;
@@ -481,7 +509,9 @@ export function useThreadActionMenu(input: {
     void (async () => {
       const api = readLocalApi();
       if (!api || threadRef === null) return;
-      const menu = readMenu(shortcutLabel);
+      const modelMenu = createAssignedModelMenu(threadRef);
+      const read = () => readMenu(shortcutLabel, undefined, undefined, modelMenu);
+      const menu = read();
       if (!menu) {
         failureToast(
           m(msg("Thread actions unavailable")),
@@ -490,7 +520,28 @@ export function useThreadActionMenu(input: {
         );
         return;
       }
-      const clicked = await settlePromise(() => api.contextMenu.show(menu.items, position, source));
+      const clicked = await settlePromise(() =>
+        modelMenu.choose(
+          () =>
+            api.contextMenu.show(menu.items, position, source, {
+              watchItems: {
+                read: () => read()?.items ?? [],
+                subscribe: (refresh) => {
+                  const unsubscribeDeleteBlock = subscribeGenericThreadDeleteBlock(
+                    [threadRef],
+                    refresh,
+                  );
+                  const unsubscribeModel = modelMenu.subscribe(refresh);
+                  return () => {
+                    unsubscribeDeleteBlock();
+                    unsubscribeModel();
+                  };
+                },
+              },
+            }),
+          m,
+        ),
+      );
       if (clicked._tag === "Failure" || clicked.value === null) return;
       await menu.run(clicked.value);
     })();

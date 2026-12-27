@@ -23,6 +23,7 @@ import {
   type BotMcpCompatibilityReport,
   type VcsStatusStreamEvent,
   type ModelSelection,
+  type BotIndexEvent,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
   type OrchestrationV2ProjectedTurnItem,
@@ -119,6 +120,7 @@ const makeServerConfig = (
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
   providerInstances?: ServerConfig["settings"]["providerInstances"],
+  botsEnabled?: boolean,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -143,6 +145,7 @@ const makeServerConfig = (
     threadSnapshotPagination: true,
     threadResumeCompletionMarker: true,
     shellResumeCompletionMarker: true,
+    ...(botsEnabled === undefined ? {} : { botsEnabled }),
   }),
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
 });
@@ -253,6 +256,7 @@ export interface FakeThread {
   readonly woke?: true;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
+  readonly archived?: true;
   readonly id: ThreadId;
   readonly projectId?: ProjectId;
   readonly worktreePath?: string;
@@ -345,7 +349,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     visibleItemCount: thread.items.length,
     createdAt: AT,
     updatedAt: AT,
-    archivedAt: null,
+    archivedAt: thread.archived ? AT : null,
     settledOverride: thread.olderSettled ? "settled" : null,
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
@@ -393,7 +397,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       creationSource: shell.creationSource,
       createdAt: AT,
       updatedAt: AT,
-      archivedAt: null,
+      archivedAt: thread.archived ? AT : null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
       lastVisitedAt: AT,
@@ -448,7 +452,9 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     schemaVersion: 1,
     snapshotSequence: sequence,
     projects,
-    threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
+    threads: threads
+      .filter((thread) => !thread.olderSettled && !thread.deleted && !thread.archived)
+      .map(shellOf),
     archivedThreads: [],
   },
 });
@@ -543,6 +549,23 @@ const handlers: Record<string, (input: never) => unknown> = {
         };
       },
     ),
+  [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: () =>
+    Effect.succeed({
+      schemaVersion: 1,
+      snapshotSequence: sequence,
+      projects,
+      threads: threads.filter((thread) => thread.archived && !thread.deleted).map(shellOf),
+    }),
+  [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: ({
+    threadId,
+  }: {
+    readonly threadId: ThreadId;
+  }) => {
+    const thread = threads.find(({ id }) => id === threadId);
+    return thread
+      ? Effect.succeed(projectionOf(thread))
+      : Effect.die(`Unknown fake thread ${threadId}`);
+  },
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly threadId: ThreadId }) => {
     const thread = threads.find((candidate) => candidate.id === input.threadId);
     if (!thread) return Stream.never;
@@ -608,26 +631,84 @@ const session: EnvironmentConnectionLease["session"] = {
   closed: Effect.never,
 };
 
-/** Stands in for client-runtime's ConnectionDriver: every connection opens the session above. */
+const peerSessions = new Map<EnvironmentId, EnvironmentConnectionLease["session"]>();
+
+export function installFakePeerEnvironment(input: {
+  environmentId: EnvironmentId;
+  label: string;
+  threads: readonly FakeThread[];
+  index: Stream.Stream<BotIndexEvent>;
+}): Disposable {
+  const { environmentId, label } = input;
+  const base = serverConfig();
+  const config = {
+    ...base,
+    botsEnabled: true,
+    environment: { ...base.environment, environmentId, label },
+  };
+  const configStream = () =>
+    Stream.concat(
+      Stream.make({ version: 1 as const, type: "snapshot" as const, config }),
+      Stream.never,
+    );
+  const peerClient = new Proxy(client, {
+    get(target, method: string) {
+      if (method === Y3_BOTS_WS_METHODS.subscribeIndex) return () => input.index;
+      if (method === ORCHESTRATION_V2_WS_METHODS.subscribeShell)
+        return () =>
+          subscribe<OrchestrationV2ShellStreamItem>([
+            {
+              kind: "snapshot",
+              snapshot: {
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                projects: [project],
+                threads: input.threads.map(shellOf),
+                archivedThreads: [],
+              },
+            },
+            { kind: "synchronized" },
+          ]);
+      return target[method];
+    },
+  }) as unknown as WsRpcProtocolClient;
+  peerSessions.set(environmentId, {
+    ...session,
+    client: peerClient,
+    initialConfig: Effect.succeed(config),
+    subscribeServerConfig: configStream,
+  });
+  return {
+    [Symbol.dispose]: () => {
+      peerSessions.delete(environmentId);
+    },
+  };
+}
+
+/** Stands in for the connection driver and gives each fixture host its own session. */
 export const fakeDriver = {
   connect: (
     entry: ConnectionCatalogEntry,
-  ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> =>
+  ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> => {
+    const { environmentId, label } = entry.target;
+    const active = peerSessions.get(environmentId) ?? session;
     // Like the real driver, a connection is not up until its session is ready.
-    session.ready.pipe(
+    return active.ready.pipe(
       Effect.as({
         prepared: {
-          environmentId: ENVIRONMENT_ID,
-          label: descriptor.label,
+          environmentId,
+          label,
           httpBaseUrl: window.location.origin,
           socketUrl: window.location.origin.replace(/^http/, "ws"),
-          httpAuthorization: null,
+          httpAuthorization:
+            active === session ? null : { _tag: "Bearer" as const, token: "fake-peer-session" },
           target: entry.target,
         },
-        session,
+        session: active,
         refusedRouteIds: [],
       }),
-    ),
+    );
+  },
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),
 };
@@ -677,10 +758,10 @@ export function installFakeEnvironment(
       options?.settings,
       options?.scratchWorkspaceRoot,
       options?.providerInstances,
+      options?.botsEnabled,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
     availableEditors: options?.availableEditors ?? [],
-    ...(options?.botsEnabled === undefined ? {} : { botsEnabled: options.botsEnabled }),
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;

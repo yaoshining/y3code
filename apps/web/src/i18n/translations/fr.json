@@ -6636,6 +6636,7 @@
     ]
   ],
   "e45dcf348dd8213e": "Cette connexion ne peut pas modifier les fils.",
+  "cba01e7b5580672b": "Synchronisation du modèle de la conversation…",
   "4cf9f622f256004d": "Dossier de travail introuvable",
   "4a57287a5c4bd4c6": "Préparation de la machine",
   "0d6d366bbbfd7ebe": "Retour en arrière dans la conversation",
@@ -10540,6 +10541,7 @@
   "6db1a671fe0d556c": "Charge de la machine",
   "a249c54a2e2de3b4": "Processeur",
   "15166c1be00d83be": "Indisponible",
+  "cfab4492c4e1d9a2": "Échec de la synchronisation",
   "9086c514bf648d6b": [
     [
       "count",
@@ -12130,6 +12132,7 @@
       "v": "v"
     }
   ],
+  "d3f800d9a970516b": "Les conversations en cours ou en attente d’approbation n’ont pas été modifiées. Synchronisez-les depuis la conversation dès qu’elle est disponible.",
   "09a9981e86938b4b": "Activer le hub d’appareils",
   "65c8a5ecb362f4c0": "Vérifier la prise en charge des simulateurs",
   "3bc2fb870ee200fe": "Autoriser le contrôle par les agents",
@@ -12816,7 +12819,21 @@
   "323b93b51d29aeed": "Profil de rôle enregistré.",
   "3fedcb38d41908e0": "Supprimer ce profil de rôle ?",
   "766a1413cc1c8acb": "Les Bots existants gardent leur configuration. Une fois supprimé, ce profil ne pourra pas être restauré.",
+  "fda52e944dabf61c": "Occupée",
+  "de491e22da68e077": "En attente d’approbation",
+  "e1ccabd570ce3a09": "Modèle incompatible",
   "68712616f17777c0": "Réautoriser les fichiers de compétences actuels ? Vérifiez leurs modifications avant de confirmer.",
+  "94ae7561b216b0ab": "Appliquer les changements de modèle à",
+  "5919fd489f9b74e3": "Cet hôte n’a pas indiqué si les conversations de tâches existantes ont été synchronisées.",
+  "dd695a46d43baa32": [
+    "Conversations de tâches synchronisées : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5d72090dcc8e0505": "La synchronisation du modèle de la conversation d’accueil est en attente.",
+  "a4bcb7418d9fbf85": "La synchronisation du modèle de la conversation d’accueil a échoué.",
   "5409427d66947407": "Modifier la description",
   "0b1272e86761a7d9": "_Aucune description fournie._",
   "7a35b2050efbd057": ["Activité (", ["count"], ")"],
@@ -20880,6 +20897,7 @@
   "745975a3581da25c": "Nettoyer les transcriptions",
   "5d9225bd1bc83965": "Désactivé par défaut. Envoie la transcription et le texte du brouillon voisin, jamais l’audio, au modèle de nettoyage.",
   "0e41d5b23fff4d46": "Instructions",
+  "c3b05fd578faed35": "Synchronisation du modèle de la conversation…",
   "e68a3af3a0547ccc": "Impossible d’archiver la conversation de tâche. Réessayez.",
   "5c6095c76f91d9f1": "Impossible de restaurer la conversation de tâche. Réessayez.",
   "a624b8ed6e545eb1": "Renommer le chat de tâche",
@@ -23437,6 +23455,13 @@
   "d1d36efbfd21f1a4": "Conserver l’avatar d’origine",
   "2c3fc42dfcb37ce6": "Votre avatar actuel ne changera que si vous appliquez une proposition.",
   "6dc08bf91276db99": "Le Bot a changé depuis cette proposition. Actualisez la vue ou générez de nouvelles options avant de remplacer son avatar.",
+  "4dd0ee6dfdf759be": "Changer de modèle",
+  "22b8a5aa6bf0a421": "Synchroniser avec le modèle par défaut du bot",
+  "48bae99f11529af2": "Répondez à la demande d’approbation en attente avant de changer de modèle.",
+  "6669b065a5bea14e": "Cette conversation est occupée. Attendez qu’elle soit disponible pour changer de modèle.",
+  "bfc6d4ab2af064db": "La conversation a été modifiée ailleurs. Rouvrez le menu du modèle et réessayez.",
+  "4528d5c41d5a3a53": "Le modèle sélectionné est incompatible avec cette conversation.",
+  "09a450b62597621c": "Impossible de mettre à jour le modèle de la conversation. Réessayez.",
   "d4c47382ef1d381e": "Mise à jour du chat de tâche…",
   "950c353f7c5f0ccf": "Actions du chat de tâche",
   "91476e5113922511": "Titre du chat",
@@ -24985,6 +25010,14 @@
   "9d4f4cb0e6d3c956": "Créer la conversation de travail",
   "199cb6b2b345102f": "Ajuster le plafond d’autorisations",
   "d335f92d05760b37": "Migrer l’environnement de la conversation",
+  "abbb107322f116f0": [
+    "Changez le modèle de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sans modifier les autorisations ni l’historique. La conversation doit être disponible."
+  ],
   "f22c635837c9693d": "Modifiez le plafond d’autorisations du chat principal. Le chat doit être inactif.",
   "4b99925807201300": [
     "Modifiez l’environnement d’exécution enregistré pour ",
@@ -25066,6 +25099,9 @@
   "bae6185cea3dbcb6": "Identité",
   "5ad6016b1cec137f": "Environnement d’exécution par défaut",
   "81fd6e0070bc1de2": "La conversation principale et les nouvelles conversations utilisent le modèle et les options du bot. Les conversations de travail existantes conservent leur configuration d’exécution jusqu’à leur migration. Abaisser le plafond d’autorisations du bot limite aussi les conversations existantes.",
+  "41f1c3bf9f74ed47": "Appliquer les changements de modèle à",
+  "3f169b1b9f8481db": "Conversation d’accueil et nouvelles conversations uniquement",
+  "e76fa85f08e169da": "Synchroniser aussi les conversations de tâches existantes qui sont inactives",
   "33db9717f03232b4": "Non lu",
   "711bf03c92e5e404": "Avatars proposés",
   "9334479a3136da72": "Sélectionnez une option",
@@ -25215,6 +25251,10 @@
   "b6683275b33b2d21": "L’espace de travail du bot est inconnu ou ne correspond plus à cette discussion.",
   "d91052e4f526d227": "Le dossier privé du bot est indisponible.",
   "5e7b571ab5f58bce": "L’autorisation de ce projet a été révoquée.",
+  "b6e072fd8b7885a5": "Revérifier l’attribution au bot",
+  "c8accde43a36cb31": "Gérez les conversations du bot depuis son espace de travail.",
+  "a918df52c7a22069": "Vérification de l’attribution au bot…",
+  "e7c9ee70b9a11327": "Impossible de vérifier l’attribution au bot. Relancez la vérification.",
   "dbc954df14582e7e": "L’espace de travail de ce projet est indisponible.",
   "3972142970587062": "La génération de l’avatar a été annulée. L’avatar d’origine n’a pas été modifié.",
   "d19f2232a7d0e80c": "La génération de l’avatar a dépassé le délai imparti. L’avatar d’origine n’a pas été modifié.",

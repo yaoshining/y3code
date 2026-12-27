@@ -8,6 +8,7 @@ import {
   BotOccurrenceId,
   BotRunId,
   DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
   Y3BotsError,
   Y3_BOTS_WS_METHODS as methods,
   type BotAutomation,
@@ -18,15 +19,30 @@ import {
   type BotDetail,
   type BotGetChatDeletionReportInput,
   type BotIndexEvent,
+  type BotMigrateChatRuntimeInput,
   type BotRenameChatInput,
+  type BotThreadAssignment,
   type BotRunSummary,
 } from "@t3tools/contracts";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Cause from "effect/Cause";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
+import { AsyncResult } from "effect/reactivity";
+import { mSource } from "gt-react";
+import { createAssignedModelMenu } from "./BotThreadAssignmentDialog";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  BearerConnectionRegistration,
+  BearerConnectionTarget,
+  BearerConnectionProfile,
+  BearerConnectionCredential,
+} from "@t3tools/client-runtime/connection";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { environmentCatalog } from "~/connection/catalog";
 import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
@@ -37,6 +53,10 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentSession } from "~/state/session";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { readThreadShell } from "~/state/entities";
+import { openCommandPalette } from "~/commandPaletteBus";
+import { refreshArchivedThreadsForEnvironment } from "~/lib/archivedThreadsState";
+import { useThreadSelectionStore } from "~/threadSelectionStore";
+import { readBotThreadAuthority, readGenericThreadDeleteBlock, y3Bots } from "./state";
 import {
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
@@ -45,11 +65,12 @@ import {
   deleteFakeThread,
   dispatchedCommands,
   installFakeEnvironment,
+  installFakePeerEnvironment,
   publishFakeThread,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Render the real app above an in-process environment.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -82,6 +103,32 @@ const assignedThread = {
   authorityEpoch: 1,
   botAssigned: true,
 };
+const secondJobId = BotChatId.make("second-lifecycle-job");
+const secondJobThread = threadWithHistory("y3-bot-second-lifecycle-job", 0);
+const ordinary = {
+  ...threadWithHistory("lifecycle-finished", 1),
+  title: "Finished project thread",
+};
+const secondOrdinary = {
+  ...threadWithHistory("lifecycle-second", 1),
+  title: "Second project thread",
+};
+const archived = {
+  ...threadWithHistory("lifecycle-archived", 1),
+  title: "Archived project thread",
+  archived: true,
+} as const;
+const archivedJob = {
+  ...threadWithHistory("y3-bot-archived-job", 1),
+  title: "Archived Bot job",
+  archived: true,
+} as const;
+const archivedAssigned = {
+  ...threadWithHistory("lifecycle-archived-assigned", 1),
+  title: "Archived assigned thread",
+  archived: true,
+  botAssigned: true,
+} as const;
 const jobRef = { environmentId: ENVIRONMENT_ID, threadId: jobThread.id };
 const assignedRef = { environmentId: ENVIRONMENT_ID, threadId: assignedThread.id };
 const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -91,10 +138,12 @@ const includes = (pattern: string) => page.getByText(pattern, { exact: true });
 
 async function setup(
   stack: AsyncDisposableStack,
-  start: "home" | "job" | "cold-assigned",
+  start: "home" | "job" | "cold-assigned" | "cold-ordinary" | "cold-archive",
   withReports = false,
+  differentDefault = false,
+  options: { secondJob?: boolean; detailReady?: Promise<void> } = {},
 ) {
-  const coldStart = start === "cold-assigned";
+  const coldStart = start.startsWith("cold-");
   let settingsWrite = true;
   const { innerWidth, innerHeight } = window;
   stack.defer(() => page.viewport(innerWidth, innerHeight));
@@ -110,7 +159,13 @@ async function setup(
       [
         homeThread,
         jobThread,
-        coldStart ? { ...assignedThread, botAssigned: false } : assignedThread,
+        ...(options.secondJob ? [secondJobThread] : []),
+        start === "cold-assigned" ? { ...assignedThread, botAssigned: false } : assignedThread,
+        ordinary,
+        secondOrdinary,
+        archived,
+        archivedJob,
+        archivedAssigned,
       ],
       {
         botsEnabled: true,
@@ -165,6 +220,7 @@ async function setup(
     id: assignedId,
     title: assignedThread.title,
     threadId: assignedThread.id,
+    authorityEpoch: 1,
   };
   const schedule: BotAutomation = {
     id: automationId,
@@ -209,7 +265,9 @@ async function setup(
       hostEnvironmentId: ENVIRONMENT_ID,
       name: "Lifecycle Bot",
       avatar: { kind: "emoji", emoji: "🤖" },
-      defaultModelSelection: model,
+      defaultModelSelection: differentDefault
+        ? { ...model, options: [{ id: "reasoningEffort", value: "high" }] }
+        : model,
       workspaceMode: "isolated",
       status: "active",
       role: "",
@@ -220,7 +278,14 @@ async function setup(
       createdAt: at,
       updatedAt: at,
     },
-    chats: [home, job, assigned],
+    chats: [
+      home,
+      job,
+      assigned,
+      ...(options.secondJob
+        ? [{ ...job, id: secondJobId, threadId: secondJobThread.id, title: secondJobThread.title }]
+        : []),
+    ],
     authorizedProjectIds: [PROJECT_ID],
     workers: [],
     items: [],
@@ -260,24 +325,34 @@ async function setup(
   };
   let revision = 0;
   let emit: ((event: BotIndexEvent) => void) | undefined;
-  const sendIndex = () =>
+  let failIndex: (() => void) | undefined;
+  const indexReady = Promise.withResolvers<void>();
+  const retryReady = Promise.withResolvers<void>();
+  let subscriptions = 0;
+  const sendIndex = (additional?: BotThreadAssignment) =>
     emit?.({
       type: "snapshot",
       revision,
       bots: [summary],
       assignments: [
         { ...assignedRef, authorityEpoch: 1, botId, botName: summary.name, chatId: assignedId },
+        ...(additional ? [additional] : []),
       ],
     });
   const publish = () =>
     emit?.({ type: "delta", fromRevision: revision++, revision, upserted: [summary], removed: [] });
   stack.use(
     answerRpc(methods.subscribeIndex, () =>
-      Stream.callback<BotIndexEvent>((queue) =>
+      Stream.callback<BotIndexEvent, Y3BotsError>((queue) =>
         Effect.sync(() => {
           emit = (event) => {
             Queue.offerUnsafe(queue, event);
           };
+          failIndex = () => {
+            Queue.failCauseUnsafe(queue, Cause.fail(new Y3BotsError({ code: "internal" })));
+          };
+          if (subscriptions++ === 0) indexReady.resolve();
+          else retryReady.resolve();
           if (!coldStart) sendIndex();
         }),
       ),
@@ -361,8 +436,52 @@ async function setup(
         : null,
     ),
   );
+  let migrationBlock: "turn_active" | "runtime_request_pending" | null = null;
+  let publishMigratedShell: (() => void) | undefined;
+  const migrate = vi.fn((input: BotMigrateChatRuntimeInput) =>
+    Effect.gen(function* () {
+      if (migrationBlock !== null)
+        return yield* new Y3BotsError({
+          code: "invalid_transition",
+          blockingReasonCode: migrationBlock,
+          ...(migrationBlock === "turn_active" ? { detail: "Private server details" } : {}),
+        });
+      const current = detail.chats.find(({ id }) => id === input.chatId)!;
+      const selection = input.useBotDefault
+        ? detail.bot.defaultModelSelection
+        : input.modelSelection!;
+      const next: BotChat = {
+        ...current,
+        frozenModelSelection: selection,
+        updatedAt: "2026-01-01T00:00:01.000Z",
+      };
+      detail = {
+        ...detail,
+        chats: detail.chats.map((chat) => (chat.id === next.id ? next : chat)),
+      };
+      publish();
+      publishMigratedShell = () =>
+        publishFakeThread({
+          ...(next.kind === "assigned" ? assignedThread : jobThread),
+          modelSelection: {
+            instanceId: selection.providerInstanceId,
+            model: selection.model,
+            ...(selection.options ? { options: selection.options } : {}),
+          },
+        });
+      return next;
+    }),
+  );
   const send = vi.fn(() => Effect.die("A passive report must not send a prompt"));
-  stack.use(answerRpc(methods.get, () => Effect.sync(() => detail)));
+  stack.use(answerRpc(methods.migrateChatRuntime, migrate));
+  stack.use(
+    answerRpc(methods.get, () =>
+      Effect.promise(async () => {
+        await options.detailReady;
+        return detail;
+      }),
+    ),
+  );
   stack.use(answerRpc(methods.list, () => Effect.succeed({ revision, bots: [summary] })));
   stack.use(answerRpc(methods.listRuns, () => Effect.succeed({ items: [], nextCursor: null })));
   stack.use(
@@ -392,11 +511,15 @@ async function setup(
   const router = getRouter(
     createMemoryHistory({
       initialEntries: [
-        coldStart
+        start === "cold-assigned"
           ? `/${ENVIRONMENT_ID}/${assignedThread.id}`
-          : start === "job"
-            ? `${route}?chat=${jobId}`
-            : route,
+          : start === "cold-ordinary"
+            ? `/${ENVIRONMENT_ID}/${ordinary.id}`
+            : start === "cold-archive"
+              ? `/settings/archived?machine=${ENVIRONMENT_ID}`
+              : start === "job"
+                ? `${route}?chat=${jobId}`
+                : route,
       ],
     }),
   );
@@ -411,7 +534,46 @@ async function setup(
     report,
     deleteJob,
     updateJob,
+    replaceAssignment(patch: Partial<BotChat>) {
+      const next = { ...detail.chats.find(({ kind }) => kind === "assigned")!, ...patch };
+      detail = {
+        ...detail,
+        chats: detail.chats.map((chat) => (chat.kind === "assigned" ? next : chat)),
+      };
+      if (patch.authorityEpoch !== undefined) {
+        const authorityEpoch = patch.authorityEpoch;
+        emit?.({
+          type: "delta",
+          fromRevision: revision++,
+          revision,
+          upserted: [],
+          removed: [],
+          authorityChanges: [
+            {
+              ...assignedRef,
+              authorityEpoch,
+              assignment: {
+                ...assignedRef,
+                authorityEpoch,
+                botId,
+                botName: summary.name,
+                chatId: next.id,
+              },
+            },
+          ],
+        });
+        publishFakeThread({ ...assignedThread, authorityEpoch });
+      } else publish();
+    },
     sendIndex,
+    failIndex: () => failIndex?.(),
+    indexReady: indexReady.promise,
+    retryReady: retryReady.promise,
+    migrate,
+    setMigrationBlock: (value: typeof migrationBlock) => {
+      migrationBlock = value;
+    },
+    publishMigratedShell: () => publishMigratedShell?.(),
     updateSettingsWrite(allowed: boolean) {
       settingsWrite = allowed;
       appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
@@ -647,26 +809,477 @@ it("protects Home Chat and keeps ordinary assigned threads on the Unassign path"
   expect(deleteItem.query()).toBeNull();
 });
 
-it("hides generic Delete before the Bot index arrives, then exposes Unassign from the index", async () => {
+it("disables generic Delete before the Bot index arrives, then exposes Unassign in the open menu", async () => {
   await using stack = new AsyncDisposableStack();
-  const { router, sendIndex } = await setup(stack, "cold-assigned");
+  const { router, sendIndex, indexReady } = await setup(stack, "cold-assigned");
   await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
   const actions = button(`Thread actions for ${assignedThread.title}`);
   const menu = page.getByRole("menu");
-  const genericDelete = page.getByRole("menuitem", { name: "Delete", exact: true });
-  const unassign = page.getByRole("menuitem", { name: "Unassign (take over myself)" });
+  const genericDelete = menu.getByRole("menuitem", { name: /^Delete/ });
+  const unassign = menu.getByRole("menuitem", { name: "Unassign (take over myself)" });
+  await indexReady;
   await actions.click();
-  await expect.element(menu).toBeVisible();
-  expect(genericDelete.query()).toBeNull();
+  await expect.element(genericDelete).toBeDisabled();
+  await expect.element(genericDelete.getByText("Checking Bot assignment…")).toBeVisible();
   expect(unassign.query()).toBeNull();
-  menu.element().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   sendIndex();
-  await expect
-    .element(page.getByText("Assigned to Lifecycle Bot", { exact: true }).first())
-    .toBeVisible();
-  await actions.click();
   await expect.element(unassign).toBeVisible();
   expect(genericDelete.query()).toBeNull();
+});
+
+it("enables ordinary Delete across the header, palette, sidebar and batch while the Bot index is live", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, indexReady, sendIndex, failIndex, retryReady } = await setup(
+    stack,
+    "cold-ordinary",
+  );
+  const selection = useThreadSelectionStore.getState();
+  stack.defer(selection.clearSelection);
+  // The app provides a real router and locale.
+  await using screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  const actions = button(`Thread actions for ${ordinary.title}`);
+  const menu = page.getByRole("menu");
+  const remove = menu.getByRole("menuitem", { name: /^Delete/ });
+  const sidebarRow = screen.getByTestId("sidebar-row-card").filter({ hasText: ordinary.title });
+  await indexReady;
+  await actions.click();
+  await expect.element(remove).toBeDisabled();
+  await expect.element(remove.getByText("Checking Bot assignment…")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+
+  openCommandPalette({ query: "Delete" });
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const paletteDelete = palette.getByRole("option", {
+    name: /^Delete(?:\s*Checking Bot assignment…)?$/,
+  });
+  await expect.element(paletteDelete).toHaveAttribute("aria-disabled", "true");
+  await expect.element(paletteDelete.getByText("Checking Bot assignment…")).toBeVisible();
+  sendIndex();
+  await expect.element(paletteDelete).not.toHaveAttribute("aria-disabled", "true");
+  const index = appAtomRegistry.get(y3Bots.index(ENVIRONMENT_ID));
+  expect(AsyncResult.isSuccess(index) && index.waiting).toBe(true);
+  await userEvent.keyboard("{Escape}");
+
+  await actions.click();
+  await expect.element(remove).toBeEnabled();
+  await userEvent.keyboard("{Escape}");
+  await sidebarRow.click({ button: "right" });
+  await expect.element(remove).toBeEnabled();
+  failIndex();
+  await expect.element(remove).toBeDisabled();
+  await expect
+    .element(remove.getByText("Could not check Bot assignment. Retry the check."))
+    .toBeVisible();
+  await menu.getByRole("menuitem", { name: "Retry Bot assignment check" }).click();
+  await retryReady;
+  sendIndex();
+  const ordinaryKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, ordinary.id));
+  const key = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, secondOrdinary.id));
+  selection.toggleThread(key, ordinaryKey);
+  await sidebarRow.click({ button: "right" });
+  const batchDelete = menu.getByRole("menuitem", { name: "Delete (2)" });
+  await expect.element(batchDelete).toBeEnabled();
+  await batchDelete.click();
+  const confirm = page.getByRole("alertdialog", { name: "Delete 2 threads?" });
+  await expect.element(confirm).toBeVisible();
+  const nextAssignment = {
+    ...scopeThreadRef(ENVIRONMENT_ID, secondOrdinary.id),
+    authorityEpoch: 1,
+    botId,
+    botName: "Lifecycle Bot",
+    chatId: BotChatId.make("assigned-during-confirmation"),
+  };
+  sendIndex(nextAssignment);
+  await expect.poll(() => readGenericThreadDeleteBlock(nextAssignment)).toBe("assigned");
+  await confirm.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect.element(page.getByText("Failed to delete threads", { exact: true })).toBeVisible();
+  expect(dispatchedCommands().filter(({ type }) => type === "thread.delete")).toEqual([]);
+  await sidebarRow.click({ button: "right" });
+  await expect.element(remove).toBeDisabled();
+  await expect.element(remove.getByText(/Unassign this thread before/)).toBeVisible();
+});
+
+it.each(["header", "sidebar", "batch", "archived"] as const)(
+  "dispatches ordinary thread deletion after a live index and confirmation from %s",
+  async (entry) => {
+    await using stack = new AsyncDisposableStack();
+    const isArchived = entry === "archived";
+    const target = isArchived ? archived : ordinary;
+    const { router, indexReady, sendIndex } = await setup(
+      stack,
+      isArchived ? "cold-archive" : "cold-ordinary",
+    );
+    const selection = useThreadSelectionStore.getState();
+    stack.defer(selection.clearSelection);
+    // AppRoot owns the router and locale.
+    await using screen = await render(<AppRoot router={router} />, {
+      router: false,
+      locale: false,
+    });
+    await indexReady;
+    if (entry === "header") {
+      await button(`Thread actions for ${target.title}`).click();
+    } else if (isArchived) {
+      refreshArchivedThreadsForEnvironment(ENVIRONMENT_ID);
+      await expect.element(button(`Delete ${target.title}`)).toBeDisabled();
+      await page.getByText(target.title, { exact: true }).click({ button: "right" });
+    } else {
+      if (entry === "batch") {
+        selection.toggleThread(
+          scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, secondOrdinary.id)),
+          scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, target.id)),
+        );
+      }
+      await screen
+        .getByTestId("sidebar-row-card")
+        .filter({ hasText: target.title })
+        .click({ button: "right" });
+    }
+    const remove = page.getByRole("menuitem", { name: /^Delete/ });
+    await expect.element(remove).toBeDisabled();
+    sendIndex();
+    await expect.element(remove).toBeEnabled();
+    const index = appAtomRegistry.get(y3Bots.index(ENVIRONMENT_ID));
+    expect(AsyncResult.isSuccess(index) && index.waiting).toBe(true);
+    await remove.click();
+    const confirm = page.getByRole("alertdialog", {
+      name: entry === "batch" ? "Delete 2 threads?" : `Delete thread "${target.title}"?`,
+    });
+    await expect.element(confirm).toBeVisible();
+    await expect.element(remove).not.toBeInTheDocument();
+    await confirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    const deleted = entry === "batch" ? [target.id, secondOrdinary.id] : [target.id];
+    await expect
+      .poll(() =>
+        dispatchedCommands()
+          .flatMap((command) => (command.type === "thread.delete" ? [command.threadId] : []))
+          .sort(),
+      )
+      .toEqual(deleted.sort());
+    if (!isArchived)
+      await expect
+        .poll(() => router.state.location.pathname)
+        .not.toBe(`/${ENVIRONMENT_ID}/${target.id}`);
+  },
+);
+
+it("isolates a syncing peer host and checks both hosts for a mixed selection", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, indexReady, sendIndex } = await setup(stack, "cold-ordinary");
+  const peerId = EnvironmentId.make("lifecycle-peer");
+  const peer = {
+    ...threadWithHistory("lifecycle-peer-finished", 1),
+    title: "Finished peer thread",
+  };
+  const peerIndex = Promise.withResolvers<Queue.Enqueue<BotIndexEvent>>();
+  stack.use(
+    installFakePeerEnvironment({
+      environmentId: peerId,
+      label: "Peer host",
+      threads: [peer],
+      index: Stream.callback<BotIndexEvent>((queue) => Effect.sync(() => peerIndex.resolve(queue))),
+    }),
+  );
+  const selection = useThreadSelectionStore.getState();
+  stack.defer(selection.clearSelection);
+  // The app provides a real router and locale.
+  await using screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  await indexReady;
+  sendIndex();
+  const host = {
+    environmentId: peerId,
+    label: "Peer host",
+    connectionId: "lifecycle-peer-route",
+    httpBaseUrl: location.origin,
+    wsBaseUrl: location.origin.replace(/^http/, "ws"),
+  };
+  const registration = new BearerConnectionRegistration({
+    target: new BearerConnectionTarget(host),
+    profile: new BearerConnectionProfile(host),
+    credential: new BearerConnectionCredential({ token: "fake-peer-session" }),
+  });
+  stack.defer(async () => {
+    await runAtomCommand(appAtomRegistry, environmentCatalog.remove, peerId);
+  });
+  expect(
+    (await runAtomCommand(appAtomRegistry, environmentCatalog.register, registration))._tag,
+  ).toBe("Success");
+  const menu = page.getByRole("menu");
+  const remove = menu.getByRole("menuitem", { name: /^Delete/ });
+  const row = (name: string) => screen.getByTestId("sidebar-row-card").filter({ hasText: name });
+  await expect.element(row(peer.title)).toBeVisible();
+  const peerEvents = await peerIndex.promise;
+  expect(readGenericThreadDeleteBlock(scopeThreadRef(peerId, peer.id))).toBe("syncing");
+  await row(ordinary.title).click({ button: "right" });
+  await expect.element(remove).toBeEnabled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
+  selection.toggleThread(
+    scopedThreadKey(scopeThreadRef(peerId, peer.id)),
+    scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, ordinary.id)),
+  );
+  await row(ordinary.title).click({ button: "right" });
+  await expect.element(remove).toBeDisabled();
+  await expect.element(remove.getByText("Checking Bot assignment…")).toBeVisible();
+  Queue.offerUnsafe(peerEvents, { type: "snapshot", revision: 0, bots: [] });
+  await expect.element(menu.getByRole("menuitem", { name: "Delete (2)" })).toBeEnabled();
+  await userEvent.keyboard("{Escape}");
+
+  // A selected remote thread may no longer have a visible shell when its host goes away.
+  selection.clearSelection();
+  selection.toggleThread(
+    scopedThreadKey(scopeThreadRef(EnvironmentId.make("disconnected-peer"), peer.id)),
+    scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, ordinary.id)),
+  );
+  await row(ordinary.title).click({ button: "right" });
+  await expect.element(menu.getByRole("menuitem", { name: /^Delete \(2\)/ })).toBeDisabled();
+  await expect.element(remove.getByText("Checking Bot assignment…")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+});
+
+it("uses current Bot authority and archived shell evidence for archived context and inline Delete", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, indexReady, sendIndex } = await setup(stack, "cold-archive");
+  // The app provides a real router and locale.
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  const inline = button(`Delete ${archived.title}`);
+  const remove = page.getByRole("menuitem", { name: /^Delete/ });
+  await indexReady;
+  refreshArchivedThreadsForEnvironment(ENVIRONMENT_ID);
+  await expect.element(inline).toBeDisabled();
+  await page.getByText(archived.title, { exact: true }).click({ button: "right" });
+  await expect.element(remove).toBeDisabled();
+  await expect.element(remove.getByText("Checking Bot assignment…")).toBeVisible();
+  sendIndex();
+  await expect.element(remove).toBeEnabled();
+  await expect.element(inline).toBeEnabled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(button(`Delete ${archivedJob.title}`)).not.toBeInTheDocument();
+  await expect.element(button(`Delete ${archivedAssigned.title}`)).toBeDisabled();
+  await page.getByText(archivedJob.title, { exact: true }).click({ button: "right" });
+  await expect
+    .element(page.getByRole("menuitem", { name: "Manage Bot Chats from the Bot workspace." }))
+    .toBeDisabled();
+  expect(remove.query()).toBeNull();
+});
+
+it.each(["job", "assigned"] as const)(
+  "switches only the locked model of a %s chat, using the same model-only dialog",
+  async (kind) => {
+    await using stack = new AsyncDisposableStack();
+    const { router, migrate, setMigrationBlock, publishMigratedShell } = await setup(
+      stack,
+      "job",
+      false,
+      true,
+    );
+    // The app provides a real router and locale.
+    await using _screen = await render(<AppRoot router={router} />, {
+      router: false,
+      locale: false,
+    });
+    if (kind === "assigned")
+      await router.navigate({ to: "/$environmentId/$threadId", params: assignedRef });
+    const menu = page.getByRole("menu");
+    const lockedBefore = page.getByRole("button", { name: /GPT-5\.4/ });
+    const lockedAfter = page.getByRole("button", { name: /GPT-5\.5/ });
+    const switchModel = menu.getByRole("menuitem", { name: "Switch model", exact: true });
+    const sync = menu.getByRole("menuitem", { name: "Sync to Bot default model", exact: true });
+    const otherMenu = button(
+      kind === "job" ? "Job Chat actions" : `Thread actions for ${assignedThread.title}`,
+    );
+    await expect.element(lockedBefore).toBeEnabled();
+    await otherMenu.click();
+    await expect.element(switchModel).toBeEnabled();
+    await expect.element(sync).toBeEnabled(); // The saved model only differs in its options.
+    await userEvent.keyboard("{Escape}");
+
+    setMigrationBlock("turn_active");
+    await lockedBefore.click();
+    await sync.click();
+    await expect
+      .element(page.getByRole("alert").filter({ hasText: "This chat is busy." }))
+      .toBeVisible();
+    expect(page.getByText("Private server details").query()).toBeNull();
+    await expect.element(lockedBefore).toBeEnabled();
+    expect(migrate.mock.lastCall?.[0]).toEqual({
+      botId,
+      chatId: kind === "job" ? jobId : assignedId,
+      expectedAuthorityEpoch: kind === "job" ? 0 : 1,
+      expectedUpdatedAt: at,
+      useBotDefault: true,
+    });
+
+    setMigrationBlock("runtime_request_pending");
+    await lockedBefore.click();
+    await sync.click();
+    await expect
+      .element(page.getByRole("alert").filter({ hasText: "Respond to the pending approval" }))
+      .toBeVisible();
+
+    setMigrationBlock(null);
+    await (kind === "job" ? lockedBefore : otherMenu).click();
+    await switchModel.click();
+    const dialog = page.getByRole("dialog", { name: "Switch model" });
+    await expect.element(dialog).toBeVisible();
+    expect(dialog.getByText("Permission ceiling", { exact: true }).query()).toBeNull();
+    await dialog.getByRole("combobox", { name: "Model", exact: true }).click();
+    await page.getByRole("option", { name: "GPT-5.5", exact: true }).click();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText("Syncing chat model…", { exact: true }).first())
+      .toBeVisible();
+    expect(lockedAfter.query()).toBeNull();
+    expect(migrate.mock.lastCall?.[0]).toEqual({
+      botId,
+      chatId: kind === "job" ? jobId : assignedId,
+      expectedAuthorityEpoch: kind === "job" ? 0 : 1,
+      expectedUpdatedAt: at,
+      modelSelection: {
+        providerInstanceId: homeThread.modelSelection!.instanceId,
+        model: "gpt-5.5",
+      },
+    });
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.fill(editor, "Wait for the active model");
+    await expect.element(button("Syncing chat model…")).toBeDisabled();
+    await userEvent.keyboard("{Enter}");
+    expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+    expect(editor.element().textContent).toBe("Wait for the active model");
+    publishMigratedShell();
+    await expect.element(lockedAfter).toBeEnabled();
+    await expect.element(button("Syncing chat model…")).not.toBeInTheDocument();
+    if (kind === "assigned") {
+      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${assignedThread.id}`);
+      await expect.element(button("Unassign (take over myself)")).toBeVisible();
+    } else {
+      expect(readThreadShell(jobRef)?.worktreePath).toBe(worktreePath);
+    }
+
+    await lockedAfter.click();
+    await sync.click();
+    await expect
+      .element(page.getByText("Syncing chat model…", { exact: true }).first())
+      .toBeVisible();
+    expect(migrate.mock.lastCall?.[0]).toEqual({
+      botId,
+      chatId: kind === "job" ? jobId : assignedId,
+      expectedAuthorityEpoch: kind === "job" ? 0 : 1,
+      expectedUpdatedAt: "2026-01-01T00:00:01.000Z",
+      useBotDefault: true,
+    });
+    publishMigratedShell();
+    await expect.element(lockedBefore).toBeEnabled();
+    await lockedBefore.click();
+    await expect.element(switchModel).toBeEnabled();
+    await expect.element(sync).not.toBeInTheDocument();
+  },
+);
+
+it("refreshes a cold assigned sidebar model menu and rejects its captured target after a revision or transfer", async () => {
+  await using stack = new AsyncDisposableStack();
+  const detail = Promise.withResolvers<void>();
+  const { router, indexReady, sendIndex, replaceAssignment, migrate } = await setup(
+    stack,
+    "cold-ordinary",
+    false,
+    true,
+    { detailReady: detail.promise },
+  );
+  // AppRoot owns the router and locale.
+  await using screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  await indexReady;
+  sendIndex();
+  await screen
+    .getByTestId("sidebar-row-card")
+    .filter({ hasText: assignedThread.title })
+    .click({ button: "right" });
+  const switchModel = page.getByRole("menuitem", { name: "Switch model", exact: true });
+  await expect.element(switchModel).toBeDisabled();
+  detail.resolve();
+  await expect.element(switchModel).toBeEnabled();
+
+  const oldVersion = createAssignedModelMenu(assignedRef);
+  using _old = oldVersion.mount();
+  expect(oldVersion.read()?.enabled).toBe(true);
+  const updatedAt = "2026-01-01T00:00:02.000Z";
+  replaceAssignment({ updatedAt });
+  await expect.element(switchModel).toBeDisabled();
+  const oldOwner = createAssignedModelMenu(assignedRef);
+  using _owner = oldOwner.mount();
+  await expect.poll(() => oldOwner.read()).toMatchObject({ enabled: true, chat: { updatedAt } });
+  await oldVersion.run("bot-sync-model", mSource);
+
+  const nextId = BotChatId.make("new-owner-chat");
+  replaceAssignment({ id: nextId, authorityEpoch: 2 });
+  await expect.poll(() => readBotThreadAuthority(assignedRef)?.authorityEpoch).toBe(2);
+  const reopened = createAssignedModelMenu(assignedRef);
+  using _new = reopened.mount();
+  await expect.poll(() => reopened.read()).toMatchObject({ enabled: true, chat: { id: nextId } });
+  await oldOwner.run("bot-sync-model", mSource);
+  expect(migrate).not.toHaveBeenCalled();
+  await reopened.run("bot-sync-model", mSource);
+  expect(migrate).toHaveBeenCalledExactlyOnceWith({
+    botId,
+    chatId: nextId,
+    expectedAuthorityEpoch: 2,
+    expectedUpdatedAt: updatedAt,
+    useBotDefault: true,
+  });
+});
+
+it("does not close a different Job's model editor when an earlier migration resolves", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router } = await setup(stack, "job", false, false, { secondJob: true });
+  const started = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const completed = Promise.withResolvers<void>();
+  const migrate = y3Bots.migrateChatRuntime.run;
+  using _migrate = vi
+    .spyOn(y3Bots.migrateChatRuntime, "run")
+    .mockImplementation((registry, target) =>
+      migrate(registry, target).pipe(Effect.tap(() => Effect.sync(() => completed.resolve()))),
+    );
+  stack.use(
+    answerRpc(methods.migrateChatRuntime, () =>
+      Effect.gen(function* () {
+        const result = appAtomRegistry.get(
+          y3Bots.get({ environmentId: ENVIRONMENT_ID, input: { botId } }),
+        );
+        const job = AsyncResult.getOrElse(result, () => null)?.chats.find(({ id }) => id === jobId);
+        if (!job) throw new Error("Missing first Job");
+        started.resolve();
+        yield* Effect.promise(() => reply.promise);
+        return job;
+      }),
+    ),
+  );
+  // AppRoot owns the router and locale.
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  const openEditor = () => jobAction("Switch model");
+  const dialog = page.getByRole("dialog", { name: "Switch model", exact: true });
+  await openEditor();
+  await dialog.getByRole("combobox", { name: "Model", exact: true }).click();
+  await page.getByRole("option", { name: "GPT-5.5", exact: true }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await started.promise;
+  await router.navigate({
+    to: "/bots/$environmentId/$botId",
+    params: { environmentId: ENVIRONMENT_ID, botId },
+    search: { chat: secondJobId },
+  });
+  await expect.element(heading(secondJobThread.title)).toBeVisible();
+  await openEditor();
+  const currentDescription = dialog.getByText(
+    new RegExp(`Change the model for ${secondJobThread.title}`),
+  );
+  await expect.element(currentDescription).toBeVisible();
+  await act(async () => {
+    reply.resolve();
+    await completed.promise;
+  });
+  expect(currentDescription.query()).not.toBeNull();
 });
 
 const deletionDialog = page.getByRole("dialog", { name: "Permanently delete Job Chat" });
