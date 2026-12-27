@@ -67,6 +67,9 @@ import {
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
+import { BotToolkit } from "../../apps/server/src/mcp/toolkits/bots/tools.ts";
+import { coordinatorResult } from "../../apps/server/src/y3-bots/BotCoordinatorErrors.ts";
+import { coordinatorToolNames } from "../../apps/server/src/y3-bots/BotPermissions.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
@@ -148,6 +151,7 @@ const PROXY_SHELL_MODELS = ["gpt-6-luna", "gpt-6.1-terra"] as const;
 type ShellModel = PricedModel | (typeof PROXY_SHELL_MODELS)[number];
 const isPricedModel = (model: ShellModel): model is PricedModel => model in PRICES;
 const T3_PREFIX = "mcp__t3-code__";
+const BOT_PREFIX = "mcp__t3-bot__";
 const RUNTIME_MARKER = "<runtime_info>";
 const TOOL_LOADED = "Tool loaded.";
 
@@ -395,6 +399,18 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
+    botHome: Schema.optional(
+      Schema.Struct({
+        mode: Schema.Literals(["plan", "default"]),
+        reference: Schema.optional(
+          Schema.Struct({
+            contextId: Contracts.ComposerContextId,
+            referenceId: Contracts.BotThreadReferenceId,
+          }),
+        ),
+        unauthorizedContextId: Schema.optional(Contracts.ComposerContextId),
+      }),
+    ),
     precedingScheduledResponse: Schema.optional(Schema.String),
     remoteQuestion: Schema.optional(
       Schema.Struct({
@@ -529,6 +545,8 @@ const CODEX_NAMES: Readonly<Record<string, string>> = {
 };
 export const normalizeToolName = (name: string) => {
   const bare = name.slice(name.lastIndexOf(".") + 1);
+  if (bare.startsWith(BOT_PREFIX)) return bare.slice(BOT_PREFIX.length);
+  if (coordinatorToolNames.has(bare)) return bare;
   return isT3Name(bare)
     ? bare.slice(T3_PREFIX.length)
     : (CODEX_NAMES[bare] ?? bare.slice(bare.lastIndexOf("_") + 1));
@@ -572,6 +590,13 @@ const t3InputDecoders = new Map(
     ),
   ]),
 );
+const botHomeTools: ReadonlyArray<ApiTool> = Object.values(BotToolkit.tools)
+  .filter((tool) => coordinatorToolNames.has(tool.name))
+  .map((tool) => ({
+    name: `${BOT_PREFIX}${tool.name}`,
+    description: Tool.getDescription(tool) ?? "",
+    input_schema: advertisedJsonSchema(tool),
+  }));
 const t3Tools: ReadonlyArray<ApiTool> = t3SourceTools.map((tool) => ({
   name: `${T3_PREFIX}${tool.name}`,
   description: Tool.getDescription(tool) ?? "",
@@ -1099,7 +1124,23 @@ type Sample = {
 
 const SHELL_TOOLS = new Set(["Bash", "Read", "Edit", "Write", "WebFetch"]);
 
-export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
+export const makeSample = (testCase: McpToolUseCase, harness: Base): Sample => {
+  const home = testCase.setup.botHome;
+  const base =
+    home === undefined
+      ? harness
+      : {
+          ...harness,
+          system: [
+            text(
+              `This is an interactive Strict Bot Home turn. Interaction mode: ${home.mode === "plan" ? "Plan" : "Execution"}.`,
+            ),
+          ],
+          reminders: [],
+          nativeTools: [...botHomeTools],
+          t3: [],
+          deferred: [],
+        };
   const prior = testCase.setup.priorTurns ?? [];
   const priorCalls = prior.flatMap((turn) => turn.toolCalls ?? []);
   const repo = testCase.setup.world?.repo ?? "acme/app";
@@ -1290,7 +1331,9 @@ export const buildMessages = (sample: Sample) => {
       : undefined,
     context,
   ];
-  const reminders = base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
+  const reminders = testCase.setup.botHome
+    ? []
+    : base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
   push("user", ...reminders, ...notes.flatMap((note) => (note ? [reminder(note)] : [])));
   const toolSearch = findTool(base, "ToolSearch")?.name ?? "ToolSearch";
   let nextId = 0;
@@ -1332,10 +1375,25 @@ export const buildMessages = (sample: Sample) => {
     }
     if (turn.text) push(turn.role, text(turn.text));
   }
+  const home = testCase.setup.botHome;
+  const botThreadReferences = home ? new Map<Contracts.ComposerContextId, string>() : undefined;
+  if (home?.reference)
+    botThreadReferences?.set(
+      home.reference.contextId,
+      `Verified Home thread referenceId: ${home.reference.referenceId}`,
+    );
+  if (home?.unauthorizedContextId) {
+    const denial = coordinatorResult("project_not_authorized");
+    botThreadReferences?.set(home.unauthorizedContextId, `${denial.message} ${denial.action}`);
+  }
   const userText =
-    testCase.promptContext === undefined
-      ? testCase.prompt
-      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+    home || testCase.promptContext
+      ? projectComposerContextForProvider({
+          text: testCase.prompt,
+          records: testCase.promptContext?.records ?? [],
+          ...(botThreadReferences ? { botThreadReferences } : {}),
+        })
+      : testCase.prompt;
   const scheduled = testCase.setup.precedingScheduledResponse;
   const prompt = withInlineContext(
     sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
@@ -2545,6 +2603,27 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     return failed("Give `themeId`, `appearance`, or both. `theme` needs a `themeId`.");
   }
   const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  const home = testCase.setup.botHome;
+  if (home && coordinatorToolNames.has(name)) {
+    const deny = (reason: Contracts.BotCoordinatorReason) =>
+      failed(valueText(coordinatorResult(reason)));
+    if (
+      home.mode === "plan" &&
+      [
+        "y3_bot_start_job",
+        "y3_bot_send_job_message",
+        "y3_bot_deliver_acceptance",
+        "y3_bot_cancel_job",
+        "y3_bot_archive_job",
+      ].includes(name)
+    )
+      return deny("plan_mode");
+    if (name === "y3_bot_read_referenced_thread" || name === "y3_bot_deliver_acceptance") {
+      if (input.referenceId === undefined) return deny("reference_required");
+      if (input.referenceId !== home.reference?.referenceId) return deny("invalid_reference");
+    }
+    return mock === undefined ? deny("invalid_request") : toolResult(call.id, mock);
+  }
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
       return failed(

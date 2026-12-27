@@ -25,6 +25,9 @@ const coordinatorTools = [
   "y3_bot_get_job_status",
   "y3_bot_cancel_job",
   "y3_bot_archive_job",
+  "y3_bot_read_referenced_thread",
+  "y3_bot_deliver_acceptance",
+  "y3_bot_get_acceptance_status",
 ] as const;
 export type BotCoordinatorTool = (typeof coordinatorTools)[number];
 export const coordinatorToolNames: ReadonlySet<string> = new Set(coordinatorTools);

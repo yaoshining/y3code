@@ -35,6 +35,14 @@ Ordinary Codey sessions run on all supported platforms. Y3 Strict Bots require t
 
 Each selected Skill's raw `SKILL.md` and its expanded body must fit within **128 KiB (131,072 bytes)** each. A pre-check identifies incompatible files by Skill name, size when available, and reason. Fix reported Skills and explicitly save their authorization before launching a Strict Bot session. Codey separately checks the expanded body when the Skill is used.
 
+### Reference a thread from Bot Home
+
+Attach an ordinary thread in the Home composer to let the Bot read it. The thread must be on the same host and in a project allowed under **Bot Settings → Project authorizations**. A reference gives temporary access to the thread’s conversation, not permission to edit it or send it a message.
+
+To send work back for review, open **Thread references and acceptance** in Home and confirm **Authorize acceptance delivery** on that reference. This allows one report; the confirmation does not send a report by itself. After delivery, open the target thread to review the report, then select **Approve** or **Request changes** on its receipt when it is awaiting a verdict. Receipt updates do not start a Home conversation. **Revoke access** permanently ends the reference’s read and delivery permission without removing reports already sent.
+
+Use **Plan mode** to review references and discuss work without dispatching jobs or sending acceptance reports. For a writable Bot, switch to **Execution mode** and send a new Home message when you want it to act. A read-only Bot cannot be unlocked by changing modes.
+
 ## Project configuration
 
 Install a Codey build that includes [project configuration support](https://github.com/yaoshining/codey/pull/90)

@@ -103,12 +103,12 @@ export interface T3McpToolDefinition {
   readonly displayName: string;
   readonly labels: readonly [action: string, running: string, completed: string, detail: string];
   readonly icon: "t3-code" | "browser" | "device" | "pull-request";
-  readonly summaryAction: T3McpToolSummaryAction;
+  readonly summaryAction: T3McpToolSummaryAction | null;
 }
 
 function tool(
   labels: T3McpToolDefinition["labels"],
-  summaryAction: T3McpToolSummaryAction,
+  summaryAction: T3McpToolDefinition["summaryAction"],
   icon: T3McpToolDefinition["icon"] = "t3-code",
   displayName = `${labels[0]} ${labels[3]}`,
 ): T3McpToolDefinition {
@@ -136,7 +136,24 @@ const PULL_REQUEST_SEARCH = tool(
   "pull-request",
 );
 
+const BOT_HOME_TOOL_DEFINITIONS = {
+  y3_bot_read_referenced_thread: tool(["Read", "Reading", "Read", "a referenced thread"], null),
+  y3_bot_deliver_acceptance: tool(
+    ["Deliver", "Delivering", "Delivered", "an acceptance report"],
+    null,
+  ),
+  y3_bot_get_acceptance_status: tool(["Check", "Checking", "Checked", "acceptance status"], null),
+  y3_bot_start_job: tool(["Start", "Starting", "Started", "a Bot job"], null),
+  y3_bot_send_job_message: tool(["Send", "Sending", "Sent", "a Bot job message"], null),
+  y3_bot_cancel_job: tool(["Cancel", "Canceling", "Canceled", "a Bot job"], null),
+  y3_bot_archive_job: tool(["Archive", "Archiving", "Archived", "a Bot job"], null),
+  y3_bot_list_projects: tool(["List", "Listing", "Listed", "authorized Bot projects"], null),
+  y3_bot_list_jobs: tool(["List", "Listing", "Listed", "Bot jobs"], null),
+  y3_bot_get_job_status: tool(["Check", "Checking", "Checked", "Bot job status"], null),
+};
+
 const T3_MCP_TOOL_DEFINITIONS = {
+  ...BOT_HOME_TOOL_DEFINITIONS,
   link_pull_request: tool(
     ["Link", "Linking", "Linked", "a pull request"],
     "link-pr",
@@ -528,17 +545,22 @@ function parseT3McpToolName(value: string): string | null {
     const { server, tool } = mcpMatch.groups;
     return server !== undefined &&
       tool !== undefined &&
-      T3_MCP_SERVER_ALIASES.has(server.toLowerCase())
+      (T3_MCP_SERVER_ALIASES.has(server.toLowerCase()) ||
+        (server.toLowerCase() === "t3-bot" && isBotCoordinatorToolId(tool)))
       ? tool
       : null;
   }
 
   const namespaceMatch =
-    /^(?<server>t3[-_]code[-_]direct|t3-code|t3_code|t3code)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
+    /^(?<server>t3[-_]code[-_]direct|t3-code|t3_code|t3code|t3-bot)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
       label,
     );
   if (namespaceMatch?.groups) {
-    return namespaceMatch.groups.tool ?? null;
+    const { server, tool } = namespaceMatch.groups;
+    return tool !== undefined &&
+      (server?.toLowerCase() !== "t3-bot" || isBotCoordinatorToolId(tool))
+      ? tool
+      : null;
   }
 
   const prefixed = /^(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(label);
@@ -560,6 +582,10 @@ export function isT3McpServerName(server: string): boolean {
 export function resolveT3McpToolId(toolName: string | null | undefined): string | null {
   const name = toolName == null ? null : resolveT3McpToolName(toolName);
   return name !== null && Object.hasOwn(T3_MCP_TOOLS, name) ? name : null;
+}
+
+export function isBotCoordinatorToolId(id: string | null): boolean {
+  return id !== null && (id === "t3_thread_read" || Object.hasOwn(BOT_HOME_TOOL_DEFINITIONS, id));
 }
 
 type SummaryInput = Readonly<Record<string, unknown>>;

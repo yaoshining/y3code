@@ -70,6 +70,10 @@ The authority boundary is separate from clearing context. [Orchestrator](../../a
 
 An assignment grants execution authority, not ownership. Project revocation or Bot deletion detaches the ordinary thread and restores its settings; only threads with positive Bot origin enter the deletion fence, even when a Worker points back to an ordinary origin. Keep workspace guards at the host boundary: private, stale, and unauthorized Bot scopes must not gain Git, scripts or worktree execution through a client shortcut or direct call. A database with assignments must keep them fail-closed with Bots off.
 
+## Home thread references
+
+[Home reference admission](../../apps/server/src/y3-bots/BotThreadReferences.ts) binds a verified composer chip to an ordinary same-host thread and its current authorization. Keep the [provider projection](../../packages/shared/src/composerContextReferences.ts) on that path: Home's `<t3_context>` gets opaque reference guidance, not the ordinary locator or transcript. A read grant never implies a delivery grant; revocation is permanent for that reference. The target may receive the idempotent handoff, but Home receipts and verdicts remain passive. Coordinator writes require Execution in both the running turn and the current Home, independently of the Bot's permission ceiling.
+
 ## Rebase checklist
 
 - With Bots off, do not initialize Bot state on a fresh database. Upgrade the write guards for existing tombstones and keep persisted Bot-owned threads blocked rather than opening them as ordinary threads. With Bots on, Bot behavior remains scoped to the host/environment, including over relay/tunnel.

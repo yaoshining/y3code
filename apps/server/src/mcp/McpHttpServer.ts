@@ -20,11 +20,13 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
 import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import { coordinatorResult } from "../y3-bots/BotCoordinatorErrors.ts";
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   AuthSessionId,
   DeviceToolError,
   managedCapabilityDenial,
+  BotCoordinatorToolError,
   OrchestratorMcpFailure,
   PreviewAutomationError,
   ProviderInteractionMode,
@@ -1386,6 +1388,8 @@ const SCREENSHOT_TOOLS: ReadonlySet<string> = new Set([
 
 /** A screenshot tool's images and details, in the shape an MCP result takes on a tool item. */
 const isCallToolResult = Schema.is(McpSchema.CallToolResult);
+const coordinatorErrorJson = Schema.fromJsonString(BotCoordinatorToolError);
+const decodeCoordinatorError = Schema.decodeUnknownOption(coordinatorErrorJson);
 
 function screenshotToolOutput(result: unknown): Record<string, unknown> | undefined {
   if (!isCallToolResult(result) || result.isError === true) return undefined;
@@ -1505,17 +1509,44 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
             },
             () =>
               Effect.withFiber((fiber) => {
-                const caller = Context.getOrUndefined(
+                const invocation = Context.getOrUndefined(
                   fiber.context,
                   McpInvocationContext.McpInvocationContext,
-                )?.thread;
+                );
+                const caller = invocation?.thread;
                 const toolClass = coordinatorToolNames.has(name) ? "coordinator" : "standard";
                 const denied = () =>
                   new McpSchema.InvalidParams({ message: `Bot policy does not allow '${name}'.` });
                 if (toolClass === "coordinator") {
-                  if (caller === undefined || caller.subagent) return Effect.fail(denied());
                   // Coordinator handlers verify the live Home turn under the Bot mutation lock.
-                  return options.handle(payload);
+                  return options.handle(payload).pipe(
+                    Effect.flatMap((result) => {
+                      if (!isCallToolResult(result) || !result.isError)
+                        return Effect.succeed(result);
+                      const item = result.content[0];
+                      if (item?.type !== "text") return Effect.succeed(result);
+                      const parsed = decodeCoordinatorError(item.text);
+                      if (Option.isNone(parsed)) return Effect.succeed(result);
+                      const botCaller =
+                        caller === undefined ||
+                        invocation?.client !== undefined ||
+                        parsed.value.reason === "internal"
+                          ? Effect.succeed(false)
+                          : bots
+                              .ownsThread(caller.threadId)
+                              .pipe(Effect.orElseSucceed(() => false));
+                      return botCaller.pipe(
+                        Effect.map((isBotCaller) =>
+                          isBotCaller
+                            ? BotHandlers.coordinatorRefusal(parsed.value)
+                            : new McpSchema.CallToolResult({
+                                ...result,
+                                structuredContent: parsed.value,
+                              }),
+                        ),
+                      );
+                    }),
+                  );
                 }
                 if (caller === undefined) return options.handle(payload);
                 return bots
@@ -1541,8 +1572,18 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                         botReadOnlyMcpTools.has(name) &&
                         (names.includes("t3-code") || names.includes(`t3-code/${name}`));
                       const proposal = hasBotProposalToolGrant(name, names);
-                      if (!read && !delegated && !proposal) return yield* denied();
-                      return yield* options.handle(payload);
+                      if (read || delegated || proposal) return yield* options.handle(payload);
+                      if (
+                        name !== "t3_thread_read" ||
+                        !(yield* bots.isHomeChat(caller.threadId).pipe(Effect.mapError(denied)))
+                      )
+                        return yield* denied();
+                      const result = {
+                        ...coordinatorResult("reference_required"),
+                        action:
+                          "Ask the user to attach the thread in Bot Home and call y3_bot_read_referenced_thread with the referenceId from the prompt.",
+                      };
+                      return BotHandlers.coordinatorRefusal(result);
                     }),
                   )
                   .pipe(Effect.catchTags({ Y3BotsError: () => Effect.fail(denied()) }));

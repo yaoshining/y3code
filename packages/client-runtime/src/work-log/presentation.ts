@@ -11,8 +11,10 @@ import {
 } from "@t3tools/contracts";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import {
+  isBotCoordinatorToolId,
   resolveT3McpSummaryAction,
   resolveT3McpToolDefinition,
+  resolveT3McpToolId,
   type T3McpToolDefinition,
   type T3McpToolSummaryAction,
 } from "@t3tools/shared/t3McpToolPresentation";
@@ -28,7 +30,7 @@ import {
   fileChangeOperation,
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
-import { toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
+import { compactDynamicToolOutput, toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
 
 import {
   summarizeT3ToolCalls,
@@ -335,7 +337,7 @@ export function resolveWorkEntryToolPresentation(
     workEntryToolInput(entry),
   );
   const output = workEntryToolOutput(entry);
-  const failed = definition !== null && t3ToolResultIndicatesFailure(output);
+  const failed = definition !== null && t3WorkEntryResultIndicatesFailure(entry);
   const status = entry.toolLifecycleStatus ?? fallbackStatus;
   const presentation = resolveT3McpToolPresentation(
     definition,
@@ -343,7 +345,12 @@ export function resolveWorkEntryToolPresentation(
     entry.toolData,
     resolve,
   );
-  if (definition === null || presentation === null || failed || status !== "completed") {
+  if (
+    definition?.summaryAction == null ||
+    presentation === null ||
+    failed ||
+    status !== "completed"
+  ) {
     return presentation;
   }
   const outcomeLabel = t3ToolOutcomeLabel(
@@ -367,6 +374,18 @@ function workLogEntryIsToolLike(entry: WorkLogPresentationEntry): boolean {
   return entry.itemType !== undefined && isToolLifecycleItemType(entry.itemType);
 }
 
+function t3WorkEntryResultIndicatesFailure(
+  entry: Pick<WorkLogPresentationEntry, "label" | "structuredPayload" | "toolData" | "toolTitle">,
+): boolean {
+  const name = workEntryToolName(entry);
+  const output = workEntryToolOutput(entry);
+  return (
+    t3ToolResultIndicatesFailure(output) ||
+    (isBotCoordinatorToolId(resolveT3McpToolId(name)) &&
+      compactDynamicToolOutput(output, name)?.isError === true)
+  );
+}
+
 function workEntryIndicatesToolFailureFromOutput(
   entry: WorkLogPresentationEntry,
   includeCommand: boolean,
@@ -384,7 +403,7 @@ function workEntryIndicatesToolFailureFromOutput(
   if (!workLogEntryIsToolLike(entry) || entry.itemType === "reasoning") return false;
   if (
     resolveT3McpToolDefinition(workEntryToolName(entry)) &&
-    t3ToolResultIndicatesFailure(workEntryToolOutput(entry))
+    t3WorkEntryResultIndicatesFailure(entry)
   ) {
     return true;
   }
@@ -838,7 +857,8 @@ function t3ToolSummaryCall(entry: WorkLogPresentationEntry): T3ToolSummaryCall {
     outcome:
       entry.toolLifecycleStatus === "failed" ||
       entry.toolLifecycleStatus === "declined" ||
-      entry.tone === "error"
+      entry.tone === "error" ||
+      t3WorkEntryResultIndicatesFailure(entry)
         ? "failed"
         : entry.toolLifecycleStatus === "completed"
           ? "completed"

@@ -167,17 +167,23 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
 
-export const actsAsCaller = <P, A, E, R>(
+export const actsAsCallerWithDenial = <P, A, E, R, D>(
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
+  denial: (error: OrchestratorMcpFailure) => D,
 ) =>
   declare(
     (params: P) =>
       requireThreadCaller.pipe(
         Effect.andThen(writingCaller),
+        Effect.mapError(denial),
         Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
       ),
     undefined,
   );
+
+export const actsAsCaller = <P, A, E, R>(
+  handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
+) => actsAsCallerWithDenial(handle, (error) => error);
 
 /**
  * Changes something that belongs to no thread, such as a pending upload or a

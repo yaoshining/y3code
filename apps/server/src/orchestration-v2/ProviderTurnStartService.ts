@@ -57,7 +57,9 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { acceptanceModeAction } from "../y3-bots/BotCoordinatorErrors.ts";
 import * as BotExecutionBridge from "../y3-bots/BotExecutionBridge.ts";
+import { acceptanceMessagePrefix } from "../y3-bots/BotThreadReferences.ts";
 import {
   makeFindRemovedWorktree,
   makeRestoreMissingWorktree,
@@ -983,6 +985,8 @@ export const layer: Layer.Layer<
         modelSelection: run.modelSelection,
         runtimeMode: projection.thread.runtimeMode,
       };
+      const acceptanceCheck = bots.checkAcceptanceTurn(botTurn);
+      const acceptanceAdmission = yield* Effect.result(acceptanceCheck);
       const botAdmission = bots.beforeTurn(botTurn);
       const admission = yield* Effect.result(botAdmission);
       const botPolicy = admission._tag === "Success" ? admission.success : undefined;
@@ -998,8 +1002,12 @@ export const layer: Layer.Layer<
             };
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
-      if (admission._tag === "Failure") {
-        if (rootNode === undefined || attempt === undefined) return yield* admission.failure;
+      const acceptanceFailure =
+        acceptanceAdmission._tag === "Failure" ? acceptanceAdmission.failure : undefined;
+      const authorizationFailure =
+        acceptanceFailure ?? (admission._tag === "Failure" ? admission.failure : undefined);
+      if (authorizationFailure !== undefined) {
+        if (rootNode === undefined || attempt === undefined) return yield* authorizationFailure;
         yield* writeBeforeStart({
           run,
           rootNode,
@@ -1012,8 +1020,16 @@ export const layer: Layer.Layer<
           itemProviderThreadId: run.providerThreadId,
           item: {
             type: "error",
-            title: "Bot turn refused",
-            failure: makeProviderFailure({ message: "This Bot turn is no longer authorized." }),
+            title:
+              acceptanceFailure === undefined ? "Bot turn refused" : "Acceptance handoff refused",
+            failure: makeProviderFailure({
+              message:
+                acceptanceFailure === undefined
+                  ? "This Bot turn is no longer authorized."
+                  : acceptanceFailure.coordinatorReason === "invalid_request"
+                    ? `${acceptanceFailure.message} ${acceptanceModeAction}`
+                    : acceptanceFailure.message,
+            }),
           },
         });
         return;
@@ -1675,36 +1691,35 @@ export const layer: Layer.Layer<
         return;
       }
       const nativeSession = sessionResult.success;
-      const recheckBotAdmission =
-        botPolicy === undefined
-          ? Effect.void
-          : Effect.gen(function* () {
-              const live = yield* botAdmission;
-              if (
-                live === undefined ||
-                live.readOnly !== botPolicy.readOnly ||
-                live.runtimeMode !== botPolicy.runtimeMode ||
-                live.tools.skills.join("\0") !== botPolicy.tools.skills.join("\0") ||
-                live.tools.mcpServers.join("\0") !== botPolicy.tools.mcpServers.join("\0")
-              )
-                return yield* new ProviderTurnStartError({
-                  runId,
-                  cause: "Bot permissions changed while preparing this turn.",
-                });
-            }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: nativeSession.driver,
-                    threadId,
-                    providerThreadId: providerThread.id,
-                    runId,
-                    cause,
-                  }),
-              ),
-            );
+      const recheckBotAdmission = Effect.gen(function* () {
+        yield* acceptanceCheck;
+        if (botPolicy === undefined) return;
+        const live = yield* botAdmission;
+        if (
+          live === undefined ||
+          live.readOnly !== botPolicy.readOnly ||
+          live.runtimeMode !== botPolicy.runtimeMode ||
+          live.tools.skills.join("\0") !== botPolicy.tools.skills.join("\0") ||
+          live.tools.mcpServers.join("\0") !== botPolicy.tools.mcpServers.join("\0")
+        )
+          return yield* new ProviderTurnStartError({
+            runId,
+            cause: "Bot permissions changed while preparing this turn.",
+          });
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver: nativeSession.driver,
+              threadId,
+              providerThreadId: providerThread.id,
+              runId,
+              cause,
+            }),
+        ),
+      );
       const session: ProviderAdapter.ProviderAdapterSessionRuntime =
-        botPolicy === undefined
+        botPolicy === undefined && !run.userMessageId.startsWith(acceptanceMessagePrefix)
           ? nativeSession
           : {
               ...nativeSession,
@@ -1956,6 +1971,7 @@ export const layer: Layer.Layer<
         providerMessage: promptMessage,
         manualResume,
         session,
+        projectMessage: bots.projectHomeMessage,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =

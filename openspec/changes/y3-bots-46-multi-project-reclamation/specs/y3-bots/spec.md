@@ -99,15 +99,46 @@ Home SHALL coordinate project work without inheriting the Job Chat's workspace a
 #### Scenario: Coordinate work from Home
 
 - **WHEN** the current Bot's Home calls the coordinator tools
-- **THEN** the host SHALL expose exactly seven coordination operations to Home only: `y3_bot_list_projects`, `y3_bot_list_jobs`, `y3_bot_start_job`, `y3_bot_send_job_message`, `y3_bot_get_job_status`, `y3_bot_cancel_job`, and `y3_bot_archive_job`
+- **THEN** the host SHALL expose exactly ten coordination operations to interactive Home only: `y3_bot_list_projects`, `y3_bot_list_jobs`, `y3_bot_start_job`, `y3_bot_send_job_message`, `y3_bot_get_job_status`, `y3_bot_cancel_job`, `y3_bot_archive_job`, `y3_bot_read_referenced_thread`, `y3_bot_deliver_acceptance`, and `y3_bot_get_acceptance_status`
 - **AND** it SHALL re-check authority for every call, deduplicate retried start and follow-up requests, and require an authorized project for Job Chat execution
 - **AND** a Job Chat's Workers SHALL stay in that chat's project; Job Chats, Workers, and assigned ordinary threads SHALL NOT get the Home tools.
+
+#### Scenario: Keep coordinator writes behind the Home interaction mode
+
+- **WHEN** an operator changes a writable Home between Plan and Execution
+- **THEN** the host SHALL update only the Home interaction mode, not its model, workspace, or runtime permission ceiling
+- **AND** it SHALL reject writes unless both the calling turn and the current Home allow execution; an effectively read-only Home SHALL NOT gain execution authority
+- **AND** Plan mode SHALL allow scoped reads but block Job dispatch, follow-up, cancellation, archival, and acceptance delivery.
 
 #### Scenario: Report without starting Home work
 
 - **WHEN** Job Chat work completes, fails or needs owner action
 - **THEN** Home SHALL show a durable, deduplicated report card with the affected job and status
 - **AND** reports SHALL NOT enqueue a Home prompt, generate a Home run, or answer an approval.
+
+### Requirement: Scoped Home thread references and acceptance handoff
+
+An authorized Home thread chip SHALL grant only bounded read access to the referenced ordinary thread. Access SHALL be host-bound, time-limited, and revocable, and SHALL NOT require the generic orchestration MCP toolkit.
+
+#### Scenario: Attach a thread to the current Home turn
+
+- **WHEN** a Home user submits a verified thread chip for an active ordinary thread in an authorized project on the Bot host
+- **THEN** the provider-facing context SHALL carry an opaque reference and scoped read instructions instead of the ordinary thread locator or transcript
+- **AND** the host SHALL revalidate the grant on use and limit the read to paginated user and assistant text
+- **AND** a raw thread ID, an unverified chip, an unauthorized project, or a cross-host target SHALL NOT confer access.
+
+#### Scenario: Deliver a report and record a human verdict
+
+- **WHEN** an operator separately confirms one-time delivery access and an eligible Execution turn uses that grant
+- **THEN** the host SHALL queue one idempotent acceptance report in the referenced thread without transferring ownership or changing its configuration
+- **AND** Home SHALL show the receipt and a link to the ordinary thread without prompting or waking Home
+- **AND** an authorized human MAY approve or request changes when the receipt awaits a verdict; delivery alone SHALL NOT imply approval.
+
+#### Scenario: Permanently revoke a reference
+
+- **WHEN** an operator revokes a reference, or the host invalidates it after project authorization loss or target archive or deletion
+- **THEN** that reference SHALL no longer grant reading or delivery, even if the underlying project or target becomes eligible again
+- **AND** an already sent report SHALL remain in the target thread, with its receipt distinguishable from revocation before delivery.
 
 ### Requirement: Safe individual Job Chat lifecycle
 

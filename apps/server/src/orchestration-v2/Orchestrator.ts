@@ -5,6 +5,7 @@ import {
   BotThreadLaunch,
   isBotThread,
 } from "../y3-bots/BotExecutionBridge.ts";
+import { acceptanceMessagePrefix } from "../y3-bots/BotThreadReferences.ts";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import type {
@@ -13982,6 +13983,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Queued run ${queuedRun.id} is missing message or execution state.`,
+      });
+    }
+    if (queuedMessage.id.startsWith(acceptanceMessagePrefix)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Acceptance handoffs must start as their own turn and cannot be promoted to Steer.",
       });
     }
     if (

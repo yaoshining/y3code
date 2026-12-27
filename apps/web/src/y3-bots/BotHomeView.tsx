@@ -113,6 +113,7 @@ import { BotChatRegenerateTitleButton } from "./BotChatRegenerateTitleButton";
 import { useBotThreadAuthority, y3Bots } from "./state";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { BotThreadAssignmentActions } from "./BotThreadAssignmentDialog";
+import { BotHomeMode, BotHomeReferences } from "./BotHomeReferences";
 
 const tabs = [
   { id: "chat", label: msg({ context: "Bot conversation tab" })`Chat`, icon: MessageSquareIcon },
@@ -244,6 +245,7 @@ export function BotHomeView({
         <BotHome
           environmentId={environmentId}
           detail={detail}
+          detailFresh={query.isSuccess && !query.isPending}
           chat={chat}
           tab={tab}
           requestedWorker={worker}
@@ -275,6 +277,7 @@ export function BotHomeView({
 function BotHome({
   environmentId,
   detail,
+  detailFresh,
   chat,
   tab,
   requestedWorker,
@@ -283,6 +286,7 @@ function BotHome({
 }: {
   environmentId: EnvironmentId;
   detail: BotDetail;
+  detailFresh: boolean;
   chat: BotChat;
   tab: BotHomeTab;
   requestedWorker: BotWorker | undefined;
@@ -546,6 +550,10 @@ function BotHome({
           <BotChatView
             environmentId={environmentId}
             detail={detail}
+            homeControlsReady={
+              detailFresh && (summary === undefined || summary.status === "active")
+            }
+            homeIndexReadOnly={summary?.permissionCeiling === "read-only"}
             chat={chat}
             panel={panel}
             context={
@@ -888,6 +896,8 @@ function BotChatTree({
 function BotChatView({
   environmentId,
   detail,
+  homeControlsReady,
+  homeIndexReadOnly,
   chat,
   panel,
   context,
@@ -906,6 +916,8 @@ function BotChatView({
   chat: BotChat;
   panel: BotPanel;
   context: React.ReactNode;
+  homeControlsReady: boolean;
+  homeIndexReadOnly: boolean;
   workers: readonly BotWorker[];
   canDelegate: boolean;
   onDelegate: () => void;
@@ -967,6 +979,9 @@ function BotChatView({
     narrowCeiling(bot.permissionCeiling, chat.permissionCeiling),
     managed?.limits?.maxRuntimeMode ?? "full-access",
   );
+  const homeActionsActive =
+    homeControlsReady && connected && bot.status === "active" && chat.status === "active";
+  const homeReadOnly = ceiling === "read-only" || homeIndexReadOnly;
   const shellSelection = chat.kind === "home" ? shell?.modelSelection : undefined;
   const model = shellSelection
     ? {
@@ -1096,6 +1111,31 @@ function BotChatView({
                   <T>Start a Bot turn before delegating a Worker.</T>
                 )}
               </p>
+            )}
+            {chat.kind === "home" && (
+              <>
+                <BotHomeMode
+                  key={`mode:${chat.id}`}
+                  environmentId={environmentId}
+                  chat={chat}
+                  active={
+                    homeActionsActive &&
+                    shell !== null &&
+                    shell.archivedAt === null &&
+                    shell.deletedAt === null
+                  }
+                  readOnly={homeReadOnly}
+                />
+                <BotHomeReferences
+                  key={`references:${chat.id}`}
+                  environmentId={environmentId}
+                  detail={detail}
+                  chat={chat}
+                  active={homeActionsActive}
+                  readOnly={homeReadOnly}
+                  projectLabel={projectLabel}
+                />
+              </>
             )}
             {chat.kind === "home" && chat.homeModelSyncPending && <BotHomeModelSyncNotice />}
             {connected && recovery !== "supported" && bot.status !== "archived" && (

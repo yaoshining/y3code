@@ -39,6 +39,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { isSameSchedule, nextScheduledRunAt } from "../scheduledTasks/Schedule.ts";
 import { BotDispatch, BotExecutionBridge, toModelSelection } from "./BotExecutionBridge.ts";
+import { coordinatorError } from "./BotCoordinatorErrors.ts";
 import { makeRunStore, type StoredBotRun } from "./BotRunStore.ts";
 import { resolveNativeBotRun } from "./BotRunAttribution.ts";
 import * as BotSessions from "./BotSessions.ts";
@@ -477,6 +478,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
       ceiling: narrowerBotCeiling(chat.permissionCeiling, callerCeiling),
       runtimeMode: "approval-required",
     });
+    if (policy.readOnly) return yield* coordinatorError("read_only_policy");
     const id = BotRunId.make(yield* random.uuidV4());
     const now = yield* timestamp;
     const run: StoredBotRun = {

@@ -71,6 +71,9 @@ import { resolveNativeBotRun } from "./BotRunAttribution.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { makeRunStore } from "./BotRunStore.ts";
 import * as BotStore from "./BotStore.ts";
+import * as BotThreadReferences from "./BotThreadReferences.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { directoryIdentity } from "./BotDeletionPaths.ts";
 import { makeWorkerStore, type StoredBotWorker } from "./BotWorkerStore.ts";
 
@@ -226,6 +229,11 @@ interface ExecutionBridge {
   readonly requireCapability: (
     input: Parameters<ExecutionBridge["capability"]>[0] & { readonly botId?: BotRecord["id"] },
   ) => Check<CodeyBotProtocol | undefined>;
+  readonly checkAcceptanceTurn: (input: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+    readonly runtimeMode: RuntimeMode;
+  }) => Effect.Effect<void, Y3BotsError>;
   readonly beforeTurn: (input: {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
@@ -253,6 +261,9 @@ interface ExecutionBridge {
     | undefined
   >;
   readonly beforeDispatch: (command: BotCommand) => Check<OrchestrationV2ServerCommand>;
+  readonly projectHomeMessage: (
+    input: Pick<OrchestrationV2ConversationMessage, "threadId" | "id" | "text" | "context">,
+  ) => Check<string | undefined>;
   readonly onWorkspacePrepared: (
     threadId: ThreadId,
     events: readonly OrchestrationV2DomainEvent[],
@@ -404,8 +415,13 @@ const disabled: ExecutionBridge = {
   requireCapability: () => Effect.fail(disabledError),
   resolveMcpCompatibility: disabledMcpCompatibility,
   bindMcpRoute: disabledMcpCompatibility,
+  checkAcceptanceTurn: ({ messageId }) =>
+    messageId.startsWith(BotThreadReferences.acceptanceMessagePrefix)
+      ? Effect.fail(disabledError)
+      : Effect.void,
   beforeTurn: () => Effect.undefined,
   onMessageAccepted: () => Effect.void,
+  projectHomeMessage: () => Effect.undefined,
   onWorkspacePrepared: () => Effect.void,
   context: () => Effect.succeed(""),
   tools: () => Effect.undefined,
@@ -485,6 +501,8 @@ const makeWorkspacePathGuard = Effect.gen(function* () {
 const make = Effect.gen(function* () {
   const store = yield* BotStore.BotStore;
   const runs = yield* makeRunStore;
+  const references = yield* BotThreadReferences.make;
+  const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const workers = yield* makeWorkerStore;
   const random = yield* SecureRandom.SecureRandom;
   const memory = yield* BotMemory.BotMemory;
@@ -1697,11 +1715,32 @@ const make = Effect.gen(function* () {
       store.deletedThreadOwner(threadId).pipe(Effect.map((owner) => owner?.draining === 0)),
     permissions,
     assertThreadWritable: beforeThreadMutation,
+    projectHomeMessage: Effect.fn("BotExecutionBridge.projectHomeMessage")(function* (message) {
+      if (!isBotThread(message.threadId)) return undefined;
+      if (
+        !collectComposerContextReferences(message.text).some(({ kind }) => kind === "thread") &&
+        !message.context?.records.some(({ kind }) => kind === "thread")
+      )
+        return undefined;
+      const chat = yield* store.findChatByThread(message.threadId);
+      if (chat?.kind !== "home") return undefined;
+      const bot = yield* store.find(chat.botId);
+      if (bot === undefined || bot.hostEnvironmentId !== (yield* identity.getEnvironmentId))
+        return yield* new Y3BotsError({ code: "forbidden" });
+      return yield* references.projectPrompt(bot, message.id, message);
+    }),
     beforeThreadMutation: Effect.fn("BotExecutionBridge.checkAuthorityCommit")(function* (
       command: BotCommand,
       cascadeIds = [],
     ) {
       yield* beforeCommand(command, cascadeIds);
+      const delivery = yield* BotThreadReferences.AcceptanceDispatch;
+      if (
+        command.type === "message.dispatch" &&
+        delivery?.commandId === command.commandId &&
+        delivery.threadId === command.threadId
+      )
+        yield* delivery.check;
       if (
         command.type === "runtime-request.respond" &&
         command.decision?.startsWith("accept") &&
@@ -1768,6 +1807,9 @@ const make = Effect.gen(function* () {
     ),
     onMessageAccepted: Effect.fn("BotExecutionBridge.onMessageAccepted")(
       function* (command, events) {
+        const delivery = yield* BotThreadReferences.AcceptanceDispatch;
+        if (delivery?.commandId === command.commandId && delivery.threadId === command.threadId)
+          yield* delivery.record(events);
         const admitted = command[BotMessageAdmission];
         if (admitted === undefined || !isOwnerWorkerMessage(command)) return;
         const { bot, chat, worker } = yield* checkOwnedThread(command.threadId, true, true);
@@ -1789,6 +1831,24 @@ const make = Effect.gen(function* () {
           bot.authVersion
         )
           return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+        if (
+          chat.kind === "home" &&
+          chat.id === bot.homeChatId &&
+          worker === undefined &&
+          command[NativeBotDispatch] === true &&
+          command.scheduledTaskId === undefined &&
+          command.linkedSender === undefined &&
+          bot.hostEnvironmentId === (yield* identity.getEnvironmentId)
+        ) {
+          const saved = events.find(
+            (event) =>
+              event.type === "message.updated" &&
+              event.threadId === command.threadId &&
+              event.payload.id === command.messageId,
+          );
+          if (saved?.type === "message.updated" && saved.payload.context?.guest === undefined)
+            yield* references.admit(bot, command.messageId, saved.payload);
+        }
         if (worker === undefined || admitted.policy === undefined) return;
         const native = events.find(
           (event) =>
@@ -1864,6 +1924,7 @@ const make = Effect.gen(function* () {
         }
       },
     ),
+    checkAcceptanceTurn: (input) => BotThreadReferences.checkAcceptanceTurn(sql, input),
     beforeTurn: (input) =>
       beforeThreadMutation(input.threadId).pipe(
         Effect.andThen(ownsThread(input.threadId)),

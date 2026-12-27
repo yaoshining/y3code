@@ -119,6 +119,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
+import { localHistoryVisibility } from "./localHistoryVisibility.ts";
 
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import {
@@ -11426,14 +11427,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         return undefined;
       }
       // History hides rolled-back runs and queued input that never ran (see eligibleItems).
-      const visibleRow = (row: Statement.Fragment, run: Statement.Fragment) => sql`
-        (${run}.status IS NULL OR ${run}.status <> 'rolled_back')
-        AND NOT (
-          ${row}.type = 'user_message'
-          AND COALESCE(${run}.status IN ('queued', 'cancelled'), 0)
-          AND json_extract(${row}.payload_json, '$.inputIntent') = 'queued_turn'
-          AND (${run}.status = 'queued' OR json_extract(${run}.payload_json, '$.startedAt') IS NULL)
-        )`;
+      const visibleRow = (row: Statement.Fragment, run: Statement.Fragment) =>
+        localHistoryVisibility(
+          sql,
+          run,
+          sql`${row}.type = 'user_message'
+          AND json_extract(${row}.payload_json, '$.inputIntent') = 'queued_turn'`,
+        );
       // The prompt must start the turn the window is inside. A later turn start, such as a
       // wake's notification or another user turn, means the window belongs to a different turn,
       // including one that starts at the window's first row.

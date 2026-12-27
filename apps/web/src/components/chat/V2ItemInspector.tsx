@@ -1,4 +1,4 @@
-import { T, Var, useGT } from "gt-react";
+import { T, Var, useGT, useMessages } from "gt-react";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type {
   EnvironmentId,
@@ -7,6 +7,7 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
+  botCoordinatorToolFailureReason,
   fileReadExcerpt,
   fileSearchFailureText,
   isJsonToolText,
@@ -18,6 +19,7 @@ import {
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
+import { botCoordinatorRemedy } from "~/y3-bots/botCoordinatorCopy";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
@@ -140,6 +142,7 @@ function useFetchedTurnItem(
   skip = false,
 ) {
   const gt = useGT();
+  const m = useMessages();
   const wireItem = projectedItem.item;
   const fetches = !skip && turnItemNeedsDetailFetch(wireItem);
   const detail = useTurnItemDetail(
@@ -155,11 +158,13 @@ function useFetchedTurnItem(
   );
   const fetchedItem = detail.data?.item;
   const item = fetchedItem?.type === wireItem.type ? fetchedItem : wireItem;
+  const refusal =
+    botCoordinatorToolFailureReason(item) ?? botCoordinatorToolFailureReason(wireItem);
   return {
     item,
     output: {
-      output: turnItemOutputText(item),
-      images: turnItemOutputImages(item),
+      output: refusal ? m(botCoordinatorRemedy[refusal]) : turnItemOutputText(item),
+      images: refusal ? [] : turnItemOutputImages(item),
       environmentId,
       pending: item === wireItem && detail.isPending,
       error:

@@ -736,8 +736,8 @@ it.each([
       expect(sends[0]).toMatchObject({
         threadId: thread.id,
         text: "Review the report",
-        modelSelection: { instanceId: "codex", model: "gpt-5.5" },
       });
+      expect(sends[0]).not.toHaveProperty("modelSelection");
       expect(sends[0]?.attachments.map((attachment) => attachment.name)).toEqual([
         "bot-report.png",
       ]);

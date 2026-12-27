@@ -1,8 +1,11 @@
 import {
+  BotCoordinatorReason,
+  BotCoordinatorToolError,
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
 
 import {
   HTML_RENDER_TOOL_NAME,
@@ -15,7 +18,7 @@ import {
   readMcpAppReference,
   type McpAppReference,
 } from "./mcpApp.ts";
-import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
+import { isBotCoordinatorToolId, resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 const HOME_WIDGET_SET_TOOL_NAME = "t3_widget_set";
@@ -40,15 +43,18 @@ interface ResultReadBudget {
   remainingBytes: number;
   remainingNodes: number;
   exceeded: boolean;
+  botCoordinator?: boolean;
 }
 
 interface ResultEnvelope {
   data?: Record<PropertyKey, unknown>;
   failed: boolean;
+  botCoordinatorReason?: BotCoordinatorReason;
 }
 
 interface CompactToolOutput {
   isError?: true;
+  botCoordinatorReason?: BotCoordinatorReason;
   threadId?: string;
   messageId?: string;
   taskId?: string;
@@ -67,6 +73,9 @@ interface CompactToolOutput {
   sentMessage?: string;
   homeWidgetId?: string;
 }
+
+const isCoordinatorReason = Schema.is(BotCoordinatorReason);
+const isCoordinatorError = Schema.is(BotCoordinatorToolError);
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
   if (depth > MAX_ENVELOPE_DEPTH || budget.remainingNodes-- <= 0) {
@@ -106,12 +115,32 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
         depth + 1,
       );
       data ??= result.data;
+      if (result.botCoordinatorReason !== undefined) return result;
       failed ||= result.failed;
       if (budget.exceeded) break;
     }
     return { ...(data === undefined ? {} : { data }), failed };
   }
   if (!Predicate.isObject(value)) return { failed: false };
+  if (budget.botCoordinator) {
+    if (value.isError === true && isCoordinatorReason(value.botCoordinatorReason)) {
+      return { failed: true, botCoordinatorReason: value.botCoordinatorReason };
+    }
+    if (
+      (value.isError === true || (value.ok === false && value.error === true)) &&
+      isCoordinatorError(value)
+    ) {
+      return { failed: true, botCoordinatorReason: value.reason };
+    }
+    if (
+      value.result !== undefined &&
+      value.structuredContent === undefined &&
+      value.content === undefined
+    ) {
+      const result = readResult(value.result, budget, depth + 1);
+      if (result.failed) return result;
+    }
+  }
   const failed =
     value.isError === true ||
     value.is_error === true ||
@@ -156,14 +185,19 @@ export function compactDynamicToolOutput(
   value: unknown,
   toolName?: string | null,
 ): CompactToolOutput | undefined {
-  const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
+  const id = resolveT3McpToolId(toolName);
+  const readsThread = id === "t3_thread_read";
   const budget: ResultReadBudget = {
     // Thread-read pages can exceed the generic envelope budget before JSON escaping.
     remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
     exceeded: false,
+    botCoordinator: isBotCoordinatorToolId(id),
   };
   const result = readResult(value, budget);
+  if (result.botCoordinatorReason !== undefined) {
+    return { isError: true, botCoordinatorReason: result.botCoordinatorReason };
+  }
   const output: CompactToolOutput = result.failed ? { isError: true } : {};
   const data = budget.exceeded ? undefined : result.data;
   if (data !== undefined) {

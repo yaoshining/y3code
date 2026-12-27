@@ -3,6 +3,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   BOT_BACKING_PROJECT_PREFIX,
+  BotAcceptanceDeliveryId,
   BotAvatarCandidateId,
   BotAvatarGenerationFailureReason,
   BotAvatarProposalId,
@@ -13,6 +14,7 @@ import {
   BotClientRequestId,
   ThreadId,
   type BotThreadAssignment,
+  BotThreadReferenceId,
   Y3_BOTS_WS_METHODS as methods,
   BotId,
   EnvironmentId,
@@ -404,7 +406,11 @@ type TestBotRpc =
   | typeof methods.restoreChat
   | typeof methods.previewDeleteChat
   | typeof methods.deleteChat
-  | typeof methods.getChatDeletionReport;
+  | typeof methods.getChatDeletionReport
+  | typeof methods.grantThreadReferenceDelivery
+  | typeof methods.revokeThreadReference
+  | typeof methods.recordAcceptanceVerdict
+  | typeof methods.setChatInteractionMode;
 type TestBotClient = {
   [Tag in TestBotRpc]?: (
     input: EnvironmentRpcInput<Tag>,
@@ -542,6 +548,138 @@ effectIt.effect("does not send avatar cancellation without settings write permis
       }),
     );
     expect(cancel).not.toHaveBeenCalled();
+  }),
+);
+
+const homeMutations = (
+  bots: ReturnType<typeof createY3BotsEnvironmentAtoms<never, never>>,
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  botId: BotId,
+) => {
+  const target = { environmentId, input: { botId, referenceId: BotThreadReferenceId.make("ref") } };
+  return [
+    {
+      command: bots.grantThreadReferenceDelivery,
+      effect: bots.grantThreadReferenceDelivery.run(registry, target),
+    },
+    {
+      command: bots.revokeThreadReference,
+      effect: bots.revokeThreadReference.run(registry, target),
+    },
+    {
+      command: bots.recordAcceptanceVerdict,
+      effect: bots.recordAcceptanceVerdict.run(registry, {
+        environmentId,
+        input: {
+          botId,
+          deliveryId: BotAcceptanceDeliveryId.make("delivery"),
+          verdict: "changes_requested",
+        },
+      }),
+    },
+    {
+      command: bots.setChatInteractionMode,
+      effect: bots.setChatInteractionMode.run(registry, {
+        environmentId,
+        input: { botId, chatId: BotChatId.make("home"), interactionMode: "plan" },
+      }),
+    },
+  ];
+};
+
+effectIt.effect("invalidates only the changed Bot's detail after scoped Home mutations", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const echo = bot("Echo");
+    const environmentId = atlas.hostEnvironmentId;
+    const reads = vi.fn(({ botId }: { botId: BotId }) =>
+      Effect.succeed({
+        bot: botId === atlas.id ? atlas : echo,
+        chats: [],
+        items: [],
+        workers: [],
+        memoryFiles: [],
+        automations: [],
+      }),
+    );
+    const grant = vi.fn(() =>
+      Effect.succeed({} as EnvironmentRpcSuccess<typeof methods.grantThreadReferenceDelivery>),
+    );
+    const revoke = vi.fn(() =>
+      Effect.succeed({} as EnvironmentRpcSuccess<typeof methods.revokeThreadReference>),
+    );
+    const verdict = vi.fn(() =>
+      Effect.succeed({} as EnvironmentRpcSuccess<typeof methods.recordAcceptanceVerdict>),
+    );
+    const mode = vi.fn(() => Effect.void);
+    const { bots, registry } = yield* mountBotClient(environmentId, {
+      [methods.get]: reads,
+      [methods.subscribeIndex]: () => Stream.never,
+      [methods.grantThreadReferenceDelivery]: grant,
+      [methods.revokeThreadReference]: revoke,
+      [methods.recordAcceptanceVerdict]: verdict,
+      [methods.setChatInteractionMode]: mode,
+    });
+    const detail = (botId: BotId) => bots.get({ environmentId, input: { botId } });
+    const atlasDetail = detail(atlas.id);
+    registry.mount(atlasDetail);
+    registry.mount(detail(echo.id));
+    const read = (botId: BotId) =>
+      AtomRegistry.getResult(registry, detail(botId), { suspendOnWaiting: true });
+    yield* read(atlas.id);
+    yield* read(echo.id);
+    for (const [index, { command, effect }] of homeMutations(
+      bots,
+      registry,
+      environmentId,
+      atlas.id,
+    ).entries()) {
+      expect(registry.get(command.permissionAtom(environmentId))).toBe(true);
+      yield* effect;
+      yield* read(atlas.id);
+      expect(reads.mock.calls.filter(([input]) => input.botId === atlas.id)).toHaveLength(
+        index + 2,
+      );
+    }
+    expect(reads.mock.calls.filter(([input]) => input.botId === echo.id)).toHaveLength(1);
+    const ref = { botId: atlas.id, referenceId: BotThreadReferenceId.make("ref") };
+    expect(grant).toHaveBeenCalledExactlyOnceWith(ref);
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(ref);
+    expect(verdict).toHaveBeenCalledExactlyOnceWith({
+      botId: atlas.id,
+      deliveryId: "delivery",
+      verdict: "changes_requested",
+    });
+    expect(mode).toHaveBeenCalledExactlyOnceWith({
+      botId: atlas.id,
+      chatId: "home",
+      interactionMode: "plan",
+    });
+  }),
+);
+
+effectIt.effect("denies scoped Home mutations on a read-only session", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const environmentId = atlas.hostEnvironmentId;
+    const unexpected = vi.fn(() => Effect.die("Unexpected RPC"));
+    const { bots, registry } = yield* mountBotClient(
+      environmentId,
+      {
+        [methods.subscribeIndex]: () => Stream.never,
+        [methods.grantThreadReferenceDelivery]: unexpected,
+        [methods.revokeThreadReference]: unexpected,
+        [methods.recordAcceptanceVerdict]: unexpected,
+        [methods.setChatInteractionMode]: unexpected,
+      },
+      [AuthOrchestrationReadScope],
+    );
+    for (const { command, effect } of homeMutations(bots, registry, environmentId, atlas.id)) {
+      expect(registry.get(command.permissionAtom(environmentId))).toBe(false);
+      yield* Effect.flip(effect);
+    }
+    expect(unexpected).not.toHaveBeenCalled();
   }),
 );
 
@@ -1511,6 +1649,12 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       Array(13).fill("EnvironmentRpcUnavailableError"),
     );
     yield* TestClock.adjust(0);
+    for (const { command, effect } of homeMutations(bots, registry, environmentId, botId)) {
+      expect(registry.get(command.permissionAtom(environmentId))).toBe(false);
+      expect(yield* Effect.flip(effect)).toMatchObject({
+        _tag: "EnvironmentRpcUnavailableError",
+      });
+    }
     expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
     expect(registry.get(bots.create.permissionAtom(environmentId))).toBe(false);
     expect(registry.get(bots.getCreateReceipt.permissionAtom(environmentId))).toBe(false);

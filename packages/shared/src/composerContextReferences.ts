@@ -519,6 +519,7 @@ function formatEnvelopeEntry(
 export function projectComposerContextForProvider(input: {
   text: string;
   records: ReadonlyArray<ComposerContextRecord>;
+  botThreadReferences?: ReadonlyMap<ComposerContextId, string>;
 }): string {
   const occurrences = collectComposerContextReferences(input.text);
   if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text);
@@ -530,16 +531,22 @@ export function projectComposerContextForProvider(input: {
   const inline = codeRanges(input.text, "inline");
   const isExample = ({ contextId, start, end }: ComposerContextReferenceOccurrence) =>
     !recordsById.has(contextId) && inline.some((code) => code.start <= start && end <= code.end);
+  const homeThreadIds = new Map<ComposerContextId, string>();
   const body = expandAssistantCitationsForProvider(
-    replaceComposerContextReferences(input.text, (occurrence) =>
-      isExample(occurrence)
-        ? occurrence.source
-        : formatComposerContextProviderMarker(
-            recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
-            occurrence.label,
-            occurrence.contextId,
-          ),
-    ),
+    replaceComposerContextReferences(input.text, (occurrence) => {
+      if (isExample(occurrence)) return occurrence.source;
+      const kind = recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind;
+      if (
+        input.botThreadReferences !== undefined &&
+        (kind === "thread" || occurrence.kind === "thread")
+      ) {
+        const id =
+          homeThreadIds.get(occurrence.contextId) ?? `home-thread-${homeThreadIds.size + 1}`;
+        homeThreadIds.set(occurrence.contextId, id);
+        return `[Thread reference: ${id}]`;
+      }
+      return formatComposerContextProviderMarker(kind, occurrence.label, occurrence.contextId);
+    }),
   );
   const seen = new Set<ComposerContextId>();
   const entries: string[] = [];
@@ -547,6 +554,16 @@ export function projectComposerContextForProvider(input: {
     if (seen.has(occurrence.contextId) || isExample(occurrence)) continue;
     seen.add(occurrence.contextId);
     const record = recordsById.get(occurrence.contextId);
+    const homeId = homeThreadIds.get(occurrence.contextId);
+    if (homeId !== undefined) {
+      const hint =
+        input.botThreadReferences?.get(occurrence.contextId) ??
+        "No verified reference is available. Ask the user to attach the intended thread in the Home composer.";
+      entries.push(
+        `<${CONTEXT_ENTRY_TAG} kind="thread" id="${homeId}">\n${escapeComposerContextPayloadText(hint)}\n</${CONTEXT_ENTRY_TAG}>`,
+      );
+      continue;
+    }
     const entry = formatEnvelopeEntry(
       record?.kind ?? occurrence.kind,
       occurrence.contextId,

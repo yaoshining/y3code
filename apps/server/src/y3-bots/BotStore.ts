@@ -43,6 +43,7 @@ import deletionFenceMigration from "./migrations/013_DeletionFence.ts";
 import jobCoordinationMigration from "./migrations/014_JobCoordinationAndChatLifecycle.ts";
 import threadLaunchMigration from "./migrations/015_ThreadLaunchProvenance.ts";
 import homeModelSyncMigration from "./migrations/016_HomeModelSync.ts";
+import homeThreadReferencesMigration from "./migrations/017_HomeThreadReferencesAndAcceptance.ts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -265,6 +266,7 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [14, jobCoordinationMigration],
         [15, threadLaunchMigration],
         [16, homeModelSyncMigration],
+        [17, homeThreadReferencesMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;

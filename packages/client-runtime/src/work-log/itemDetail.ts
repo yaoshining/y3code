@@ -18,7 +18,7 @@ import {
   toolOutputImageBlocks,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { isBotCoordinatorToolId, resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { replaceThreadLinks, threadLinkCandidates } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 
@@ -343,10 +343,24 @@ export function turnItemNeedsDetailFetch(item: OrchestrationV2TurnItem): boolean
   }
 }
 
+export function botCoordinatorToolFailureReason(item: OrchestrationV2TurnItem) {
+  if (item.type !== "dynamic_tool") return undefined;
+  const id = resolveT3McpToolId(item.toolName);
+  if (!isBotCoordinatorToolId(id)) return undefined;
+  const output = compactDynamicToolOutput(item.output, item.toolName);
+  return (
+    output?.botCoordinatorReason ??
+    (id !== "t3_thread_read" && (item.status === "failed" || output?.isError)
+      ? "internal"
+      : undefined)
+  );
+}
+
 // App calls store the provider result beside the app reference; its images get no preview.
 function dynamicToolOutputText(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>,
 ): string | null {
+  if (botCoordinatorToolFailureReason(item)) return null;
   const output = item.output;
   if (!isRecord(output) || !(MCP_APP_OUTPUT_KEY in output) || !("result" in output)) {
     return formatToolValue(output, viewedImagePreviewPath(item.viewedImagePath) !== undefined);
@@ -674,7 +688,11 @@ export function turnItemHasDetail(item: OrchestrationV2TurnItem): boolean {
     case "web_search":
       return (item.results?.length ?? 0) > 0 || (item.patterns?.length ?? 0) > 0;
     case "dynamic_tool":
-      return item.outputOmitted === true || toolCallHasLines(toolCallLines({ args: item.input }));
+      return (
+        item.outputOmitted === true ||
+        botCoordinatorToolFailureReason(item) !== undefined ||
+        toolCallHasLines(toolCallLines({ args: item.input }))
+      );
     case "approval_request":
       return Boolean(item.prompt?.trim());
     case "user_input_request":

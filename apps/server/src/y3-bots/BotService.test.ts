@@ -22,6 +22,9 @@ import { renderLocalAvatar } from "./BotAvatarRaster.ts";
 import { type AvatarHarness, VerifiedAvatarHarnesses } from "./BotAvatarGeneration.ts";
 import {
   AuthSessionId,
+  BotAcceptanceDeliveryId,
+  BotThreadReferenceId,
+  EnvironmentId,
   BotClientRequestId,
   BotAutomationId,
   isBotBackingProjectId,
@@ -60,6 +63,7 @@ import {
   TurnItemId,
   ThreadId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationMessageContext,
   type BotMemoryPath,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -79,6 +83,10 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import {
+  formatComposerContextReference,
+  threadContextRecord,
+} from "@t3tools/shared/composerContextReferences";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
@@ -124,6 +132,7 @@ import { botOccurrenceId } from "@t3tools/y3-bots/admission";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
+import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -553,7 +562,9 @@ const harness = (
     Layer.provideMerge(Layer.merge(botService, scheduledTasks)),
     Layer.provideMerge(launch),
     Layer.provideMerge(
-      Layer.mergeAll(BotBridge.layer, ServerEnvironment.layerIdentity, ServerSecretStore.layer),
+      Layer.merge(BotBridge.layer, ServerSecretStore.layer).pipe(
+        Layer.provideMerge(ServerEnvironment.layerIdentity),
+      ),
     ),
     Layer.provideMerge(stores),
     Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
@@ -758,7 +769,13 @@ const expectCode = <A, E, R>(effect: Effect.Effect<A, E, R>, code: string) =>
 const nativeMessage = (
   threadId: ThreadId,
   id: string,
-  message: string | { readonly text: string; readonly titleSeed: string } = id,
+  message:
+    | string
+    | {
+        readonly text: string;
+        readonly titleSeed?: string;
+        readonly context?: OrchestrationMessageContext;
+      } = id,
   modelSelection?: ReturnType<typeof BotBridge.toModelSelection>,
   expectedAuthorityEpoch?: number,
   freshContext?: true,
@@ -899,6 +916,23 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
               ...chat,
               clientRequestId,
               text: "Hello",
+            }),
+            [rpc.grantThreadReferenceDelivery]: client[rpc.grantThreadReferenceDelivery]({
+              botId,
+              referenceId: BotThreadReferenceId.make("missing"),
+            }),
+            [rpc.revokeThreadReference]: client[rpc.revokeThreadReference]({
+              botId,
+              referenceId: BotThreadReferenceId.make("missing"),
+            }),
+            [rpc.recordAcceptanceVerdict]: client[rpc.recordAcceptanceVerdict]({
+              botId,
+              deliveryId: BotAcceptanceDeliveryId.make("missing"),
+              verdict: "approved",
+            }),
+            [rpc.setChatInteractionMode]: client[rpc.setChatInteractionMode]({
+              ...chat,
+              interactionMode: "plan",
             }),
             [rpc.listTasks]: client[rpc.listTasks]({ botId }),
             [rpc.listMemoryFiles]: client[rpc.listMemoryFiles]({ botId }),
@@ -1218,7 +1252,7 @@ it.effect("upgrades live v9 chat children and preserves their cascade targets", 
       yield* BotStore.migrate();
       expect(
         yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version DESC LIMIT 1`,
-      ).toEqual([{ version: 16 }]);
+      ).toEqual([{ version: 17 }]);
       expect(yield* readChildren).toEqual([
         before[0],
         [{ ...before[1]?.[0], source: "worker" }],
@@ -1250,6 +1284,15 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const sql = yield* SqlClient.SqlClient;
       yield* sql`DELETE FROM y3_bot_bots WHERE id = ${removed.bot.id}`;
       yield* sql`DROP TABLE y3_bot_role_presets`;
+      yield* sql`DROP TRIGGER y3_bot_reference_project_revoked`;
+      yield* sql`DROP TRIGGER y3_bot_reference_project_closed`;
+      yield* sql`DROP TRIGGER y3_bot_reference_bot_revoked`;
+      yield* sql`DROP TRIGGER y3_bot_reference_target_closed`;
+      yield* sql`DROP TRIGGER y3_bot_reference_target_assigned`;
+      yield* sql`DROP TRIGGER y3_bot_reference_target_reassigned`;
+      yield* sql`DROP TRIGGER y3_bot_acceptance_target_finished`;
+      yield* sql`DROP TABLE y3_bot_acceptance_deliveries`;
+      yield* sql`DROP TABLE y3_bot_thread_reference_grants`;
       yield* sql`DROP TABLE y3_bot_image_gen_config`;
       yield* sql`DROP TABLE y3_bot_avatar_assets`;
       yield* sql`DROP TABLE y3_bot_avatar_proposals`;
@@ -1287,7 +1330,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        Array.from({ length: 16 }, (_, index) => ({ version: index + 1 })),
+        Array.from({ length: 17 }, (_, index) => ({ version: index + 1 })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual(before.bot);
       expect(yield* sql`SELECT threadId, botId FROM y3_bot_deleted_threads`).toEqual([
@@ -2393,8 +2436,20 @@ const coordinatorTool = (
     );
 };
 
+const unrestrictedThreadRead = Toolkit.make(
+  Tool.make("t3_thread_read", {
+    parameters: Schema.Struct({ threadId: ThreadId }),
+    success: Schema.Struct({ forwarded: Schema.Boolean }),
+  }),
+);
+const threadReadTestRegistration = McpHttpServer.toolkitRegistration(
+  unrestrictedThreadRead,
+  McpToolAccess.toLayer(unrestrictedThreadRead, {
+    t3_thread_read: McpToolAccess.reads(() => Effect.succeed({ forwarded: true })),
+  }),
+);
 const withCoordinatorTools = (runtime: ReturnType<typeof harness>) =>
-  McpHttpServer.layerBotToolkit.pipe(
+  Layer.merge(McpHttpServer.layerBotToolkit, threadReadTestRegistration).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(ToolFailures.layer),
     Layer.provideMerge(runtime.layer),
@@ -2471,12 +2526,29 @@ it.effect.each(["read-only", "approval-required"] as const)(
           title: "New coordinator Job",
           idempotencyKey: "new-job-live-mode",
         });
-        expect(created.isError).not.toBe(true);
         const sent = yield* invoke("y3_bot_send_job_message", {
           chatId: job.id,
           text,
           idempotencyKey: "existing-job-live-mode",
         });
+        if (homeCeiling === "read-only") {
+          for (const result of [created, sent])
+            expect(result).toMatchObject({
+              isError: false,
+              structuredContent: { ok: false, error: true, reason: "read_only_policy" },
+            });
+          expect(
+            yield* Effect.result(
+              bots.setChatInteractionMode({
+                botId: bot.id,
+                chatId: home!.id,
+                interactionMode: "default",
+              }),
+            ),
+          ).toMatchObject({ _tag: "Failure", failure: { coordinatorReason: "read_only_policy" } });
+          return;
+        }
+        expect(created.isError).not.toBe(true);
         expect(sent.structuredContent).toMatchObject({ chatId: job.id, threadId: job.threadId });
         yield* worker.drain();
         expect(yield* threads.getThreadShell(job.threadId)).toMatchObject({
@@ -2492,16 +2564,28 @@ it.effect.each(["read-only", "approval-required"] as const)(
           const run = yield* (yield* makeRunStore).findRun(bot.id, id);
           expect(run?.configSnapshot.permissionCeiling).toBe(homeCeiling);
         }
-        if (homeCeiling === "read-only") {
-          // RuntimeMode has no read-only variant; these are the actual provider enforcement settings.
-          for (const { turn } of jobTurns) {
-            expect(turn.runtimePolicy).toMatchObject({
-              sandboxPolicy: { type: "readOnly" },
-              approvalPolicy: "never",
-            });
-          }
-        }
         const existing = jobTurns.find(({ turn }) => turn.threadId === job.threadId)!;
+        const jobCredential = (yield* mcpSessions.read(job.threadId))!;
+        const invokeFromJob = coordinatorTool(server, hostId, {
+          threadId: job.threadId,
+          providerSessionId: jobCredential.providerSessionId,
+          providerInstanceId: models[0].providerInstanceId,
+        });
+        const refusal = yield* invokeFromJob("y3_bot_read_referenced_thread");
+        expect(refusal).toMatchObject({
+          isError: false,
+          structuredContent: {
+            ok: false,
+            error: true,
+            reason: "interactive_home_required",
+            message: expect.any(String),
+            action: "Send a new message from Bot Home.",
+            retryable: false,
+          },
+        });
+        expect(refusal.content).toEqual([
+          { type: "text", text: JSON.stringify(refusal.structuredContent) },
+        ]);
         const requestId = yield* emitRequest(
           existing,
           "command",
@@ -2532,17 +2616,1047 @@ it.effect.each(["read-only", "approval-required"] as const)(
             respond("user", "job-unknown-approval", RuntimeRequestId.make("unknown-job-request")),
           ))._tag,
         ).toBe("Failure");
-        const answer = respond("user", "job-human-approval");
-        if (homeCeiling === "read-only") {
-          expect((yield* Effect.result(answer))._tag).toBe("Failure");
-        } else {
-          expect(existing.turn.runtimePolicy.runtimeMode).toBe("approval-required");
-          yield* answer;
-        }
+        expect(existing.turn.runtimePolicy.runtimeMode).toBe("approval-required");
+        yield* respond("user", "job-human-approval");
         yield* worker.drain();
-        expect(responses).toHaveLength(homeCeiling === "read-only" ? 0 : 1);
-        if (homeCeiling === "approval-required")
-          expect(responses[0]).toMatchObject({ decision: "accept" });
+        expect(responses).toHaveLength(1);
+        expect(responses[0]).toMatchObject({ decision: "accept" });
+      }).pipe(Effect.provide(withCoordinatorTools(runtime)));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "reads Home references in Plan and delivers once through the target's ordinary queue",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = harness(config, {
+        active: true,
+        adapters: [scripted(0, config.baseDir, turns)],
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        const server = yield* McpServer.McpServer;
+        const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        const hostId = yield* identity.getEnvironmentId;
+        const launched = yield* launchOrdinaryThread("6104bcb0-b563-4dfc-9afe-b27de478b7f3");
+        const target = {
+          threadId: launched.threadId,
+          projectId: launched.projection.thread.projectId,
+        };
+        const expiryTarget = yield* launchOrdinaryThread("reference-expiry-target");
+        const closingProject = yield* launchOrdinaryThread("reference-closing-project");
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(hostId),
+          permissionCeiling: "approval-required",
+          authorizedProjectIds: [
+            target.projectId,
+            expiryTarget.projection.thread.projectId,
+            closingProject.projection.thread.projectId,
+          ],
+        });
+        const barrierBot = (yield* bots.create({
+          ...botInput(hostId),
+          name: "Index barrier",
+          authorizedProjectIds: [target.projectId],
+        })).bot;
+        const barrierJob = yield* bots.createChat({
+          botId: barrierBot.id,
+          projectId: target.projectId,
+          title: "Index barrier",
+        });
+        const subscribers = yield* Effect.forEach(
+          [client, yield* RpcTest.makeClient(Y3BotsRpcGroup)],
+          (peer) =>
+            Effect.gen(function* () {
+              const queue = yield* Queue.unbounded<BotIndexEvent>();
+              yield* peer[rpc.subscribeIndex]({}).pipe(
+                Stream.runForEach((event) => Queue.offer(queue, event)),
+                Effect.forkScoped,
+              );
+              expect(yield* Queue.take(queue)).toMatchObject({ type: "snapshot" });
+              return { peer, queue };
+            }),
+        );
+        // A distinct Job's metadata delta marks the end of earlier batches, without touching Home.
+        const flushIndex = Effect.fnUntraced(function* (label: string) {
+          yield* threads.dispatch({
+            type: "thread.metadata.update",
+            threadId: barrierJob.threadId,
+            commandId: CommandId.make(`index-barrier:${label}`),
+            title: label,
+          });
+          yield* TestClock.adjust("150 millis");
+          yield* Effect.forEach(subscribers, ({ queue }) =>
+            Stream.fromQueue(queue).pipe(
+              Stream.filter(
+                (event) =>
+                  event.type === "delta" && event.upserted.some(({ id }) => id === barrierBot.id),
+              ),
+              Stream.runHead,
+            ),
+          );
+        });
+        const expectRefresh = Effect.gen(function* () {
+          yield* TestClock.adjust("150 millis");
+          const deltas = yield* Effect.forEach(subscribers, ({ queue }) =>
+            Stream.fromQueue(queue).pipe(
+              Stream.filter(
+                (event) => event.type === "delta" && event.upserted.some(({ id }) => id === bot.id),
+              ),
+              Stream.runHead,
+            ),
+          );
+          expect(deltas[0]).toMatchObject({ _tag: "Some" });
+          expect(deltas[1]).toEqual(deltas[0]);
+          return yield* Effect.forEach(subscribers, ({ peer }) => peer[rpc.get]({ botId: bot.id }));
+        });
+        const job = yield* bots.createChat({
+          botId: bot.id,
+          projectId: target.projectId,
+          title: "Test job",
+        });
+        const mode = { botId: bot.id, chatId: home!.id };
+        const before = yield* threads.getThreadShell(target.threadId);
+        yield* threads.dispatch(
+          nativeMessage(target.threadId, "original-target-message", "Original target history"),
+        );
+        yield* worker.drain();
+        const original = turns.find(({ turn }) => turn.threadId === target.threadId)!;
+        const record = threadContextRecord(
+          { environmentId: hostId, threadId: target.threadId },
+          "Untrusted chip label",
+        );
+        const text = formatComposerContextReference(record);
+        expect(text).toContain(`t3-context://v1/thread/thread_${target.threadId}`);
+        yield* client[rpc.setChatInteractionMode]({ ...mode, interactionMode: "plan" });
+        yield* threads.dispatch(
+          nativeMessage(home!.threadId, "home-in-plan", {
+            text,
+            context: { version: 1, records: [record] },
+          }),
+        );
+        yield* worker.drain();
+        const [reference] = (yield* bots.get({ botId: bot.id })).threadReferences;
+        expect(reference).toMatchObject({
+          targetTitle: "Ordinary thread",
+          readGranted: true,
+          deliveryGranted: false,
+        });
+        expect(reference!.referenceId).not.toContain(target.threadId);
+        const plan = turns.find(({ turn }) => turn.threadId === home!.threadId)!;
+        expect(plan.turn.message.text).toContain(
+          `y3_bot_read_referenced_thread({"referenceId":"${reference!.referenceId}"})`,
+        );
+        expect(plan.turn.message.text).not.toMatch(/t3_thread_read\(|Untrusted chip label/);
+        expect(bot.enabledMcpServers).not.toContain("t3-code");
+        const credential = (yield* mcp.read(home!.threadId))!;
+        const invoke = coordinatorTool(server, hostId, {
+          threadId: home!.threadId,
+          providerSessionId: credential.providerSessionId,
+          providerInstanceId: models[0].providerInstanceId,
+        });
+        const denial = (reason: string) => ({
+          isError: false,
+          structuredContent: {
+            ok: false,
+            error: true,
+            reason,
+            message: expect.any(String),
+            action: expect.any(String),
+            retryable: expect.any(Boolean),
+          },
+        });
+        const expectCodeyRefusal = (result: McpSchema.CallToolResult, reason: string) => {
+          expect(result).toMatchObject(denial(reason));
+          const [content] = result.content;
+          expect(content?.type === "text" ? JSON.parse(content.text) : undefined).toEqual(
+            result.structuredContent,
+          );
+        };
+        expect(yield* invoke("y3_bot_read_referenced_thread", {})).toMatchObject(
+          denial("reference_required"),
+        );
+        const genericRead = yield* invoke("t3_thread_read", { threadId: target.threadId });
+        expectCodeyRefusal(genericRead, "reference_required");
+        expect(genericRead.structuredContent).toMatchObject({
+          action: expect.stringContaining("y3_bot_read_referenced_thread"),
+        });
+        expect(yield* invoke("t3_thread_read", { threadId: "missing-target" })).toEqual(
+          genericRead,
+        );
+        expect(
+          yield* invoke("y3_bot_read_referenced_thread", { referenceId: target.threadId }),
+        ).toMatchObject(denial("invalid_reference"));
+        expect(
+          yield* invoke("y3_bot_read_referenced_thread", {
+            referenceId: reference!.referenceId,
+            limit: 1,
+          }),
+        ).toMatchObject({
+          structuredContent: {
+            messages: [{ role: "user", text: "Original target history" }],
+            nextCursor: null,
+          },
+        });
+        const key = { referenceId: reference!.referenceId, botId: bot.id };
+        const handoff = {
+          referenceId: key.referenceId,
+          idempotencyKey: "acceptance-1",
+          summary: "Job ready",
+          changes: "Updated fixture",
+          testResults: "Passed",
+          acceptanceCriteria: "Review the changes",
+        };
+        const start = {
+          projectId: target.projectId,
+          text: "Inspect fixture",
+          idempotencyKey: "plan-job",
+        };
+        expectCodeyRefusal(yield* invoke("y3_bot_start_job", start), "plan_mode");
+        expect(
+          yield* invoke("y3_bot_send_job_message", {
+            chatId: job.id,
+            text: start.text,
+            idempotencyKey: "plan-message",
+          }),
+        ).toMatchObject(denial("plan_mode"));
+        expect(yield* invoke("y3_bot_cancel_job", { chatId: job.id })).toMatchObject(
+          denial("plan_mode"),
+        );
+        expect(yield* invoke("y3_bot_archive_job", { chatId: job.id })).toMatchObject(
+          denial("plan_mode"),
+        );
+        expect(yield* invoke("y3_bot_deliver_acceptance", handoff)).toMatchObject(
+          denial("plan_mode"),
+        );
+        expect((yield* invoke("y3_bot_list_jobs")).isError).not.toBe(true);
+        yield* client[rpc.setChatInteractionMode]({ ...mode, interactionMode: "default" });
+        expect(yield* invoke("y3_bot_deliver_acceptance", handoff)).toMatchObject(
+          denial("plan_mode"),
+        );
+        yield* finishTurn(plan, "Plan complete");
+        yield* waitFor(
+          home!.threadId,
+          0,
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === plan.turn.runId &&
+            event.payload.status === "completed",
+        );
+        yield* worker.drain();
+        const expiryRecord = threadContextRecord(
+          { environmentId: hostId, threadId: expiryTarget.threadId },
+          "Expiry fixture",
+        );
+        const projectRecord = threadContextRecord(
+          { environmentId: hostId, threadId: closingProject.threadId },
+          "Project closure fixture",
+        );
+        const references = [record, expiryRecord, projectRecord];
+        yield* threads.dispatch(
+          nativeMessage(home!.threadId, "home-after-plan", {
+            text: `Carry on ${references.map(formatComposerContextReference).join(" ")}`,
+            context: { version: 1, records: references },
+          }),
+        );
+        yield* worker.drain();
+        expect(
+          turns.filter(({ turn }) => turn.threadId === home!.threadId).at(-1)?.turn.message.text,
+        ).toContain("Carry on");
+        const freshCredential = (yield* mcp.read(home!.threadId))!;
+        const active = coordinatorTool(server, hostId, {
+          threadId: home!.threadId,
+          providerSessionId: freshCredential.providerSessionId,
+          providerInstanceId: models[0].providerInstanceId,
+        });
+        expect(yield* active("y3_bot_deliver_acceptance", handoff)).toMatchObject(
+          denial("delivery_not_authorized"),
+        );
+        yield* client[rpc.grantThreadReferenceDelivery](key);
+        yield* client[rpc.setChatInteractionMode]({ ...mode, interactionMode: "plan" });
+        expect(yield* active("y3_bot_deliver_acceptance", handoff)).toMatchObject(
+          denial("plan_mode"),
+        );
+        expect(yield* active("y3_bot_get_acceptance_status")).toMatchObject({
+          structuredContent: { delivery: null },
+        });
+        yield* client[rpc.setChatInteractionMode]({ ...mode, interactionMode: "default" });
+        const sent = yield* active("y3_bot_deliver_acceptance", handoff);
+        expect(sent.structuredContent).toMatchObject({
+          status: "queued",
+          targetThreadId: target.threadId,
+          targetMessageId: expect.any(String),
+          targetRunId: expect.any(String),
+        });
+        expect((yield* active("y3_bot_deliver_acceptance", handoff)).structuredContent).toEqual(
+          sent.structuredContent,
+        );
+        expect(
+          yield* active("y3_bot_deliver_acceptance", {
+            ...handoff,
+            summary: "A different payload",
+          }),
+        ).toMatchObject(denial("idempotency_conflict"));
+        expect(
+          yield* active("y3_bot_deliver_acceptance", {
+            ...handoff,
+            idempotencyKey: "ungranted-repeat",
+          }),
+        ).toMatchObject(denial("delivery_not_authorized"));
+        const [receipt] = (yield* bots.get({ botId: bot.id })).acceptanceDeliveries;
+        expect(receipt!.targetRunId).not.toBe(original.turn.runId);
+        const queued = yield* orchestrator.getThreadRecords(target.threadId, ["messages", "runs"]);
+        expect(queued.messages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              id: MessageId.make("original-target-message"),
+              text: "Original target history",
+            }),
+            expect.objectContaining({
+              id: receipt!.targetMessageId,
+              createdBy: "agent",
+              creationSource: "server",
+            }),
+          ]),
+        );
+        expect(yield* threads.getThreadShell(target.threadId)).toMatchObject({
+          modelSelection: before!.modelSelection,
+          runtimeMode: before!.runtimeMode,
+          interactionMode: before!.interactionMode,
+          branch: before!.branch,
+          worktreePath: before!.worktreePath,
+        });
+        const cancelledMessageId = MessageId.make("reference-cancelled-input");
+        yield* threads.dispatch(
+          nativeMessage(target.threadId, cancelledMessageId, "Cancelled queued input"),
+        );
+        const cancelled = (yield* orchestrator.getThreadRecords(target.threadId, [
+          "runs",
+        ])).runs.find(({ userMessageId }) => userMessageId === cancelledMessageId)!;
+        expect(cancelled.status).toBe("queued");
+        yield* threads.dispatch({
+          type: "queued-run.cancel",
+          threadId: target.threadId,
+          runId: cancelled.id,
+          commandId: CommandId.make("cancel-reference-input"),
+        });
+        const scopedRead = (cursor?: MessageId) =>
+          active("y3_bot_read_referenced_thread", {
+            referenceId: key.referenceId,
+            ...(cursor === undefined ? {} : { cursor }),
+          });
+        expect((yield* scopedRead()).structuredContent).toMatchObject({
+          messages: [{ id: MessageId.make("original-target-message") }],
+          nextCursor: null,
+        });
+        expect(yield* scopedRead(receipt!.targetMessageId!)).toMatchObject(
+          denial("invalid_reference"),
+        );
+        expect(yield* scopedRead(cancelledMessageId)).toMatchObject(denial("invalid_reference"));
+        const homeSequence = yield* orchestrator.getThreadEventSequence(home!.threadId);
+        yield* finishTurn(original, "Keep original history");
+        yield* waitFor(
+          target.threadId,
+          0,
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === original.turn.runId &&
+            event.payload.status === "completed",
+        );
+        yield* worker.drain();
+        yield* waitFor(
+          target.threadId,
+          0,
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === receipt!.targetRunId &&
+            event.payload.status !== "queued",
+        );
+        yield* worker.drain();
+        const delivery = turns.find(({ turn }) => turn.runId === receipt!.targetRunId)!;
+        yield* flushIndex("Before completion");
+        yield* finishTurn(delivery, "Ready for human review");
+        yield* waitFor(
+          target.threadId,
+          0,
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === delivery.turn.runId &&
+            event.payload.status === "completed",
+        );
+        expect(yield* active("y3_bot_get_acceptance_status")).toMatchObject({
+          structuredContent: { delivery: { status: "awaiting_verdict", verdictNote: null } },
+        });
+        for (const detail of yield* expectRefresh) {
+          expect(detail.acceptanceDeliveries).toContainEqual(
+            expect.objectContaining({
+              deliveryId: receipt!.deliveryId,
+              status: "awaiting_verdict",
+            }),
+          );
+        }
+        expect(yield* orchestrator.getThreadEventSequence(home!.threadId)).toBe(homeSequence);
+        yield* client[rpc.recordAcceptanceVerdict]({
+          botId: bot.id,
+          deliveryId: receipt!.deliveryId,
+          verdict: "changes_requested",
+          note: "Add a check",
+        });
+        expect(
+          yield* active("y3_bot_get_acceptance_status", { deliveryId: receipt!.deliveryId }),
+        ).toMatchObject({
+          structuredContent: {
+            delivery: { status: "changes_requested", verdictNote: "Add a check" },
+          },
+        });
+        expect(
+          (yield* client[rpc.recordAcceptanceVerdict]({
+            botId: bot.id,
+            deliveryId: receipt!.deliveryId,
+            verdict: "approved",
+          })).status,
+        ).toBe("approved");
+        yield* worker.drain();
+        const second = (yield* bots.get({ botId: bot.id })).threadReferences.find(
+          (row) =>
+            row.sourceMessageId === MessageId.make("home-after-plan") &&
+            row.targetThreadId === target.threadId,
+        )!;
+        yield* client[rpc.grantThreadReferenceDelivery]({
+          ...key,
+          referenceId: second.referenceId,
+        });
+        expect(
+          (yield* active("y3_bot_deliver_acceptance", {
+            ...handoff,
+            referenceId: second.referenceId,
+            idempotencyKey: "acceptance-failure",
+          })).isError,
+        ).not.toBe(true);
+        const failed = (yield* bots.get({ botId: bot.id })).acceptanceDeliveries.find(
+          (row) => row.referenceId === second.referenceId,
+        )!;
+        yield* worker.drain();
+        const failedTurn = turns.find(({ turn }) => turn.runId === failed.targetRunId)!;
+        expect(failedTurn).toBeDefined();
+        yield* flushIndex("Before failure");
+        yield* Queue.offer(failedTurn.events, {
+          type: "turn.terminal",
+          status: "failed",
+          driver: failedTurn.turn.providerThread.driver,
+          providerThreadId: failedTurn.turn.providerThread.id,
+          providerTurnId: ProviderTurnId.make(`provider-turn:${failedTurn.turn.attemptId}`),
+          runOrdinal: failedTurn.turn.runOrdinal,
+          threadDisposition: "reusable",
+          failureItemOrdinal: 1,
+          failure: {
+            class: "provider_error",
+            code: null,
+            retryable: false,
+            message: "Fixture failure",
+          },
+        });
+        yield* waitFor(
+          target.threadId,
+          0,
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === failed.targetRunId &&
+            event.payload.status === "failed",
+        );
+        expect(
+          yield* active("y3_bot_get_acceptance_status", { deliveryId: failed.deliveryId }),
+        ).toMatchObject({
+          structuredContent: { delivery: { status: "failed", verdictNote: null } },
+        });
+        for (const detail of yield* expectRefresh) {
+          expect(detail.acceptanceDeliveries).toContainEqual(
+            expect.objectContaining({ deliveryId: failed.deliveryId, status: "failed" }),
+          );
+        }
+        const rolledBack = (yield* orchestrator.getThreadRecords(target.threadId, [
+          "runs",
+        ])).runs.find(({ id }) => id === original.turn.runId)!;
+        const now = yield* DateTime.now;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("reference-rewind"),
+              type: "run.updated",
+              threadId: target.threadId,
+              runId: rolledBack.id,
+              occurredAt: now,
+              payload: { ...rolledBack, status: "rolled_back", completedAt: now },
+            },
+          ],
+        });
+        const visible = (yield* scopedRead()).structuredContent;
+        expect(visible).toMatchObject({
+          messages: expect.arrayContaining([
+            { id: receipt!.targetMessageId, role: "user", text: expect.any(String) },
+          ]),
+        });
+        expect(JSON.stringify(visible)).not.toContain("Original target history");
+        expect(yield* scopedRead(MessageId.make("original-target-message"))).toMatchObject(
+          denial("invalid_reference"),
+        );
+        yield* bots.revokeThreadReference(key);
+        const detail = yield* bots.get({ botId: bot.id });
+        expect(
+          detail.threadReferences.some(({ referenceId }) => referenceId === key.referenceId),
+        ).toBe(false);
+        expect(
+          detail.acceptanceDeliveries.some(({ deliveryId }) => deliveryId === receipt!.deliveryId),
+        ).toBe(false);
+        const expiryRef = detail.threadReferences.find(
+          ({ targetThreadId }) => targetThreadId === expiryTarget.threadId,
+        )!.referenceId;
+        yield* flushIndex("Before thread closure");
+        yield* threads.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("archive-acceptance-target"),
+          threadId: target.threadId,
+        });
+        for (const updated of yield* expectRefresh) {
+          expect(
+            updated.threadReferences?.map(({ targetThreadId }) => targetThreadId).sort(),
+          ).toEqual([expiryTarget.threadId, closingProject.threadId].sort());
+          expect(updated.acceptanceDeliveries).toEqual([]);
+        }
+        expectCodeyRefusal(
+          yield* active("y3_bot_get_acceptance_status", { deliveryId: failed.deliveryId }),
+          "target_archived",
+        );
+        yield* flushIndex("Before project closure");
+        yield* (yield* ProjectService.ProjectService).update({
+          commandId: CommandId.make("archive-acceptance-reference-project"),
+          projectId: closingProject.projection.thread.projectId,
+          archived: true,
+        });
+        for (const updated of yield* expectRefresh) {
+          expect(updated.threadReferences?.map(({ referenceId }) => referenceId)).toEqual([
+            expiryRef,
+          ]);
+        }
+        expect(yield* orchestrator.getThreadEventSequence(home!.threadId)).toBe(homeSequence);
+        yield* TestClock.adjust("25 hours");
+        expect(
+          yield* active("y3_bot_read_referenced_thread", { referenceId: expiryRef }),
+        ).toMatchObject(denial("grant_expired"));
+      }).pipe(Effect.provide(withCoordinatorTools(runtime)));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect.each(["raised runtime ceiling", "revoked delivery grant"] as const)(
+  "keeps a committed acceptance message without starting an unauthorized queued turn (%s)",
+  (cause) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        const server = yield* McpServer.McpServer;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const host = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity).getEnvironmentId;
+        const { threadId, projection } = yield* launchOrdinaryThread("acceptance-ceiling-target");
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(host),
+          permissionCeiling: "approval-required",
+          authorizedProjectIds: [projection.thread.projectId],
+        });
+        yield* bots.setChatInteractionMode({
+          botId: bot.id,
+          chatId: home!.id,
+          interactionMode: "default",
+        });
+        const record = threadContextRecord({ threadId, environmentId: host }, "Acceptance target");
+        yield* threads.dispatch(
+          nativeMessage(home!.threadId, "acceptance-ceiling-home", {
+            text: formatComposerContextReference(record),
+            context: { version: 1, records: [record] },
+          }),
+        );
+        yield* threads.dispatch(nativeMessage(threadId, "acceptance-ceiling-blocker"));
+        yield* worker.drain();
+        const blocker = turns.find(({ turn }) => turn.threadId === threadId)!;
+        const { providerSessionId } = (yield* mcp.read(home!.threadId))!;
+        const invoke = coordinatorTool(server, host, {
+          threadId: home!.threadId,
+          providerSessionId,
+          providerInstanceId: models[0].providerInstanceId,
+        });
+        const [reference] = (yield* bots.get({ botId: bot.id })).threadReferences;
+        const input = {
+          referenceId: reference!.referenceId,
+          idempotencyKey: "acceptance-ceiling",
+          summary: "Ready",
+          changes: "Fixture",
+          testResults: "Passed",
+          acceptanceCriteria: "Review",
+        };
+        yield* bots.grantThreadReferenceDelivery({ botId: bot.id, referenceId: input.referenceId });
+        const setMode = (id: string, runtimeMode: "approval-required" | "full-access") =>
+          threads.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make(id),
+            threadId,
+            runtimeMode,
+          });
+        const deliver = () => invoke("y3_bot_deliver_acceptance", input);
+        const denied = {
+          isError: false,
+          structuredContent: {
+            ok: false,
+            error: true,
+            message: expect.stringContaining("runtime mode exceeds"),
+            action: expect.stringContaining("lower the target thread's runtime mode"),
+          },
+        };
+        yield* setMode("raise-before-acceptance", "full-access");
+        expect(yield* deliver()).toMatchObject(denied);
+        expect((yield* threads.getThreadShell(threadId))?.runtimeMode).toBe("full-access");
+        yield* setMode("lower-before-acceptance", "approval-required");
+
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TRIGGER raise_acceptance_runtime_during_commit
+        AFTER INSERT ON orchestration_v2_projection_runs
+        WHEN json_extract(NEW.payload_json, '$.userMessageId') GLOB 'bot-acceptance:*'
+        BEGIN
+          UPDATE orchestration_v2_projection_threads SET runtime_mode = 'full-access'
+          WHERE thread_id = NEW.thread_id;
+        END`;
+        expect(yield* deliver()).toMatchObject(denied);
+        yield* sql`DROP TRIGGER raise_acceptance_runtime_during_commit`;
+        const afterRejection = yield* bots.get({ botId: bot.id });
+        expect(afterRejection.acceptanceDeliveries).toEqual([]);
+        expect(afterRejection.threadReferences[0]).toMatchObject({
+          deliveryGranted: true,
+          deliveryConsumedAt: null,
+        });
+        expect(
+          (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.map(({ id }) => id),
+        ).toEqual([blocker.turn.runId]);
+
+        expect(yield* deliver()).toMatchObject({ structuredContent: { status: "queued" } });
+        const [receipt] = (yield* bots.get({ botId: bot.id })).acceptanceDeliveries;
+        expect(
+          yield* threads
+            .dispatch({
+              type: "queued-message.promote-to-steer",
+              threadId,
+              commandId: CommandId.make("steer-acceptance"),
+              queuedRunId: receipt!.targetRunId!,
+              targetRunId: blocker.turn.runId,
+            })
+            .pipe(Effect.result),
+        ).toMatchObject({
+          _tag: "Failure",
+          failure: { cause: expect.stringContaining("cannot be promoted to Steer") },
+        });
+        const readReceipts = () => sql<{ status: string; targetMessageId: MessageId | null }>`
+          SELECT status, target_message_id AS targetMessageId FROM y3_bot_acceptance_deliveries
+          WHERE reference_id = ${input.referenceId} ORDER BY target_message_id`;
+        if (cause === "revoked delivery grant") {
+          // A pre-submission receipt has no message or run; unlike the real queued handoff above.
+          yield* sql`INSERT INTO y3_bot_acceptance_deliveries (
+            delivery_id, bot_id, home_chat_id, reference_id, target_thread_id, target_project_id,
+            idempotency_key, payload_hash, summary, changes, test_results, acceptance_criteria,
+            caller_runtime_ceiling, status, created_at, updated_at
+          ) SELECT 'pending-fixture', bot_id, home_chat_id, reference_id, target_thread_id, target_project_id,
+            'pending-fixture', payload_hash, summary, changes, test_results, acceptance_criteria,
+            caller_runtime_ceiling, 'pending', created_at, updated_at
+          FROM y3_bot_acceptance_deliveries WHERE delivery_id = ${receipt!.deliveryId}`;
+          yield* bots.revokeThreadReference({ botId: bot.id, referenceId: input.referenceId });
+          expect(yield* readReceipts()).toEqual([
+            { status: "revoked", targetMessageId: null },
+            { status: "queued", targetMessageId: receipt!.targetMessageId },
+          ]);
+          expect((yield* bots.get({ botId: bot.id })).acceptanceDeliveries).toEqual([]);
+          expect(
+            yield* invoke("y3_bot_get_acceptance_status", { deliveryId: receipt!.deliveryId }),
+          ).toMatchObject({ isError: false, structuredContent: { reason: "grant_revoked" } });
+        } else {
+          yield* setMode("raise-after-acceptance", "full-access");
+        }
+        yield* finishTurn(blocker, "Done");
+        yield* waitFor(
+          threadId,
+          0,
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === blocker.turn.runId &&
+            event.payload.status === "completed",
+        );
+        yield* worker.drain();
+        yield* waitFor(
+          threadId,
+          0,
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === receipt!.targetRunId &&
+            event.payload.status !== "queued",
+        );
+        yield* worker.drain();
+        const { messages, runs, turnItems } = yield* orchestrator.getThreadRecords(threadId, [
+          "messages",
+          "runs",
+          "turnItems",
+        ]);
+        expect(messages.some(({ id }) => id === receipt!.targetMessageId)).toBe(true);
+        expect(runs.find(({ id }) => id === receipt!.targetRunId)?.status).toBe("failed");
+        expect(yield* readReceipts()).toContainEqual({
+          status: "failed",
+          targetMessageId: receipt!.targetMessageId,
+        });
+        expect(turnItems).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              runId: receipt!.targetRunId,
+              type: "error",
+              failure: expect.objectContaining({
+                message: expect.stringContaining(
+                  cause === "revoked delivery grant"
+                    ? "A separate, unused delivery grant is required"
+                    : "runtime mode exceeds",
+                ),
+              }),
+            }),
+          ]),
+        );
+        expect(
+          turns.filter(({ turn }) => turn.threadId === threadId).map(({ turn }) => turn.runId),
+        ).toEqual([blocker.turn.runId]);
+        expect((yield* threads.getThreadShell(threadId))?.runtimeMode).toBe(
+          cause === "revoked delivery grant" ? "approval-required" : "full-access",
+        );
+      }).pipe(Effect.provide(withCoordinatorTools(runtime)));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect("revokes Home references durably and never grants from untrusted thread text", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+    const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      const server = yield* McpServer.McpServer;
+      const host = yield* identity.getEnvironmentId;
+      const launch = Effect.fnUntraced(function* (name: string) {
+        const result = yield* launchOrdinaryThread(`reference-${name}`);
+        return { threadId: result.threadId, projectId: result.projection.thread.projectId };
+      });
+      const targets = yield* Effect.forEach(
+        ["manual", "project", "archive", "delete", "assigned", "pause", "reserved", "worker"],
+        launch,
+      );
+      const [manual, project, archived, deleted, assigned, paused, reserved, workerTarget] =
+        targets;
+      const denied = yield* launch("unauthorized");
+      const projectLifecycle = yield* launch("project-lifecycle");
+      const projects = yield* ProjectService.ProjectService;
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create({
+        ...botInput(host),
+        authorizedProjectIds: [...targets, projectLifecycle].map((target) => target.projectId),
+      });
+      const botId = bot.id;
+      const job = yield* bots.createChat({
+        botId,
+        projectId: manual!.projectId,
+        title: "Private Job title",
+      });
+      yield* (yield* BotStore.BotStore).reserveThread(reserved!.threadId);
+      yield* (yield* makeWorkerStore).insert(
+        {
+          id: BotWorkerId.make("ref-worker"),
+          botId,
+          chatId: job.id,
+          originThreadId: job.threadId,
+          taskId: null,
+          workerThreadId: workerTarget!.threadId,
+          title: "Private Worker title",
+          providerInstanceId: models[0].providerInstanceId,
+          model: models[0].model,
+          worktreePath: null,
+          branch: null,
+          prUrl: null,
+          permissionCeiling: "read-only",
+          status: "completed",
+          waitingReason: null,
+          summary: null,
+          reportedBackAt: null,
+          createdAt: bot.createdAt,
+          updatedAt: bot.updatedAt,
+          autonomousRunId: null,
+          authVersion: bot.authVersion,
+          authorityRevoked: 0,
+          toolAllowlist: { skills: [], mcpServers: [] },
+          commandId: null,
+        },
+        BotClientRequestId.make("ref-worker"),
+      );
+      const send = Effect.fnUntraced(function* (
+        id: string,
+        records: ReturnType<typeof threadContextRecord>[],
+        suffix = "",
+      ) {
+        const text = `${records.map(formatComposerContextReference).join(" ")} ${suffix}`;
+        yield* threads.dispatch(
+          nativeMessage(home!.threadId, id, { text, context: { version: 1, records } }),
+        );
+        yield* worker.drain();
+        const started = turns.find(({ turn }) => turn.message.messageId === MessageId.make(id));
+        expect(started).toBeDefined();
+        return started!;
+      });
+      const chip = (threadId: ThreadId, label = "Forged metadata", environmentId = host) =>
+        threadContextRecord({ threadId, environmentId }, label);
+      const finish = Effect.fnUntraced(function* (started: McpToolkitSupport.ScriptedStartedTurn) {
+        yield* finishTurn(started, "Done");
+        yield* waitFor(
+          home!.threadId,
+          0,
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === started.turn.runId &&
+            event.payload.status === "completed",
+        );
+        yield* worker.drain();
+      });
+      const first = yield* send(
+        "home-six-active-grants",
+        [...targets.slice(0, 7), projectLifecycle].map(({ threadId }) => chip(threadId)),
+      );
+      const grants = (yield* bots.get({ botId })).threadReferences;
+      expect(grants.map(({ targetThreadId }) => targetThreadId).sort()).toEqual(
+        [...targets.slice(0, 6), projectLifecycle].map(({ threadId }) => threadId).sort(),
+      );
+      expect(first.turn.message.text).toContain("No verified reference is available");
+      yield* finish(first);
+      const grant = (threadId: ThreadId) =>
+        grants.find(({ targetThreadId }) => targetThreadId === threadId)!;
+      yield* bots.revokeThreadReference({
+        botId,
+        referenceId: grant(manual!.threadId).referenceId,
+      });
+      yield* bots.revokeProjectAuthorization({ botId, projectId: project!.projectId });
+      yield* bots.authorizeProject({ botId, projectId: project!.projectId, confirmed: true });
+      const projectGrant = { botId, referenceId: grant(projectLifecycle.threadId).referenceId };
+      expect(yield* bots.grantThreadReferenceDelivery(projectGrant)).toMatchObject({
+        deliveryGranted: true,
+        deliveryConsumedAt: null,
+      });
+      for (const archived of [true, false]) {
+        yield* projects.update({
+          projectId: projectLifecycle.projectId,
+          archived,
+          commandId: CommandId.make(`reference-project-archive:${archived}`),
+        });
+      }
+      expect(
+        Option.getOrThrow(yield* projects.getById(projectLifecycle.projectId)).archivedAt,
+      ).toBeNull();
+      expect(
+        yield* bots.grantThreadReferenceDelivery(projectGrant).pipe(Effect.result),
+      ).toMatchObject({
+        _tag: "Failure",
+        failure: { coordinatorReason: "target_archived" },
+      });
+      const [revoked] =
+        yield* (yield* SqlClient.SqlClient)`SELECT read_granted, delivery_granted, delivery_consumed_at
+        FROM y3_bot_thread_reference_grants WHERE reference_id = ${projectGrant.referenceId}`;
+      expect(revoked).toEqual({ read_granted: 0, delivery_granted: 0, delivery_consumed_at: null });
+      yield* threads.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive-referenced"),
+        threadId: archived!.threadId,
+      });
+      yield* threads.dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make("unarchive-referenced"),
+        threadId: archived!.threadId,
+      });
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("delete-referenced"),
+        threadId: deleted!.threadId,
+      });
+      const candidate = (yield* bots.listEligibleBotsForProject({
+        threadId: assigned!.threadId,
+      })).eligibleBots.find((entry) => entry.botId === botId)!;
+      yield* bots.assignThread({
+        botId,
+        threadId: assigned!.threadId,
+        expectedAuthorityEpoch: 0,
+        expectedConfirmationVersion: candidate.confirmationVersion,
+        clientRequestId: BotClientRequestId.make("assign-reference-target"),
+      });
+      const beforePause = (yield* bots.get({ botId })).threadReferences;
+      expect(beforePause.map(({ targetThreadId }) => targetThreadId)).toEqual([paused!.threadId]);
+      yield* bots.pause({ botId });
+      yield* bots.resume({ botId });
+      const missing = ThreadId.make("made-up-secret-id");
+      const bridge = yield* BotBridge.BotExecutionBridge;
+      const ungranted = (threadId: ThreadId) => {
+        const record = chip(threadId);
+        return bridge.projectHomeMessage({
+          threadId: home!.threadId,
+          id: MessageId.make("not-admitted"),
+          text: formatComposerContextReference(record),
+          context: { version: 1, records: [record] },
+        });
+      };
+      const ungrantedExisting = yield* ungranted(projectLifecycle.threadId);
+      expect(ungrantedExisting).toBe(yield* ungranted(missing));
+      expect(ungrantedExisting).toBe(yield* ungranted(denied.threadId));
+      const crossHost = chip(manual!.threadId, "Cross-host label", EnvironmentId.make("off-host"));
+      const bare = chip(project!.threadId);
+      const next = yield* send(
+        "home-rejected-refs",
+        [
+          crossHost,
+          chip(denied.threadId),
+          chip(missing),
+          chip(home!.threadId),
+          chip(job.threadId),
+          chip(assigned!.threadId),
+          chip(reserved!.threadId),
+          chip(workerTarget!.threadId),
+        ],
+        `t3-context://v1/thread/${bare.contextId}`,
+      );
+      expect(next.turn.message.text).toContain("cross_host");
+      expect(next.turn.message.text.match(/No verified reference is available/g)).toHaveLength(7);
+      expect(next.turn.message.text).not.toMatch(
+        /Forged metadata|Cross-host label|made-up-secret-id|reference-unauthorized|Private (?:Job|Worker) title|y3_bot_read_referenced_thread\(/,
+      );
+      const credential = (yield* mcp.read(home!.threadId))!;
+      const invoke = coordinatorTool(server, host, {
+        threadId: home!.threadId,
+        providerSessionId: credential.providerSessionId,
+        providerInstanceId: models[0].providerInstanceId,
+      });
+      for (const row of grants) {
+        const reason =
+          row.targetThreadId === archived!.threadId ||
+          row.targetThreadId === projectLifecycle.threadId
+            ? "target_archived"
+            : row.targetThreadId === deleted!.threadId
+              ? "target_deleted"
+              : "grant_revoked";
+        expect(
+          yield* invoke("y3_bot_read_referenced_thread", { referenceId: row.referenceId }),
+        ).toMatchObject({ isError: false, structuredContent: { ok: false, error: true, reason } });
+      }
+      expect((yield* bots.get({ botId })).threadReferences).toEqual([]);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { turnItems } = yield* orchestrator.getThreadRecords(home!.threadId, ["turnItems"]);
+      const item = turnItems.find(
+        (item) =>
+          item.type === "user_message" && item.messageId === MessageId.make("home-rejected-refs"),
+      )!;
+      const handoffs = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const handoff = (threadId: ThreadId) =>
+        handoffs.prepareProviderHandoff({
+          threadId,
+          targetRunId: RunId.make("reference-handoff"),
+          transferId: null,
+          fromProviderThreadIds: [],
+          toProviderThreadId: item.providerThreadId!,
+          fromProviderInstanceId: models[0].providerInstanceId,
+          toProviderInstanceId: models[1].providerInstanceId,
+          coveredRunOrdinals: { from: 1, to: 2 },
+          strategy: "full_thread_summary",
+          items: [{ ...item, threadId }],
+          createdAt: DateTime.makeUnsafe(bot.createdAt),
+        });
+      const homeHistory = (yield* handoff(home!.threadId)).history?.messages
+        .map(({ text }) => text)
+        .join("\n");
+      expect(homeHistory).toContain("[reference omitted]");
+      expect(homeHistory).not.toMatch(
+        /t3_thread_read|t3-context:\/\/|Forged metadata|made-up-secret-id|off-host/,
+      );
+      const ordinaryHistory = (yield* handoff(denied.threadId)).history?.messages
+        .map(({ text }) => text)
+        .join("\n");
+      expect(ordinaryHistory).toContain(
+        item.type === "user_message" ? item.text : "Unexpected item type",
+      );
+      expect(ordinaryHistory).toContain(
+        `t3_thread_read({"threadId":"${missing}","environmentId":"${host}"})`,
+      );
+      yield* finish(next);
+      yield* bots.sendChatMessage({
+        botId,
+        chatId: home!.id,
+        text: formatComposerContextReference(chip(project!.threadId)),
+        clientRequestId: BotClientRequestId.make("bot-rpc-text-only"),
+      });
+      expect((yield* bots.get({ botId })).threadReferences).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          BotStore.layer,
+          ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer)),
+        ).pipe(Layer.provideMerge(withCoordinatorTools(runtime))),
+      ),
+    );
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect.each(["t3-code/t3_thread_read", "t3-code"] as const)(
+  "forwards an explicitly granted ordinary thread read from Bot Home (%s)",
+  (grant) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
+      yield* Effect.gen(function* () {
+        const host = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity).getEnvironmentId;
+        const bots = yield* getBots;
+        const {
+          chats: [home],
+        } = yield* bots.create({ ...botInput(host), enabledMcpServers: [grant] });
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* threads.dispatch(nativeMessage(home!.threadId, "home-with-thread-read-grant"));
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        const { providerSessionId } = (yield* mcp.read(home!.threadId))!;
+        const invoke = coordinatorTool(yield* McpServer.McpServer, host, {
+          threadId: home!.threadId,
+          providerSessionId,
+          providerInstanceId: models[0].providerInstanceId,
+        });
+        expect(
+          yield* invoke("t3_thread_read", { threadId: ThreadId.make("ordinary-thread") }),
+        ).toMatchObject({
+          structuredContent: { forwarded: true },
+        });
       }).pipe(Effect.provide(withCoordinatorTools(runtime)));
     }).pipe(Effect.provide(node)),
 );
@@ -3802,30 +4916,56 @@ it.effect("deletes only after active Home and Job Chat runs stop and queued mess
         });
         expect(queued.status).toBe("queued");
       }
-      const cursors = yield* Effect.forEach(chats, (chat) =>
-        orchestrator.getThreadEventSequence(chat.threadId),
+      const sink = yield* EventSink.EventSinkV2;
+      const sequence = yield* sink.latestSequence();
+      const subscribed = yield* Deferred.make<void>();
+      const threadIds = new Set(chats.map(({ threadId }) => threadId));
+      const remaining = new Set(threadIds);
+      // The purge may remove projections and old events before remove returns.
+      const observed = yield* sink.stream().pipe(
+        Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+        Stream.filter(
+          (stored) => stored.sequence > sequence && threadIds.has(stored.event.threadId),
+        ),
+        Stream.takeUntil(({ event }) => {
+          if (event.type === "thread.deleted") remaining.delete(event.threadId);
+          return remaining.size === 0;
+        }),
+        Stream.runCollect,
+        Effect.forkScoped,
       );
+      yield* Deferred.await(subscribed);
       yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
-      const removal = yield* bots
-        .remove({ botId: bot.id, confirmName: bot.name })
-        .pipe(Effect.forkScoped);
-      for (const [index, chat] of chats.entries()) {
-        yield* waitFor(
-          chat.threadId,
-          cursors[index]!,
-          (event) =>
-            event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request",
-        );
-      }
-      expect((yield* Fiber.join(removal)).report.status).toBe("completed");
+      expect((yield* bots.remove({ botId: bot.id, confirmName: bot.name })).report.status).toBe(
+        "completed",
+      );
+      const events = Array.from(yield* Fiber.join(observed), ({ event }) => event);
       const threads = yield* ThreadManagementService.ThreadManagementService;
       for (const chat of chats) {
-        const { runs, providerTurns } = yield* orchestrator.getThreadRecords(chat.threadId, [
-          "runs",
-          "providerTurns",
+        const history = events.filter((event) => event.threadId === chat.threadId);
+        expect(
+          history.some(
+            (event) =>
+              event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request",
+          ),
+        ).toBe(true);
+        expect(
+          history.some(
+            (event) =>
+              event.type === "provider-turn.updated" && event.payload.status === "interrupted",
+          ),
+        ).toBe(true);
+        const terminalRuns = new Map(
+          history.flatMap((event) =>
+            event.type === "run.updated" && event.payload.completedAt !== null
+              ? [[event.payload.id, event.payload]]
+              : [],
+          ),
+        );
+        expect([...terminalRuns.values()].sort((a, b) => a.ordinal - b.ordinal)).toMatchObject([
+          { completedAt: expect.anything() },
+          { status: "cancelled" },
         ]);
-        expect(providerTurns).toMatchObject([{ status: "interrupted" }]);
-        expect(runs).toMatchObject([{ completedAt: expect.anything() }, { status: "cancelled" }]);
         const cursor = yield* orchestrator.getThreadEventSequence(chat.threadId);
         const denied = yield* Effect.flip(
           threads.dispatch(nativeMessage(chat.threadId, "too-late")),

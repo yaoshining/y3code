@@ -60,6 +60,31 @@ describe("compactDynamicToolOutput", () => {
     expect(homeWidgetIdFromToolItem({ toolName, output: wire })).toBe("home-widget:1");
   });
 
+  it("retains only validated Bot refusal metadata through provider and wire compaction", () => {
+    const details = {
+      reason: "grant_expired",
+      message: "-32602 internal stack",
+      action: "private",
+    };
+    const codey = { ...details, ok: false, error: true };
+    const compact = { isError: true, botCoordinatorReason: "grant_expired" };
+    const toolName = "mcp__t3-bot__y3_bot_read_referenced_thread";
+    for (const value of [
+      codey,
+      { result: { structuredContent: codey } },
+      { isError: false, content: [{ type: "text", text: JSON.stringify(codey) }] },
+      { isError: true, structuredContent: { ...details, isError: true } },
+    ]) {
+      expect(compactT3McpToolOutput(toolName, value)).toEqual(compact);
+      expect(compactDynamicToolOutput(compact, toolName)).toEqual(compact);
+    }
+    expect(compactDynamicToolOutput(codey, "t3-code/t3_thread_read")).toEqual(compact);
+    expect(compactDynamicToolOutput(codey, "t3-code/t3_project_read")).toEqual({ isError: true });
+    expect(compactDynamicToolOutput({ ...codey, reason: "server details" }, toolName)).toEqual({
+      isError: true,
+    });
+  });
+
   it("keeps explicit envelope failure while dropping error text and arbitrary output", () => {
     for (const failure of [
       { isError: true },

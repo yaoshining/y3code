@@ -6,6 +6,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
 import {
+  AuthSessionId,
   CommandId,
   EnvironmentId,
   IsoDateTime,
@@ -15,9 +16,11 @@ import {
   PositiveInt,
   ProjectId,
   RuntimeRequestId,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ComposerContextId } from "./composerContext.ts";
 import { ProjectIconColor } from "./project.ts";
 import { ProviderOptionSelections } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -474,6 +477,121 @@ export const BotHomeJobReport = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type BotHomeJobReport = typeof BotHomeJobReport.Type;
+export const BotThreadReferenceId = botIdBrand("BotThreadReferenceId");
+export type BotThreadReferenceId = typeof BotThreadReferenceId.Type;
+export const BotAcceptanceDeliveryId = botIdBrand("BotAcceptanceDeliveryId");
+export type BotAcceptanceDeliveryId = typeof BotAcceptanceDeliveryId.Type;
+
+export const BotThreadReferenceGrant = Schema.Struct({
+  referenceId: BotThreadReferenceId,
+  botId: BotId,
+  homeChatId: BotChatId,
+  targetEnvironmentId: EnvironmentId,
+  targetThreadId: ThreadId,
+  targetProjectId: ProjectId,
+  targetTitle: Schema.optionalKey(Schema.String),
+  sourceMessageId: MessageId,
+  sourceContextId: ComposerContextId,
+  readGranted: Schema.Boolean,
+  deliveryGranted: Schema.Boolean,
+  deliveryConsumedAt: Schema.NullOr(IsoDateTime),
+  createdAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+  revokedAt: Schema.NullOr(IsoDateTime),
+  revokedReason: Schema.NullOr(Schema.String),
+});
+export type BotThreadReferenceGrant = typeof BotThreadReferenceGrant.Type;
+
+const BotAcceptanceStatus = Schema.Literals([
+  "pending",
+  "queued",
+  "delivered",
+  "awaiting_verdict",
+  "approved",
+  "changes_requested",
+  "failed",
+  "revoked",
+]);
+const BotAcceptanceVerdict = Schema.Literals(["approved", "changes_requested"]);
+const acceptanceText = TrimmedNonEmptyString.check(Schema.isMaxLength(4096));
+export const BotAcceptancePayload = Schema.Struct({
+  referenceId: BotThreadReferenceId,
+  idempotencyKey: BotClientRequestId.check(Schema.isMaxLength(128)),
+  summary: acceptanceText,
+  changes: acceptanceText,
+  testResults: acceptanceText,
+  acceptanceCriteria: acceptanceText,
+});
+export type BotAcceptancePayload = typeof BotAcceptancePayload.Type;
+export const BotAcceptanceDelivery = Schema.Struct({
+  ...BotAcceptancePayload.fields,
+  deliveryId: BotAcceptanceDeliveryId,
+  botId: BotId,
+  homeChatId: BotChatId,
+  targetThreadId: ThreadId,
+  targetProjectId: ProjectId,
+  targetMessageId: Schema.NullOr(MessageId),
+  targetRunId: Schema.NullOr(RunId),
+  status: BotAcceptanceStatus,
+  verdictNote: Schema.NullOr(Schema.String),
+  verdictBy: Schema.NullOr(AuthSessionId),
+  verdictUpdatedAt: Schema.NullOr(IsoDateTime),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type BotAcceptanceDelivery = typeof BotAcceptanceDelivery.Type;
+export const BotThreadReferenceInput = Schema.Struct({
+  botId: BotId,
+  referenceId: BotThreadReferenceId,
+});
+export type BotThreadReferenceInput = typeof BotThreadReferenceInput.Type;
+export const BotRecordAcceptanceVerdictInput = Schema.Struct({
+  botId: BotId,
+  deliveryId: BotAcceptanceDeliveryId,
+  verdict: BotAcceptanceVerdict,
+  note: Schema.optionalKey(acceptanceText),
+});
+export type BotRecordAcceptanceVerdictInput = typeof BotRecordAcceptanceVerdictInput.Type;
+export const BotSetChatInteractionModeInput = Schema.Struct({
+  botId: BotId,
+  chatId: BotChatId,
+  interactionMode: Schema.Literals(["plan", "default"]),
+});
+export type BotSetChatInteractionModeInput = typeof BotSetChatInteractionModeInput.Type;
+
+export const BotCoordinatorReason = Schema.Literals([
+  "interactive_home_required",
+  "project_not_authorized",
+  "reference_required",
+  "invalid_reference",
+  "cross_host",
+  "grant_revoked",
+  "grant_expired",
+  "target_archived",
+  "target_deleted",
+  "plan_mode",
+  "read_only_policy",
+  "delivery_not_authorized",
+  "idempotency_conflict",
+  "invalid_request",
+  "internal",
+]);
+export type BotCoordinatorReason = typeof BotCoordinatorReason.Type;
+const BotCoordinatorToolErrorFields = {
+  reason: BotCoordinatorReason,
+  message: Schema.String,
+  action: Schema.optionalKey(Schema.String),
+  retryable: Schema.optionalKey(Schema.Boolean),
+};
+export const BotCoordinatorToolError = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    error: Schema.Literal(true),
+    ...BotCoordinatorToolErrorFields,
+  }),
+  Schema.Struct({ isError: Schema.Literal(true), ...BotCoordinatorToolErrorFields }),
+]);
+
 export const BotDetail = Schema.Struct({
   ...BotAvailabilityFields,
   ...BotProjectAuthorizationFields,
@@ -482,6 +600,8 @@ export const BotDetail = Schema.Struct({
   workers: Schema.Array(BotWorker),
   items: Schema.Array(BotTaskItem),
   homeJobReports: Schema.optionalKey(Schema.Array(BotHomeJobReport)),
+  threadReferences: Schema.optionalKey(Schema.Array(BotThreadReferenceGrant)),
+  acceptanceDeliveries: Schema.optionalKey(Schema.Array(BotAcceptanceDelivery)),
   memoryFiles: Schema.Array(BotMemoryFile),
   automations: Schema.Array(BotAutomation),
 });
@@ -692,6 +812,7 @@ export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError"
   avatarGenerationReason: Schema.optionalKey(BotAvatarGenerationFailureReason),
   blockingReasonCode: Schema.optionalKey(BotThreadBlockingReason),
   authorizationReason: Schema.optionalKey(Schema.Literal("project_not_authorized")),
+  coordinatorReason: Schema.optionalKey(BotCoordinatorReason),
   code: Schema.Literals([
     "disabled",
     "not_found",
@@ -1287,6 +1408,10 @@ export const Y3_BOTS_WS_METHODS = {
   markChatRead: "y3Bots.markChatRead",
   migrateChatRuntime: "y3Bots.migrateChatRuntime",
   sendChatMessage: "y3Bots.sendChatMessage",
+  grantThreadReferenceDelivery: "y3Bots.grantThreadReferenceDelivery",
+  revokeThreadReference: "y3Bots.revokeThreadReference",
+  recordAcceptanceVerdict: "y3Bots.recordAcceptanceVerdict",
+  setChatInteractionMode: "y3Bots.setChatInteractionMode",
   listTasks: "y3Bots.listTasks",
   listMemoryFiles: "y3Bots.listMemoryFiles",
   readMemoryFile: "y3Bots.readMemoryFile",
@@ -1383,6 +1508,10 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.markChatRead, BotMarkChatReadInput, Schema.Void),
   botRpc(methods.migrateChatRuntime, BotMigrateChatRuntimeInput, BotChat),
   botRpc(methods.sendChatMessage, BotSendChatMessageInput, BotRunSummary),
+  botRpc(methods.grantThreadReferenceDelivery, BotThreadReferenceInput, BotThreadReferenceGrant),
+  botRpc(methods.revokeThreadReference, BotThreadReferenceInput, BotThreadReferenceGrant),
+  botRpc(methods.recordAcceptanceVerdict, BotRecordAcceptanceVerdictInput, BotAcceptanceDelivery),
+  botRpc(methods.setChatInteractionMode, BotSetChatInteractionModeInput, Schema.Void),
   botRpc(methods.listTasks, BotListTasksInput, BotListTasksResult),
   botRpc(methods.listMemoryFiles, BotIdInput, BotListMemoryFilesResult),
   botRpc(methods.readMemoryFile, BotMemoryFileInput, BotReadMemoryFileResult),

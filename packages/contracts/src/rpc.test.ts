@@ -20,6 +20,7 @@ import {
   BotChatDeletionReport,
   BotCheckMcpCompatibilityInput,
   BotCheckSkillCompatibilityInput,
+  BotCoordinatorToolError,
   BotMcpCompatibilityReport,
   BotSkillCompatibilityReport,
   Y3BotsError,
@@ -41,6 +42,14 @@ const decodeBotError = Schema.decodeSync(Y3BotsError);
 const decodeBotChat = Schema.decodeUnknownExit(BotChat);
 
 describe("WebSocket RPC contracts", () => {
+  it("accepts Codey business refusals and legacy MCP errors, but only known Bot reasons", () => {
+    const check = Schema.is(BotCoordinatorToolError);
+    const guidance = { reason: "grant_expired", message: "Attach again" };
+    expect(check({ ...guidance, ok: false, error: true })).toBe(true);
+    expect(check({ ...guidance, isError: true, action: "Attach", retryable: false })).toBe(true);
+    expect(check({ ...guidance, ok: true, error: true })).toBe(false);
+    expect(check({ ...guidance, ok: false, error: true, reason: "arbitrary string" })).toBe(false);
+  });
   it("only accepts asset and upload URLs on their own server routes", () => {
     const decodeAsset = Schema.decodeUnknownExit(AssetCreateUrlResult);
     const decodeUpload = Schema.decodeUnknownExit(AttachmentCreateUploadUrlResult);
@@ -193,6 +202,10 @@ describe("WebSocket RPC contracts", () => {
         methods.archiveChat,
         methods.restoreChat,
         methods.sendChatMessage,
+        methods.grantThreadReferenceDelivery,
+        methods.revokeThreadReference,
+        methods.recordAcceptanceVerdict,
+        methods.setChatInteractionMode,
         methods.runAutomationNow,
         methods.stopRun,
         methods.delegateWorker,
@@ -253,6 +266,26 @@ describe("WebSocket RPC contracts", () => {
         expect(clientRpcRequiredScopes(tag, undefined)).toEqual(scopes);
       }
     }
+  });
+
+  it("accepts explicit human verdicts and keeps Home mode independent of runtime policy", () => {
+    const { recordAcceptanceVerdict, setChatInteractionMode } = Y3_BOTS_WS_METHODS;
+    const verdict = WsRpcGroup.requests.get(recordAcceptanceVerdict)!;
+    const mode = WsRpcGroup.requests.get(setChatInteractionMode)!;
+    const decide = Schema.decodeUnknownExit(verdict.payloadSchema);
+    const changeMode = Schema.decodeUnknownSync(mode.payloadSchema);
+    const input = { botId: "bot", deliveryId: "delivery" };
+    expect(Exit.isFailure(decide({ ...input, verdict: "awaiting_verdict" }))).toBe(true);
+    expect(Exit.isSuccess(decide({ ...input, verdict: "approved" }))).toBe(true);
+    expect(
+      changeMode({
+        botId: "bot",
+        chatId: "home",
+        interactionMode: "plan",
+        runtimeMode: "full-access",
+        modelSelection: {},
+      }),
+    ).toEqual({ botId: "bot", chatId: "home", interactionMode: "plan" });
   });
 
   it("requires an impact version and request ID before accepting Job Chat deletion", () => {

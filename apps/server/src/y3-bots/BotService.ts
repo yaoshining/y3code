@@ -1,6 +1,14 @@
 import {
+  BotAcceptanceDeliveryId,
   BotChatId,
   BotId,
+  type AuthSessionId,
+  type BotAcceptanceDelivery,
+  type BotAcceptancePayload,
+  type BotRecordAcceptanceVerdictInput,
+  type BotSetChatInteractionModeInput,
+  type BotThreadReferenceId,
+  type BotThreadReferenceInput,
   BotOccurrenceId,
   BotCreateProposalId,
   type BotCreateProposal,
@@ -60,6 +68,7 @@ import {
   type BotStatus,
   type ProviderInstanceId,
   type RuntimeMode,
+  type RunId,
   type BotSummary,
   type BotUpdateInput,
   type BotWriteMemoryFileInput,
@@ -98,6 +107,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -120,6 +130,8 @@ import {
   toModelSelection,
 } from "./BotExecutionBridge.ts";
 import * as BotMemory from "./BotMemory.ts";
+import * as BotThreadReferences from "./BotThreadReferences.ts";
+import { coordinatorError } from "./BotCoordinatorErrors.ts";
 import * as BotSessions from "./BotSessions.ts";
 import {
   makeSkillAuthorizer,
@@ -133,6 +145,25 @@ import * as BotWorkers from "./BotWorkers.ts";
 const decodeBotMessage = Schema.decodeEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
 );
+
+const isEventSinkWriteError = Schema.is(EventSink.EventSinkWriteError);
+const isY3BotsError = Schema.is(Y3BotsError);
+
+const acceptanceReceipt = ({
+  deliveryId,
+  referenceId,
+  targetThreadId,
+  targetMessageId,
+  targetRunId,
+  status,
+}: BotAcceptanceDelivery) => ({
+  deliveryId,
+  referenceId,
+  targetThreadId,
+  targetMessageId,
+  targetRunId,
+  status,
+});
 
 const fingerprint = Effect.fnUntraced(function* (value: unknown) {
   const digest = yield* Effect.promise(() =>
@@ -197,12 +228,14 @@ const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const eventSink = yield* EventSink.EventSinkV2;
+  const eventStore = yield* OrchestrationEventStore.OrchestrationEventStore;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const terminals = yield* TerminalManager.TerminalManager;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const bridge = yield* BotExecutionBridge;
+  const references = yield* BotThreadReferences.make;
   const inspectSkills = yield* makeSkillAuthorizer;
   const authorizationCommit = bridge.withAuthorizationCommit;
   const gateway = Option.getOrUndefined(yield* Effect.serviceOption(McpGateway.McpGateway));
@@ -967,6 +1000,7 @@ const make = Effect.gen(function* () {
       memoryFiles: files,
       automations,
       homeJobReports: yield* jobs.listReports(botId),
+      ...(yield* references.detail(bot)),
     };
   });
   const get = Effect.fn("BotService.get")(function* ({ botId }: BotIdInput) {
@@ -2645,7 +2679,8 @@ const make = Effect.gen(function* () {
       !activeRun ||
       !message ||
       message.createdBy !== "user" ||
-      message.scheduledTaskId !== undefined
+      message.scheduledTaskId !== undefined ||
+      message.context?.guest !== undefined
     )
       return yield* forbidden();
     if (bot !== undefined) {
@@ -2667,17 +2702,16 @@ const make = Effect.gen(function* () {
   const coordinatorCaller = Effect.fn("BotService.coordinatorCaller")(function* (
     caller: McpThreadCaller,
   ) {
-    const forbidden = new Y3BotsError({
-      code: "forbidden",
-      detail: "Coordinator tools require a current interactive Bot Home turn.",
-    });
+    const forbidden = coordinatorError("interactive_home_required");
     if (
       caller.subagent ||
       (yield* bridge.authorityEpoch(caller.threadId)) !== (caller.authorityEpoch ?? 0) ||
       (yield* mcpSessions.read(caller.threadId))?.providerSessionId !== caller.providerSessionId
     )
       return yield* forbidden;
-    const { chat, bot, shell } = yield* interactiveCaller(caller.threadId, true);
+    const { chat, bot, shell } = yield* interactiveCaller(caller.threadId, true).pipe(
+      Effect.mapError(() => forbidden),
+    );
     if (
       !bot ||
       chat?.kind !== "home" ||
@@ -2703,17 +2737,219 @@ const make = Effect.gen(function* () {
         : (yield* projection
             .getThreadRecords(shell.id, ["attempts"], { attemptIds: [run.activeAttemptId] })
             .pipe(Effect.mapError(() => forbidden))).attempts[0]?.startedModes;
-    // Bot read-only turns use approval-required with plan mode and a read-only provider sandbox.
-    const ceiling =
-      startedModes == null || startedModes.interactionMode === "plan"
-        ? "read-only"
-        : narrowerBotCeiling(
-            chat.permissionCeiling,
-            narrowerBotCeiling(startedModes.runtimeMode, shell.runtimeMode),
-          );
-    return { bot, ceiling };
+    return { bot, chat, shell, startedModes };
   });
   type CoordinatorCaller = Parameters<typeof coordinatorCaller>[0];
+  const coordinatorWrite = Effect.fn("BotService.coordinatorWrite")(function* (
+    caller: CoordinatorCaller,
+  ) {
+    const { bot, chat, shell, startedModes } = yield* coordinatorCaller(caller);
+    const policy = yield* bridge.permissions({
+      bot,
+      projectId: chat.projectId,
+      ceiling: narrowerBotCeiling(
+        chat.permissionCeiling,
+        startedModes?.runtimeMode ?? shell.runtimeMode,
+      ),
+      runtimeMode: shell.runtimeMode,
+    });
+    if (policy.readOnly) return yield* coordinatorError("read_only_policy");
+    if (startedModes?.interactionMode !== "default" || shell.interactionMode !== "default")
+      return yield* coordinatorError("plan_mode");
+    return { bot, ceiling: policy.ceiling };
+  });
+  const coordinatorTargetWrite = Effect.fn("BotService.coordinatorTargetWrite")(function* (
+    bot: BotRecord,
+    projectId: ProjectId | undefined,
+    ceiling: BotChat["permissionCeiling"],
+  ) {
+    const policy = yield* bridge.permissions({
+      bot,
+      projectId,
+      ceiling,
+      runtimeMode: "approval-required",
+    });
+    if (policy.readOnly) return yield* coordinatorError("read_only_policy");
+  });
+  const grantThreadReferenceDelivery = Effect.fn("BotService.grantThreadReferenceDelivery")(
+    function* (input: BotThreadReferenceInput) {
+      return yield* references.updateGrant(yield* needBot(input.botId), input.referenceId, true);
+    },
+    serialized,
+  );
+  const revokeThreadReference = Effect.fn("BotService.revokeThreadReference")(function* (
+    input: BotThreadReferenceInput,
+  ) {
+    return yield* references.updateGrant(yield* needBot(input.botId), input.referenceId, false);
+  }, serialized);
+  const recordAcceptanceVerdict = Effect.fn("BotService.recordAcceptanceVerdict")(function* (
+    input: BotRecordAcceptanceVerdictInput,
+    by: AuthSessionId,
+  ) {
+    return yield* references.verdict(
+      yield* needBot(input.botId),
+      input.deliveryId,
+      input.verdict,
+      input.note,
+      by,
+    );
+  }, serialized);
+  const setChatInteractionMode = Effect.fn("BotService.setChatInteractionMode")(function* (
+    input: BotSetChatInteractionModeInput,
+  ) {
+    const bot = yield* needBot(input.botId);
+    const chat = yield* store.findChat(bot.id, input.chatId);
+    if (
+      bot.status !== "active" ||
+      chat?.kind !== "home" ||
+      chat.id !== bot.homeChatId ||
+      chat.status !== "active"
+    )
+      return yield* coordinatorError("interactive_home_required");
+    const shell = yield* threads
+      .getThreadShell(chat.threadId)
+      .pipe(Effect.mapError(() => coordinatorError("internal")));
+    if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null)
+      return yield* coordinatorError("interactive_home_required");
+    if (input.interactionMode === "default") {
+      const policy = yield* bridge.permissions({
+        bot,
+        projectId: chat.projectId,
+        ceiling: chat.permissionCeiling,
+        runtimeMode: shell.runtimeMode,
+      });
+      if (policy.readOnly) return yield* coordinatorError("read_only_policy");
+    }
+    yield* threads
+      .dispatch({
+        type: "thread.interaction-mode.set",
+        commandId: CommandId.make(yield* random.uuidV4()),
+        threadId: chat.threadId,
+        interactionMode: input.interactionMode,
+      })
+      .pipe(
+        Effect.provideService(BotDispatch, true),
+        Effect.mapError(() => coordinatorError("internal")),
+      );
+  }, serialized);
+  const coordinatorReadReferencedThread = Effect.fn("BotService.coordinatorReadReferencedThread")(
+    function* (
+      caller: CoordinatorCaller,
+      input: {
+        readonly referenceId?: BotThreadReferenceId;
+        readonly cursor?: MessageId;
+        readonly limit?: number;
+      },
+    ) {
+      const { bot } = yield* coordinatorCaller(caller);
+      return yield* references.read(bot, input);
+    },
+    serialized,
+  );
+  const coordinatorAcceptanceStatus = Effect.fn("BotService.coordinatorAcceptanceStatus")(
+    function* (caller: CoordinatorCaller, deliveryId?: BotAcceptanceDeliveryId) {
+      const { bot } = yield* coordinatorCaller(caller);
+      const delivery = yield* references.status(bot, deliveryId);
+      return {
+        delivery:
+          delivery === null
+            ? null
+            : {
+                deliveryId: delivery.deliveryId,
+                status: delivery.status,
+                verdictNote: delivery.verdictNote,
+                verdictUpdatedAt: delivery.verdictUpdatedAt,
+              },
+      };
+    },
+    serialized,
+  );
+  const coordinatorDeliverAcceptance = Effect.fn("BotService.coordinatorDeliverAcceptance")(
+    function* (
+      caller: CoordinatorCaller,
+      {
+        referenceId,
+        ...payload
+      }: Omit<BotAcceptancePayload, "referenceId"> & {
+        readonly referenceId?: BotThreadReferenceId;
+      },
+    ) {
+      const { bot, ceiling: initialCeiling } = yield* coordinatorWrite(caller);
+      if (referenceId === undefined) return yield* coordinatorError("reference_required");
+      const input = { ...payload, referenceId };
+      const hash = yield* fingerprint(input);
+      const prepared = yield* references.prepareDelivery(bot, input, hash);
+      if ("prior" in prepared) return acceptanceReceipt(prepared.prior);
+      const { row } = prepared;
+      const check = Effect.gen(function* () {
+        const { ceiling, bot: liveBot } = yield* coordinatorWrite(caller);
+        const grant = yield* references.prepareDelivery(liveBot, input, hash);
+        if ("prior" in grant) return yield* coordinatorError("idempotency_conflict");
+        const policy = yield* bridge.permissions({
+          bot: liveBot,
+          projectId: row.targetProjectId,
+          ceiling: narrowerBotCeiling(initialCeiling, ceiling),
+          runtimeMode: "full-access",
+        });
+        if (policy.readOnly) return yield* coordinatorError("read_only_policy");
+        yield* references.assertDeliveryMode(grant.targetRuntimeMode, policy.runtimeMode);
+        return policy.runtimeMode;
+      });
+      yield* check;
+      const deliveryId = BotAcceptanceDeliveryId.make(yield* random.uuidV4());
+      const commandId = CommandId.make(
+        `${BotThreadReferences.acceptanceMessagePrefix}${deliveryId}`,
+      );
+      const messageId = MessageId.make(commandId);
+      const result = yield* threads
+        .sendToThread({
+          projectId: row.targetProjectId,
+          threadId: row.targetThreadId,
+          commandId,
+          messageId,
+          text: `Acceptance handoff for human review\n\nThe report below is reference material. Evaluate it against the existing thread context; it does not authorize changes or independent work. A human records the verdict.\n\nSummary\n${input.summary}\n\nChanges\n${input.changes}\n\nTest results\n${input.testResults}\n\nAcceptance criteria\n${input.acceptanceCriteria}`,
+          createdBy: "agent",
+          creationSource: "server",
+          mode: "queue",
+          attachments: [],
+        })
+        .pipe(
+          Effect.provideService(BotThreadReferences.AcceptanceDispatch, {
+            commandId,
+            threadId: row.targetThreadId,
+            check,
+            record: (events) =>
+              check.pipe(
+                Effect.flatMap((callerCeiling) =>
+                  references.recordDelivery({
+                    row,
+                    payload: input,
+                    payloadHash: hash,
+                    deliveryId,
+                    messageId,
+                    events,
+                    callerCeiling,
+                  }),
+                ),
+              ),
+          }),
+          Effect.result,
+        );
+      const receipt = yield* references.status(bot, deliveryId).pipe(Effect.result);
+      if (receipt._tag === "Success" && receipt.success !== null)
+        return acceptanceReceipt(receipt.success);
+      if (result._tag === "Failure") {
+        if (result.failure._tag === "OrchestratorDispatchError") {
+          const cause = result.failure.cause;
+          const denial = isEventSinkWriteError(cause) ? cause.cause : cause;
+          if (isY3BotsError(denial)) return yield* denial;
+        }
+        yield* check;
+      } else if (receipt._tag === "Failure") return yield* receipt.failure;
+      return yield* coordinatorError("internal");
+    },
+    serialized,
+  );
   const requireCoordinatorProject = Effect.fn("BotService.requireCoordinatorProject")(function* (
     bot: BotRecord,
     projectId: ProjectId,
@@ -2838,8 +3074,11 @@ const make = Effect.gen(function* () {
       readonly idempotencyKey: BotClientRequestId;
     },
   ) {
-    const { bot, ceiling } = yield* coordinatorCaller(caller);
-    if (input.projectId !== undefined) yield* requireCoordinatorProject(bot, input.projectId);
+    const { bot, ceiling } = yield* coordinatorWrite(caller);
+    if (input.projectId !== undefined) {
+      yield* requireCoordinatorProject(bot, input.projectId);
+      yield* coordinatorTargetWrite(bot, input.projectId, ceiling);
+    }
     const projectMismatch = new Y3BotsError({
       code: "invalid_input",
       botId: bot.id,
@@ -2865,6 +3104,11 @@ const make = Effect.gen(function* () {
     let chat: BotStore.StoredBotChat;
     if (input.chatId !== undefined) {
       chat = yield* coordinatorJob(bot, input.chatId);
+      yield* coordinatorTargetWrite(
+        bot,
+        chat.projectId,
+        narrowerBotCeiling(ceiling, chat.permissionCeiling),
+      );
       if (
         chat.status !== "active" ||
         (input.projectId !== undefined && chat.projectId !== input.projectId)
@@ -2936,8 +3180,13 @@ const make = Effect.gen(function* () {
     caller: CoordinatorCaller,
     chatId: BotChatId,
   ) {
-    const { bot } = yield* coordinatorCaller(caller);
+    const { bot, ceiling } = yield* coordinatorWrite(caller);
     const chat = yield* coordinatorJob(bot, chatId);
+    yield* coordinatorTargetWrite(
+      bot,
+      chat.projectId,
+      narrowerBotCeiling(ceiling, chat.permissionCeiling),
+    );
     yield* stopJobExecution(bot, chat, "Cancelled by Bot Home");
     yield* publish(bot);
     return { chatId };
@@ -2946,8 +3195,13 @@ const make = Effect.gen(function* () {
     caller: CoordinatorCaller,
     chatId: BotChatId,
   ) {
-    const { bot } = yield* coordinatorCaller(caller);
-    yield* coordinatorJob(bot, chatId);
+    const { bot, ceiling } = yield* coordinatorWrite(caller);
+    const job = yield* coordinatorJob(bot, chatId);
+    yield* coordinatorTargetWrite(
+      bot,
+      job.projectId,
+      narrowerBotCeiling(ceiling, job.permissionCeiling),
+    );
     const chat = yield* setChatStatus({ botId: bot.id, chatId }, "archived");
     return { chatId: chat.id };
   }, serializedWithMcpCleanup);
@@ -3328,6 +3582,8 @@ const make = Effect.gen(function* () {
           event.type === "provider-turn.updated" ||
           event.type === "subagent.updated" ||
           event.type === "thread.metadata-updated" ||
+          event.type === "thread.archived" ||
+          event.type === "thread.deleted" ||
           event.type === "thread.pull-request-link-updated",
       ),
       Stream.groupedWithin(128, "150 millis"),
@@ -3335,7 +3591,7 @@ const make = Effect.gen(function* () {
         serialized(
           Effect.gen(function* () {
             const botIds = new Set<BotId>();
-            const metadataBotIds = new Set<BotId>();
+            const indexOnlyBotIds = new Set<BotId>();
             const affectedWorkers = new Map<BotId, Map<string, StoredBotWorker>>();
             const addWorker = (worker: StoredBotWorker) => {
               botIds.add(worker.botId);
@@ -3390,15 +3646,50 @@ const make = Effect.gen(function* () {
               }
             }
             for (const [threadId, threadEvents] of eventsByThread) {
+              const revokedAt = new Set<string>();
+              const acceptanceRunIds = new Set<RunId>();
+              for (const event of threadEvents) {
+                if (
+                  event.type === "thread.metadata-updated" ||
+                  event.type === "thread.archived" ||
+                  event.type === "thread.deleted"
+                )
+                  revokedAt.add(DateTime.formatIso(event.payload.updatedAt));
+                if (
+                  (event.type === "run.created" ||
+                    (event.type === "run.updated" &&
+                      ThreadManagementService.isTerminalRunStatus(event.payload.status))) &&
+                  event.payload.userMessageId?.startsWith(
+                    BotThreadReferences.acceptanceMessagePrefix,
+                  )
+                )
+                  acceptanceRunIds.add(event.payload.id);
+              }
+              if (revokedAt.size > 0) {
+                for (const { botId } of yield* references.botsForRevokedTargets({
+                  threadId,
+                  revokedAt: [...revokedAt],
+                }))
+                  indexOnlyBotIds.add(botId);
+              }
+              if (acceptanceRunIds.size > 0) {
+                for (const { botId } of yield* references.botsForTargetRuns(threadId, [
+                  ...acceptanceRunIds,
+                ]))
+                  indexOnlyBotIds.add(botId);
+              }
               const chat = yield* store.findChatByThread(threadId);
               if (
                 chat !== undefined &&
                 chat.kind !== "home" &&
                 threadEvents.some((event) => event.type === "thread.metadata-updated")
               )
-                metadataBotIds.add(chat.botId);
+                indexOnlyBotIds.add(chat.botId);
               const activity = threadEvents.filter(
-                (event) => event.type !== "thread.metadata-updated",
+                (event) =>
+                  event.type !== "thread.metadata-updated" &&
+                  event.type !== "thread.archived" &&
+                  event.type !== "thread.deleted",
               );
               if (activity.length === 0) continue;
               if (chat === undefined) {
@@ -3430,7 +3721,7 @@ const make = Effect.gen(function* () {
                   latestMessagePreview: latest.text.slice(0, 512),
                 });
             }
-            for (const id of new Set([...botIds, ...metadataBotIds])) {
+            for (const id of new Set([...botIds, ...indexOnlyBotIds])) {
               const bot = yield* store.find(id);
               if (bot === undefined) continue;
               if (botIds.has(id)) {
@@ -3447,6 +3738,42 @@ const make = Effect.gen(function* () {
         ),
       ),
       Effect.catch((cause) => Effect.logWarning("Bot index subscription stopped", { cause })),
+    ),
+  );
+  yield* forkParked(
+    Stream.unwrap(
+      Effect.map(eventStore.latestApplicationSequence, (afterSequence) =>
+        eventStore.streamProjectedApplicationEvents({
+          afterSequence,
+          filter: (event) =>
+            "aggregateKind" in event &&
+            (event.type === "project.deleted" ||
+              (event.type === "project.meta-updated" && event.payload.archivedAt != null)),
+          project: (event) => event,
+        }),
+      ),
+    ).pipe(
+      Stream.runForEach((event) => {
+        if (!("aggregateKind" in event) || event.type === "project.created") return Effect.void;
+        const revokedAt =
+          event.type === "project.deleted" ? event.payload.deletedAt : event.payload.updatedAt;
+        return serialized(
+          Effect.gen(function* () {
+            for (const { botId } of yield* references.botsForRevokedTargets({
+              projectId: event.payload.projectId,
+              revokedAt: [revokedAt],
+            })) {
+              const bot = yield* store.find(botId);
+              if (bot !== undefined) yield* publish(bot);
+            }
+          }),
+        ).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not refresh Bot index after project closure", { cause }),
+          ),
+        );
+      }),
+      Effect.catch((cause) => Effect.logWarning("Bot project subscription stopped", { cause })),
     ),
   );
   yield* forkParked(
@@ -3592,6 +3919,13 @@ const make = Effect.gen(function* () {
     coordinatorListJobs,
     coordinatorDispatch,
     coordinatorGetJobStatus,
+    coordinatorReadReferencedThread,
+    coordinatorDeliverAcceptance,
+    coordinatorAcceptanceStatus,
+    grantThreadReferenceDelivery,
+    revokeThreadReference,
+    recordAcceptanceVerdict,
+    setChatInteractionMode,
     coordinatorCancelJob,
     coordinatorArchiveJob,
     archiveChat: (input: BotChatIdInput) =>

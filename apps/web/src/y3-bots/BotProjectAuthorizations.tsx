@@ -11,6 +11,8 @@ import { BotSkillCompatibilityNotice, useBotSkillCompatibility } from "./BotSkil
 import { botProjectIds } from "./botProjectScope";
 import { useNonBotProjects, y3Bots } from "./state";
 
+export const BOT_PROJECT_AUTHORIZATIONS_ANCHOR = "bot-project-authorizations";
+
 export function useAvailableBotProjects(environmentId: EnvironmentId) {
   return useNonBotProjects().filter(
     (project) =>
@@ -113,7 +115,7 @@ export function BotProjectAuthorizations({
       : confirmation !== null && canRevoke && ids.includes(confirmation.id);
   return (
     <BotCard className="grid gap-3 p-4">
-      <h3 className="font-semibold">
+      <h3 id={BOT_PROJECT_AUTHORIZATIONS_ANCHOR} className="font-semibold">
         <T>Project authorizations</T>
       </h3>
       <p className="text-sm text-muted-foreground">

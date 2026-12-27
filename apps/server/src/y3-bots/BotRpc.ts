@@ -54,6 +54,12 @@ const layerHandlers = (
         [methods.markChatRead]: service?.markChatRead ?? unavailable,
         [methods.migrateChatRuntime]: service?.migrateChatRuntime ?? unavailable,
         [methods.sendChatMessage]: service?.sendChatMessage ?? unavailable,
+        [methods.grantThreadReferenceDelivery]:
+          service?.grantThreadReferenceDelivery ?? unavailable,
+        [methods.revokeThreadReference]: service?.revokeThreadReference ?? unavailable,
+        [methods.recordAcceptanceVerdict]: (input) =>
+          service?.recordAcceptanceVerdict(input, sessionId) ?? unavailable(),
+        [methods.setChatInteractionMode]: service?.setChatInteractionMode ?? unavailable,
         [methods.listTasks]: service?.listTasks ?? unavailable,
         [methods.listMemoryFiles]: service?.listMemoryFiles ?? unavailable,
         [methods.readMemoryFile]: service?.readMemoryFile ?? unavailable,
