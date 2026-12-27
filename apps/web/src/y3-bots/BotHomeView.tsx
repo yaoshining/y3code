@@ -9,7 +9,7 @@ import { BotAvatar } from "./BotAvatar";
 import { BotAvatarGenerationAction } from "./BotAvatarProposalCard";
 import { useBotAvatarTimelineItems } from "./useBotAvatarTimelineItems";
 import { useAtomValue } from "@effect/atom-react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   type BotChat,
   type BotChatId,
@@ -50,7 +50,8 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/
 import { SidebarInset } from "../components/ui/sidebar";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
 import { useMediaQuery } from "../hooks/useMediaQuery";
-import { cn } from "../lib/utils";
+import { useStableCallback } from "../hooks/useStableCallback";
+import { cn, randomUUID } from "../lib/utils";
 import { useRightPanelStore } from "../rightPanelStore";
 import { MarkBotChatRead } from "./MarkBotChatRead";
 import type { BotHomeTab } from "../routes/_chat.bots.$environmentId.$botId";
@@ -69,8 +70,11 @@ import { BotAutomationsTab, BotCadence } from "./BotAutomationsTab";
 import {
   ChatHistoryDialog,
   DelegateWorkerDialog,
+  JobChatActions,
   MigrateChatDialog,
   NewJobChatDialog,
+  RenameJobChatDialog,
+  type JobChatDialogTarget,
   toThreadSelection,
 } from "./BotChatDialogs";
 import {
@@ -98,6 +102,9 @@ import { useBotTargetCapabilities } from "./useBotTargetCapabilities";
 import { BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { BotMenu } from "./BotsSidebarSection";
 import { DeleteBotDialog } from "./DeleteBotDialog";
+import { DeleteJobChatDialog } from "./DeleteJobChatDialog";
+import { botHomeJobReportItems } from "./BotHomeJobReports";
+import { useBotProjectScope } from "./BotChatScope";
 import { botChatProjectId } from "./botProjectScope";
 import { botWorkspaceGrant, useBotWorkspaceContext } from "./botWorkspaceContext";
 import { BotChatScope } from "./BotChatScope";
@@ -127,6 +134,21 @@ export function BotHomeView({
   chatId: BotChatId | null;
   workerId: BotWorkerId | null;
 }) {
+  const router = useRouter();
+  const location = useLocation();
+  const [jobDialog, setJobDialog] = useState<{
+    target: JobChatDialogTarget;
+    location: typeof location;
+    instance: string;
+  } | null>(null);
+  if (jobDialog && jobDialog.location !== location) setJobDialog(null);
+  const dialog = jobDialog?.location === location ? jobDialog : null;
+  function openJobDialog(target: JobChatDialogTarget) {
+    setJobDialog({ target, instance: randomUUID(), location });
+  }
+  function closeJobDialog() {
+    setJobDialog((current) => (current === dialog ? null : current));
+  }
   const enabled = useAtomValue(y3Bots.enabledAtom(environmentId));
   const canRead = useAtomValue(y3Bots.canReadAtom(environmentId));
   const query = useEnvironmentQuery(
@@ -135,7 +157,8 @@ export function BotHomeView({
   const detail = query.data?.bot.id === botId ? query.data : undefined;
   const worker = workerId ? detail?.workers.find(({ id }) => id === workerId) : undefined;
   const requestedChatId = chatId ?? worker?.chatId;
-  const chat =
+  const home = detail?.chats.find(({ kind }) => kind === "home");
+  const selectedChat =
     workerId && (!worker || (chatId && worker.chatId !== chatId))
       ? undefined
       : requestedChatId
@@ -143,9 +166,28 @@ export function BotHomeView({
             ({ id, kind }) =>
               id === requestedChatId && (kind !== "assigned" || worker !== undefined),
           )
-        : detail?.chats.find(({ kind }) => kind === "home");
+        : home;
+  const target = enabled && canRead ? dialog?.target : null;
+  const chat =
+    selectedChat ??
+    (tab !== "chat" || (target?.kind === "delete" && target.chat.id === requestedChatId)
+      ? home
+      : undefined);
   const selectionMissing =
     enabled && canRead && !!detail && !chat && !query.isPending && !query.error;
+  const finishJobDeletion = useStableCallback((instance: string) => {
+    if (
+      dialog?.instance !== instance ||
+      router.latestLocation !== dialog.location ||
+      requestedChatId !== dialog.target.chat.id
+    )
+      return;
+    void router.navigate({
+      to: "/bots/$environmentId/$botId",
+      params: { environmentId, botId },
+      search: tab === "chat" ? {} : { tab },
+    });
+  });
   return (
     <SidebarInset className="h-svh min-h-0 overflow-hidden md:h-dvh">
       {!enabled || !canRead || !detail || !chat ? (
@@ -204,6 +246,25 @@ export function BotHomeView({
           chat={chat}
           tab={tab}
           requestedWorker={worker}
+          jobDialogOpen={target != null}
+          onJobDialog={openJobDialog}
+        />
+      )}
+      {dialog && target?.kind === "rename" && (
+        <RenameJobChatDialog
+          key={dialog.instance}
+          environmentId={environmentId}
+          chat={target.chat}
+          onClose={closeJobDialog}
+        />
+      )}
+      {dialog && target?.kind === "delete" && (
+        <DeleteJobChatDialog
+          key={dialog.instance}
+          environmentId={environmentId}
+          chat={target.chat}
+          onClose={closeJobDialog}
+          onDeleted={() => finishJobDeletion(dialog.instance)}
         />
       )}
     </SidebarInset>
@@ -216,16 +277,22 @@ function BotHome({
   chat,
   tab,
   requestedWorker,
+  jobDialogOpen,
+  onJobDialog,
 }: {
   environmentId: EnvironmentId;
   detail: BotDetail;
   chat: BotChat;
   tab: BotHomeTab;
   requestedWorker: BotWorker | undefined;
+  jobDialogOpen: boolean;
+  onJobDialog: (target: JobChatDialogTarget) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
+  const router = useRouter();
+  const location = useLocation();
   const { bot } = detail;
   const [desktopPanelOpen, setDesktopPanelOpen] = useState<boolean | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -291,6 +358,12 @@ function BotHome({
       search: target.kind === "home" ? {} : { chat: target.id },
     });
   }
+  function onArchived(target: BotChat) {
+    if (router.latestLocation === location && target.id === chat.id) {
+      panel.closeOnNavigation();
+      void navigate({ to: "/bots/$environmentId/$botId", params, search: {} });
+    }
+  }
   function openWorker(target: BotWorker) {
     panel.closeOnNavigation();
     void navigate({
@@ -354,21 +427,35 @@ function BotHome({
         </div>
         <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
           {tab === "chat" && !worker && chat.kind === "job" && (
-            <BotChatRegenerateTitleButton
-              environmentId={environmentId}
-              chat={chat}
-              detail={detail}
-            />
+            <>
+              <BotChatRegenerateTitleButton
+                environmentId={environmentId}
+                chat={chat}
+                detail={detail}
+              />
+              <JobChatActions
+                key={chat.id}
+                environmentId={environmentId}
+                chat={chat}
+                botActive={active}
+                onDialog={onJobDialog}
+                onArchived={onArchived}
+              />
+            </>
           )}
-          <div
-            className={
-              status === "auth_pending" || status === "network_error"
-                ? undefined
-                : "hidden sm:block"
-            }
-          >
-            <BotStatusBadge status={status} />
-          </div>
+          {tab === "chat" && !worker && chat.kind === "job" && chat.status === "archived" ? (
+            <BotStatusBadge status="archived" />
+          ) : (
+            <div
+              className={
+                status === "auth_pending" || status === "network_error"
+                  ? undefined
+                  : "hidden sm:block"
+              }
+            >
+              <BotStatusBadge status={status} />
+            </div>
+          )}
           <div className="hidden sm:block">
             <BotPauseButton compact environmentId={environmentId} detail={detail} />
           </div>
@@ -478,6 +565,7 @@ function BotHome({
             onDelegate={() => setDialog("delegate")}
             onHistory={() => setDialog("history")}
             onMigrate={() => setDialog("migrate")}
+            onChat={openChat}
             onWorker={openWorker}
             onWorktree={openWorktree}
           />
@@ -511,12 +599,14 @@ function BotHome({
           onDelete={() => setDialog("delete")}
         />
       )}
-      {dialog === "history" && (
+      {dialog === "history" && !jobDialogOpen && (
         <ChatHistoryDialog
           environmentId={environmentId}
           detail={detail}
           selected={chat}
           onOpen={openChat}
+          onArchived={onArchived}
+          onJobDialog={onJobDialog}
           onCreate={() => setDialog("new")}
           onClose={() => setDialog(null)}
         />
@@ -804,6 +894,7 @@ function BotChatView({
   onDelegate,
   onHistory,
   onMigrate,
+  onChat,
   onWorker,
   onWorktree,
 }: {
@@ -817,6 +908,7 @@ function BotChatView({
   onDelegate: () => void;
   onHistory: () => void;
   onMigrate: () => void;
+  onChat: (chat: BotChat) => void;
   onWorker: (worker: BotWorker) => void;
   onWorktree: (worker: BotWorker) => void;
 }) {
@@ -858,10 +950,13 @@ function BotChatView({
     (shell) => shell?.source.activityRunStatus ?? null,
   );
   const runningParent = activityStatus === "running";
-  const extraTimelineItems = useBotAvatarTimelineItems(
+  const avatarItems = useBotAvatarTimelineItems(
     { environmentId, botId: bot.id, chatId: chat.id },
     activityStatus,
   );
+  const { projectLabel } = useBotProjectScope(environmentId, detail);
+  const reports = botHomeJobReportItems(detail, chat, projectLabel, onChat);
+  const extraTimelineItems = reports.length ? [...avatarItems, ...reports] : avatarItems;
   const managed = useManagedPolicy(environmentId);
   const ceiling = narrowCeiling(
     narrowCeiling(bot.permissionCeiling, chat.permissionCeiling),

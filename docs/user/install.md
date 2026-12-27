@@ -111,13 +111,13 @@ Open **Settings → Providers** (web or desktop), select the environment, and en
 | **OpenCode**     | Install [OpenCode](https://opencode.ai) and run `opencode auth login`.                                                                                       | [OpenCode](./providers-opencode.md)       |
 | **Kiro**         | Install [Kiro CLI](https://kiro.dev/docs/cli/) and run `kiro-cli login`.                                                                                     | [Kiro](./providers-kiro.md)               |
 | **Pi**           | Install [Pi](./providers-pi.md) (Node.js 22.19+) and run `pi` → `/login`.                                                                                    | [Pi](./providers-pi.md)                   |
-| **Codey**        | Install Codey on the server and run `codey auth login <provider>`.                                                                                           | [Codey](./providers-codey.md)             |
+| **Codey**        | Install an official Codey release on the server (Node.js 22.19+) and run `codey auth login <provider>`.                                                      | [Codey](./providers-codey.md)             |
 | **Muse Code**    | Install [Muse Code](https://dev.meta.ai/docs/muse-code) and run `muse login`.                                                                                | [Muse Code](./providers-muse.md)          |
 | **fx**           | Install [fx](https://fx.sh) and run `fx login`.                                                                                                              | [fx](./providers-fx.md)                   |
 | **ACP Registry** | Add GitHub Copilot and other agents in **Settings → Providers → Add provider → Show more**.                                                                  | [ACP](./providers-acp.md)                 |
 
 - **Binary path**: If a CLI isn't on the server's `PATH` (common with version managers), set **Binary path** in the provider's settings.
-- **Updates**: Click **Update now** on outdated provider cards (supports Homebrew, mise `latest`, npm/pnpm/Yarn/Bun/Volta/Vite+, or the CLI's own updater; update Nix, Chocolatey, or pinned mise installs manually).
+- **Updates**: Click **Update now** on outdated provider cards (supports Homebrew, mise `latest`, npm/pnpm/Yarn/Bun/Volta/Vite+, or the CLI's own updater; update Nix, Chocolatey, or pinned mise installs manually). Codey updates and rollbacks are [manual](./providers-codey.md#install-and-pin-a-release).
 - **Multiple instances**: Add extra provider instances for separate accounts, API keys, or custom endpoints (mark secret env vars as sensitive).
 
 ### Provider check timeouts

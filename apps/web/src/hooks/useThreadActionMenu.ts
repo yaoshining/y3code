@@ -71,6 +71,7 @@ import { botBlocksThreadAction, unassignFirstLabel } from "../lib/chatThreadActi
 import { botThreadMenuItems, openBotThreadAssignment } from "../y3-bots/BotThreadAssignmentDialog";
 import {
   readBotControlledThread,
+  readGenericThreadDeleteBlock,
   readBotThreadAuthority,
   readCanRegenerateThreadTitle,
 } from "../y3-bots/state";
@@ -154,7 +155,8 @@ export function useThreadActionMenu(input: {
     const groups = joinableGroups([thread]);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
-    const botControlled = readBotControlledThread(threadRef);
+    const botControlled = readBotControlledThread(threadRef, thread);
+    const hideDelete = readGenericThreadDeleteBlock(threadRef, thread) !== null;
     const items = [
       ...buildThreadActionMenuItems(
         {
@@ -188,11 +190,13 @@ export function useThreadActionMenu(input: {
           ...(shortcutLabel ? { shortcutLabel } : {}),
         },
         m,
-      ).map((item) =>
-        botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
-          ? { ...item, disabled: true, detail: m(unassignFirstLabel) }
-          : item,
-      ),
+      )
+        .filter((item) => item.id !== "delete" || !hideDelete)
+        .map((item) =>
+          botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
+            ? { ...item, disabled: true, detail: m(unassignFirstLabel) }
+            : item,
+        ),
       ...botThreadMenuItems(threadRef, thread, m),
     ];
     const run = async (action: ThreadActionMenuId) => {
@@ -209,6 +213,7 @@ export function useThreadActionMenu(input: {
           });
         return;
       }
+      if (action === "delete" && readGenericThreadDeleteBlock(threadRef)) return;
       if (botBlocksThreadAction(action) && readBotControlledThread(threadRef)) {
         failureToast(m(msg("Thread action unavailable")), new Error(m(unassignFirstLabel)), m);
         return;

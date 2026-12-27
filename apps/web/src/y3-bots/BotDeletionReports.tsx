@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { BotDeletionReport, EnvironmentId } from "@t3tools/contracts";
+import type { BotDeletionReport, BotPreservedWorktree, EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, msg, useMessages } from "gt-react";
+import { useEffect } from "react";
 import { DialogWindow } from "../components/DialogWindow";
 import { Button } from "../components/ui/button";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -35,9 +36,50 @@ const reasonLabels: Readonly<Record<string, string>> = {
   unmerged_pull_request: msg("This worktree’s pull request has not been merged."),
   pull_request_unverified: msg("The pull request state could not be verified."),
   locked: msg("This worktree is locked."),
+  mounted_path: msg("This worktree is a mounted path."),
   detached_head: msg("This worktree has a detached HEAD."),
   operation_in_progress: msg("A Git operation is in progress in this worktree."),
 };
+
+export function BotDeletionWorktrees({
+  worktrees,
+}: {
+  worktrees: readonly (BotPreservedWorktree & {
+    disposition?: "reclaimable" | "preserve" | "unverified";
+  })[];
+}) {
+  const m = useMessages();
+  if (!worktrees.length) return null;
+  return (
+    <ul className="grid gap-2">
+      {worktrees.map((worktree) => (
+        <li key={worktree.path} className="grid gap-1 rounded-md border p-2 text-sm">
+          {worktree.disposition === "reclaimable" ? (
+            <strong>
+              <T>Clean worktree · eligible for cleanup</T>
+            </strong>
+          ) : worktree.disposition === "unverified" ? (
+            <strong>
+              <T>Unverified worktree · will be kept</T>
+            </strong>
+          ) : worktree.disposition === "preserve" ? (
+            <strong>
+              <T>Protected worktree · will be kept</T>
+            </strong>
+          ) : null}
+          <code className="break-all">{worktree.path}</code>
+          {worktree.branch && <code className="break-all">{worktree.branch}</code>}
+          {worktree.reasons.map((reason) => (
+            <p key={reason}>
+              {m(Object.hasOwn(reasonLabels, reason) ? reasonLabels[reason]! : unconfirmedCleanup)}
+            </p>
+          ))}
+          {worktree.prUrl && <span className="break-all">{worktree.prUrl}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function openBotDeletionReport(environmentId: EnvironmentId, report: BotDeletionReport) {
   appAtomRegistry.set(selectedReport, { environmentId, report });
@@ -50,7 +92,10 @@ export function BotDeletionReportsButton({
   environmentId: EnvironmentId;
   onOpen?: () => void;
 }) {
-  const result = useAtomValue(y3Bots.listDeletionReports({ environmentId, input: {} }));
+  const allowed = useAtomValue(y3Bots.listDeletionReportsPermissionAtom(environmentId));
+  const result = useAtomValue(
+    y3Bots.listDeletionReports(allowed ? { environmentId, input: {} } : null),
+  );
   const reports = AsyncResult.getOrElse(result, () => []).filter(
     (report) => report.preservedWorktrees.length > 0,
   );
@@ -79,10 +124,23 @@ export function BotDeletionReportsButton({
 
 export function BotDeletionReportHost() {
   const selection = useAtomValue(selectedReport);
-  const m = useMessages();
+  return selection && <SelectedBotDeletionReport selection={selection} />;
+}
+
+function SelectedBotDeletionReport({
+  selection,
+}: {
+  selection: NonNullable<Atom.Type<typeof selectedReport>>;
+}) {
+  const allowed = useAtomValue(y3Bots.listDeletionReportsPermissionAtom(selection.environmentId));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- discard the global report snapshot if its authorization is revoked
+  useEffect(() => {
+    if (!allowed && appAtomRegistry.get(selectedReport) === selection)
+      appAtomRegistry.set(selectedReport, null);
+  }, [allowed, selection]);
   const live = useAtomValue(
     y3Bots.getDeletionReport(
-      selection
+      allowed
         ? {
             environmentId: selection.environmentId,
             input: { jobId: selection.report.jobId },
@@ -90,7 +148,7 @@ export function BotDeletionReportHost() {
         : null,
     ),
   );
-  if (!selection) return null;
+  if (!allowed) return null;
   const report = AsyncResult.getOrElse(live, () => selection.report);
   const close = () => appAtomRegistry.set(selectedReport, null);
   return (
@@ -125,24 +183,7 @@ export function BotDeletionReportHost() {
             <T>No worktrees were preserved.</T>
           </p>
         )}
-        <ul className="grid gap-2">
-          {report.preservedWorktrees.map((worktree) => (
-            <li key={worktree.path} className="grid gap-1 rounded-md border p-2 text-sm">
-              <code className="break-all">{worktree.path}</code>
-              {worktree.branch && <code className="break-all">{worktree.branch}</code>}
-              {worktree.reasons.map((reason) => (
-                <p key={reason}>
-                  {m(
-                    Object.hasOwn(reasonLabels, reason)
-                      ? reasonLabels[reason]!
-                      : unconfirmedCleanup,
-                  )}
-                </p>
-              ))}
-              {worktree.prUrl && <span className="break-all">{worktree.prUrl}</span>}
-            </li>
-          ))}
-        </ul>
+        <BotDeletionWorktrees worktrees={report.preservedWorktrees} />
       </BotDialog>
     </DialogWindow>
   );

@@ -6,7 +6,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { BotToolkit } from "./tools.ts";
 
 const withCaller = Effect.fn("BotToolkit.withCaller")(function* <A>(
-  invoke: (threadId: ThreadId) => Effect.Effect<A, Y3BotsError>,
+  invoke: (caller: McpInvocationContext.McpThreadCaller) => Effect.Effect<A, Y3BotsError>,
 ) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   if (scope.thread === undefined || scope.thread.subagent || scope.client !== undefined) {
@@ -15,7 +15,7 @@ const withCaller = Effect.fn("BotToolkit.withCaller")(function* <A>(
       message: "This tool requires an active interactive chat with Bots enabled.",
     });
   }
-  return yield* invoke(scope.thread.threadId).pipe(
+  return yield* invoke(scope.thread).pipe(
     Effect.mapError(
       (error) =>
         new OrchestratorMcpFailure({
@@ -33,11 +33,30 @@ const withCaller = Effect.fn("BotToolkit.withCaller")(function* <A>(
 
 export const layer = (bots: NonNullable<typeof BotService.Service>) =>
   McpToolAccess.toLayer(BotToolkit, {
+    y3_bot_list_projects: McpToolAccess.reads(() => withCaller(bots.coordinatorListProjects)),
+    y3_bot_list_jobs: McpToolAccess.reads(() => withCaller(bots.coordinatorListJobs)),
+    y3_bot_start_job: McpToolAccess.actsAsCaller((input) =>
+      withCaller((caller) => bots.coordinatorDispatch(caller, input)),
+    ),
+    y3_bot_send_job_message: McpToolAccess.actsAsCaller((input) =>
+      withCaller((caller) => bots.coordinatorDispatch(caller, input)),
+    ),
+    y3_bot_get_job_status: McpToolAccess.reads(({ chatId }) =>
+      withCaller((caller) => bots.coordinatorGetJobStatus(caller, chatId)),
+    ),
+    y3_bot_cancel_job: McpToolAccess.actsAsCaller(({ chatId }) =>
+      withCaller((caller) => bots.coordinatorCancelJob(caller, chatId)),
+    ),
+    y3_bot_archive_job: McpToolAccess.actsAsCaller(({ chatId }) =>
+      withCaller((caller) => bots.coordinatorArchiveJob(caller, chatId)),
+    ),
     y3_bot_generate_avatar: McpToolAccess.actsAsCaller((input) =>
-      withCaller((threadId) => bots.generateAvatarFromChat(threadId, input)),
+      withCaller(({ threadId }: { threadId: ThreadId }) =>
+        bots.generateAvatarFromChat(threadId, input),
+      ),
     ),
     y3_bot_propose_create: McpToolAccess.actsAsCaller((input) =>
-      withCaller((threadId) => bots.proposeCreateFromChat(threadId, input)).pipe(
+      withCaller(({ threadId }) => bots.proposeCreateFromChat(threadId, input)).pipe(
         Effect.map(({ proposalId, name, requiresElevatedConfirmation }) => ({
           proposalId,
           name,

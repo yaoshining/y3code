@@ -473,8 +473,8 @@ it("keeps the exact-limit skill and requires an explicit override for the oversi
     status: "supported",
   } as const;
   const oversized = {
-    name: "Large Review Skill",
-    sizeBytes: 138445,
+    name: "deveco-cli",
+    sizeBytes: 131073,
     maxBytes: 131072,
     status: "unsupported",
     reason: "too_large",
@@ -504,7 +504,7 @@ it("keeps the exact-limit skill and requires an explicit override for the oversi
   await expect
     .element(
       page.getByText(
-        /Large Review Skill: 135.2 KiB \/ 128 KiB · This skill exceeds the size limit/,
+        /deveco-cli: 131,073 B \/ 131,072 B \(128 KiB\) · This skill exceeds the size limit/,
       ),
     )
     .toBeVisible();

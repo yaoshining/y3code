@@ -21,7 +21,14 @@ import {
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { AsyncResult, Atom } from "effect/reactivity";
 
-import { readProject, readProjects, useProject, useProjects } from "../state/entities";
+import {
+  readProject,
+  readProjects,
+  readThreadShell,
+  useProject,
+  useProjects,
+} from "../state/entities";
+import { readArchivedThreadShell } from "../lib/archivedThreadsState";
 import { useConnectedEnvironmentIds } from "../state/environments";
 import { botWorkspaceGrant } from "./botWorkspaceContext";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -47,8 +54,34 @@ export function useBotThreadAuthority(ref: ScopedThreadRef | null) {
 export function readBotThreadAuthority({ environmentId, threadId }: ScopedThreadRef) {
   return appAtomRegistry.get(y3Bots.threadAuthority(environmentId)(threadId));
 }
-export function readBotControlledThread(ref: ScopedThreadRef): boolean {
-  return hasBotExecutionAuthority(ref.threadId, readBotThreadAuthority(ref)?.assignment != null);
+type ThreadAuthorityMetadata = Pick<EnvironmentThreadShell, "source">;
+
+function readThreadAuthorityMetadata(ref: ScopedThreadRef) {
+  return readThreadShell(ref) ?? readArchivedThreadShell(ref);
+}
+
+export function readBotControlledThread(
+  ref: ScopedThreadRef,
+  thread?: ThreadAuthorityMetadata,
+): boolean {
+  return hasBotExecutionAuthority(
+    ref.threadId,
+    readBotThreadAuthority(ref)?.assignment != null ||
+      thread?.source?.botAssigned === true ||
+      readThreadAuthorityMetadata(ref)?.source?.botAssigned === true,
+  );
+}
+
+export function readGenericThreadDeleteBlock(
+  ref: ScopedThreadRef,
+  thread?: ThreadAuthorityMetadata,
+): "controlled" | "syncing" | null {
+  if (readBotControlledThread(ref, thread)) return "controlled";
+  const config = appAtomRegistry.get(environmentServerConfigsAtom).get(ref.environmentId);
+  if (config == null) return "syncing";
+  if (config.botsEnabled !== true) return null;
+  const index = appAtomRegistry.get(y3Bots.index(ref.environmentId));
+  return !AsyncResult.isSuccess(index) || index.waiting ? "syncing" : null;
 }
 
 const enabledHostsAtom = Atom.make((get) =>

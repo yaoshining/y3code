@@ -46,6 +46,7 @@ import {
   Y3BotsRpcGroup,
   type Y3BotsError,
   CommandId,
+  DEFAULT_TERMINAL_ID,
   EventId,
   BotMemoryTopicSlug,
   McpServerName,
@@ -310,6 +311,7 @@ const harness = (
     readonly schedulerTicked?: Queue.Queue<void>;
     readonly active?: boolean;
     readonly fileSystem?: FileSystem.FileSystem;
+    readonly ptyAdapter?: Parameters<typeof TerminalManager.makeWithOptions>[0]["ptyAdapter"];
     readonly beforeAvatarUuid?: Effect.Effect<void>;
     readonly generateThreadTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
   },
@@ -469,7 +471,7 @@ const harness = (
     TerminalManager.TerminalManager,
     TerminalManager.makeWithOptions({
       logsDir: config.terminalLogsDir,
-      ptyAdapter: { spawn: () => Effect.die("Unexpected PTY") },
+      ptyAdapter: options?.ptyAdapter ?? { spawn: () => Effect.die("Unexpected PTY") },
     }),
   );
   const crash = options?.dispatchCrash;
@@ -789,7 +791,14 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
         const botTables =
           yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'y3_bot_*'`;
         expect(botTables.length > 0).toBe(botsEnabled);
-        expect(botTables.some(({ name }) => name === "y3_bot_create_receipts")).toBe(botsEnabled);
+        for (const name of [
+          "y3_bot_create_receipts",
+          "y3_bot_job_launch_receipts",
+          "y3_bot_home_job_reports",
+          "y3_bot_chat_deletion_jobs",
+        ]) {
+          expect(botTables.some((table) => table.name === name)).toBe(botsEnabled);
+        }
         expect(runtime.sources.has("y3-bots")).toBe(botsEnabled);
         const bots = yield* BotService.BotService;
         if (bots !== null) expect((yield* bots.list()).bots).toEqual([]);
@@ -808,7 +817,10 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
           const threadId = ThreadId.make("disabled-assignment");
           const assignment = { threadId, clientRequestId, expectedAuthorityEpoch: 0 };
           const projectScope = { botId, projectId: ProjectId.make("missing-project") };
-          const calls = {
+          const calls: Record<
+            (typeof rpc)[keyof typeof rpc],
+            Effect.Effect<unknown, Y3BotsError>
+          > = {
             [rpc.authorizeProject]: client[rpc.authorizeProject]({
               ...projectScope,
               confirmed: true,
@@ -849,6 +861,14 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
             [rpc.restore]: client[rpc.restore]({ botId }),
             [rpc.delete]: client[rpc.delete]({ botId, confirmName: "Atlas" }),
             [rpc.createChat]: client[rpc.createChat]({ botId, title: "Job" }),
+            [rpc.renameChat]: client[rpc.renameChat]({ ...chat, title: "Unavailable" }),
+            [rpc.previewDeleteChat]: client[rpc.previewDeleteChat](chat),
+            [rpc.deleteChat]: client[rpc.deleteChat]({
+              ...chat,
+              clientRequestId,
+              impactVersion: "unavailable",
+            }),
+            [rpc.getChatDeletionReport]: client[rpc.getChatDeletionReport](chat),
             [rpc.archiveChat]: client[rpc.archiveChat](chat),
             [rpc.restoreChat]: client[rpc.restoreChat](chat),
             [rpc.markChatRead]: client[rpc.markChatRead]({
@@ -959,8 +979,9 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
             [rpc.cancelCreateProposal]: client[rpc.cancelCreateProposal]({
               proposalId: BotCreateProposalId.make("create"),
             }),
-          } satisfies Record<(typeof rpc)[keyof typeof rpc], Effect.Effect<unknown, Y3BotsError>>;
-          for (const call of Object.values(calls)) yield* expectCode(call, "disabled");
+          };
+          for (const call of Object.values(calls))
+            yield* expectCode(call.pipe(Effect.asVoid), "disabled");
           expect(
             yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'y3_bot_*'`,
           ).toEqual([]);
@@ -1058,9 +1079,13 @@ it.effect("rolls back failed Bot provisioning and allows a retry with the same r
       const input = { ...botInput(yield* identity.getEnvironmentId), ...key };
       yield* sql`CREATE TRIGGER fail_home_launch BEFORE INSERT ON y3_bot_owned_threads
         BEGIN SELECT RAISE(ABORT, 'injected Home Chat launch failure'); END`;
-      yield* expectCode(bots.create(input), "internal");
+      yield* expectCode(bots.create(input), "unavailable");
       expect(yield* bots.getCreateReceipt(key)).toEqual({ status: "missing" });
       expect(yield* projects.listShells()).toEqual([]);
+      expect(yield* sql`SELECT thread_id FROM y3_bot_owned_threads`).toEqual([]);
+      expect(
+        yield* sql`SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL`,
+      ).toEqual([]);
       yield* sql`DROP TRIGGER fail_home_launch`;
 
       yield* sql`CREATE TRIGGER fail_create_receipt AFTER INSERT ON y3_bot_create_receipts
@@ -1177,8 +1202,12 @@ it.effect("upgrades live v9 chat children and preserves their cascade targets", 
       yield* BotStore.migrate();
       expect(
         yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version DESC LIMIT 1`,
-      ).toEqual([{ version: 13 }]);
-      expect(yield* readChildren).toEqual(before);
+      ).toEqual([{ version: 15 }]);
+      expect(yield* readChildren).toEqual([
+        before[0],
+        [{ ...before[1]?.[0], source: "worker" }],
+        before[2],
+      ]);
       expect(
         yield* sql`SELECT revocation_generation, authority_epoch, detached_at FROM y3_bot_chats`,
       ).toEqual([{ revocation_generation: 3, authority_epoch: null, detached_at: null }]);
@@ -1218,6 +1247,13 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       yield* sql`DROP TABLE y3_deleted_bots`;
       yield* sql`DROP TABLE y3_bot_skill_authorizations`;
       yield* sql`DROP TABLE y3_bot_create_receipts`;
+      yield* sql`DROP TABLE y3_bot_job_launch_receipts`;
+      yield* sql`DROP TABLE y3_bot_home_job_reports`;
+      yield* sql`DROP TABLE y3_bot_chat_deletion_jobs`;
+      yield* sql`ALTER TABLE y3_bot_owned_threads DROP COLUMN launch_bot_id`;
+      yield* sql`ALTER TABLE y3_bot_owned_threads DROP COLUMN launch_command_id`;
+      yield* sql`ALTER TABLE y3_bot_runs DROP COLUMN source`;
+      yield* sql`ALTER TABLE y3_bot_automations DROP COLUMN needs_retarget`;
       yield* sql`DROP TABLE y3_bot_project_authorizations`;
       yield* sql`DROP TABLE y3_bot_deletion_jobs`;
       yield* sql`DROP TABLE y3_bot_owned_worktrees`;
@@ -1235,7 +1271,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((version) => ({ version })),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((version) => ({ version })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual(before.bot);
       expect(yield* sql`SELECT threadId, botId FROM y3_bot_deleted_threads`).toEqual([
@@ -1995,7 +2031,8 @@ it.effect.each([
         list: Effect.succeed([hook]),
         select: () => Effect.succeed(hook),
       });
-      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, [])] });
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
       yield* Effect.gen(function* () {
         const bots = yield* getBots;
         const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
@@ -2051,6 +2088,18 @@ it.effect.each([
         yield* Deferred.await(started);
         yield* Effect.gen(function* () {
           if (state === "archived") {
+            const started = turns[0];
+            if (started !== undefined) {
+              const eventSink = yield* EventSink.EventSinkV2;
+              const sequence = yield* eventSink.latestSequence({ threadId: chat.threadId });
+              yield* finishTurn(started, "Done");
+              yield* waitFor(
+                chat.threadId,
+                sequence,
+                (event) => event.type === "run.updated" && event.payload.status === "completed",
+              );
+              yield* worker.drain();
+            }
             yield* bots.archiveChat(scope);
           } else {
             const projects = yield* ProjectService.ProjectService;
@@ -2297,6 +2346,775 @@ it.effect(
           ),
         ),
       );
+    }).pipe(Effect.provide(node)),
+);
+
+const coordinatorTool = (
+  server: McpServer.McpServer["Service"],
+  hostId: BotRecord["hostEnvironmentId"],
+  caller: McpInvocationContext.McpThreadCaller,
+) => {
+  const clientInfo = { name: "coordinator-fixture", version: "1.0.0" };
+  const client = McpSchema.McpServerClient.of({
+    clientId: 1,
+    protocolVersion: "2025-06-18",
+    clientCapabilities: {},
+    clientInfo,
+    initializePayload: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo },
+    getClient: Effect.die("not needed"),
+  });
+  return (name: string, args: Record<string, unknown> = {}) =>
+    server.callTool({ name, arguments: args }).pipe(
+      Effect.provideService(McpSchema.McpServerClient, client),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: hostId,
+        requestNamespace: "coordinator-test",
+        thread: caller,
+        client: undefined,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+      }),
+    );
+};
+
+const withCoordinatorTools = (runtime: ReturnType<typeof harness>) =>
+  McpHttpServer.layerBotToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(ToolFailures.layer),
+    Layer.provideMerge(runtime.layer),
+  );
+
+it.effect.each(["read-only", "approval-required"] as const)(
+  "bounds both coordinator Job tools by the live Home turn and gates human approval (%s Home)",
+  (homeCeiling) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const responses: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput[] = [];
+      const base = scripted(0, config.baseDir, turns);
+      const runtime = harness(config, {
+        settings: { defaultRuntimeMode: "full-access" },
+        adapters: [
+          {
+            ...base,
+            openSession: (input: ProviderAdapter.ProviderAdapterOpenSessionInput) =>
+              base.openSession(input).pipe(
+                Effect.map((session) => ({
+                  ...session,
+                  respondToRuntimeRequest: (
+                    response: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput,
+                  ) =>
+                    Effect.sync(() => {
+                      responses.push(response);
+                    }),
+                })),
+              ),
+          },
+        ],
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const server = yield* McpServer.McpServer;
+        const hostId = yield* identity.getEnvironmentId;
+        const project = yield* initGitProject("coordinator-live-mode");
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(hostId),
+          permissionCeiling: "full-access",
+          authorizedProjectIds: [project.id],
+        });
+        const job = yield* bots.createChat({
+          botId: bot.id,
+          projectId: project.id,
+          title: "Existing full-access Job",
+          permissionCeiling: "full-access",
+        });
+        yield* bots.migrateChatRuntime({
+          botId: bot.id,
+          chatId: home!.id,
+          permissionCeiling: homeCeiling,
+        });
+        yield* threads.dispatch(nativeMessage(home!.threadId, "home-live-mode"));
+        yield* worker.drain();
+        const credential = yield* mcpSessions.read(home!.threadId);
+        const invoke = coordinatorTool(server, hostId, {
+          threadId: home!.threadId,
+          providerSessionId: credential!.providerSessionId,
+          providerInstanceId: models[0].providerInstanceId,
+        });
+        const text = "Inspect the project in a Job Chat";
+        const created = yield* invoke("y3_bot_start_job", {
+          projectId: project.id,
+          text,
+          title: "New coordinator Job",
+          idempotencyKey: "new-job-live-mode",
+        });
+        expect(created.isError).not.toBe(true);
+        const sent = yield* invoke("y3_bot_send_job_message", {
+          chatId: job.id,
+          text,
+          idempotencyKey: "existing-job-live-mode",
+        });
+        expect(sent.structuredContent).toMatchObject({ chatId: job.id, threadId: job.threadId });
+        yield* worker.drain();
+        expect(yield* threads.getThreadShell(job.threadId)).toMatchObject({
+          runtimeMode: "full-access",
+        });
+        const jobTurns = turns.filter(({ turn }) => turn.threadId !== home!.threadId);
+        expect(jobTurns).toHaveLength(2);
+        const runReports = (yield* bots.listRuns({ botId: bot.id })).items.filter(
+          ({ source }) => source === "coordinator",
+        );
+        expect(runReports).toHaveLength(2);
+        for (const { id } of runReports) {
+          const run = yield* (yield* makeRunStore).findRun(bot.id, id);
+          expect(run?.configSnapshot.permissionCeiling).toBe(homeCeiling);
+        }
+        if (homeCeiling === "read-only") {
+          // RuntimeMode has no read-only variant; these are the actual provider enforcement settings.
+          for (const { turn } of jobTurns) {
+            expect(turn.runtimePolicy).toMatchObject({
+              sandboxPolicy: { type: "readOnly" },
+              approvalPolicy: "never",
+            });
+          }
+        }
+        const existing = jobTurns.find(({ turn }) => turn.threadId === job.threadId)!;
+        const requestId = yield* emitRequest(
+          existing,
+          "command",
+          existing.turn.providerThread.providerSessionId!,
+        );
+        yield* waitFor(
+          job.threadId,
+          0,
+          (event) => event.type === "runtime-request.updated" && event.payload.id === requestId,
+        );
+        yield* runtime.tick;
+        const respond = (createdBy: "user" | "agent", id: string, request = requestId) =>
+          threads.dispatch(
+            ThreadManagementService.withCreationProvenance(
+              {
+                type: "runtime-request.respond",
+                commandId: CommandId.make(id),
+                threadId: job.threadId,
+                requestId: request,
+                decision: "accept",
+              },
+              { createdBy, creationSource: createdBy === "user" ? "web" : "server" },
+            ),
+          );
+        expect((yield* Effect.result(respond("agent", "job-self-approval")))._tag).toBe("Failure");
+        expect(
+          (yield* Effect.result(
+            respond("user", "job-unknown-approval", RuntimeRequestId.make("unknown-job-request")),
+          ))._tag,
+        ).toBe("Failure");
+        const answer = respond("user", "job-human-approval");
+        if (homeCeiling === "read-only") {
+          expect((yield* Effect.result(answer))._tag).toBe("Failure");
+        } else {
+          expect(existing.turn.runtimePolicy.runtimeMode).toBe("approval-required");
+          yield* answer;
+        }
+        yield* worker.drain();
+        expect(responses).toHaveLength(homeCeiling === "read-only" ? 0 : 1);
+        if (homeCeiling === "approval-required")
+          expect(responses[0]).toMatchObject({ decision: "accept" });
+      }).pipe(Effect.provide(withCoordinatorTools(runtime)));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect.each(["ordinary", "matching create receipt", "unrelated receipt"] as const)(
+  "refuses a deterministic Job launch collision without claiming an ordinary thread (%s)",
+  (collision) =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const sql = yield* SqlClient.SqlClient;
+        const hostId = yield* identity.getEnvironmentId;
+        const project = yield* initGitProject("coordinator-collision");
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(hostId),
+          permissionCeiling: "approval-required",
+          authorizedProjectIds: [project.id],
+        });
+        yield* threads.dispatch(nativeMessage(home!.threadId, "home-before-collision"));
+        yield* worker.drain();
+        const idempotencyKey = BotClientRequestId.make("job-collision");
+        const digest = yield* Digest.Digest.pipe(Effect.provide(Digest.layerWebCrypto));
+        const key = yield* digest.digestHex(
+          Digest.sha256,
+          new TextEncoder().encode(JSON.stringify([bot.id, idempotencyKey])),
+        );
+        const chatId = BotChatId.make(`coordinator-${key}`);
+        const threadId = ThreadId.make(`${BotBridge.BOT_THREAD_PREFIX}${chatId}`);
+        const launchCommand = CommandId.make(`y3-bot-job-thread:${chatId}`);
+        const create = {
+          type: "thread.create",
+          threadId,
+          projectId: project.id,
+          title: "Ordinary work",
+          createdBy: "user",
+          creationSource: "server",
+          commandId:
+            collision === "matching create receipt"
+              ? launchCommand
+              : CommandId.make("ordinary-create"),
+          modelSelection: BotBridge.toModelSelection(models[0]),
+          branch: null,
+          worktreePath: null,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        } as const;
+        yield* orchestrator.dispatch(create);
+        if (collision === "unrelated receipt") {
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            threadId,
+            commandId: launchCommand,
+            title: "Existing work",
+          });
+          expect(
+            yield* Effect.result(orchestrator.dispatch({ ...create, commandId: launchCommand })),
+          ).toMatchObject({
+            _tag: "Failure",
+            failure: { _tag: "OrchestratorCommandIdConflictError" },
+          });
+        }
+        const credential = yield* mcpSessions.read(home!.threadId);
+        const dispatch = bots.coordinatorDispatch(
+          {
+            threadId: home!.threadId,
+            providerSessionId: credential!.providerSessionId,
+            providerInstanceId: models[0].providerInstanceId,
+          },
+          { projectId: project.id, idempotencyKey, text: "Start a new Job" },
+        );
+        const outcome = yield* Effect.result(dispatch);
+        expect(outcome._tag).toBe("Failure");
+        expect(
+          yield* sql`SELECT 1 FROM y3_bot_owned_threads WHERE thread_id = ${threadId}`,
+        ).toEqual([]);
+        expect(yield* sql`SELECT 1 FROM y3_bot_chats WHERE thread_id = ${threadId}`).toEqual([]);
+        yield* expectCode(
+          bots.deleteChat({
+            botId: bot.id,
+            chatId,
+            impactVersion: "not-a-preview",
+            clientRequestId: idempotencyKey,
+          }),
+          "not_found",
+        );
+        expect(yield* orchestrator.getThreadShell(threadId)).toMatchObject({
+          projectId: project.id,
+        });
+      }).pipe(Effect.provide(runtime.layer));
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "coordinates two authorized projects from Home and persists passive Job reports across restart",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const runtime = harness(config, {
+        adapters: [
+          scripted(0, config.baseDir, turns, ({ providerTurnId }) =>
+            Effect.gen(function* () {
+              const { turn, events } = turns.find(
+                ({ turn }) => `provider-turn:${turn.attemptId}` === providerTurnId,
+              )!;
+              yield* Queue.offer(events, {
+                type: "turn.terminal",
+                driver: turn.providerThread.driver,
+                providerThreadId: turn.providerThread.id,
+                providerTurnId,
+                runOrdinal: turn.runOrdinal,
+                status: "interrupted",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+          ),
+        ],
+      });
+      const before = yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const server = yield* McpServer.McpServer;
+        const hostId = yield* identity.getEnvironmentId;
+        const first = yield* initGitProject("coord-alpha");
+        const second = yield* initGitProject("coord-beta");
+        const other = yield* initGitProject("coord-unauthorized");
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(hostId),
+          permissionCeiling: "approval-required",
+          authorizedProjectIds: [first.id, second.id],
+        });
+        yield* threads.dispatch(nativeMessage(home!.threadId, "home-coordinate"));
+        yield* worker.drain();
+        const credential = yield* mcpSessions.read(home!.threadId);
+        expect(credential).toBeDefined();
+        const caller = {
+          threadId: home!.threadId,
+          providerSessionId: credential!.providerSessionId,
+          providerInstanceId: models[0].providerInstanceId,
+        };
+        const invoke = coordinatorTool(server, hostId, caller);
+        expect((yield* invoke("y3_bot_list_projects")).structuredContent).toMatchObject({
+          projects: [
+            { projectId: first.id, workspace: first.workspaceRoot },
+            { projectId: second.id, workspace: second.workspaceRoot },
+          ],
+        });
+        const input = {
+          projectId: first.id,
+          text: "Inspect the release checklist",
+          title: "Release check",
+          idempotencyKey: BotClientRequestId.make("job-alpha"),
+        };
+        yield* expectCode(
+          bots.coordinatorDispatch(caller, { ...input, projectId: other.id }),
+          "forbidden",
+        );
+        yield* expectCode(bots.coordinatorListJobs({ ...caller, subagent: true }), "forbidden");
+        yield* expectCode(bots.coordinatorListJobs({ ...caller, authorityEpoch: 99 }), "forbidden");
+        yield* expectCode(
+          bots.coordinatorListJobs({ ...caller, providerInstanceId: models[1].providerInstanceId }),
+          "forbidden",
+        );
+        const secondInput = {
+          ...input,
+          projectId: second.id,
+          idempotencyKey: BotClientRequestId.make("job-beta"),
+        };
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TRIGGER interrupt_coordinator_chat BEFORE INSERT ON y3_bot_chats
+          WHEN NEW.kind = 'job' BEGIN SELECT RAISE(ABORT, 'interrupted Job Chat insertion'); END`;
+        yield* expectCode(bots.coordinatorDispatch(caller, secondInput), "internal");
+        yield* sql`DROP TRIGGER interrupt_coordinator_chat`;
+        const [provisioned] = yield* sql<{ threadId: ThreadId }>`
+          SELECT thread_id AS threadId FROM y3_bot_owned_threads
+          WHERE launch_bot_id = ${bot.id} AND launch_command_id LIKE 'y3-bot-job-thread:coordinator-%'`;
+        expect(provisioned?.threadId).toBeDefined();
+        expect((yield* bots.get({ botId: bot.id })).chats).toMatchObject([{ id: home!.id }]);
+        const dispatched = yield* Effect.all(
+          [invoke("y3_bot_start_job", input), invoke("y3_bot_start_job", secondInput)],
+          { concurrency: 2 },
+        );
+        const [left, right] = yield* Effect.forEach([input, secondInput], (args) =>
+          bots.coordinatorDispatch(caller, args),
+        );
+        expect(dispatched.map((result) => result.structuredContent)).toEqual([left, right]);
+        expect(runtime.dispatches).toHaveLength(2);
+        expect(left!.chatId).not.toBe(right!.chatId);
+        expect(right!.threadId).toBe(provisioned!.threadId);
+        expect((yield* invoke("y3_bot_list_jobs")).structuredContent).toMatchObject({
+          jobs: expect.arrayContaining([
+            expect.objectContaining({
+              id: left!.chatId,
+              projectId: first.id,
+              runStatus: "running",
+            }),
+            expect.objectContaining({
+              id: right!.chatId,
+              projectId: second.id,
+              runStatus: "running",
+            }),
+          ]),
+        });
+        yield* worker.drain();
+        const leftCredential = yield* mcpSessions.read(left!.threadId);
+        yield* expectCode(
+          bots.coordinatorListProjects({
+            ...caller,
+            threadId: left!.threadId,
+            providerSessionId: leftCredential?.providerSessionId ?? "unconfigured",
+          }),
+          "forbidden",
+        );
+        const ordinary = yield* launchOrdinaryThread("not-a-coordinator");
+        yield* expectCode(
+          bots.coordinatorListJobs({ ...caller, threadId: ordinary.threadId }),
+          "forbidden",
+        );
+        const l = turns.find((entry) => entry.turn.threadId === left!.threadId)!;
+        const r = turns.find((entry) => entry.turn.threadId === right!.threadId)!;
+        const position = yield* eventSink.latestSequence({ threadId: left!.threadId });
+        const requestId = yield* emitRequest(
+          l,
+          "command",
+          l.turn.providerThread.providerSessionId!,
+        );
+        yield* waitFor(
+          left!.threadId,
+          position,
+          (event) => event.type === "runtime-request.updated" && event.payload.id === requestId,
+        );
+        yield* runtime.tick;
+        expect(
+          (yield* invoke("y3_bot_get_job_status", { chatId: left!.chatId })).structuredContent,
+        ).toMatchObject({
+          runStatus: "needs_you",
+          pendingRequests: [{ id: requestId }],
+        });
+        const send = (chatId: BotChatId, key: string) =>
+          invoke("y3_bot_send_job_message", {
+            chatId,
+            text: "Follow up without approving anything",
+            idempotencyKey: BotClientRequestId.make(key),
+          });
+        const followUp = yield* send(left!.chatId, "follow-up-alpha");
+        expect(followUp.structuredContent).toMatchObject({
+          chatId: left!.chatId,
+          status: "queued",
+        });
+        expect((yield* send(left!.chatId, "follow-up-alpha")).structuredContent).toEqual(
+          followUp.structuredContent,
+        );
+        expect(
+          (yield* invoke("y3_bot_get_job_status", { chatId: left!.chatId })).structuredContent,
+        ).toMatchObject({ runStatus: "needs_you", pendingRequests: [{ id: requestId }] });
+        const endPosition = yield* eventSink.latestSequence();
+        yield* finishTurn(l, "Checklist looks good");
+        yield* Queue.offer(r.events, {
+          type: "turn.terminal",
+          status: "failed",
+          driver: r.turn.providerThread.driver,
+          providerThreadId: r.turn.providerThread.id,
+          providerTurnId: ProviderTurnId.make(`provider-turn:${r.turn.attemptId}`),
+          runOrdinal: r.turn.runOrdinal,
+          threadDisposition: "reusable",
+          failureItemOrdinal: 1,
+          failure: {
+            class: "provider_error",
+            code: null,
+            retryable: false,
+            message: "Job failed in fixture",
+          },
+        });
+        yield* waitFor(
+          left!.threadId,
+          endPosition,
+          (event) => event.type === "run.updated" && event.payload.status === "completed",
+        );
+        yield* waitFor(
+          right!.threadId,
+          endPosition,
+          (event) => event.type === "run.updated" && event.payload.status === "failed",
+        );
+        yield* runtime.tick;
+        yield* worker.drain();
+        yield* runtime.tick;
+        yield* worker.drain();
+        yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
+        expect(
+          (yield* invoke("y3_bot_cancel_job", { chatId: left!.chatId })).structuredContent,
+        ).toEqual({ chatId: left!.chatId });
+        expect(
+          (yield* bots.listRuns({ botId: bot.id, chatId: left!.chatId })).items,
+        ).toContainEqual(expect.objectContaining({ source: "coordinator", status: "stopped" }));
+        const automation = yield* bots.upsertAutomation({
+          ...scheduled(bot.id),
+          destination: { type: "job_chat", jobChatId: right!.chatId },
+        });
+        const automationRun = yield* bots.runAutomationNow({
+          botId: bot.id,
+          automationId: automation.id,
+          clientRequestId: BotClientRequestId.make("archive-active-automation"),
+        });
+        yield* waitFor(
+          right!.threadId,
+          endPosition,
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        const jobInput = { botId: bot.id, chatId: right!.chatId };
+        expect(
+          (yield* invoke("y3_bot_archive_job", { chatId: right!.chatId })).structuredContent,
+        ).toEqual({ chatId: right!.chatId });
+        expect((yield* bots.get({ botId: bot.id })).automations).toContainEqual(
+          expect.objectContaining({ id: automation.id, enabled: false, nextRunAt: null }),
+        );
+        expect(yield* bots.restoreChat(jobInput)).toMatchObject({ status: "active" });
+        expect((yield* bots.listRuns(jobInput)).items).toContainEqual(
+          expect.objectContaining({ id: automationRun.id, status: "stopped" }),
+        );
+        expect((yield* bots.get({ botId: bot.id })).automations).toContainEqual(
+          expect.objectContaining({ id: automation.id, enabled: false }),
+        );
+        yield* bots.archiveChat(jobInput);
+        yield* bots.revokeProjectAuthorization({ botId: bot.id, projectId: second.id });
+        yield* expectCode(bots.restoreChat(jobInput), "forbidden");
+        const reports = (yield* bots.get({ botId: bot.id })).homeJobReports;
+        expect(reports).toHaveLength(3);
+        expect(reports).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              runId: left!.runId,
+              eventKind: "needs_you",
+              pendingRequestId: requestId,
+            }),
+            expect.objectContaining({
+              runId: left!.runId,
+              eventKind: "completed",
+              summary: "Checklist looks good",
+            }),
+            expect.objectContaining({
+              runId: right!.runId,
+              eventKind: "failed",
+              summary: "Job failed in fixture",
+            }),
+          ]),
+        );
+        expect(
+          yield* sql`SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ${home!.threadId}`,
+        ).toHaveLength(1);
+        yield* finishTurn(
+          turns.find((entry) => entry.turn.threadId === home!.threadId)!,
+          "Jobs dispatched",
+        );
+        yield* waitFor(
+          home!.threadId,
+          endPosition,
+          (event) => event.type === "run.updated" && event.payload.status === "completed",
+        );
+        yield* expectCode(bots.coordinatorListJobs(caller), "forbidden");
+        return { botId: bot.id, homeThreadId: home!.threadId, reports };
+      }).pipe(
+        Effect.provide(
+          McpHttpServer.layerBotToolkit.pipe(
+            Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+            Layer.provide(ToolFailures.layer),
+            Layer.provideMerge(runtime.layer),
+          ),
+        ),
+        Effect.scoped,
+      );
+      const restarted = harness(config);
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const sql = yield* SqlClient.SqlClient;
+        yield* restarted.tick;
+        expect((yield* bots.get({ botId: before.botId })).homeJobReports).toEqual(before.reports);
+        expect(
+          yield* sql`SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ${before.homeThreadId}`,
+        ).toHaveLength(1);
+        expect(restarted.dispatches).toHaveLength(0);
+      }).pipe(Effect.provide(restarted.layer), Effect.scoped);
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect("keeps a Job Chat deletion completed when post-commit index publication fails", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const { request, report } = yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const sql = yield* SqlClient.SqlClient;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
+      const job = yield* bots.createChat({ botId: bot.id, title: "Job with a publication fault" });
+      const ids = { botId: bot.id, chatId: job.id };
+      const preview = yield* bots.previewDeleteChat(ids);
+      const request = {
+        ...ids,
+        impactVersion: preview.impactVersion,
+        clientRequestId: BotClientRequestId.make("final-publish-failure"),
+      };
+      const [original] = yield* sql<{
+        model: string;
+      }>`SELECT frozen_model_selection AS model FROM y3_bot_chats WHERE id = ${home!.id}`;
+      yield* sql`CREATE TRIGGER fail_deleted_job_publication AFTER UPDATE OF status ON y3_bot_chat_deletion_jobs
+        WHEN NEW.status = 'completed' BEGIN
+          UPDATE y3_bot_chats SET frozen_model_selection = 'null' WHERE bot_id = NEW.bot_id AND kind = 'home';
+        END`;
+      yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
+      const report = yield* bots.deleteChat(request);
+      expect(report.status).toBe("completed");
+      expect(yield* bots.getChatDeletionReport(ids)).toEqual(report);
+      yield* expectCode(bots.list(), "internal");
+      expect(yield* bots.deleteChat(request)).toEqual(report);
+      yield* sql`UPDATE y3_bot_chats SET frozen_model_selection = ${original!.model} WHERE id = ${home!.id}`;
+      return { request, report };
+    }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      expect(yield* bots.getChatDeletionReport(request)).toEqual(report);
+      expect(yield* bots.deleteChat(request)).toEqual(report);
+    }).pipe(Effect.provide(harness(config, { active: true }).layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "fences Job Chat deletion, recovers after interruption, and keeps sibling and Home threads",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const before = yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const sql = yield* SqlClient.SqlClient;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const { threadId: assignedThreadId } = yield* launchOrdinaryThread("job-delete-assigned");
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId),
+          authorizedProjectIds: [ProjectId.make("job-delete-assigned")],
+        });
+        const eligible = yield* bots.listEligibleBotsForProject({ threadId: assignedThreadId });
+        const assigned = yield* bots.assignThread({
+          botId: bot.id,
+          threadId: assignedThreadId,
+          clientRequestId: BotClientRequestId.make("job-delete-assign-peer"),
+          expectedAuthorityEpoch: 0,
+          expectedConfirmationVersion: eligible.eligibleBots[0]!.confirmationVersion,
+        });
+        const sibling = yield* bots.createChat({ botId: bot.id, title: "Sibling" });
+        const job = yield* bots.createChat({ botId: bot.id, title: "Delete this Job Chat" });
+        const input = { botId: bot.id, chatId: job.id };
+        const automation = yield* bots.upsertAutomation({
+          ...scheduled(bot.id),
+          destination: { type: "job_chat", jobChatId: job.id },
+        });
+        const homeInput = { ...input, chatId: home!.id };
+        const clientRequestId = BotClientRequestId.make("delete-job-after-confirmation");
+        const homePreview = yield* bots.previewDeleteChat(homeInput);
+        expect(homePreview.disposition).toBe("home_protected");
+        yield* expectCode(
+          bots.renameChat({ ...homeInput, title: "Not Home" }),
+          "invalid_transition",
+        );
+        yield* expectCode(bots.archiveChat(homeInput), "invalid_transition");
+        yield* expectCode(bots.restoreChat(homeInput), "invalid_transition");
+        yield* expectCode(
+          bots.deleteChat({
+            ...homeInput,
+            clientRequestId,
+            impactVersion: homePreview.impactVersion,
+          }),
+          "invalid_transition",
+        );
+        const stale = yield* bots.previewDeleteChat(input);
+        const creator = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        const peer = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        yield* creator[rpc.renameChat]({ ...input, title: "  Rename the   job  " });
+        for (const client of [creator, peer]) {
+          expect((yield* client[rpc.get]({ botId: bot.id })).chats).toContainEqual(
+            expect.objectContaining({ id: job.id, title: "Rename the job" }),
+          );
+        }
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        expect(yield* projection.getThread(job.threadId)).toMatchObject({ titleRenamed: true });
+        yield* bots.archiveChat(input);
+        yield* expectCode(
+          bots.sendChatMessage({ ...input, clientRequestId, text: "Don't start" }),
+          "invalid_transition",
+        );
+        yield* bots.restoreChat(input);
+        yield* expectCode(
+          bots.deleteChat({ ...input, clientRequestId, impactVersion: stale.impactVersion }),
+          "impact_changed",
+        );
+        const confirmation = yield* bots.previewDeleteChat(input);
+        yield* sql`CREATE TRIGGER interrupt_chat_deletion BEFORE DELETE ON y3_bot_chats
+        BEGIN SELECT RAISE(ABORT, 'interrupted Job Chat cleanup'); END`;
+        const deleting = { ...input, clientRequestId, impactVersion: confirmation.impactVersion };
+        yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
+        const failed = yield* bots.deleteChat(deleting);
+        expect(failed).toMatchObject({
+          status: "failed",
+          completedSteps: expect.arrayContaining(["fenced", "threads_deleted"]),
+        });
+        yield* expectCode(bots.restoreChat(input), "deleted");
+        yield* sql`DROP TRIGGER interrupt_chat_deletion`;
+        return {
+          deleting,
+          failed,
+          sibling,
+          home: home!,
+          job,
+          automation,
+          assigned,
+          assignedThreadId,
+        };
+      }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const input = {
+          botId: before.deleting.botId,
+          chatId: before.deleting.chatId,
+          deletionId: before.failed.deletionId,
+        };
+        yield* bots.subscribeIndex.pipe(
+          Stream.filterEffect(() =>
+            bots
+              .getChatDeletionReport(input)
+              .pipe(Effect.map((report) => report?.status === "completed")),
+          ),
+          Stream.runHead,
+        );
+        const final = yield* bots.getChatDeletionReport(input);
+        expect(final).toMatchObject({
+          status: "completed",
+          completedSteps: expect.arrayContaining(["chat_deleted"]),
+        });
+        expect(yield* bots.deleteChat(before.deleting)).toEqual(final);
+        yield* expectCode(
+          bots.deleteChat({
+            ...before.deleting,
+            clientRequestId: BotClientRequestId.make("new-delete"),
+          }),
+          "conflict",
+        );
+        expect((yield* bots.get({ botId: input.botId })).automations).toContainEqual(
+          expect.objectContaining({
+            id: before.automation.id,
+            destination: { type: "job_chat" },
+            needsRetarget: true,
+            enabled: false,
+          }),
+        );
+        expect(
+          new Set((yield* bots.get({ botId: input.botId })).chats.map(({ id }) => id)),
+        ).toEqual(new Set([before.home.id, before.sibling.id, before.assigned.assignment!.chatId]));
+        expect(yield* threads.getThreadShell(before.assignedThreadId)).toMatchObject({
+          projectId: ProjectId.make("job-delete-assigned"),
+          authorityEpoch: before.assigned.authorityEpoch,
+        });
+        expect(yield* threads.getThreadShell(before.job.threadId)).toBeNull();
+        expect(yield* threads.getThreadShell(before.sibling.threadId)).not.toBeNull();
+        expect(yield* threads.getThreadShell(before.home.threadId)).not.toBeNull();
+      }).pipe(Effect.provide(harness(config, { active: true }).layer), Effect.scoped);
     }).pipe(Effect.provide(node)),
 );
 
@@ -3774,6 +4592,17 @@ it.effect(
           latestActivityAt: null,
         });
         expect(yield* bots.assignThread(assign)).toEqual(authority);
+        const assignedChat = { botId: a.id, chatId: authority.assignment!.chatId };
+        const assignedPreview = yield* bots.previewDeleteChat(assignedChat);
+        expect(assignedPreview.disposition).toBe("assigned_unassign_only");
+        yield* expectCode(
+          bots.deleteChat({
+            ...assignedChat,
+            clientRequestId: key("delete-assigned"),
+            impactVersion: assignedPreview.impactVersion,
+          }),
+          "invalid_transition",
+        );
         expect(
           yield* orchestrator
             .dispatch({
@@ -4457,326 +5286,40 @@ it.effect(
     }).pipe(Effect.provide(node)),
 );
 
-it.live("reclaims only registered, clean, merged and unreferenced worktrees", () =>
-  Effect.gen(function* () {
-    const config = yield* makeConfig;
-    const hostFs = yield* FileSystem.FileSystem;
-    const hostPath = yield* Path.Path;
-    let onQuarantine: ((held: string) => Effect.Effect<void>) | undefined;
-    const runtime = harness(config, {
-      fileSystem: {
-        ...hostFs,
-        readDirectory: (dir, options) =>
-          hostFs
-            .readDirectory(dir, options)
-            .pipe(
-              Effect.tap(() =>
-                hostPath.basename(dir) === "quarantine-race" &&
-                hostPath.basename(hostPath.dirname(dir)).startsWith(".y3-worktree-removal-")
-                  ? (onQuarantine?.(dir) ?? Effect.void)
-                  : Effect.void,
-              ),
-            ),
-      },
-    });
-    yield* Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const sql = yield* SqlClient.SqlClient;
-      const git = yield* GitVcsDriver.GitVcsDriver;
-      const bots = yield* getBots;
-      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const sink = yield* EventSink.EventSinkV2;
-      const root = yield* fs.realPath(config.baseDir);
-      const project = yield* initGitProject("deletion-worktree-matrix");
-      const repo = yield* fs.realPath(project.workspaceRoot);
-      const remote = path.join(root, "remote.git");
-      const worktreeRoot = path.join(root, "worktrees");
-      yield* fs.makeDirectory(worktreeRoot, { recursive: true });
-      const run = (cwd: string, ...args: string[]) =>
-        git.execute({ operation: "test.deletion", cwd, args });
-      const commit = (cwd: string, message: string) =>
-        run(
-          cwd,
-          "-c",
-          "user.name=Bot Test",
-          "-c",
-          "user.email=bot@example.test",
-          "-c",
-          "commit.gpgsign=false",
-          "-c",
-          "core.hooksPath=/dev/null",
-          "commit",
-          "--allow-empty",
-          "-m",
-          message,
-        );
-      yield* run(root, "init", "--bare", "-b", "main", remote);
-      yield* run(repo, "remote", "add", "origin", remote);
-      yield* fs.writeFileString(path.join(repo, ".gitattributes"), "README.md filter=fixture\n");
-      yield* fs.writeFileString(path.join(repo, ".gitignore"), "local-secret\n");
-      yield* run(repo, "add", ".gitattributes", ".gitignore");
-      yield* commit(repo, "Track fixture attributes");
-      yield* run(repo, "push", "-u", "origin", "main");
-      yield* run(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-      const { bot } = yield* bots.create({
-        ...botInput(yield* identity.getEnvironmentId),
-        authorizedProjectIds: [project.id],
-      });
-      const cases = [
-        "clean",
-        "dirty",
-        "ahead",
-        "no-upstream",
-        "unmerged",
-        "linked-pr",
-        "open-pr",
-        "closed-pr",
-        "shared",
-        "quarantine-race",
-        "locked",
-        "nested-home",
-      ] as const;
-      const home = path.join(root, "bots", bot.id);
-      const bindCheckout = Effect.fnUntraced(function* (
-        owner: BotRecord,
-        branch: string,
-        cwd: string,
-      ) {
-        const chat = yield* bots.createChat({
-          botId: owner.id,
-          projectId: project.id,
-          title: branch,
-        });
-        const occurredAt = yield* DateTime.now;
-        const thread = yield* projections.getThread(chat.threadId);
-        yield* sink.write({
-          events: [
-            {
-              type: "thread.metadata-updated",
-              id: EventId.make(`bind:${chat.threadId}`),
-              threadId: chat.threadId,
-              occurredAt,
-              payload: { ...thread, updatedAt: occurredAt, branch, worktreePath: cwd },
-            },
-          ],
-        });
-        yield* sql`INSERT INTO y3_bot_owned_worktrees
-          (worktree_path, bot_id, project_id, chat_id, thread_id, created_at, directory_identity)
-          VALUES (${cwd}, ${owner.id}, ${project.id}, ${chat.id}, ${chat.threadId}, ${owner.createdAt},
-            ${directoryIdentity(cwd, branch === "nested-home" ? home : worktreeRoot)})`;
-        return chat;
-      });
-      const rows = yield* Effect.forEach(cases, (branch) =>
-        Effect.gen(function* () {
-          const cwd = path.join(
-            branch === "nested-home" ? path.join(home, "workspace") : worktreeRoot,
-            branch,
-          );
-          yield* run(repo, "worktree", "add", "--no-track", "-b", branch, cwd, "main");
-          if (branch === "unmerged") yield* commit(cwd, "Not merged to main");
-          if (branch !== "no-upstream") yield* run(cwd, "push", "-u", "origin", branch);
-          if (branch === "dirty" || branch === "shared")
-            yield* fs.writeFileString(path.join(cwd, "README.md"), "keep this tracked change");
-          if (branch === "ahead") yield* commit(cwd, "Not pushed");
-          if (branch === "locked") yield* run(repo, "worktree", "lock", cwd);
-          const chat = yield* bindCheckout(bot, branch, cwd);
-          if (branch.endsWith("-pr")) {
-            const ref = {
-              host: "github.com",
-              repository: "example/fixture",
-              number: 7,
-              threadId: chat.threadId,
-            };
-            yield* orchestrator.dispatch({
-              type: "thread.pull-request.link",
-              commandId: CommandId.make(`link-fixture:${branch}`),
-              ...ref,
-              url: "https://github.com/example/fixture/pull/7",
-              source: "manual",
-            });
-            if (branch !== "linked-pr")
-              yield* orchestrator.dispatch({
-                type: "thread.pull-request-link.sync",
-                commandId: CommandId.make(`sync-fixture:${branch}`),
-                ...ref,
-                snapshot: {
-                  state: branch === "open-pr" ? "open" : "closed",
-                  title: branch,
-                  headBranch: branch,
-                  baseBranch: "main",
-                  isDraft: false,
-                  updatedAt: null,
-                  syncedAt: bot.createdAt,
-                },
-                stack: null,
-              });
-          }
-          if (branch === "shared") {
-            const { threadId } = yield* launchOrdinaryThread("shares-bot-worktree");
-            yield* orchestrator.dispatch({
-              type: "thread.metadata.update",
-              commandId: CommandId.make("bind-shared-worktree"),
-              threadId,
-              worktreePath: path.join(cwd, "nested"),
-              branch,
-            });
-            yield* orchestrator.dispatch({
-              type: "thread.archive",
-              commandId: CommandId.make("archive-shared-worktree"),
-              threadId,
-            });
-          }
-          if (branch === "quarantine-race") {
-            const { threadId } = yield* launchOrdinaryThread("late-session-reference");
-            onQuarantine = (held) =>
-              Effect.gen(function* () {
-                expect(yield* fs.exists(cwd)).toBe(false);
-                yield* fs.writeFileString(path.join(held, "local-secret"), "keep me");
-                yield* run(repo, "update-ref", "-d", `refs/remotes/origin/${branch}`);
-                const occurredAt = yield* DateTime.now;
-                const driver = ProviderDriverKind.make("codex");
-                yield* sink.write({
-                  events: [
-                    {
-                      type: "provider-session.attached",
-                      id: EventId.make("late-session-reference"),
-                      threadId,
-                      driver,
-                      providerInstanceId: models[0].providerInstanceId,
-                      occurredAt,
-                      payload: {
-                        id: ProviderSessionId.make("late-session-reference"),
-                        driver,
-                        providerInstanceId: models[0].providerInstanceId,
-                        status: "ready",
-                        cwd,
-                        model: models[0].model,
-                        capabilities: CodexProviderCapabilities,
-                        createdAt: occurredAt,
-                        updatedAt: occurredAt,
-                        lastError: null,
-                      },
-                    },
-                  ],
-                });
-              }).pipe(Effect.orDie);
-          }
-          return { branch, cwd };
-        }),
-      );
-      const ordinary = path.join(worktreeRoot, "not-registered");
-      yield* run(repo, "worktree", "add", "--detach", ordinary);
-      const sentinel = path.join(root, "git-helper-ran");
-      const helper = `touch '${sentinel}'; cat`;
-      yield* run(repo, "config", "filter.fixture.clean", helper);
-      yield* run(repo, "config", "core.sshCommand", `touch '${sentinel}'`);
-      const { report } = yield* bots.remove({ botId: bot.id, confirmName: bot.name });
-      expect(yield* fs.exists(sentinel)).toBe(false);
-      expect(report).toMatchObject({ status: "completed", lastError: null });
-      expect(
-        new Map(report.preservedWorktrees.map(({ branch, reasons }) => [branch, reasons])),
-      ).toEqual(
-        new Map([
-          ["dirty", ["dirty"]],
-          ["ahead", ["unpushed_commits", "unmerged_or_unverified"]],
-          ["no-upstream", ["upstream_unverified"]],
-          ["unmerged", ["unmerged_or_unverified"]],
-          ["linked-pr", ["pull_request_unverified"]],
-          ["open-pr", ["open_pull_request"]],
-          ["closed-pr", ["unmerged_pull_request"]],
-          ["shared", ["dirty", "shared_reference"]],
-          ["quarantine-race", ["shared_reference", "upstream_unverified", "dirty"]],
-          ["locked", ["locked"]],
-          ["nested-home", ["outside_managed_root"]],
-        ]),
-      );
-      expect(report.preservedWorktrees.find(({ branch }) => branch === "linked-pr")?.prUrl).toBe(
-        "https://github.com/example/fixture/pull/7",
-      );
-      const registrations = yield* git.listWorktreeRegistrations(repo);
-      for (const { branch, cwd } of rows) {
-        expect(yield* fs.exists(cwd), branch).toBe(branch !== "clean");
-        expect(
-          registrations?.entries.some(({ path }) => path === cwd),
-          branch,
-        ).toBe(branch !== "clean");
-      }
-      expect(yield* fs.exists(ordinary)).toBe(true);
-      expect(
-        yield* fs.readFileString(path.join(worktreeRoot, "quarantine-race", "local-secret")),
-      ).toBe("keep me");
-      expect(yield* fs.readFileString(path.join(repo, "README.md"))).toBe("Initial Git fixture\n");
-      expect(
-        yield* sql`SELECT worktree_path AS path FROM y3_bot_owned_worktrees WHERE bot_id = ${bot.id}`,
-      ).toHaveLength(cases.length - 1);
-      expect(yield* fs.exists(path.join(home, "SOUL.md"))).toBe(false);
-      expect(yield* fs.exists(path.join(home, "workspace", "nested-home", "README.md"))).toBe(true);
-      expect((yield* run(repo, "ls-remote", "origin", "refs/heads/clean")).stdout).toContain(
-        "refs/heads/clean",
-      );
-      const { bot: sshBot } = yield* bots.create({
-        ...botInput(yield* identity.getEnvironmentId, "SSH verification fixture"),
-        authorizedProjectIds: [project.id],
-      });
-      const sshCheckout = path.join(worktreeRoot, "ssh-verification");
-      yield* run(repo, "worktree", "add", sshCheckout, "clean");
-      yield* bindCheckout(sshBot, "clean", sshCheckout);
-      yield* run(
-        repo,
-        "remote",
-        "set-url",
-        "origin",
-        "ssh://git@unsupported.invalid/example/fixture.git",
-      );
-      const sshResult = yield* bots.remove({ botId: sshBot.id, confirmName: sshBot.name });
-      expect(sshResult.report).toMatchObject({
-        status: "completed",
-        preservedWorktrees: [{ path: sshCheckout, reasons: ["pull_request_unverified"] }],
-      });
-      expect(yield* fs.exists(sshCheckout)).toBe(true);
-      expect(yield* fs.exists(sentinel)).toBe(false);
-    }).pipe(Effect.provide(runtime.layer), Effect.scoped);
-  }).pipe(Effect.provide(node)),
-);
-
-it.live(
-  "reclaims a clean Worker checkout after real provider turns but keeps a dirty Worker checkout",
-  () =>
+it.live.each(["bot", "job"] as const)(
+  "reclaims only safe worktrees and keeps preview-preserved ones when deleting a %s",
+  (scope) =>
     Effect.gen(function* () {
-      const rawConfig = yield* makeConfig;
+      const config = yield* makeConfig;
       const hostFs = yield* FileSystem.FileSystem;
-      yield* hostFs.makeDirectory(rawConfig.worktreesDir, { recursive: true });
-      const config = { ...rawConfig, worktreesDir: yield* hostFs.realPath(rawConfig.worktreesDir) };
-      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
-      const adapter = scripted(0, config.baseDir, turns);
-      const closed = new Set<ProviderSessionId>();
+      const hostPath = yield* Path.Path;
+      let onQuarantine: ((held: string) => Effect.Effect<void>) | undefined;
       const runtime = harness(config, {
-        adapters: [
-          {
-            ...adapter,
-            openSession: (input) =>
-              adapter.openSession(input).pipe(
+        ptyAdapter: {
+          spawn: () =>
+            Effect.succeed({
+              pid: 999_999,
+              write: () => undefined,
+              resize: () => undefined,
+              kill: () => undefined,
+              onData: () => () => undefined,
+              onExit: () => () => undefined,
+            }),
+        },
+        fileSystem: {
+          ...hostFs,
+          readDirectory: (dir, options) =>
+            hostFs
+              .readDirectory(dir, options)
+              .pipe(
                 Effect.tap(() =>
-                  Effect.addFinalizer(() =>
-                    Effect.sync(() => {
-                      closed.add(input.providerSessionId);
-                    }),
-                  ),
+                  hostPath.basename(dir) === "quarantine-race" &&
+                  hostPath.basename(hostPath.dirname(dir)).startsWith(".y3-worktree-removal-")
+                    ? (onQuarantine?.(dir) ?? Effect.void)
+                    : Effect.void,
                 ),
-                Effect.map((session) => ({
-                  ...session,
-                  steerTurn: () => Effect.void,
-                  providerSession: {
-                    ...session.providerSession,
-                    cwd: input.runtimePolicy.cwd ?? config.baseDir,
-                  },
-                })),
               ),
-          },
-        ],
+        },
       });
       yield* Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -4785,72 +5328,474 @@ it.live(
         const git = yield* GitVcsDriver.GitVcsDriver;
         const bots = yield* getBots;
         const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
-        const threads = yield* ThreadManagementService.ThreadManagementService;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
-        const effects = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
         const sink = yield* EventSink.EventSinkV2;
-        const project = yield* initGitProject("worker-delete");
+        const root = yield* fs.realPath(config.baseDir);
+        const project = yield* initGitProject("deletion-worktree-matrix");
         const repo = yield* fs.realPath(project.workspaceRoot);
-        const remote = path.join(config.baseDir, "worker-remote.git");
+        const remote = path.join(root, "remote.git");
+        const worktreeRoot = path.join(root, "worktrees");
+        yield* fs.makeDirectory(worktreeRoot, { recursive: true });
         const run = (cwd: string, ...args: string[]) =>
-          git.execute({ operation: "test.workerDeletion", cwd, args });
-        yield* run(repo, "init", "--bare", "-b", "main", remote);
+          git.execute({ operation: "test.deletion", cwd, args });
+        const commit = (cwd: string, message: string) =>
+          run(
+            cwd,
+            "-c",
+            "user.name=Bot Test",
+            "-c",
+            "user.email=bot@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--allow-empty",
+            "-m",
+            message,
+          );
+        yield* run(root, "init", "--bare", "-b", "main", remote);
         yield* run(repo, "remote", "add", "origin", remote);
+        yield* fs.writeFileString(path.join(repo, ".gitattributes"), "README.md filter=fixture\n");
+        yield* fs.writeFileString(path.join(repo, ".gitignore"), "local-secret\n");
+        yield* run(repo, "add", ".gitattributes", ".gitignore");
+        yield* commit(repo, "Track fixture attributes");
         yield* run(repo, "push", "-u", "origin", "main");
         yield* run(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
         const { bot } = yield* bots.create({
           ...botInput(yield* identity.getEnvironmentId),
-          permissionCeiling: "approval-required",
           authorizedProjectIds: [project.id],
         });
-        const parent = yield* bots.createChat({
-          botId: bot.id,
-          title: "Parent",
-          projectId: project.id,
+        const cases = [
+          "clean",
+          ...(scope === "job" ? ["terminal-reference" as const] : []),
+          "dirty",
+          "ahead",
+          "no-upstream",
+          "unmerged",
+          "linked-pr",
+          "open-pr",
+          "closed-pr",
+          "shared",
+          "quarantine-race",
+          "locked",
+          "nested-home",
+        ] as const;
+        const home = path.join(root, "bots", bot.id);
+        const bindCheckout = Effect.fnUntraced(function* (
+          owner: BotRecord,
+          branch: string,
+          cwd: string,
+        ) {
+          const chat = yield* bots.createChat({
+            botId: owner.id,
+            projectId: project.id,
+            title: branch,
+          });
+          const occurredAt = yield* DateTime.now;
+          const thread = yield* projections.getThread(chat.threadId);
+          yield* sink.write({
+            events: [
+              {
+                type: "thread.metadata-updated",
+                id: EventId.make(`bind:${chat.threadId}`),
+                threadId: chat.threadId,
+                occurredAt,
+                payload: { ...thread, updatedAt: occurredAt, branch, worktreePath: cwd },
+              },
+            ],
+          });
+          yield* sql`INSERT INTO y3_bot_owned_worktrees
+          (worktree_path, bot_id, project_id, chat_id, thread_id, created_at, directory_identity)
+          VALUES (${cwd}, ${owner.id}, ${project.id}, ${chat.id}, ${chat.threadId}, ${owner.createdAt},
+            ${directoryIdentity(cwd, branch === "nested-home" ? home : worktreeRoot)})`;
+          return chat;
         });
-        yield* threads.dispatch(nativeMessage(parent.threadId, "worker-delete-parent"));
-        yield* effects.drain();
-        const children = yield* Effect.forEach(["clean", "dirty"] as const, (kind) =>
+        const rows = yield* Effect.forEach(cases, (branch) =>
           Effect.gen(function* () {
-            const worker = yield* client[rpc.delegateWorker]({
-              botId: bot.id,
-              chatId: parent.id,
-              title: kind,
-              prompt: "Inspect the checkout",
-              clientRequestId: BotClientRequestId.make(`delete-worker-${kind}`),
-              modelSelection: models[0],
-            });
-            const threadId = worker.workerThreadId!;
-            yield* tracker.awaitWorkspaceRelease(threadId);
-            yield* effects.drain();
-            const started = turns.find(({ turn }) => turn.threadId === threadId)!;
-            const shell = (yield* orchestrator.getThreadShell(threadId))!;
-            const [session] = (yield* orchestrator.getThreadRecords(threadId, ["providerSessions"]))
-              .providerSessions;
-            expect(session).toMatchObject({ status: "ready", cwd: shell.worktreePath });
-            // A release from an older server could leave a ready row after its last detach.
-            const staleSessionId = ProviderSessionId.make(`stale-worker:${kind}`);
-            yield* sink.write({
-              events: [
-                {
-                  type: "provider-session.updated",
-                  id: EventId.make(`stale-worker-session:${kind}`),
-                  threadId,
-                  driver: session!.driver,
-                  providerInstanceId: session!.providerInstanceId,
-                  occurredAt: yield* DateTime.now,
-                  payload: { ...session!, id: staleSessionId },
-                },
-              ],
-            });
-            yield* run(shell.worktreePath!, "push", "-u", "origin", shell.branch!);
-            if (kind === "dirty")
-              yield* fs.writeFileString(
-                path.join(shell.worktreePath!, "README.md"),
-                "keep this change",
+            const cwd = path.join(
+              branch === "nested-home" ? path.join(home, "workspace") : worktreeRoot,
+              branch,
+            );
+            yield* run(repo, "worktree", "add", "--no-track", "-b", branch, cwd, "main");
+            if (branch === "unmerged") yield* commit(cwd, "Not merged to main");
+            if (branch !== "no-upstream") yield* run(cwd, "push", "-u", "origin", branch);
+            if (branch === "dirty" || branch === "shared")
+              yield* fs.writeFileString(path.join(cwd, "README.md"), "keep this tracked change");
+            if (branch === "ahead") yield* commit(cwd, "Not pushed");
+            if (branch === "locked") yield* run(repo, "worktree", "lock", cwd);
+            const chat = yield* bindCheckout(bot, branch, cwd);
+            if (branch === "terminal-reference") {
+              const terminals = yield* TerminalManager.TerminalManager;
+              yield* terminals.open({
+                threadId: chat.threadId,
+                terminalId: DEFAULT_TERMINAL_ID,
+                cwd,
+                worktreePath: cwd,
+              });
+            }
+            if (branch.endsWith("-pr")) {
+              const ref = {
+                host: "github.com",
+                repository: "example/fixture",
+                number: 7,
+                threadId: chat.threadId,
+              };
+              yield* orchestrator.dispatch({
+                type: "thread.pull-request.link",
+                commandId: CommandId.make(`link-fixture:${branch}`),
+                ...ref,
+                url: "https://github.com/example/fixture/pull/7",
+                source: "manual",
+              });
+              if (branch !== "linked-pr")
+                yield* orchestrator.dispatch({
+                  type: "thread.pull-request-link.sync",
+                  commandId: CommandId.make(`sync-fixture:${branch}`),
+                  ...ref,
+                  snapshot: {
+                    state: branch === "open-pr" ? "open" : "closed",
+                    title: branch,
+                    headBranch: branch,
+                    baseBranch: "main",
+                    isDraft: false,
+                    updatedAt: null,
+                    syncedAt: bot.createdAt,
+                  },
+                  stack: null,
+                });
+            }
+            if (branch === "shared") {
+              const { threadId } = yield* launchOrdinaryThread("shares-bot-worktree");
+              yield* orchestrator.dispatch({
+                type: "thread.metadata.update",
+                commandId: CommandId.make("bind-shared-worktree"),
+                threadId,
+                worktreePath: path.join(cwd, "nested"),
+                branch,
+              });
+              yield* orchestrator.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("archive-shared-worktree"),
+                threadId,
+              });
+            }
+            if (branch === "quarantine-race") {
+              const { threadId } = yield* launchOrdinaryThread("late-session-reference");
+              onQuarantine = (held) =>
+                Effect.gen(function* () {
+                  expect(yield* fs.exists(cwd)).toBe(false);
+                  yield* fs.writeFileString(path.join(held, "local-secret"), "keep me");
+                  yield* run(repo, "update-ref", "-d", `refs/remotes/origin/${branch}`);
+                  const occurredAt = yield* DateTime.now;
+                  const driver = ProviderDriverKind.make("codex");
+                  yield* sink.write({
+                    events: [
+                      {
+                        type: "provider-session.attached",
+                        id: EventId.make("late-session-reference"),
+                        threadId,
+                        driver,
+                        providerInstanceId: models[0].providerInstanceId,
+                        occurredAt,
+                        payload: {
+                          id: ProviderSessionId.make("late-session-reference"),
+                          driver,
+                          providerInstanceId: models[0].providerInstanceId,
+                          status: "ready",
+                          cwd,
+                          model: models[0].model,
+                          capabilities: CodexProviderCapabilities,
+                          createdAt: occurredAt,
+                          updatedAt: occurredAt,
+                          lastError: null,
+                        },
+                      },
+                    ],
+                  });
+                }).pipe(Effect.orDie);
+            }
+            return { branch, cwd, chat };
+          }),
+        );
+        const ordinary = path.join(worktreeRoot, "not-registered");
+        yield* run(repo, "worktree", "add", "--detach", ordinary);
+        const sentinel = path.join(root, "git-helper-ran");
+        const helper = `touch '${sentinel}'; cat`;
+        yield* run(repo, "config", "filter.fixture.clean", helper);
+        yield* run(repo, "config", "core.sshCommand", `touch '${sentinel}'`);
+        const reasons = new Map<string, readonly string[]>([
+          ["dirty", ["dirty"]],
+          ["ahead", ["unpushed_commits", "unmerged_or_unverified"]],
+          ["no-upstream", ["upstream_unverified"]],
+          ["unmerged", ["unmerged_or_unverified"]],
+          ["linked-pr", ["pull_request_unverified"]],
+          ["open-pr", ["open_pull_request"]],
+          ["closed-pr", ["unmerged_pull_request"]],
+          ["shared", ["dirty", "shared_reference"]],
+          ...(scope === "job" ? [["terminal-reference", ["shared_reference"]] as const] : []),
+          ["quarantine-race", ["shared_reference", "upstream_unverified", "dirty"]],
+          ["locked", ["locked"]],
+          ["nested-home", ["outside_managed_root"]],
+        ]);
+        if (scope === "job") {
+          const jobCases = new Set([
+            "clean",
+            "terminal-reference",
+            "dirty",
+            "ahead",
+            "unmerged",
+            "shared",
+            "quarantine-race",
+          ]);
+          yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
+          for (const { branch, cwd, chat } of rows.filter(({ branch }) => jobCases.has(branch))) {
+            const input = { botId: bot.id, chatId: chat.id };
+            const preview = yield* bots.previewDeleteChat(input);
+            expect(preview.worktrees).toMatchObject([
+              {
+                path: cwd,
+                disposition:
+                  branch === "clean" || branch === "quarantine-race"
+                    ? "reclaimable"
+                    : expect.stringMatching(/^(preserve|unverified)$/),
+              },
+            ]);
+            const terminals = yield* TerminalManager.TerminalManager;
+            if (branch === "terminal-reference") {
+              expect(preview.worktrees).toMatchObject([
+                { path: cwd, disposition: "preserve", reasons: ["shared_reference"] },
+              ]);
+              expect(yield* terminals.listMetadata).toContainEqual(
+                expect.objectContaining({ threadId: chat.threadId, worktreePath: cwd }),
               );
+            }
+            const report = yield* bots.deleteChat({
+              ...input,
+              impactVersion: preview.impactVersion,
+              clientRequestId: BotClientRequestId.make(`delete-checkout-${branch}`),
+            });
+            expect(report).toMatchObject({
+              status: "completed",
+              preservedWorktrees:
+                branch === "clean" ? [] : [{ path: cwd, reasons: reasons.get(branch) }],
+            });
+            expect(yield* fs.exists(cwd), branch).toBe(branch !== "clean");
+            if (branch === "terminal-reference") {
+              expect(yield* terminals.listMetadata).not.toContainEqual(
+                expect.objectContaining({ threadId: chat.threadId }),
+              );
+              expect((yield* git.listWorktreeRegistrations(repo))?.entries).toContainEqual(
+                expect.objectContaining({ path: cwd }),
+              );
+            }
+          }
+          expect(yield* fs.exists(sentinel)).toBe(false);
+          expect(yield* fs.exists(ordinary)).toBe(true);
+          expect(yield* fs.exists(path.join(home, "SOUL.md"))).toBe(true);
+          expect(yield* fs.readFileString(path.join(repo, "README.md"))).toBe(
+            "Initial Git fixture\n",
+          );
+          expect((yield* bots.get({ botId: bot.id })).chats.map(({ id }) => id)).toEqual(
+            expect.arrayContaining(
+              rows.filter(({ branch }) => !jobCases.has(branch)).map(({ chat }) => chat.id),
+            ),
+          );
+          return;
+        }
+        const { report } = yield* bots.remove({ botId: bot.id, confirmName: bot.name });
+        expect(yield* fs.exists(sentinel)).toBe(false);
+        expect(report).toMatchObject({ status: "completed", lastError: null });
+        expect(
+          new Map(report.preservedWorktrees.map(({ branch, reasons }) => [branch, reasons])),
+        ).toEqual(reasons);
+        expect(report.preservedWorktrees.find(({ branch }) => branch === "linked-pr")?.prUrl).toBe(
+          "https://github.com/example/fixture/pull/7",
+        );
+        const registrations = yield* git.listWorktreeRegistrations(repo);
+        for (const { branch, cwd } of rows) {
+          expect(yield* fs.exists(cwd), branch).toBe(branch !== "clean");
+          expect(
+            registrations?.entries.some(({ path }) => path === cwd),
+            branch,
+          ).toBe(branch !== "clean");
+        }
+        expect(yield* fs.exists(ordinary)).toBe(true);
+        expect(
+          yield* fs.readFileString(path.join(worktreeRoot, "quarantine-race", "local-secret")),
+        ).toBe("keep me");
+        expect(yield* fs.readFileString(path.join(repo, "README.md"))).toBe(
+          "Initial Git fixture\n",
+        );
+        expect(
+          yield* sql`SELECT worktree_path AS path FROM y3_bot_owned_worktrees WHERE bot_id = ${bot.id}`,
+        ).toHaveLength(cases.length - 1);
+        expect(yield* fs.exists(path.join(home, "SOUL.md"))).toBe(false);
+        expect(yield* fs.exists(path.join(home, "workspace", "nested-home", "README.md"))).toBe(
+          true,
+        );
+        expect((yield* run(repo, "ls-remote", "origin", "refs/heads/clean")).stdout).toContain(
+          "refs/heads/clean",
+        );
+        const { bot: sshBot } = yield* bots.create({
+          ...botInput(yield* identity.getEnvironmentId, "SSH verification fixture"),
+          authorizedProjectIds: [project.id],
+        });
+        const sshCheckout = path.join(worktreeRoot, "ssh-verification");
+        yield* run(repo, "worktree", "add", sshCheckout, "clean");
+        yield* bindCheckout(sshBot, "clean", sshCheckout);
+        yield* run(
+          repo,
+          "remote",
+          "set-url",
+          "origin",
+          "ssh://git@unsupported.invalid/example/fixture.git",
+        );
+        const sshResult = yield* bots.remove({ botId: sshBot.id, confirmName: sshBot.name });
+        expect(sshResult.report).toMatchObject({
+          status: "completed",
+          preservedWorktrees: [{ path: sshCheckout, reasons: ["pull_request_unverified"] }],
+        });
+        expect(yield* fs.exists(sshCheckout)).toBe(true);
+        expect(yield* fs.exists(sentinel)).toBe(false);
+      }).pipe(Effect.provide(runtime.layer), Effect.scoped);
+    }).pipe(Effect.provide(node)),
+);
+
+it.live.each(["bot", "job"] as const)("honors Worker checkout safety when deleting a %s", (scope) =>
+  Effect.gen(function* () {
+    const rawConfig = yield* makeConfig;
+    const hostFs = yield* FileSystem.FileSystem;
+    yield* hostFs.makeDirectory(rawConfig.worktreesDir, { recursive: true });
+    const config = { ...rawConfig, worktreesDir: yield* hostFs.realPath(rawConfig.worktreesDir) };
+    const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+    const adapter = scripted(0, config.baseDir, turns, ({ providerTurnId }) =>
+      Effect.gen(function* () {
+        const { turn, events } = turns.find(
+          ({ turn }) => `provider-turn:${turn.attemptId}` === providerTurnId,
+        )!;
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver: turn.providerThread.driver,
+          providerThreadId: turn.providerThread.id,
+          providerTurnId,
+          runOrdinal: turn.runOrdinal,
+          status: "interrupted",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+      }),
+    );
+    const closed = new Set<ProviderSessionId>();
+    const runtime = harness(config, {
+      adapters: [
+        {
+          ...adapter,
+          openSession: (input) =>
+            adapter.openSession(input).pipe(
+              Effect.tap(() =>
+                Effect.addFinalizer(() =>
+                  Effect.sync(() => {
+                    closed.add(input.providerSessionId);
+                  }),
+                ),
+              ),
+              Effect.map((session) => ({
+                ...session,
+                steerTurn: () => Effect.void,
+                providerSession: {
+                  ...session.providerSession,
+                  cwd: input.runtimePolicy.cwd ?? config.baseDir,
+                },
+              })),
+            ),
+        },
+      ],
+    });
+    yield* Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const effects = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+      const sink = yield* EventSink.EventSinkV2;
+      const project = yield* initGitProject("worker-delete");
+      const repo = yield* fs.realPath(project.workspaceRoot);
+      const remote = path.join(config.baseDir, "worker-remote.git");
+      const run = (cwd: string, ...args: string[]) =>
+        git.execute({ operation: "test.workerDeletion", cwd, args });
+      yield* run(repo, "init", "--bare", "-b", "main", remote);
+      yield* run(repo, "remote", "add", "origin", remote);
+      yield* run(repo, "push", "-u", "origin", "main");
+      yield* run(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      const { bot } = yield* bots.create({
+        ...botInput(yield* identity.getEnvironmentId),
+        permissionCeiling: "approval-required",
+        authorizedProjectIds: [project.id],
+      });
+      const parent = yield* bots.createChat({
+        botId: bot.id,
+        title: "Parent",
+        projectId: project.id,
+      });
+      yield* threads.dispatch(nativeMessage(parent.threadId, "worker-delete-parent"));
+      yield* effects.drain();
+      const children = yield* Effect.forEach(["clean", "dirty"] as const, (kind) =>
+        Effect.gen(function* () {
+          const worker = yield* client[rpc.delegateWorker]({
+            botId: bot.id,
+            chatId: parent.id,
+            title: kind,
+            prompt: "Inspect the checkout",
+            clientRequestId: BotClientRequestId.make(`delete-worker-${kind}`),
+            modelSelection: models[0],
+          });
+          const threadId = worker.workerThreadId!;
+          yield* tracker.awaitWorkspaceRelease(threadId);
+          yield* effects.drain();
+          const started = turns.find(({ turn }) => turn.threadId === threadId)!;
+          const shell = (yield* orchestrator.getThreadShell(threadId))!;
+          const [session] = (yield* orchestrator.getThreadRecords(threadId, ["providerSessions"]))
+            .providerSessions;
+          expect(session).toMatchObject({ status: "ready", cwd: shell.worktreePath });
+          // A release from an older server could leave a ready row after its last detach.
+          const staleSessionId = ProviderSessionId.make(`stale-worker:${kind}`);
+          yield* sink.write({
+            events: [
+              {
+                type: "provider-session.updated",
+                id: EventId.make(`stale-worker-session:${kind}`),
+                threadId,
+                driver: session!.driver,
+                providerInstanceId: session!.providerInstanceId,
+                occurredAt: yield* DateTime.now,
+                payload: { ...session!, id: staleSessionId },
+              },
+            ],
+          });
+          yield* run(shell.worktreePath!, "push", "-u", "origin", shell.branch!);
+          if (kind === "dirty")
+            yield* fs.writeFileString(
+              path.join(shell.worktreePath!, "README.md"),
+              "keep this change",
+            );
+          if (scope === "job" && kind === "dirty") {
+            yield* expectCode(
+              bots.coordinatorListJobs({
+                threadId,
+                providerInstanceId: models[0].providerInstanceId,
+                providerSessionId: session!.id,
+              }),
+              "forbidden",
+            );
+          } else {
             yield* finishTurn(started, "Worker completed");
             yield* waitFor(
               threadId,
@@ -4866,10 +5811,52 @@ it.live(
                 event.payload.id === worker.taskId &&
                 event.payload.completionDelivery?.state === "delivered",
             );
-            return { path: shell.worktreePath!, sessionId: session!.id };
-          }),
+          }
+          return { threadId, path: shell.worktreePath!, sessionId: session!.id };
+        }),
+      );
+      const parentTurn = turns.find(({ turn }) => turn.threadId === parent.threadId)!;
+      const input = { botId: bot.id, chatId: parent.id };
+      let report;
+      if (scope === "job") {
+        yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
+        expect(yield* bots.archiveChat(input)).toMatchObject({ status: "archived" });
+        for (const { threadId, path } of children) {
+          expect((yield* orchestrator.getThreadShell(threadId))?.activeRunId).toBeNull();
+          expect(yield* fs.exists(path)).toBe(true);
+        }
+        const activeStatuses = new Set(["queued", "running", "needs_you"]);
+        const workerStatuses = bots
+          .get({ botId: bot.id })
+          .pipe(Effect.map(({ workers }) => workers.map(({ status }) => status)));
+        expect((yield* workerStatuses).some((status) => activeStatuses.has(status))).toBe(false);
+        yield* bots.restoreChat(input);
+        expect((yield* workerStatuses).some((status) => activeStatuses.has(status))).toBe(false);
+        const preview = yield* bots.previewDeleteChat(input);
+        const [clean, dirty] = children.map((child) => child.path);
+        expect(preview.worktrees).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              path: clean,
+              disposition: "preserve",
+              reasons: ["shared_reference"],
+            }),
+            expect.objectContaining({
+              path: dirty,
+              disposition: "preserve",
+              reasons: ["dirty", "shared_reference"],
+            }),
+          ]),
         );
-        const parentTurn = turns.find(({ turn }) => turn.threadId === parent.threadId)!;
+        report = yield* bots.deleteChat({
+          ...input,
+          impactVersion: preview.impactVersion,
+          clientRequestId: BotClientRequestId.make("delete-job-workers"),
+        });
+        expect(report.preservedWorktrees).toEqual(
+          preview.worktrees.map(({ disposition: _disposition, ...worktree }) => worktree),
+        );
+      } else {
         yield* finishTurn(parentTurn, "Parent completed");
         yield* waitFor(
           parent.threadId,
@@ -4877,28 +5864,28 @@ it.live(
           (event) => event.type === "run.updated" && event.payload.status === "completed",
         );
         yield* effects.drain();
-        const { report } = yield* bots.remove({ botId: bot.id, confirmName: bot.name });
-        for (const { sessionId } of children) {
-          expect(closed.has(sessionId)).toBe(true);
-          const [session] = yield* sql<{ status: string }>`SELECT status
+        report = (yield* bots.remove({ botId: bot.id, confirmName: bot.name })).report;
+      }
+      for (const { sessionId } of children) {
+        expect(closed.has(sessionId)).toBe(true);
+        const [session] = yield* sql<{ status: string }>`SELECT status
             FROM orchestration_v2_projection_provider_sessions WHERE provider_session_id = ${sessionId}`;
-          expect(session?.status ?? "stopped").toBe("stopped");
-        }
-        const [clean, dirty] = children.map((child) => child.path);
-        expect(report).toMatchObject({
-          status: "completed",
-          preservedWorktrees: [{ path: dirty, reasons: ["dirty"] }],
-        });
-        expect(yield* fs.exists(clean!)).toBe(false);
-        expect(yield* fs.readFileString(path.join(dirty!, "README.md"))).toBe("keep this change");
-        const registrations = yield* git.listWorktreeRegistrations(repo);
-        expect(registrations?.entries.map(({ path }) => path)).not.toContain(clean);
-        expect(registrations?.entries.map(({ path }) => path)).toContain(dirty);
-        expect(
-          yield* sql`SELECT worktree_path AS path FROM y3_bot_owned_worktrees WHERE bot_id = ${bot.id}`,
-        ).toEqual([{ path: dirty }]);
-      }).pipe(Effect.provide(runtime.layer), Effect.scoped);
-    }).pipe(Effect.provide(node)),
+        expect(session?.status ?? "stopped").toBe("stopped");
+      }
+      const [clean, dirty] = children.map((child) => child.path);
+      expect(report.status).toBe("completed");
+      if (scope === "bot")
+        expect(report.preservedWorktrees).toMatchObject([{ path: dirty, reasons: ["dirty"] }]);
+      expect(yield* fs.exists(clean!)).toBe(scope === "job");
+      expect(yield* fs.readFileString(path.join(dirty!, "README.md"))).toBe("keep this change");
+      const registrations = yield* git.listWorktreeRegistrations(repo);
+      expect(registrations?.entries.some(({ path }) => path === clean)).toBe(scope === "job");
+      expect(registrations?.entries.map(({ path }) => path)).toContain(dirty);
+      expect(
+        yield* sql`SELECT worktree_path AS path FROM y3_bot_owned_worktrees WHERE bot_id = ${bot.id}`,
+      ).toEqual(scope === "job" ? [] : [{ path: dirty }]);
+    }).pipe(Effect.provide(runtime.layer), Effect.scoped);
+  }).pipe(Effect.provide(node)),
 );
 
 it.effect.each(["home", "ancestor"] as const)(
@@ -6254,6 +7241,7 @@ it.effect(
         expect(yield* bots.listRuns({ botId })).toEqual(priorRuns);
         expect(runtime.dispatches).toHaveLength(priorDispatches);
         const chatId = named.id;
+        yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
         expect((yield* bots.archiveChat({ botId, chatId })).title).toBe(regenerated);
         expect((yield* bots.restoreChat({ botId, chatId })).title).toBe(regenerated);
       }).pipe(Effect.provide(runtime.layer), Effect.scoped);
@@ -6722,6 +7710,83 @@ it.effect("includes all active runs in Bot detail even when more recent history 
   }).pipe(Effect.provide(node)),
 );
 
+it.effect("paginates automation history without consuming slots for other runs", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const input = botInput(yield* identity.getEnvironmentId);
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create(input);
+      const botId = bot.id;
+      const automation = yield* bots.upsertAutomation(scheduled(botId));
+      const store = yield* makeRunStore;
+      const at = "2026-08-03T01:00:00.000Z";
+      const sources = [
+        "manual",
+        "automation",
+        "coordinator",
+        "automation",
+        "coordinator",
+        "automation",
+        "automation",
+        "coordinator",
+      ] as const;
+      const ids = sources.map((source, index) => BotRunId.make(`${source}-${index}`));
+      for (const [index, source] of sources.entries()) {
+        const id = ids[index]!;
+        yield* store.insertRun({
+          id,
+          botId,
+          chatId: home!.id,
+          targetThreadId: home!.threadId,
+          ...(source === "automation" ? { automationId: automation.id } : {}),
+          source,
+          triggerKind: "manual",
+          occurrenceId: BotOccurrenceId.make(id),
+          commandId: CommandId.make(id),
+          messageId: MessageId.make(id),
+          configSnapshot: {
+            modelSelection: input.defaultModelSelection,
+            permissionCeiling: input.permissionCeiling,
+            toolAllowlist: { skills: [], mcpServers: [] },
+            bounds: automation.bounds,
+            timezone: automation.timezone,
+            scheduledFor: null,
+            prompt: automation.prompt,
+            authVersion: bot.authVersion,
+          },
+          status: "completed",
+          waitingReason: null,
+          resultSummary: null,
+          errorMessage: null,
+          startedAt: at,
+          finishedAt: at,
+          createdAt: at,
+          updatedAt: at,
+          turnsUsed: 0,
+        });
+      }
+
+      const query = { botId, scope: "automation", limit: 2 } as const;
+      const first = yield* bots.listRuns(query);
+      expect(first.items.map(({ id }) => id)).toEqual([ids[6], ids[5]]);
+      expect(first.nextCursor).toBe(ids[5]);
+      const second = yield* bots.listRuns({ ...query, cursor: first.nextCursor! });
+      expect(second.items.map(({ id }) => id)).toEqual([ids[3], ids[1]]);
+      expect(second.nextCursor).toBeNull();
+      yield* expectCode(bots.listRuns({ ...query, cursor: ids[7]! }), "invalid_input");
+
+      const unscoped = yield* bots.listRuns({ botId });
+      expect(unscoped.items.map(({ id }) => id)).toEqual(ids.toReversed());
+      expect(unscoped.nextCursor).toBeNull();
+    }).pipe(Effect.provide(harness(config).layer));
+  }).pipe(Effect.provide(node)),
+);
+
 it.effect.each(["pause", "disable", "revoke"] as const)(
   "invalidates queued authorization on %s without resurrecting it",
   (action) =>
@@ -6890,7 +7955,7 @@ it.effect(
             modelSelection: models[1],
             permissionCeiling: "auto-accept-edits",
           });
-        yield* expectCode(delegate(home!.id, "not-a-repo"), "invalid_input");
+        yield* expectCode(delegate(home!.id, "not-a-repo"), "invalid_transition");
         expect((yield* bots.get({ botId })).workers).toEqual([]);
         const job = yield* bots.createChat({ botId, title: "Git job", projectId: project.id });
         const chat = { botId, chatId: job.id };
@@ -8605,9 +9670,9 @@ it.effect("validates retained skills when switching the default provider to Code
   }).pipe(Effect.provide(node)),
 );
 
-it.effect(
-  "persists Codey skill digests and only re-pins retained skills on explicit re-authorization",
-  () =>
+it.effect.each([1, 2, 3] as const)(
+  "enforces Codey v%i skill pins before opening a provider session and requires explicit reauthorization",
+  (protocol) =>
     Effect.gen(function* () {
       const config = yield* makeConfig;
       const fs = yield* FileSystem.FileSystem;
@@ -8636,6 +9701,7 @@ it.effect(
       const opened: ProviderAdapter.ProviderAdapterOpenSessionInput[] = [];
       const runtime = codeyFixture(config, [], [], {
         opened,
+        strictV3: protocol === 3,
         skills: [
           { name: "review", path: review, enabled: true },
           { name: "other", path: other, enabled: true },
@@ -8650,6 +9716,7 @@ it.effect(
         const threads = yield* ThreadManagementService.ThreadManagementService;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const store = yield* BotStore.BotStore;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const { id: projectId } = yield* projects.create({
           projectId: ProjectId.make("pinned-skills"),
           commandId: CommandId.make("create:pinned-skills"),
@@ -8695,7 +9762,7 @@ it.effect(
           workspaceMode: "project",
           projectId,
           defaultModelSelection: codeyModel,
-          permissionCeiling: "approval-required",
+          permissionCeiling: protocol === 1 ? "read-only" : "approval-required",
         } as const;
         expect(
           yield* client[rpc.create]({
@@ -8779,13 +9846,38 @@ it.effect(
           skillIssues: [{ ...tooLarge, name: "review" }],
         });
         expect(yield* store.isProjectAuthorized(bot.id, newProject.id)).toBe(false);
+        const attempt = manager.open({
+          threadId: job.threadId,
+          providerSessionId: ProviderSessionId.make("pinned-skills"),
+          modelSelection: BotBridge.toModelSelection(codeyModel),
+          runtimePolicy: {
+            cwd: config.baseDir,
+            runtimeMode: "approval-required",
+            interactionMode: protocol === 1 ? "plan" : "default",
+          },
+        });
+        const reauthorizationRequired = (message: string) =>
+          attempt.pipe(
+            Effect.flip,
+            Effect.tap((failure) =>
+              Effect.sync(() => {
+                expect(failure).toMatchObject({
+                  cause: expect.objectContaining({ message: expect.stringContaining(message) }),
+                });
+                expect(opened).toEqual([]);
+              }),
+            ),
+            Effect.asVoid,
+          );
+        yield* reauthorizationRequired("131073 bytes; limit 131072 bytes");
+        yield* fs.remove(review);
+        yield* reauthorizationRequired("Reauthorize the skill");
+        yield* fs.symlink(otherDir, review);
+        yield* reauthorizationRequired("Reauthorize the skill");
+        yield* fs.remove(review);
         yield* fs.writeFileString(review, changed);
+        yield* reauthorizationRequired("Reauthorize the skill");
         expect(yield* scopedPins).toEqual([pin]);
-        yield* threads.dispatch(nativeMessage(job.threadId, "pin-check"));
-        yield* worker.drain();
-        expect(opened[0]?.botPolicy?.skills).toEqual([
-          { name: pin.name, path: pin.path, sha256: pin.sha256 },
-        ]);
         const unchanged = yield* bots.update({ botId: bot.id, enabledSkills: ["review"] });
         expect(yield* scopedPins).toEqual([pin]);
         const reauthorized = yield* bots.update({
@@ -8795,11 +9887,14 @@ it.effect(
           expectedUpdatedAt: unchanged.updatedAt,
         });
         expect(reauthorized.authVersion).toBe(unchanged.authVersion + 1);
-        expect(yield* scopedPins).toEqual([
-          {
-            ...pin,
-            sha256: yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(changed)),
-          },
+        const sha256 = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(changed));
+        expect(yield* scopedPins).toEqual([{ ...pin, sha256 }]);
+        yield* threads.dispatch(nativeMessage(job.threadId, "pin-check"));
+        yield* worker.drain();
+        expect(opened).toHaveLength(1);
+        expect(opened[0]?.botPolicy).toMatchObject({ strictProtocol: protocol });
+        expect(opened[0]?.botPolicy?.skills).toEqual([
+          { name: pin.name, path: pin.path, ...(protocol === 1 ? {} : { sha256 }) },
         ]);
       }).pipe(Effect.provide(BotStore.layer.pipe(Layer.provideMerge(runtime.layer))));
     }).pipe(Effect.provide(node)),
@@ -9079,8 +10174,58 @@ const callFixtureBotStdio = Effect.fnUntraced(function* (
   const json = (yield* Effect.promise(() => response.json())) as {
     result: { content: [{ text: string }] };
   };
-  return JSON.parse(json.result.content[0].text) as { pid: number; calls: number };
+  const info = JSON.parse(json.result.content[0].text) as { pid: number; calls: number };
+  return { ...info, route: route! };
 });
+
+it.live("force-stops an active Bot Job and confirms stdio group exit after a transient EPERM", () =>
+  Effect.gen(function* () {
+    if (yield* HostProcess.isWindows) return;
+    const config = yield* makeConfig;
+    const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+    const runtime = codeyFixture(config, turns, [], {
+      settings: { mcpServers: { connector: fixtureMcpStdio } },
+    });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const gateway = yield* McpGateway.McpGateway;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { bot } = yield* bots.create({
+        ...botInput(yield* identity.getEnvironmentId),
+        defaultModelSelection: codeyModel,
+        permissionCeiling: "approval-required",
+        enabledMcpServers: ["connector"],
+      });
+      const { threadId } = yield* bots.createChat({ botId: bot.id, title: "Force-stop Job" });
+      yield* threads.dispatch(nativeMessage(threadId, "force-stop-job"));
+      yield* worker.drain();
+      const sessionId = turns[0]!.turn.providerThread.providerSessionId!;
+      expect(yield* sessions.isLive(sessionId)).toBe(true);
+      const { pid, route } = yield* callFixtureBotStdio(threadId, "connector");
+      const kill = process.kill.bind(process);
+      const group = -pid;
+      expect(kill(group, 0)).toBe(true);
+      let sawEperm = false;
+      using _kill = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
+        if (target === group && signal === 0 && !sawEperm) {
+          sawEperm = true;
+          throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+        }
+        return kill(target, signal);
+      });
+      expect(yield* threads.forceStopThread({ threadId })).toMatchObject({ outcome: "released" });
+      expect(sawEperm).toBe(true);
+      expect(yield* sessions.isLive(sessionId)).toBe(false);
+      expect(yield* gateway.routes(threadId, "connector")).toBe(false);
+      expect(yield* route.active).toBe(false);
+      expect(() => kill(group, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+      expect(() => kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(Effect.provide(node)),
+);
 
 it.live("recovers Bot MCP routes only for active Bots after restart", () =>
   Effect.gen(function* () {

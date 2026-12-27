@@ -22,12 +22,22 @@ import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";
 import { useManagedPolicy } from "../state/managedPolicy";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { T, Var, useGT } from "gt-react";
-import { ArchiveIcon, HomeIcon, MessageSquareIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  EllipsisIcon,
+  HomeIcon,
+  MessageSquareIcon,
+  PencilIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState } from "react";
 import { Badge } from "../components/ui/badge";
 import { BotCapabilityAlert } from "./BotStatusAlerts";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { Textarea } from "../components/ui/textarea";
 import { useAtomCommand } from "../state/use-atom-command";
 import { randomUUID } from "../lib/utils";
@@ -50,11 +60,179 @@ export const toThreadSelection = (selection: BotModelSelection) => ({
   ...(selection.options === undefined ? {} : { options: selection.options }),
 });
 
+export type JobChatDialogTarget = { kind: "rename" | "delete"; chat: BotChat };
+
+export function JobChatActions({
+  environmentId,
+  chat,
+  botActive,
+  onDialog,
+  onArchived,
+}: {
+  environmentId: EnvironmentId;
+  chat: BotChat;
+  botActive: boolean;
+  onDialog: (target: JobChatDialogTarget) => void;
+  onArchived: (chat: BotChat) => void;
+}) {
+  const gt = useGT();
+  const [pending, setPending] = useState(false);
+  const [failedAction, setFailedAction] = useState<"archive" | "restore" | null>(null);
+  const canArchive = useAtomValue(y3Bots.archiveChat.permissionAtom(environmentId));
+  const canRestore = useAtomValue(y3Bots.restoreChat.permissionAtom(environmentId));
+  const canRename = useAtomValue(y3Bots.renameChat.permissionAtom(environmentId));
+  const canPreview = useAtomValue(y3Bots.previewDeleteChatPermissionAtom(environmentId));
+  const canDelete = useAtomValue(y3Bots.deleteChat.permissionAtom(environmentId));
+  const archive = useAtomCommand(y3Bots.archiveChat, { reportFailure: false });
+  const restore = useAtomCommand(y3Bots.restoreChat, { reportFailure: false });
+  if (chat.kind !== "job") return null;
+  const archived = chat.status === "archived";
+  async function changeStatus() {
+    setPending(true);
+    setFailedAction(null);
+    const result = await (archived ? restore : archive)({
+      environmentId,
+      input: { botId: chat.botId, chatId: chat.id },
+    });
+    setPending(false);
+    if (result._tag === "Failure") setFailedAction(archived ? "restore" : "archive");
+    else if (!archived) onArchived(chat);
+  }
+  return (
+    <>
+      {failedAction && (
+        <p role="alert" className="text-xs text-destructive">
+          {failedAction === "archive" ? (
+            <T>Could not archive Job Chat. Try again.</T>
+          ) : (
+            <T>Could not restore Job Chat. Try again.</T>
+          )}
+        </p>
+      )}
+      <Menu>
+        <MenuTrigger
+          render={
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              disabled={pending}
+              aria-busy={pending}
+              aria-label={pending ? gt`Updating Job Chat…` : gt`Job Chat actions`}
+            />
+          }
+        >
+          <EllipsisIcon aria-hidden />
+        </MenuTrigger>
+        <MenuPopup align="end">
+          <MenuItem disabled={!canRename} onClick={() => onDialog({ kind: "rename", chat })}>
+            <PencilIcon /> <T>Rename Job Chat</T>
+          </MenuItem>
+          <MenuItem
+            disabled={archived ? !canRestore || !botActive : !canArchive}
+            onClick={() => void changeStatus()}
+          >
+            {archived ? (
+              <>
+                <RotateCcwIcon /> <T>Restore</T>
+              </>
+            ) : (
+              <>
+                <ArchiveIcon /> <T>Archive Job Chat</T>
+              </>
+            )}
+          </MenuItem>
+          <MenuItem
+            variant="destructive"
+            disabled={!canPreview || !canDelete}
+            onClick={() => onDialog({ kind: "delete", chat })}
+          >
+            <Trash2Icon /> <T>Permanently delete Job Chat</T>
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
+    </>
+  );
+}
+
+export function RenameJobChatDialog({
+  environmentId,
+  chat,
+  onClose,
+}: {
+  environmentId: EnvironmentId;
+  chat: BotChat;
+  onClose: () => void;
+}) {
+  const gt = useGT();
+  const [title, setTitle] = useState(chat.title);
+  const [requestId, setRequestId] = useState<BotClientRequestId | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const permitted = useAtomValue(y3Bots.renameChat.permissionAtom(environmentId));
+  const rename = useAtomCommand(y3Bots.renameChat, { reportFailure: false });
+  const value = title.trim();
+  const valid =
+    chat.kind === "job" &&
+    permitted &&
+    !pending &&
+    value.length > 0 &&
+    value.length <= 200 &&
+    value !== chat.title;
+  return (
+    <BotDialog
+      title={<T>Rename Job Chat</T>}
+      description={<T>Change the title without changing the conversation or its workspace.</T>}
+      onClose={() => {
+        if (!pending) onClose();
+      }}
+      footer={
+        <Button type="submit" disabled={!valid}>
+          {pending ? <T>Saving…</T> : <T>Save</T>}
+        </Button>
+      }
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (!valid) return;
+        const clientRequestId = requestId ?? BotClientRequestId.make(randomUUID());
+        setRequestId(clientRequestId);
+        setPending(true);
+        setFailed(false);
+        const result = await rename({
+          environmentId,
+          input: { botId: chat.botId, chatId: chat.id, title: value, clientRequestId },
+        });
+        setPending(false);
+        if (result._tag === "Success") onClose();
+        else setFailed(true);
+      }}
+    >
+      {failed && (
+        <p role="alert" className="text-sm text-destructive">
+          <T>Could not rename Job Chat. Try again.</T>
+        </p>
+      )}
+      <BotField label={gt`Chat title`}>
+        <Input
+          value={title}
+          maxLength={200}
+          disabled={pending}
+          onChange={(event) => {
+            setTitle(event.target.value);
+            setRequestId(null);
+          }}
+        />
+      </BotField>
+    </BotDialog>
+  );
+}
+
 export function ChatHistoryDialog({
   environmentId,
   detail,
   selected,
   onOpen,
+  onArchived,
+  onJobDialog,
   onCreate,
   onClose,
 }: {
@@ -62,16 +240,14 @@ export function ChatHistoryDialog({
   detail: BotDetail;
   selected: BotChat;
   onOpen: (chat: BotChat) => void;
+  onArchived: (chat: BotChat) => void;
+  onJobDialog: (target: JobChatDialogTarget) => void;
   onCreate: () => void;
   onClose: () => void;
 }) {
   const gt = useGT();
   const [search, setSearch] = useState("");
   const permitted = useAtomValue(y3Bots.createChat.permissionAtom(environmentId));
-  const canArchive = useAtomValue(y3Bots.archiveChat.permissionAtom(environmentId));
-  const canRestore = useAtomValue(y3Bots.restoreChat.permissionAtom(environmentId));
-  const archive = useAtomCommand(y3Bots.archiveChat);
-  const restore = useAtomCommand(y3Bots.restoreChat);
   const chats = detail.chats.filter(
     (chat) =>
       chat.kind !== "assigned" &&
@@ -147,23 +323,7 @@ export function ChatHistoryDialog({
                     />
                   </code>
                 </div>
-                {status === "archived" ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canRestore}
-                    onClick={async () => {
-                      const result = await restore({
-                        environmentId,
-                        input: { botId: detail.bot.id, chatId: chat.id },
-                      });
-                      if (result._tag === "Success") onOpen(result.value);
-                    }}
-                  >
-                    <RotateCcwIcon />
-                    <T>Restore</T>
-                  </Button>
-                ) : (
+                {status === "active" && (
                   <>
                     <Button size="sm" variant="ghost" onClick={() => onOpen(chat)}>
                       <T>Open chat</T>
@@ -176,27 +336,15 @@ export function ChatHistoryDialog({
                         compact
                       />
                     )}
-                    {chat.kind === "job" && (
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        aria-label={gt`Archive ${{ title: chat.title }}`}
-                        disabled={!canArchive}
-                        onClick={async () => {
-                          const result = await archive({
-                            environmentId,
-                            input: { botId: detail.bot.id, chatId: chat.id },
-                          });
-                          const home = detail.chats.find((item) => item.kind === "home");
-                          if (result._tag === "Success" && chat.id === selected.id && home)
-                            onOpen(home);
-                        }}
-                      >
-                        <ArchiveIcon />
-                      </Button>
-                    )}
                   </>
                 )}
+                <JobChatActions
+                  environmentId={environmentId}
+                  chat={chat}
+                  botActive={detail.bot.status === "active"}
+                  onDialog={onJobDialog}
+                  onArchived={onArchived}
+                />
               </div>
             ))}
           </section>

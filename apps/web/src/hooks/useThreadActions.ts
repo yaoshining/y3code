@@ -49,7 +49,8 @@ import {
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
 import { unassignFirstLabel } from "../lib/chatThreadActions";
-import { readBotControlledThread } from "../y3-bots/state";
+import { BOT_AUTHORITY_SYNCING } from "@t3tools/client-runtime/state/composer-dispatch";
+import { readBotControlledThread, readGenericThreadDeleteBlock } from "../y3-bots/state";
 import { readLocalApi } from "../localApi";
 import {
   readDelegatedUnderParent,
@@ -539,8 +540,28 @@ export function useThreadActions() {
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
   ) => {
-    if (readBotControlledThread(target))
-      return AsyncResult.failure(Cause.fail(new Error(m(unassignFirstLabel))));
+    function botDeleteFailure(ref: ScopedThreadRef) {
+      const blocked = readGenericThreadDeleteBlock(ref);
+      return (
+        blocked &&
+        AsyncResult.failure(
+          Cause.fail(
+            new Error(m(blocked === "syncing" ? BOT_AUTHORITY_SYNCING : unassignFirstLabel)),
+          ),
+        )
+      );
+    }
+    function submitDelete(ref: ScopedThreadRef) {
+      return Promise.resolve(
+        botDeleteFailure(ref) ||
+          deleteThreadMutation({
+            environmentId: ref.environmentId,
+            input: { threadId: ref.threadId },
+          }),
+      );
+    }
+    const blocked = botDeleteFailure(target);
+    if (blocked) return blocked;
     const permissionFailure = threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
     const liveResolved = resolveThreadTarget(target);
@@ -562,10 +583,7 @@ export function useThreadActions() {
         });
         if (family._tag === "Success") threads = [...family.value.threads];
       }
-      const result = await deleteThreadMutation({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId },
-      });
+      const result = await submitDelete(target);
       if (result._tag === "Success") {
         for (const ref of [
           target,
@@ -750,6 +768,8 @@ export function useThreadActions() {
       shouldDeleteWorktree = confirmationResult.value;
     }
 
+    const newlyBlocked = botDeleteFailure(threadRef);
+    if (newlyBlocked) return newlyBlocked;
     if (thread.runtime !== null) {
       await stopThreadSession({
         environmentId: threadRef.environmentId,
@@ -776,10 +796,7 @@ export function useThreadActions() {
     const stopWatchingHistory = router.history.subscribe(({ action }) => {
       if (action.type !== "REPLACE") navigatedDuringDelete = true;
     });
-    const deleteResult = await deleteThreadMutation({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
-    }).finally(stopWatchingHistory);
+    const deleteResult = await submitDelete(threadRef).finally(stopWatchingHistory);
     if (deleteResult._tag === "Failure") {
       return deleteResult;
     }

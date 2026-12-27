@@ -17,6 +17,18 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
+const coordinatorTools = [
+  "y3_bot_list_projects",
+  "y3_bot_list_jobs",
+  "y3_bot_start_job",
+  "y3_bot_send_job_message",
+  "y3_bot_get_job_status",
+  "y3_bot_cancel_job",
+  "y3_bot_archive_job",
+] as const;
+export type BotCoordinatorTool = (typeof coordinatorTools)[number];
+export const coordinatorToolNames: ReadonlySet<string> = new Set(coordinatorTools);
+
 export const botReadOnlyMcpTools: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
   "t3_thread_read",

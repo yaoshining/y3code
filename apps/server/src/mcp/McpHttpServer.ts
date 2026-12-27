@@ -63,7 +63,11 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import { hasBotProposalToolGrant } from "@t3tools/y3-bots/permissions";
-import { botReadOnlyMcpTools } from "../y3-bots/BotPermissions.ts";
+import {
+  botReadOnlyMcpTools,
+  coordinatorToolNames,
+  type BotCoordinatorTool,
+} from "../y3-bots/BotPermissions.ts";
 import { BotService } from "../y3-bots/BotService.ts";
 import { BotToolkit } from "./toolkits/bots/tools.ts";
 import * as BotHandlers from "./toolkits/bots/handlers.ts";
@@ -1505,9 +1509,15 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                   fiber.context,
                   McpInvocationContext.McpInvocationContext,
                 )?.thread;
-                if (caller === undefined) return options.handle(payload);
+                const toolClass = coordinatorToolNames.has(name) ? "coordinator" : "standard";
                 const denied = () =>
                   new McpSchema.InvalidParams({ message: `Bot policy does not allow '${name}'.` });
+                if (toolClass === "coordinator") {
+                  if (caller === undefined || caller.subagent) return Effect.fail(denied());
+                  // Coordinator handlers verify the live Home turn under the Bot mutation lock.
+                  return options.handle(payload);
+                }
+                if (caller === undefined) return options.handle(payload);
                 return bots
                   .withToolAuthority(
                     caller.threadId,
@@ -1647,9 +1657,11 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   );
 
 /** A served tool without work-log copy in `T3_MCP_TOOLS` fails to compile here. */
-type RequirePresentation<Tools> = [Exclude<keyof Tools & string, T3McpToolId>] extends [never]
+// The server-only Bot coordinator uses generic work-log copy until its client surface is wired.
+type MissingPresentation<Tools> = Exclude<keyof Tools & string, T3McpToolId | BotCoordinatorTool>;
+type RequirePresentation<Tools> = [MissingPresentation<Tools>] extends [never]
   ? unknown
-  : { readonly missingT3McpToolPresentation: Exclude<keyof Tools & string, T3McpToolId> };
+  : { readonly missingT3McpToolPresentation: MissingPresentation<Tools> };
 
 /** Registers one of T3's own toolkits. */
 const servedToolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
@@ -2030,7 +2042,8 @@ const layerDeferredListing = McpServer.visibility(
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
-        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target)
+        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target) &&
+        !coordinatorToolNames.has(target)
       ) {
         return false;
       }

@@ -22,7 +22,6 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
 import { type McpGatewayRoute } from "./McpGateway.ts";
-import { BotMcpStdioTransport } from "./BotMcpStdioTransport.ts";
 import { agentTools } from "./resolveAgentTools.ts";
 import { makeLocalStdioGateway } from "./McpGatewayStdio.ts";
 
@@ -38,7 +37,7 @@ rl.on("line", (line) => {
   } else if (m.method === "tools/list") {
     result = { tools: [{ name: "count", inputSchema: { type: "object" } }] };
   } else if (m.method === "tools/call") {
-    result = { content: [{ type: "text", text: String(++n) }] };
+    result = { content: [{ type: "text", text: String(m.params?.name === "pid" ? process.pid : ++n) }] };
   }
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\n");
 });`;
@@ -165,8 +164,9 @@ describe("local stdio MCP gateway", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
-  it.live("surfaces a failed Bot teardown and retries it without restoring the route", () =>
+  it.live("retries an unsignalable Bot group without restoring its route", () =>
     Effect.gen(function* () {
+      if (yield* HostProcess.isWindows) return;
       const gateway = yield* McpGateway.McpGateway;
       const fs = yield* FileSystem.FileSystem;
       const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
@@ -205,24 +205,32 @@ describe("local stdio MCP gateway", () => {
       const route = (yield* gateway.upstream(scope, "retry-stdio"))!;
       const call = gateway.forwardStdio(
         route,
-        encoded("tools/call", { name: "count" }),
+        encoded("tools/call", { name: "pid" }),
         route.active,
       );
       const response = HttpServerResponse.toWeb(yield* call);
-      expect(yield* Effect.promise(() => response.text())).toContain('"result"');
-      using close = vi
-        .spyOn(BotMcpStdioTransport.prototype, "close")
-        .mockRejectedValueOnce(new Error("mock termination failure"));
-      const failed = yield* gateway.revokeBotRoutes(botId, projectId).pipe(Effect.flip);
-      expect(failed._tag).toBe("McpStdioTeardownError");
-      expect(close).toHaveBeenCalledTimes(1);
+      const body = (yield* Effect.promise(() => response.json())) as {
+        result: { content: [{ text: string }] };
+      };
+      const group = -Number(body.result.content[0].text);
+      const kill = process.kill.bind(process);
+      {
+        using denied = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+          if (pid === group) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+          return kill(pid, signal);
+        });
+        const failed = yield* gateway.revokeBotRoutes(botId, projectId).pipe(Effect.flip);
+        expect(failed._tag).toBe("McpStdioTeardownError");
+        expect(denied).toHaveBeenCalledWith(group, "SIGTERM");
+        expect(denied).toHaveBeenCalledWith(group, "SIGKILL");
+        expect(kill(group, 0)).toBe(true);
+        expect(yield* gateway.upstream(scope, "retry-stdio")).toBeUndefined();
+        expect(HttpServerResponse.toWeb(yield* call).status).toBe(403);
+      }
+      yield* gateway.revokeBotRoutes(botId, projectId);
+      expect(() => kill(group, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       expect(yield* gateway.upstream(scope, "retry-stdio")).toBeUndefined();
       expect(HttpServerResponse.toWeb(yield* call).status).toBe(403);
-      yield* gateway.revokeBotRoutes(botId, projectId);
-      expect(close).toHaveBeenCalledTimes(2);
-      yield* gateway.revokeBotRoutes(botId, projectId);
-      expect(close).toHaveBeenCalledTimes(2);
-      expect(yield* gateway.upstream(scope, "retry-stdio")).toBeUndefined();
     }).pipe(
       Effect.provide(
         McpGateway.layer.pipe(

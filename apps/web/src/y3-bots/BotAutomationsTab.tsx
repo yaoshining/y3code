@@ -192,13 +192,17 @@ export function BotAutomationsTab({
       environmentId,
       input: {
         botId: bot.id,
+        scope: "automation",
         limit: 60,
         ...(cursor.length > 0 ? { cursor: cursor[cursor.length - 1]! } : {}),
       },
     }),
   );
   const items = (runs.data?.items ?? []).filter(
-    (run) => run.automationId && (filter === "all" || run.status === filter),
+    (run) =>
+      run.automationId &&
+      (run.source === undefined || run.source === "automation") &&
+      (filter === "all" || run.status === filter),
   );
   const active = items.find((run) => run.id === picked) ?? items[0];
   const activeSchedule = detail.automations.find(
@@ -206,6 +210,7 @@ export function BotAutomationsTab({
   );
   const runnable = (schedule: BotAutomation | undefined) =>
     !!schedule?.enabled &&
+    !schedule.needsRetarget &&
     bot.status === "active" &&
     connected &&
     canRun &&
@@ -266,7 +271,11 @@ export function BotAutomationsTab({
               detail={detail}
               canStop={canStop}
               canRetry={runnable(activeSchedule)}
-              retryTarget={activeSchedule ? targetCapability(activeSchedule.destination) : null}
+              retryTarget={
+                activeSchedule && !activeSchedule.needsRetarget
+                  ? targetCapability(activeSchedule.destination)
+                  : null
+              }
               onRun={activeSchedule ? () => void run(activeSchedule) : undefined}
               onStop={() =>
                 void stop({ environmentId, input: { botId: bot.id, runId: active.id } })
@@ -354,7 +363,9 @@ export function BotAutomationsTab({
                       ({ id, kind }) => id === destination.jobChatId && kind === "job",
                     )
                   : null;
-                const target = targetCapability(schedule.destination);
+                const needsRetarget =
+                  schedule.needsRetarget || (destination?.jobChatId != null && !chat);
+                const target = needsRetarget ? null : targetCapability(schedule.destination);
                 const targetAllowed = scope.allows(targetProject(schedule.destination));
                 const live = detail.items.flatMap((item) =>
                   item.kind === "run" && item.run.automationId === schedule.id ? [item.run] : [],
@@ -470,11 +481,24 @@ export function BotAutomationsTab({
                         </MenuPopup>
                       </Menu>
                     </div>
-                    {target?.capability !== "supported" && (
+                    {needsRetarget ? (
+                      <p className="w-full text-xs text-warning-foreground">
+                        <T>
+                          The destination Job Chat was deleted. Choose a new chat before resuming.
+                        </T>
+                      </p>
+                    ) : chat?.status === "archived" ? (
+                      <p className="w-full text-xs text-warning-foreground">
+                        <T>
+                          The destination Job Chat is archived. Restore it or choose a different
+                          chat before resuming.
+                        </T>
+                      </p>
+                    ) : target?.capability !== "supported" ? (
                       <div className="w-full">
                         <ScheduleTargetRecovery environmentId={environmentId} target={target} />
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 );
               })}

@@ -3,6 +3,7 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   AuthStandardClientScopes,
+  type AuthEnvironmentScope,
   EnvironmentId,
   ExecutionEnvironmentDescriptor,
   MessageId,
@@ -653,6 +654,7 @@ export function installFakeEnvironment(
     readonly acceptCommands?: boolean;
     readonly rejectCommand?: typeof rejectCommand;
     readonly botsEnabled?: boolean;
+    readonly sessionScopes?: () => readonly AuthEnvironmentScope[];
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<
       Pick<OrchestrationProjectShell, "id" | "title"> &
@@ -702,6 +704,7 @@ export function installFakeEnvironment(
         authenticated: true,
         auth,
         scopes: AuthStandardClientScopes,
+        ...(options?.sessionScopes ? { permissions: options.sessionScopes() } : {}),
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
@@ -743,6 +746,28 @@ export function publishFakeThread(thread: FakeThread, detail = false): void {
     Effect.runSync(
       Queue.offerAll(subscriber, [
         { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+        { kind: "synchronized" },
+      ]),
+    );
+}
+
+export function deleteFakeThread(thread: FakeThread): void {
+  const deleted: FakeThread = { ...thread, deleted: true };
+  threads = [...threads.filter(({ id }) => id !== thread.id), deleted];
+  if (shellSubscriber !== null)
+    Effect.runSync(
+      Queue.offer(shellSubscriber, {
+        kind: "thread.removed",
+        sequence: ++sequence,
+        location: "active",
+        threadId: thread.id,
+      }),
+    );
+  const subscriber = threadSubscribers.get(thread.id);
+  if (subscriber !== undefined)
+    Effect.runSync(
+      Queue.offerAll(subscriber, [
+        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(deleted) },
         { kind: "synchronized" },
       ]),
     );

@@ -55,6 +55,11 @@ export function botAvatarGenerationFailureReason(cause: Cause.Cause<unknown>) {
   return isY3BotsError(error) ? error.avatarGenerationReason : undefined;
 }
 
+export function botFailureCode(cause: Cause.Cause<unknown>) {
+  const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+  return isY3BotsError(error) ? error.code : undefined;
+}
+
 export function botMcpIssues(cause: Cause.Cause<unknown>): readonly BotMcpServerCompatibility[] {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
   return isY3BotsError(error) ? (error.mcpIssues ?? []) : [];
@@ -307,6 +312,8 @@ type ReadMethod = (typeof methods)[
   | "listCreateProposals"
   | "listEligibleBotsForProject"
   | "previewThreadAssignment"
+  | "previewDeleteChat"
+  | "getChatDeletionReport"
   | "getDeletionReport"
   | "listDeletionReports"
   | "checkMcpCompatibility"
@@ -468,11 +475,20 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         AsyncResult.getOrElse(get(recoveredIndex(environmentId)), () => null)?.availabilityVersion,
     ),
   );
-  const featureInvalidation = Atom.family((_environmentId: EnvironmentId) =>
-    Atom.family((_tag: ReadMethod) => Atom.make<number>(0)),
-  );
-  function query<Tag extends ReadMethod>(tag: Tag, featureQuery = false) {
+  // A mounted query retains the signal, not an intermediate weak family.
+  const featureInvalidationByKey = Atom.family((_key: string) => Atom.make<number>(0));
+  const featureInvalidation = (environmentId: EnvironmentId, tag: ReadMethod) =>
+    featureInvalidationByKey(JSON.stringify([environmentId, tag]));
+  const queryPermission = Atom.family((tag: ReadMethod) => {
     const permission = createCommandPermissions(runtime, tag);
+    return Atom.family((id: EnvironmentId) =>
+      Atom.make((get) => get(canReadAtom(id)) && get(permission.permissionAtom(id))),
+    );
+  });
+  function query<Tag extends ReadMethod>(tag: Tag, featureQuery = false) {
+    const isChatDeletionCheck =
+      tag === methods.previewDeleteChat || tag === methods.getChatDeletionReport;
+    const permission = queryPermission(tag);
     const execute = Effect.fn("Y3Bots.query")(function* (input: EnvironmentRpcInput<Tag>) {
       const registry = yield* AtomRegistry.AtomRegistry;
       const supervisor = yield* EnvironmentSupervisor;
@@ -489,7 +505,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     >(runtime, {
       label: tag,
       idleTtlMs: 0,
-      staleTimeMs: 0,
+      staleTimeMs: isChatDeletionCheck ? Number.POSITIVE_INFINITY : 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
         if (tag === methods.checkSkillCompatibility) {
@@ -501,7 +517,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           return Atom.make((get) => [
             get(serverConfigValueAtom(environmentId)),
             get(availabilityVersion(environmentId)),
-            get(featureInvalidation(environmentId)(tag)),
+            get(featureInvalidation(environmentId, tag)),
             authority === null ? undefined : get(authority),
             botId ? get(invalidation(environmentId)(botId)) : undefined,
           ]);
@@ -510,13 +526,14 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           return Atom.make((get) => [
             get(serverConfigValueAtom(environmentId)),
             get(availabilityVersion(environmentId)),
-            get(featureInvalidation(environmentId)(tag)),
+            get(featureInvalidation(environmentId, tag)),
           ]);
         }
         if (
           tag === methods.listRolePresets ||
           tag === methods.listEligibleBotsForProject ||
           tag === methods.previewThreadAssignment ||
+          isChatDeletionCheck ||
           tag === methods.getAvatarCapabilities
         )
           return undefined;
@@ -543,7 +560,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           return Atom.make((get) => {
             const bot = get(visibleBot(environmentId)(botId));
             return [
-              get(featureInvalidation(environmentId)(tag)),
+              get(featureInvalidation(environmentId, tag)),
               get(deletionInvalidation(environmentId)(botId)),
               get(botRemovalVersion(environmentId)(botId)),
               bot?.status,
@@ -553,11 +570,11 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         }
         if (tag === methods.getDeletionReport || tag === methods.listDeletionReports) {
           return Atom.make((get) => [
-            get(featureInvalidation(environmentId)(methods.listDeletionReports)),
+            get(featureInvalidation(environmentId, methods.listDeletionReports)),
             get(listVersion(environmentId)),
           ]);
         }
-        if (featureQuery) return featureInvalidation(environmentId)(tag);
+        if (featureQuery) return featureInvalidation(environmentId, tag);
         const botId = "botId" in input ? (input.botId ?? null) : null;
         const botVersion: Atom.Atom<unknown> =
           botId === null
@@ -581,9 +598,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           tag === methods.listRolePresets
             ? atom.pipe(Atom.makeRefreshOnSignal(rolePresetsVersion(id)))
             : atom;
-        return Atom.transform(active, (get) =>
-          get(canReadAtom(id)) && get(permission.permissionAtom(id)) ? get(active) : get(initial),
-        );
+        return Atom.transform(active, (get) => (get(permission(id)) ? get(active) : get(initial)));
       }),
     );
     return (target: Parameters<typeof raw>[0] | null) =>
@@ -736,7 +751,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             botSkillIssues(exit.cause).length > 0
           ) {
             registry.update(
-              featureInvalidation(environmentId)(methods.checkSkillCompatibility),
+              featureInvalidation(environmentId, methods.checkSkillCompatibility),
               (value) => value + 1,
             );
           }
@@ -749,7 +764,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             botMcpIssues(exit.cause).length > 0
           ) {
             registry.update(
-              featureInvalidation(environmentId)(methods.checkMcpCompatibility),
+              featureInvalidation(environmentId, methods.checkMcpCompatibility),
               (value) => value + 1,
             );
           }
@@ -779,7 +794,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           if (tag === methods.generateAvatarCandidates) return;
           if (tag === methods.authorizeProject || tag === methods.revokeProjectAuthorization) {
             registry.update(
-              featureInvalidation(environmentId)(methods.checkSkillCompatibility),
+              featureInvalidation(environmentId, methods.checkSkillCompatibility),
               (value) => value + 1,
             );
           }
@@ -794,7 +809,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           }
           if (tag === methods.confirmCreateProposal || tag === methods.cancelCreateProposal) {
             registry.update(
-              featureInvalidation(environmentId)(methods.listCreateProposals),
+              featureInvalidation(environmentId, methods.listCreateProposals),
               (value) => value + 1,
             );
           }
@@ -806,7 +821,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             tag === methods.restore
           ) {
             registry.update(
-              featureInvalidation(environmentId)(methods.listAvatarProposals),
+              featureInvalidation(environmentId, methods.listAvatarProposals),
               (value) => value + 1,
             );
           }
@@ -822,7 +837,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
           }
           if (tag === methods.delete) {
             registry.update(
-              featureInvalidation(environmentId)(methods.listDeletionReports),
+              featureInvalidation(environmentId, methods.listDeletionReports),
               (value) => value + 1,
             );
           }
@@ -871,6 +886,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     previewThreadAssignment: query(methods.previewThreadAssignment),
     getDeletionReport: query(methods.getDeletionReport),
     listDeletionReports: query(methods.listDeletionReports),
+    listDeletionReportsPermissionAtom: queryPermission(methods.listDeletionReports),
     authorizeProject: command(methods.authorizeProject),
     revokeProjectAuthorization: command(methods.revokeProjectAuthorization),
     assignThread: command(methods.assignThread),
@@ -902,6 +918,12 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     restore: command(methods.restore),
     delete: command(methods.delete),
     createChat: command(methods.createChat),
+    renameChat: command(methods.renameChat),
+    previewDeleteChat: query(methods.previewDeleteChat),
+    previewDeleteChatPermissionAtom: queryPermission(methods.previewDeleteChat),
+    deleteChat: command(methods.deleteChat),
+    getChatDeletionReport: query(methods.getChatDeletionReport),
+    getChatDeletionReportPermissionAtom: queryPermission(methods.getChatDeletionReport),
     archiveChat: command(methods.archiveChat),
     restoreChat: command(methods.restoreChat),
     markChatRead: command(methods.markChatRead),

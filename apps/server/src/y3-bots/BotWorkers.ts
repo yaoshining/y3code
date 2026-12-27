@@ -505,7 +505,7 @@ export const make = Effect.gen(function* () {
       const mcp = yield* Mcp.OrchestratorMcpService;
       const chat = yield* store.findChat(bot.id, input.chatId);
       if (!chat) return yield* new Y3BotsError({ code: "not_found", botId: bot.id });
-      if (bot.status !== "active" || chat.status !== "active")
+      if (bot.status !== "active" || chat.status !== "active" || chat.kind === "home")
         return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
       if (
         chat.projectId === undefined ||

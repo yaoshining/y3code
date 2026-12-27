@@ -679,7 +679,7 @@ it("gates schedules and Worker sending by their saved targets, and re-authorizes
     .element(page.getByRole("switch", { name: "Enable Paused job schedule", exact: true }))
     .toBeDisabled();
   await expect
-    .element(jobSchedule.getByText("Upgrade Codey for strict Bot v2", { exact: false }))
+    .element(jobSchedule.getByText("official Codey GitHub Release", { exact: false }))
     .toBeVisible();
   await userEvent.click(jobSchedule.getByRole("button", { name: "Schedule actions" }));
   await expect.element(page.getByRole("menuitem", { name: "Delete schedule" })).toBeEnabled();

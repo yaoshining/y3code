@@ -1,6 +1,7 @@
 import {
   BOT_WORKER_THREAD_PREFIX,
   BotExecutionBridge,
+  BotThreadLaunch,
   isBotThread,
 } from "../y3-bots/BotExecutionBridge.ts";
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
@@ -19141,6 +19142,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
   });
 
+  const receiptMatchesCommand = (
+    receipt: CommandReceiptV2,
+    command: OrchestrationV2ServerCommand,
+  ) => receipt.threadId === commandThreadId(command) && receipt.commandType === command.type;
+
   const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
     command: OrchestrationV2ServerCommand,
     receipt: CommandReceiptV2,
@@ -19153,8 +19159,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const dispatchThreadId = commandThreadId(command);
-    // Receipts only prove execution for the thread they were recorded against.
-    if (receipt.threadId !== dispatchThreadId) {
+    if (!receiptMatchesCommand(receipt, command)) {
       return yield* new OrchestratorCommandIdConflictError({
         commandId: command.commandId,
         commandType: command.type,
@@ -19369,6 +19374,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const receiptOnly =
       plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined;
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    const botLaunch = command.type === "thread.create" ? yield* BotThreadLaunch : undefined;
     const commit = eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -19395,7 +19401,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }
           : command.type === "prepared-run.release"
             ? { onAccepted: (events) => bots.onWorkspacePrepared(command.threadId, events) }
-            : {}),
+            : botLaunch !== undefined &&
+                command.type === "thread.create" &&
+                botLaunch.threadId === command.threadId &&
+                botLaunch.commandId === command.commandId
+              ? {
+                  onAccepted: (events) =>
+                    events.some(
+                      (event) =>
+                        event.type === "thread.created" && event.threadId === botLaunch.threadId,
+                    )
+                      ? botLaunch.record
+                      : Effect.fail("Bot launch did not create its backing thread."),
+                }
+              : {}),
         beforeCommit: bots.beforeThreadMutation(command, [
           ...cascadeIds,
           ...plan.events.map(({ threadId }) => threadId),
@@ -19429,7 +19448,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // A concurrent command with this id for another thread can commit first,
     // under that thread's lock; its receipt is not this command's result.
-    if (committed.receipt.threadId !== commandThreadId(command)) {
+    if (!receiptMatchesCommand(committed.receipt, command)) {
       return yield* new OrchestratorCommandIdConflictError({
         commandId: command.commandId,
         commandType: command.type,
@@ -19437,6 +19456,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandThreadId: commandThreadId(command),
       });
     }
+    if (!committed.committed) return yield* replayCommandReceipt(command, committed.receipt);
     // A settle that ended nothing still records its receipt so a replay starts no more work.
     if (receiptOnly) return { sequence: committed.receipt.resultSequence, storedEvents: [] };
 

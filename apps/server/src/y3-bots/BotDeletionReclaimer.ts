@@ -143,8 +143,9 @@ const makeWorktreeReclaimer = Effect.gen(function* () {
   });
 
   const reclaim = Effect.fn("BotDeletionReclaimer.reclaimWorktree")(function* (
-    snapshot: BotStore.DeletionSnapshot,
+    snapshot: Pick<BotStore.DeletionSnapshot, "bot" | "ownedThreads">,
     candidate: BotStore.OwnedWorktree,
+    inspectOnly = false,
   ) {
     const { bot, ownedThreads } = snapshot;
     const target = candidate.path;
@@ -374,6 +375,7 @@ const makeWorktreeReclaimer = Effect.gen(function* () {
       });
       if ((yield* inspectIdentity(target, managed)) !== candidate.identity)
         return preserve("registration_unverified");
+      if (inspectOnly) return null;
       const result = yield* git.removeWorktreeStrict({
         cwd: repo.path,
         path: target,
@@ -416,11 +418,15 @@ const makeWorktreeReclaimer = Effect.gen(function* () {
     });
     if (!path.isAbsolute(target) || path.normalize(target) !== target)
       return preserve("invalid_path");
-    return yield* withWorktreeAuditRemovalReservation(
-      fs,
-      path,
-      target,
-      withWorkspaceLease(target, safeRemove),
+    return yield* (
+      inspectOnly
+        ? safeRemove
+        : withWorktreeAuditRemovalReservation(
+            fs,
+            path,
+            target,
+            withWorkspaceLease(target, safeRemove),
+          )
     ).pipe(
       Effect.timeout("90 seconds"),
       Effect.catch((cause) =>
@@ -666,5 +672,48 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
-  return { start, resume };
+  const inspectJobWorktree = Effect.fn("BotDeletionReclaimer.inspectJobWorktree")(function* (
+    snapshot: Pick<BotStore.DeletionSnapshot, "bot" | "ownedThreads">,
+    candidate: BotStore.OwnedWorktree,
+  ) {
+    const result = yield* worktrees.reclaim(snapshot, candidate, true);
+    if (result === null)
+      return { path: candidate.path, reasons: [], disposition: "reclaimable" as const };
+    return {
+      ...result,
+      disposition: result.reasons.some(
+        (reason) => reason.includes("unverified") || reason === "inspection_incomplete",
+      )
+        ? ("unverified" as const)
+        : ("preserve" as const),
+    };
+  });
+  const removeJobAsset = Effect.fn("BotDeletionReclaimer.removeJobAsset")(function* (
+    botId: BotId,
+    { assetId, mimeType }: BotStore.OwnedAvatarAsset,
+    expectedIdentity: string | null,
+  ) {
+    if (yield* store.hasAvatar(assetId)) return;
+    yield* Effect.try({
+      try: () =>
+        removeBotPath({
+          base: baseDir,
+          assetId,
+          extension: mimeType === "image/webp" ? "webp" : "png",
+          kind: "asset",
+          expectedIdentity,
+        }),
+      catch: (cause) => fault(botId, cause),
+    });
+  });
+  return {
+    start,
+    resume,
+    inspectJobWorktree,
+    removeJobAsset,
+    reclaimJobWorktree: worktrees.reclaim,
+    avatarDirectoryIdentity: inspectIdentity(avatarDirectory, baseDir).pipe(
+      Effect.orElseSucceed(() => null),
+    ),
+  };
 });

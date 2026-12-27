@@ -60,6 +60,7 @@ vi.mock("../y3-bots/BotThreadAssignmentDialog", () => ({
 }));
 vi.mock("../y3-bots/state", () => ({
   readBotControlledThread: () => false,
+  readGenericThreadDeleteBlock: () => null,
   readBotThreadAuthority: () => undefined,
   readCanRegenerateThreadTitle: () => state.canRegenerateTitle,
 }));

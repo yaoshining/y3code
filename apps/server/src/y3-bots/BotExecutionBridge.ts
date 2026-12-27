@@ -65,7 +65,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { makePermissionResolver } from "./BotPermissions.ts";
+import { coordinatorToolNames, makePermissionResolver } from "./BotPermissions.ts";
 import { resolveNativeBotRun } from "./BotRunAttribution.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { makeRunStore } from "./BotRunStore.ts";
@@ -106,6 +106,15 @@ const disabledError = new Y3BotsError({ code: "disabled" });
 export const BotDispatch = Context.Reference<boolean>("t3/y3-bots/BotDispatch", {
   defaultValue: () => false,
 });
+
+export const BotThreadLaunch = Context.Reference<
+  | {
+      readonly threadId: ThreadId;
+      readonly commandId: CommandId;
+      readonly record: Effect.Effect<void, Y3BotsError>;
+    }
+  | undefined
+>("t3/y3-bots/BotThreadLaunch", { defaultValue: () => undefined });
 
 // Stamped at the authorized client entry point; the wire cannot supply this key.
 export const NativeBotDispatch = Symbol("NativeBotDispatch");
@@ -847,7 +856,24 @@ const make = Effect.gen(function* () {
           : undefined,
       ...(snapshot === undefined ? {} : { snapshot }),
     });
-    if (worker === undefined) return parent;
+    if (worker === undefined) {
+      if (
+        chat.kind !== "home" ||
+        snapshot !== undefined ||
+        (yield* store.projectAuthorizations(bot.id)).length === 0
+      )
+        return parent;
+      return {
+        ...parent,
+        tools: {
+          ...parent.tools,
+          mcpServers: [
+            ...parent.tools.mcpServers,
+            ...[...coordinatorToolNames].map((name) => `t3-code/${name}`),
+          ],
+        },
+      };
+    }
     const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
     const tools = intersectBotToolAllowlist(parent.tools, worker.toolAllowlist);
     return yield* permissions({
@@ -1209,12 +1235,12 @@ const make = Effect.gen(function* () {
       const accepts =
         command.type === "runtime-request.respond" && command.decision?.startsWith("accept");
       const request =
-        command.type === "runtime-request.respond" && worker !== undefined
+        command.type === "runtime-request.respond" && (accepts || worker !== undefined)
           ? yield* projection
               .getRuntimeRequest(command.threadId, command.requestId)
               .pipe(Effect.catch(projectionError))
           : undefined;
-      const workerApprovalRun =
+      const approvalRunId =
         request === undefined
           ? undefined
           : yield* projection
@@ -1223,34 +1249,46 @@ const make = Effect.gen(function* () {
                 Effect.catch(projectionError),
                 Effect.map(({ nodes }) => nodes[0]?.runId),
               );
-      const approvalMessage =
-        workerApprovalRun != null
-          ? yield* projection
-              .getRunMessage(command.threadId, workerApprovalRun)
-              .pipe(Effect.catch(projectionError))
-          : accepts && worker === undefined
-            ? yield* currentThreadMessage(command.threadId)
-            : undefined;
-      const approvalRunId = workerApprovalRun ?? approvalMessage?.runId;
+      if (accepts && approvalRunId == null)
+        return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
       const approvalRun =
         approvalRunId == null ? undefined : yield* lookupNativeRun(command.threadId, approvalRunId);
+      const approvalMessage =
+        approvalRunId == null
+          ? undefined
+          : yield* projection
+              .getRunMessage(command.threadId, approvalRunId)
+              .pipe(Effect.catch(projectionError));
+      const attemptId =
+        request?.providerTurnId == null
+          ? approvalRun?.activeAttemptId
+          : ((yield* projection
+              .getThreadRecords(command.threadId, ["providerTurns"], {
+                providerTurnIds: [request.providerTurnId],
+              })
+              .pipe(Effect.catch(projectionError))).providerTurns[0]?.runAttemptId ??
+            approvalRun?.activeAttemptId);
+      const startedModes =
+        attemptId == null
+          ? undefined
+          : (yield* projection
+              .getThreadRecords(command.threadId, ["attempts"], { attemptIds: [attemptId] })
+              .pipe(Effect.catch(projectionError))).attempts[0]?.startedModes;
+      const runtimeMode = startedModes?.runtimeMode ?? thread.runtimeMode;
       const policy = yield* beforeTurn({
         threadId: command.threadId,
         messageId:
           command.type === "message.dispatch"
             ? command.messageId
             : (approvalMessage?.id ?? MessageId.make(`async-answer:${command.requestId}`)),
-        modelSelection: approvalMessage === undefined ? selection : thread.modelSelection,
-        runtimeMode: thread.runtimeMode,
+        modelSelection: approvalRun?.modelSelection ?? selection,
+        runtimeMode,
         message: approvalMessage ?? { createdBy: "user", creationSource: "server" },
         ...(approvalRun === undefined ? {} : { run: approvalRun }),
         ...(command.type === "message.dispatch" ? ({ freshOwnerDispatch: true } as const) : {}),
       });
       if (command.type === "runtime-request.respond") {
-        if (
-          accepts &&
-          (policy.readOnly || isRuntimeModeAbove(thread.runtimeMode, policy.runtimeMode))
-        ) {
+        if (accepts && (policy.readOnly || isRuntimeModeAbove(runtimeMode, policy.runtimeMode))) {
           return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
         }
         return { ...command, modelSelection: selection };
@@ -1309,8 +1347,8 @@ const make = Effect.gen(function* () {
     input: Parameters<ExecutionBridge["reserveWorker"]>[0],
   ) {
     const { bot, chat } = yield* checkChat(input.threadId);
-    if (input.projectId !== chat.projectId)
-      return yield* workspaceDenied("A Bot worker must stay in its parent project.");
+    if (chat.kind === "home" || chat.projectId === undefined || input.projectId !== chat.projectId)
+      return yield* workspaceDenied("Delegate workers from a Job Chat in the target project.");
     const key = BotClientRequestId.make(input.clientRequestId);
     const existing = yield* workers.findByRequest(bot.id, key);
     if (
@@ -1634,6 +1672,14 @@ const make = Effect.gen(function* () {
       cascadeIds = [],
     ) {
       yield* beforeCommand(command, cascadeIds);
+      if (
+        command.type === "runtime-request.respond" &&
+        command.decision?.startsWith("accept") &&
+        command.createdBy !== undefined &&
+        command.createdBy !== "user" &&
+        (yield* ownsThread(command.threadId))
+      )
+        return yield* new Y3BotsError({ code: "forbidden" });
       yield* checkAuthorityCommit(authorityEpoch, command, (threadId) =>
         Effect.gen(function* () {
           if ((yield* store.findChatByThread(threadId))?.kind === "assigned")
@@ -1843,7 +1889,19 @@ const make = Effect.gen(function* () {
           return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
       }
       const context = yield* memory.loadBoundedContext(bot.id, text, chat.projectId);
-      return context.content;
+      if (worker !== undefined || chat.kind !== "home") return context.content;
+      const authorized = yield* store.projectAuthorizations(bot.id);
+      return [
+        "In an interactive Home turn, coordinate project work: Home → Job Chat → Worker. Use Job Chats for project work; only Job Chats or assigned project threads may delegate Workers.",
+        "Require an exact authorized project ID. Ask the user if the project is unclear or unauthorized; never widen project access. Job reports arrive passively and do not start a Home turn.",
+        `Authorized project IDs: ${
+          authorized
+            .slice(0, 20)
+            .map(({ projectId }) => projectId)
+            .join(", ") || "none"
+        }. Use y3_bot_list_projects to check current access and project names.`,
+        context.content,
+      ].join("\n\n");
     }),
     tools: Effect.fn("BotExecutionBridge.tools")(function* (
       threadId: ThreadId,

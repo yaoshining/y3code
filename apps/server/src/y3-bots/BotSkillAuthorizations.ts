@@ -9,6 +9,7 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as Effect from "effect/Effect";
 import * as Digest from "effect/crypto/Digest";
 import * as Schema from "effect/Schema";
@@ -69,6 +70,40 @@ function findBotSkills(
 }
 
 const maxBytes = 128 * 1024;
+const maxHeaderBytes = 8 * 1024;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+const decodeFrontmatter = Schema.decodeUnknownSync(
+  fromYaml(
+    Schema.Struct({
+      name: Schema.String,
+      description: Schema.String,
+      "user-invocable": Schema.optionalKey(Schema.Unknown),
+    }),
+  ),
+);
+
+function validateSkillContents(name: string, bytes: Buffer) {
+  let body = utf8.decode(bytes);
+  if (/^---(?:\r?\n|$)/.test(body)) {
+    const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body);
+    if (
+      header === null ||
+      Buffer.byteLength(header[0]) + (bytes.toString("hex", 0, 3) === "efbbbf" ? 3 : 0) >
+        maxHeaderBytes
+    )
+      throw invalidSkill("invalid_file", bytes.length);
+    const frontmatter = decodeFrontmatter(header[1]);
+    if (
+      frontmatter.name !== name ||
+      !frontmatter.description.replace(/[\p{Cc}\p{Cf}\s]+/gu, "").length ||
+      frontmatter["user-invocable"] === false
+    )
+      throw invalidSkill("invalid_file", bytes.length);
+    body = body.slice(header[0].length);
+  }
+  if (!body.trim() || body.includes("\0") || /!\s*`/.test(body))
+    throw invalidSkill("invalid_file", bytes.length);
+}
 
 class InvalidSkill extends Schema.TaggedError<InvalidSkill>()("InvalidSkill", {
   reason: BotSkillCompatibilityReason,
@@ -99,18 +134,22 @@ const sameFile = (left: NodeFS.Stats, right: NodeFS.Stats) =>
   left.mtimeMs === right.mtimeMs &&
   left.ctimeMs === right.ctimeMs;
 
+function checkSkillSize(stat: NodeFS.Stats) {
+  if (stat.isFile() && stat.size > maxBytes) throw invalidSkill("too_large", stat.size);
+  return stat;
+}
+
 const readSkill = async (selectedPath: string) => {
   if (!selectedPath.startsWith("/")) throw invalidSkill("invalid_file");
-  const before = await NodeFSP.lstat(selectedPath);
+  const before = checkSkillSize(await NodeFSP.lstat(selectedPath));
   if (!before.isFile()) throw invalidSkill("invalid_file");
   if ((before.mode & 0o444) === 0) throw invalidSkill("unreadable");
   const path = await NodeFSP.realpath(selectedPath);
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = NodeFS.constants;
   const file = await NodeFSP.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {
-    const stat = await file.stat();
+    const stat = checkSkillSize(await file.stat());
     if (!sameFile(before, stat) || stat.size === 0) throw invalidSkill("invalid_file");
-    if (stat.size > maxBytes) throw invalidSkill("too_large", stat.size);
     const buffer = Buffer.alloc(stat.size + 1);
     let size = 0;
     while (size < buffer.length) {
@@ -118,11 +157,16 @@ const readSkill = async (selectedPath: string) => {
       if (bytesRead === 0) break;
       size += bytesRead;
     }
+    const after = checkSkillSize(await file.stat());
+    const resolved = await NodeFSP.realpath(selectedPath);
+    const selected = checkSkillSize(await NodeFSP.lstat(selectedPath));
+    const canonical = path === selectedPath ? selected : checkSkillSize(await NodeFSP.lstat(path));
     if (
       size !== stat.size ||
-      (await NodeFSP.realpath(selectedPath)) !== path ||
-      !sameFile(stat, await NodeFSP.lstat(selectedPath)) ||
-      !sameFile(stat, await NodeFSP.lstat(path))
+      !sameFile(stat, after) ||
+      resolved !== path ||
+      !sameFile(stat, selected) ||
+      !sameFile(stat, canonical)
     )
       throw invalidSkill("invalid_file");
     return { path, bytes: buffer.subarray(0, size) };
@@ -150,6 +194,29 @@ const unsupported = (name: string, error: InvalidSkill): BotSkillCompatibility =
   ...(error.sizeBytes === undefined ? {} : { sizeBytes: error.sizeBytes }),
 });
 
+export const botSkillReauthorizationMessage = (name: string, issue?: BotSkillCompatibility) => {
+  const detail =
+    issue?.reason === "too_large"
+      ? ` (${issue.sizeBytes} bytes; limit ${issue.maxBytes} bytes)`
+      : "";
+  return `Bot skill "${name}" no longer matches its authorization${detail}. Reauthorize the skill before starting the Bot.`;
+};
+
+export const verifyBotSkillPin = Effect.fn("BotSkillAuthorizations.verifyPin")(function* (
+  pin: SkillPin,
+  selectedPath: string,
+) {
+  const { path, bytes } = yield* Effect.tryPromise({
+    try: () => readSkill(selectedPath),
+    catch: (cause) => unsupported(pin.name, classifyFileError(cause)),
+  });
+  const digest = yield* Effect.service(Digest.Digest);
+  if (path !== pin.path || (yield* digest.digestHex(Digest.sha256, bytes)) !== pin.sha256)
+    return yield* Effect.fail(
+      unsupported(pin.name, invalidSkill("changed_since_pin", bytes.length)),
+    );
+}, Effect.provide(Digest.layerWebCrypto));
+
 export const makeSkillAuthorizer = Effect.gen(function* () {
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(Digest.layerWebCrypto));
@@ -175,7 +242,12 @@ export const makeSkillAuthorizer = Effect.gen(function* () {
     const comparePins = (workspace: string, name: string) =>
       existingPins.filter((pin) => pin.workspace === workspace && pin.name === name);
     const record = (entry: BotSkillCompatibility) => {
-      if (results.get(entry.name)?.status !== "unsupported") results.set(entry.name, entry);
+      const previous = results.get(entry.name);
+      if (
+        previous?.status !== "unsupported" ||
+        (entry.reason === "too_large" && previous.reason !== "too_large")
+      )
+        results.set(entry.name, entry);
     };
     const inspect = Effect.fnUntraced(function* (
       provider: ServerProvider | undefined,
@@ -197,11 +269,15 @@ export const makeSkillAuthorizer = Effect.gen(function* () {
       const canonicalWorkspace = workspace?.success;
       if (canonicalWorkspace !== undefined) {
         for (const name of allowed) {
-          if (
-            comparePins(canonicalWorkspace, name).length > 0 &&
-            !skills.some((skill) => skill.name === name)
-          )
-            record(unsupported(name, invalidSkill("not_found")));
+          if (skills.some((skill) => skill.name === name)) continue;
+          for (const pin of comparePins(canonicalWorkspace, name)) {
+            const issue = yield* verifyBotSkillPin(pin, pin.path).pipe(Effect.result);
+            record(
+              issue._tag === "Failure"
+                ? issue.failure
+                : unsupported(name, invalidSkill("not_found")),
+            );
+          }
         }
       }
       for (const { name, path: selectedPath } of skills) {
@@ -214,8 +290,11 @@ export const makeSkillAuthorizer = Effect.gen(function* () {
           continue;
         }
         const { path, bytes } = file.success;
-        if (target !== undefined && canonicalWorkspace !== undefined) {
-          const sha256 = yield* digest.digestHex(Digest.sha256, bytes);
+        const sha256 =
+          target === undefined || canonicalWorkspace === undefined
+            ? undefined
+            : yield* digest.digestHex(Digest.sha256, bytes);
+        if (sha256 !== undefined && canonicalWorkspace !== undefined) {
           const authorized = comparePins(canonicalWorkspace, name);
           if (
             (authorized.length > 0 &&
@@ -225,6 +304,16 @@ export const makeSkillAuthorizer = Effect.gen(function* () {
             record(unsupported(name, invalidSkill("changed_since_pin", bytes.length)));
             continue;
           }
+        }
+        const validation = yield* Effect.try({
+          try: () => validateSkillContents(name, bytes),
+          catch: () => invalidSkill("invalid_file", bytes.length),
+        }).pipe(Effect.result);
+        if (validation._tag === "Failure") {
+          record(unsupported(name, validation.failure));
+          continue;
+        }
+        if (target !== undefined && canonicalWorkspace !== undefined && sha256 !== undefined) {
           const projectId = target.projectId;
           const key = `${projectId}\0${canonicalWorkspace}\0${name}\0${path}`;
           pins.set(key, { projectId, workspace: canonicalWorkspace, name, path, sha256 });

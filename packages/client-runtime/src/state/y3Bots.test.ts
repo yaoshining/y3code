@@ -8,6 +8,8 @@ import {
   BotAvatarProposalId,
   type BotAvatarProposal,
   BotChatId,
+  type BotChat,
+  type BotChatDeletionReport,
   BotClientRequestId,
   ThreadId,
   type BotThreadAssignment,
@@ -396,7 +398,13 @@ type TestBotRpc =
   | typeof methods.cancelAvatarGeneration
   | typeof methods.checkSkillCompatibility
   | typeof methods.checkMcpCompatibility
-  | typeof methods.resume;
+  | typeof methods.resume
+  | typeof methods.renameChat
+  | typeof methods.archiveChat
+  | typeof methods.restoreChat
+  | typeof methods.previewDeleteChat
+  | typeof methods.deleteChat
+  | typeof methods.getChatDeletionReport;
 type TestBotClient = {
   [Tag in TestBotRpc]?: (
     input: EnvironmentRpcInput<Tag>,
@@ -802,6 +810,147 @@ effectIt.effect("converges explicit multi-project grants across two clients and 
   }),
 );
 
+effectIt.effect("converges Job Chat lifecycle changes across two connected clients", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const environmentId = atlas.hostEnvironmentId;
+    const ids = { botId: atlas.id, chatId: BotChatId.make("job") };
+    const clientRequestId = BotClientRequestId.make("request");
+    const original: BotChat = {
+      botId: atlas.id,
+      id: ids.chatId,
+      threadId: ThreadId.make("y3-bot-job"),
+      kind: "job",
+      status: "active",
+      title: "Original",
+      workspaceLabel: "Bot Home",
+      archivedAt: null,
+      frozenModelSelection: atlas.defaultModelSelection,
+      permissionCeiling: atlas.permissionCeiling,
+      createdAt: atlas.updatedAt,
+      updatedAt: atlas.updatedAt,
+    };
+    let chats: readonly BotChat[] = [original];
+    let revision = 0;
+    const report: BotChatDeletionReport = {
+      ...ids,
+      deletionId: "deletion",
+      status: "completed",
+      completedSteps: [],
+      preservedWorktrees: [{ path: "/work/job", reasons: ["dirty"] }],
+      updatedAt: atlas.updatedAt,
+    };
+    const a = yield* Queue.unbounded<BotIndexEvent>();
+    const b = yield* Queue.unbounded<BotIndexEvent>();
+    const publish = () => {
+      const event = {
+        type: "delta",
+        fromRevision: revision++,
+        revision,
+        upserted: [atlas],
+        removed: [],
+      } as const;
+      return Effect.all([Queue.offer(a, event), Queue.offer(b, event)]);
+    };
+    const update = (patch: Partial<BotChat>) =>
+      Effect.gen(function* () {
+        const next = { ...chats[0]!, ...patch };
+        chats = [next];
+        yield* publish();
+        return next;
+      });
+    const get = () =>
+      Effect.sync(() => ({
+        bot: atlas,
+        chats,
+        workers: [],
+        items: [],
+        memoryFiles: [],
+        automations: [],
+      }));
+    const one = yield* mountBotClient(environmentId, {
+      [methods.subscribeIndex]: () => Stream.fromQueue(a),
+      [methods.get]: get,
+      [methods.renameChat]: ({ title }) => update({ title }),
+      [methods.archiveChat]: () => update({ status: "archived", archivedAt: atlas.updatedAt }),
+      [methods.restoreChat]: () => update({ status: "active", archivedAt: null }),
+      [methods.previewDeleteChat]: () =>
+        Effect.succeed({
+          ...ids,
+          disposition: "deletable",
+          impactVersion: "impact",
+          activeRuns: 0,
+          queuedMessages: 0,
+          workers: 0,
+          automations: 0,
+          worktrees: [],
+        }),
+      [methods.deleteChat]: ({ impactVersion }) =>
+        Effect.gen(function* () {
+          expect(impactVersion).toBe("impact");
+          chats = [];
+          yield* publish();
+          return report;
+        }),
+    });
+    const two = yield* mountBotClient(environmentId, {
+      [methods.subscribeIndex]: () => Stream.fromQueue(b),
+      [methods.get]: get,
+      [methods.getChatDeletionReport]: ({ deletionId }) =>
+        Effect.succeed(deletionId === report.deletionId ? report : null),
+    });
+    const snapshot = { type: "snapshot", revision, bots: [atlas] } as const;
+    yield* Queue.offer(a, snapshot);
+    yield* Queue.offer(b, snapshot);
+    const clients = [one, two].map((client) => ({
+      ...client,
+      detail: client.bots.get({ environmentId, input: { botId: atlas.id } }),
+    }));
+    for (const client of clients) client.registry.mount(client.detail);
+    const expectChats = (title?: string, status?: BotChat["status"]) =>
+      Effect.forEach(clients, (client) =>
+        AtomRegistry.toStreamResult(client.registry, client.detail).pipe(
+          Stream.filter(({ chats }) =>
+            title === undefined
+              ? chats.length === 0
+              : chats[0]?.title === title && chats[0]?.status === status,
+          ),
+          Stream.runHead,
+          Effect.map((result) => expect(Option.isSome(result)).toBe(true)),
+        ),
+      );
+    const target = { environmentId, input: ids };
+    yield* expectChats("Original", "active");
+    yield* one.bots.renameChat.run(one.registry, {
+      ...target,
+      input: { ...ids, title: "Renamed", clientRequestId },
+    });
+    yield* expectChats("Renamed", "active");
+    yield* one.bots.archiveChat.run(one.registry, target);
+    yield* expectChats("Renamed", "archived");
+    yield* one.bots.restoreChat.run(one.registry, target);
+    yield* expectChats("Renamed", "active");
+    const impact = yield* AtomRegistry.getResult(one.registry, one.bots.previewDeleteChat(target), {
+      suspendOnWaiting: true,
+    });
+    yield* one.bots.deleteChat.run(one.registry, {
+      ...target,
+      input: { ...ids, impactVersion: impact.impactVersion, clientRequestId },
+    });
+    yield* expectChats();
+    expect(
+      yield* AtomRegistry.getResult(
+        two.registry,
+        two.bots.getChatDeletionReport({
+          ...target,
+          input: { ...ids, deletionId: report.deletionId },
+        }),
+        { suspendOnWaiting: true },
+      ),
+    ).toEqual(report);
+  }),
+);
+
 effectIt.effect.each(["local", "removed", "tombstone", "snapshot", "reconnect"] as const)(
   "refreshes the archived list with unchanged active membership (%s)",
   (source) =>
@@ -1184,6 +1333,57 @@ effectIt.effect(
     }),
 );
 
+effectIt.effect("does not send Job Chat lifecycle RPCs from a read-only connection", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("read-only");
+    const ids = { botId: BotId.make("Atlas"), chatId: BotChatId.make("job") };
+    const rpc = vi.fn(() => Effect.die("read-only clients must not send lifecycle RPCs"));
+    const { bots, registry } = yield* mountBotClient(
+      environmentId,
+      {
+        [methods.subscribeIndex]: () => Stream.empty,
+        [methods.renameChat]: rpc,
+        [methods.archiveChat]: rpc,
+        [methods.restoreChat]: rpc,
+        [methods.previewDeleteChat]: rpc,
+        [methods.deleteChat]: rpc,
+        [methods.getChatDeletionReport]: rpc,
+      },
+      [AuthOrchestrationReadScope],
+    );
+    const target = { environmentId, input: ids };
+    const clientRequestId = BotClientRequestId.make("read-only-request");
+    const preview = bots.previewDeleteChat(target);
+    const report = bots.getChatDeletionReport({
+      ...target,
+      input: { ...ids, deletionId: "report" },
+    });
+    registry.mount(preview);
+    registry.mount(report);
+    const denied = yield* Effect.all([
+      Effect.flip(
+        bots.renameChat.run(registry, {
+          ...target,
+          input: { ...ids, title: "Renamed", clientRequestId },
+        }),
+      ),
+      Effect.flip(bots.archiveChat.run(registry, target)),
+      Effect.flip(bots.restoreChat.run(registry, target)),
+      Effect.flip(
+        bots.deleteChat.run(registry, {
+          ...target,
+          input: { ...ids, impactVersion: "impact", clientRequestId },
+        }),
+      ),
+    ]);
+    expect(denied).toHaveLength(4);
+    expect(registry.get(bots.previewDeleteChatPermissionAtom(environmentId))).toBe(false);
+    expect(AsyncResult.isInitial(registry.get(preview))).toBe(true);
+    expect(AsyncResult.isInitial(registry.get(report))).toBe(true);
+    expect(rpc).not.toHaveBeenCalled();
+  }),
+);
+
 effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
   Effect.gen(function* () {
     const environmentId = EnvironmentId.make("disabled");
@@ -1214,11 +1414,14 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       clientRequestId: BotClientRequestId.make("disabled"),
     };
     const expectedChatId = BotChatId.make("disabled-chat");
+    const job = { environmentId, input: { botId, chatId: expectedChatId } };
     const expectedConfirmationVersion = "disabled-policy";
     const projectId = ProjectId.make("blocked-project");
     const extensionQueries: ReadonlyArray<Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>> = [
       bots.listEligibleBotsForProject({ environmentId, input: { threadId } }),
       bots.previewThreadAssignment({ environmentId, input: { threadId } }),
+      bots.previewDeleteChat(job),
+      bots.getChatDeletionReport({ ...job, input: { ...job.input, deletionId: "report" } }),
       bots.getDeletionReport({ environmentId, input: { jobId: "report" } }),
       bots.listDeletionReports(target),
       bots.listRolePresets(target),
@@ -1237,6 +1440,24 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       }),
     );
     const blocked = yield* Effect.all([
+      Effect.flip(
+        bots.renameChat.run(registry, {
+          ...job,
+          input: { ...job.input, title: "Renamed", clientRequestId: authority.clientRequestId },
+        }),
+      ),
+      Effect.flip(bots.archiveChat.run(registry, job)),
+      Effect.flip(bots.restoreChat.run(registry, job)),
+      Effect.flip(
+        bots.deleteChat.run(registry, {
+          ...job,
+          input: {
+            ...job.input,
+            impactVersion: "impact",
+            clientRequestId: authority.clientRequestId,
+          },
+        }),
+      ),
       Effect.flip(
         bots.authorizeProject.run(registry, {
           environmentId,
@@ -1287,7 +1508,7 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       ),
     ]);
     expect([denied, ...blocked].map(({ _tag }) => _tag)).toEqual(
-      Array(9).fill("EnvironmentRpcUnavailableError"),
+      Array(13).fill("EnvironmentRpcUnavailableError"),
     );
     yield* TestClock.adjust(0);
     expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);

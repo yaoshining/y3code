@@ -79,9 +79,11 @@ export function AutomationEditorDialog({
     String(automation?.schedule.type === "interval" ? automation.schedule.everyMs / minute : 60),
   );
   const [destination, setDestination] = useState(
-    automation?.destination.type === "job_chat"
-      ? (automation.destination.jobChatId ?? "new")
-      : "home",
+    automation?.needsRetarget
+      ? null
+      : automation?.destination.type === "job_chat"
+        ? (automation.destination.jobChatId ?? "new")
+        : "home",
   );
   const [projectId, setProjectId] = useState(
     automation?.destination.type === "job_chat" ? (automation.destination.projectId ?? null) : null,
@@ -146,9 +148,11 @@ export function AutomationEditorDialog({
             scheduleKind: "recurring",
             schedule: { type, timeOfDay: time, ...(days.length ? { weekdays: days } : {}) },
           };
-  const target = useBotTargetCapabilities(environmentId, detail).automation(input.destination);
+  const capability = useBotTargetCapabilities(environmentId, detail).automation(input.destination);
+  const target = destination === "home" || destination === "new" || targetChat ? capability : null;
   const valid =
     targetAllowed &&
+    (!liveAutomation?.needsRetarget || destination === "home" || !!targetChat) &&
     isInput(input) &&
     [turns, elapsed, workers, queue].every((value) => value !== "") &&
     (type !== "interval" || (Number.isInteger(Number(interval)) && Number(interval) <= 525_600)) &&
@@ -320,6 +324,14 @@ export function AutomationEditorDialog({
             required
           />
         </BotField>
+        {liveAutomation?.needsRetarget && (
+          <p className="text-sm text-muted-foreground">
+            <T>
+              Choose Home Chat or an active Job Chat. To use a new Job Chat, create it from the Chat
+              tab, then return to select it.
+            </T>
+          </p>
+        )}
         <BotSelect
           label={gt`Destination`}
           value={destination}

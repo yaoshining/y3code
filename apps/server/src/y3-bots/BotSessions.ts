@@ -23,6 +23,7 @@ import {
   BOT_THREAD_PREFIX,
   BotDispatch,
   BotExecutionBridge,
+  BotThreadLaunch,
   toModelSelection,
 } from "./BotExecutionBridge.ts";
 import { BotStore, type StoredBotChat } from "./BotStore.ts";
@@ -48,11 +49,13 @@ export class BotSessions extends Context.Service<
             readonly title: string;
             readonly existingHome?: true;
             readonly projectId?: never;
+            readonly jobChatId?: never;
           }
         | {
             readonly kind: "job";
             readonly title?: string;
             readonly projectId: ProjectId;
+            readonly jobChatId?: BotChatId;
             readonly existingHome?: never;
           }
       ),
@@ -121,6 +124,7 @@ const make = Effect.gen(function* () {
       title: requestedTitle,
       kind,
       projectId: targetProjectId,
+      jobChatId,
       modelSelection = bot.defaultModelSelection,
       permissionCeiling: ceiling = bot.permissionCeiling,
       existingHome,
@@ -157,13 +161,16 @@ const make = Effect.gen(function* () {
           botId: bot.id,
         });
       const threadId = ThreadId.make(
-        `${BOT_THREAD_PREFIX}${kind === "home" ? bot.homeChatId : yield* random.uuidV4()}`,
+        `${BOT_THREAD_PREFIX}${kind === "home" ? bot.homeChatId : (jobChatId ?? (yield* random.uuidV4()))}`,
       );
-      yield* store.reserveThread(threadId);
       const createdAt = DateTime.formatIso(yield* DateTime.now);
       const thread = {
         commandId: CommandId.make(
-          kind === "home" ? `y3-bot-home-thread:${bot.homeChatId}` : yield* random.uuidV4(),
+          kind === "home"
+            ? `y3-bot-home-thread:${bot.homeChatId}`
+            : jobChatId === undefined
+              ? yield* random.uuidV4()
+              : `y3-bot-job-thread:${jobChatId}`,
         ),
         threadId,
         projectId,
@@ -175,18 +182,42 @@ const make = Effect.gen(function* () {
         createdBy: "user",
         creationSource: "server",
       } as const;
+      const conflict = new Y3BotsError({ code: "conflict", botId: bot.id });
+      const hasProvenance = store.hasThreadLaunch(threadId, bot.id, thread.commandId);
+      const existing = yield* orchestrator.getThreadShell(threadId).pipe(Effect.catch(unavailable));
+      if (existing !== null && (existing.projectId !== projectId || !(yield* hasProvenance)))
+        return yield* conflict;
+      const provenance = {
+        threadId,
+        commandId: thread.commandId,
+        record: store.recordThreadLaunch(threadId, bot.id, thread.commandId).pipe(
+          Effect.andThen(hasProvenance),
+          Effect.flatMap((owned) => (owned ? Effect.void : Effect.fail(conflict))),
+        ),
+      };
       // Legacy Home creation records metadata even if its configured provider is disabled.
-      if (existingHome) {
-        yield* orchestrator
-          .dispatch({ ...thread, type: "thread.create", branch: null, worktreePath: null })
-          .pipe(Effect.catch(unavailable));
-      } else {
-        yield* launch
-          .launch({ ...thread, workspaceStrategy: { type: "root" } })
-          .pipe(Effect.provideService(BotDispatch, true), Effect.catch(unavailable));
-      }
+      const create = existingHome
+        ? orchestrator
+            .dispatch({
+              ...thread,
+              type: "thread.create",
+              branch: null,
+              worktreePath: null,
+            })
+            .pipe(Effect.catch(unavailable), Effect.asVoid)
+        : launch
+            .launch({ ...thread, workspaceStrategy: { type: "root" } })
+            .pipe(
+              Effect.provideService(BotDispatch, true),
+              Effect.catch(unavailable),
+              Effect.asVoid,
+            );
+      yield* create.pipe(Effect.provideService(BotThreadLaunch, provenance));
+      const shell = yield* orchestrator.getThreadShell(threadId).pipe(Effect.catch(unavailable));
+      if (shell?.projectId !== projectId || !(yield* hasProvenance)) return yield* conflict;
       return {
-        id: kind === "home" ? bot.homeChatId : BotChatId.make(yield* random.uuidV4()),
+        id:
+          kind === "home" ? bot.homeChatId : (jobChatId ?? BotChatId.make(yield* random.uuidV4())),
         botId: bot.id,
         kind,
         title,

@@ -33,6 +33,7 @@ import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/sel
 import { PiMaintenanceResolver } from "./maintenance.ts";
 import type { PiAdapterDriverEnv } from "./adapter.ts";
 import { piFamilyCapabilities } from "./capabilities.ts";
+import { codeyReleaseHost, lookupLatestCodeyRelease } from "./codeyRelease.ts";
 import { codeyEnvironment, PI_FAMILY, type PiFamily } from "./family.ts";
 import { makeCodeyWorkspaceTrust } from "./workspaceTrust.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
@@ -130,14 +131,19 @@ function makePiFamilyDriver<Config extends CodeySettings>(
         enabled,
         ...(family === "codey" ? { binaryPath: expandHomePath(config.binaryPath, home) } : {}),
       };
+      const releaseHost = family === "codey" ? yield* codeyReleaseHost : undefined;
       const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
-        family === "codey"
-          ? Effect.succeed(
-              makeManualOnlyProviderMaintenanceCapabilities({
+        releaseHost !== undefined
+          ? Effect.succeed({
+              ...makeManualOnlyProviderMaintenanceCapabilities({
                 provider: driver,
                 packageName: null,
+                lookupLatestVersion: lookupLatestCodeyRelease(releaseHost).pipe(
+                  Effect.provideService(HttpClient.HttpClient, httpClient),
+                ),
               }),
-            )
+              latestVersionCacheKey: `codey-github-release\0${releaseHost}`,
+            })
           : resolveProviderMaintenanceCapabilitiesEffect(PiMaintenanceResolver, {
               binaryPath: effectiveConfig.binaryPath,
               env: processEnv,
@@ -287,7 +293,7 @@ function makePiFamilyDriver<Config extends CodeySettings>(
           buildInitialPiProviderSnapshot(settings.provider, family).pipe(Effect.map(stampIdentity)),
         checkProvider,
         ...(codeySpeed === undefined ? {} : { retryCheckSoon: codeySpeed.takeRetrySoon }),
-        awaitEnrichmentOnRefresh: true,
+        awaitEnrichmentOnRefresh: family !== "codey",
         enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
           resolveMaintenance().pipe(
             Effect.flatMap((maintenanceCapabilities) =>

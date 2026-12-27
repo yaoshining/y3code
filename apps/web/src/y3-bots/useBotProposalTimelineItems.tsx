@@ -93,6 +93,10 @@ function ProposalControllers({
   });
 }
 
+function hasAvatarMount(item: ExtraTimelineItem): item is BotAvatarTimelineItem {
+  return "mountId" in item && typeof item.mountId === "string";
+}
+
 export function useBotProposalTimelineItems({
   thread,
   assignment,
@@ -101,7 +105,7 @@ export function useBotProposalTimelineItems({
 }: {
   thread: ScopedThreadRef | null;
   assignment: BotThreadAssignment | null;
-  avatarItems?: readonly BotAvatarTimelineItem[] | undefined;
+  avatarItems?: readonly ExtraTimelineItem[] | undefined;
   runRevision: string | null;
 }) {
   const assigned = useAssignedBotAvatarTimelineItems(
@@ -129,6 +133,10 @@ export function useBotProposalTimelineItems({
   if (thread) {
     for (const item of avatarItems ?? assigned) {
       if (byId.has(item.id)) continue;
+      if (!hasAvatarMount(item)) {
+        byId.set(item.id, item);
+        continue;
+      }
       avatars.set(item.mountId, item);
       byId.set(item.id, {
         id: item.id,

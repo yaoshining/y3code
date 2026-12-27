@@ -66,15 +66,10 @@ it("renders distinct Chinese Bot capability warnings and clears them only for a 
   await expect
     .element(warning.getByText("请在 Bot 主机上登录提供方，然后刷新其状态。", { exact: true }))
     .toBeVisible();
+  const upgradeGuidance =
+    '请在 Bot 主机上使用 Codey 官方 GitHub Release（https://github.com/yaoshining/codey/releases/latest，例如 codey-v0.1.0）提供的预构建安装程序。安装程序会使用 SHA-256 校验安装包，无需检出源码、使用 Git 或运行 npm install。要使用 v3 的全部五个权限级别，请运行 codey acp --probe-bot-capabilities，确认 strictPermissions.status = "supported"，且 runtimeModes 列出全部五种模式。旧版 v1/v2 仍可用于其报告支持的模式。验证后刷新 Codey 提供方状态。';
   await screen.rerender(runtime(oldCodey));
-  await expect
-    .element(
-      warning.getByText(
-        '当前 Codey 二进制文件不支持 Bot 严格模式所需的 ACP v1（Codey PR #91+）。请在装有 Node.js 22.19 或更高版本的 macOS 主机上，检出包含 PR #91 的已审查 Codey 提交，并在该目录中运行官方安装脚本：bash codey/install.sh "$(git rev-parse HEAD)"。然后运行 codey acp --probe-bot-capabilities，确认输出包含 protocolVersion: 1，再刷新 Codey 提供方状态。',
-        { exact: true },
-      ),
-    )
-    .toBeVisible();
+  await expect.element(warning.getByText(upgradeGuidance, { exact: true })).toBeVisible();
   await screen.rerender(
     runtime({
       ...verified,
@@ -104,10 +99,7 @@ it("renders distinct Chinese Bot capability warnings and clears them only for a 
   await screen.rerender(runtime(verified, true, "approval-required"));
   await expect
     .element(
-      warning.getByText(
-        "此版本的 Codey 仅支持只读 Bot 会话。要使用「需要审批」，请升级至支持 Bot 严格模式 v2 的 Codey 版本。",
-        { exact: true },
-      ),
+      warning.getByText(`此版本的 Codey 仅支持只读 Bot 会话。 ${upgradeGuidance}`, { exact: true }),
     )
     .toBeVisible();
   const v2 = {

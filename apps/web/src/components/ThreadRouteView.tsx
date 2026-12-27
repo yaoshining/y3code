@@ -189,11 +189,11 @@ export function ThreadRouteView({
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
-      if (!background && !navigating) {
+      if (!workspace && !background && !navigating) {
         void navigate({ to: "/", replace: true });
       }
     }
-  }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
+  }, [background, bootstrapComplete, navigate, navigating, renderState, target, workspace]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
@@ -277,7 +277,7 @@ export function ThreadRouteView({
       <BackgroundThreadContext value={background}>
         <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
       </BackgroundThreadContext>
-      {background ? null : redirect}
+      {background || workspace ? null : redirect}
     </>
   );
   return workspace ? (

@@ -36,6 +36,12 @@ import {
   type BotChat,
   type BotCheckSkillCompatibilityInput,
   type BotChatIdInput,
+  type BotRenameChatInput,
+  type BotChatDeletePreview,
+  type BotChatDeletionReport,
+  type BotDeleteChatInput,
+  type BotGetChatDeletionReportInput,
+  type BotClientRequestId,
   type BotCreateInput,
   type BotCreateReceipt,
   type BotCreateMemoryTopicInput,
@@ -61,10 +67,12 @@ import {
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import { truncate } from "@t3tools/shared/String";
+import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";
 import { validateBotMemoryContent } from "@t3tools/y3-bots/memory";
 import { botTaskBucket } from "@t3tools/y3-bots/sidebar";
 import * as Context from "effect/Context";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -81,7 +89,9 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import type { BotCheckMcpCompatibilityInput } from "@t3tools/contracts";
 import { botMcpCompatibilityError } from "./BotMcpCompatibility.ts";
-import { isInteractiveLocalMcpThread } from "../mcp/McpInvocationContext.ts";
+import { isInteractiveLocalMcpThread, type McpThreadCaller } from "../mcp/McpInvocationContext.ts";
+import * as BotJobStore from "./BotJobStore.ts";
+import * as BotChatDeletionStore from "./BotChatDeletionStore.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
@@ -116,6 +126,13 @@ import * as BotWorkers from "./BotWorkers.ts";
 const decodeBotMessage = Schema.decodeEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
 );
+
+const fingerprint = Effect.fnUntraced(function* (value: unknown) {
+  const digest = yield* Effect.promise(() =>
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(stableStringify(value))),
+  );
+  return Hex.encode(new Uint8Array(digest));
+});
 
 const fingerprintCreateRequest = Effect.fn("BotService.fingerprintCreateRequest")(function* ({
   clientRequestId: _clientRequestId,
@@ -156,6 +173,8 @@ const make = Effect.gen(function* () {
   const workers = yield* BotWorkers.make;
   const workerStore = yield* makeWorkerStore;
   const runStore = yield* makeRunStore;
+  const jobs = yield* BotJobStore.make;
+  const chatDeletions = yield* BotChatDeletionStore.make;
   const projection = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
@@ -165,6 +184,7 @@ const make = Effect.gen(function* () {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const eventSink = yield* EventSink.EventSinkV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const terminals = yield* TerminalManager.TerminalManager;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -778,6 +798,7 @@ const make = Effect.gen(function* () {
       items,
       memoryFiles: files,
       automations,
+      homeJobReports: yield* jobs.listReports(botId),
     };
   });
   const get = Effect.fn("BotService.get")(function* ({ botId }: BotIdInput) {
@@ -1225,11 +1246,20 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     reason = "Bot deleted",
     stopDelegatedTasks = true,
+    onlyIfLive = false,
   ) {
     const failure = (cause: unknown) =>
       new Y3BotsError({ code: "conflict", botId, detail: String(cause) });
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failure));
     if (shell === null || shell.deletedAt !== null) return;
+    if (onlyIfLive) {
+      const { runs, subagents } = yield* orchestrator
+        .getThreadRecords(threadId, ["runs", "subagents"], {
+          runStatuses: ["queued", ...ThreadManagementService.ACTIVE_RUN_STATUSES],
+        })
+        .pipe(Effect.mapError(failure));
+      if (runs.length === 0 && !subagents.some(({ completedAt }) => completedAt === null)) return;
+    }
     const stopCommandId = CommandId.make(`y3-bot-delete-stop:${yield* random.uuidV4()}`);
     const interruptCommands = [stopCommandId];
     const stopped = yield* threads
@@ -1657,6 +1687,8 @@ const make = Effect.gen(function* () {
           return existing;
         }
         const bot = yield* needBot(input.botId);
+        if ((yield* chatDeletions.pending).some((job) => job.botId === bot.id))
+          return yield* deletionFailure(bot.id, "Finish permanent deletion of the Job Chat first.");
         if (bot.name !== input.confirmName)
           return yield* new Y3BotsError({ code: "confirmation_mismatch", botId: bot.id });
         const report = yield* memory.withMutations(() =>
@@ -1699,41 +1731,428 @@ const make = Effect.gen(function* () {
     yield* publish(bot);
     return chat;
   }, serialized);
+  const needJob = Effect.fn("BotService.needJob")(function* (input: BotChatIdInput) {
+    const chat = yield* needChat(input);
+    if (chat.kind !== "job")
+      return yield* new Y3BotsError({
+        code: "invalid_transition",
+        botId: input.botId,
+        detail: "Only Job Chats support this action.",
+      });
+    if ((yield* store.deletedThreadOwner(chat.threadId)) !== undefined)
+      return yield* new Y3BotsError({ code: "deleted", botId: input.botId });
+    return chat;
+  });
+  const renameChat = Effect.fn("BotService.renameChat")(function* (input: BotRenameChatInput) {
+    const bot = yield* needBot(input.botId);
+    const chat = yield* needJob(input);
+    const title = input.title.trim().replace(/\s+/gu, " ");
+    if (title.length === 0 || title.length > 200)
+      return yield* new Y3BotsError({ code: "invalid_input", botId: bot.id });
+    const key =
+      input.clientRequestId ??
+      (yield* fingerprint([
+        title,
+        yield* eventSink
+          .latestSequence({ threadId: chat.threadId })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new Y3BotsError({ code: "internal", botId: bot.id, detail: String(cause) }),
+            ),
+          ),
+      ]));
+    yield* threads
+      .dispatch({
+        type: "thread.metadata.update",
+        threadId: chat.threadId,
+        title,
+        commandId: CommandId.make(`y3-bot-rename:${chat.id}:${key}`),
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) => new Y3BotsError({ code: "conflict", botId: bot.id, detail: String(cause) }),
+        ),
+      );
+    yield* publish(bot);
+    return yield* chatWithTitle(chat);
+  }, serialized);
+  const jobOwnedThreads = Effect.fn("BotService.jobOwnedThreads")(function* (chat: BotChat) {
+    const ids = yield* chatDeletions.ownedThreads(chat);
+    if (!ids.includes(chat.threadId))
+      return yield* deletionFailure(chat.botId, "Job Chat ownership could not be verified.");
+    return ids;
+  });
+  const stopJobExecution = Effect.fn("BotService.stopJobExecution")(function* (
+    bot: BotRecord,
+    chat: BotChat,
+    reason: string,
+    ownedThreads?: readonly ThreadId[],
+  ) {
+    const ids = ownedThreads ?? (yield* jobOwnedThreads(chat));
+    yield* workers.abortWorkers(bot, new Set([chat.id]));
+    for (const id of ids) {
+      yield* stopOwnedThread(bot.id, id, reason, true, true);
+    }
+    yield* automation.stopChatRuns(bot, chat.id);
+    for (const row of yield* workerStore.list(bot.id)) {
+      if (row.chatId === chat.id) yield* workers.sync(bot, row);
+    }
+  });
+  const fenceJob = Effect.fn("BotService.fenceJob")(function* (
+    bot: BotRecord,
+    chat: BotStore.StoredBotChat,
+    detach: boolean,
+  ) {
+    const updatedAt = yield* now;
+    const updated = {
+      ...chat,
+      status: "archived" as const,
+      archivedAt: chat.archivedAt ?? updatedAt,
+      updatedAt,
+    };
+    yield* store.updateChat(updated);
+    yield* store.revokeNativeMessages(chat.id);
+    yield* workerStore.revokeChatWorkers(chat.id);
+    yield* automation.pauseChatAutomations(bot.id, chat.id, detach);
+    return updated;
+  });
   const setChatStatus = Effect.fn("BotService.setChatStatus")(function* (
     input: BotChatIdInput,
     status: "active" | "archived",
   ) {
     const bot = yield* needBot(input.botId);
-    const previous = yield* needChat(input);
-    if (previous.status === status) return yield* chatWithTitle(previous);
-    if (previous.kind !== "job")
-      return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
-    const updatedAt = yield* now;
-    const chat = {
-      ...previous,
-      status,
-      updatedAt,
-      archivedAt: status === "archived" ? updatedAt : null,
+    const previous = yield* needJob(input);
+    if (status === "active") {
+      yield* bridge.assertChatScope(bot, previous);
+      if (bot.status !== "active")
+        return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
+      if (previous.status === "active") return yield* chatWithTitle(previous);
+      // A prior archive may have been interrupted after its durable fence was written.
+      yield* stopJobExecution(bot, previous, "Job Chat archived");
+      const chat = { ...previous, status, archivedAt: null, updatedAt: yield* now };
+      yield* store.updateChat(chat);
+      yield* publish(bot);
+      return yield* chatWithTitle(chat);
+    }
+    const ids = yield* jobOwnedThreads(previous);
+    const chat = yield* authorizationCommit(store.transaction(fenceJob(bot, previous, false)));
+    for (const id of ids) yield* fenceThreadMcp(id);
+    yield* stopJobExecution(bot, chat, "Job Chat archived", ids);
+    yield* publish(bot);
+    return yield* chatWithTitle(chat);
+  });
+  const jobImpactState = Effect.fn("BotService.jobImpactState")(function* (
+    bot: BotRecord,
+    chat: BotStore.StoredBotChat,
+  ) {
+    const ownedThreads = yield* jobOwnedThreads(chat);
+    const worktrees = [...(yield* chatDeletions.worktrees(chat))];
+    const records = yield* Effect.forEach(ownedThreads, (threadId) =>
+      projection
+        .getThreadRecords(threadId, ["runs"], {
+          runStatuses: ["queued", ...ThreadManagementService.ACTIVE_RUN_STATUSES],
+        })
+        .pipe(Effect.option),
+    );
+    for (const entry of records) {
+      if (Option.isNone(entry)) continue;
+      const { id, projectId, worktreePath } = entry.value.thread;
+      if (worktreePath !== null && !worktrees.some((candidate) => candidate.path === worktreePath))
+        worktrees.push({ threadId: id, projectId, path: worktreePath, identity: null });
+    }
+    worktrees.sort((left, right) => left.path.localeCompare(right.path));
+    const native = records.flatMap((entry) =>
+      Option.isSome(entry) ? entry.value.runs.map(({ id, status }) => ({ id, status })) : [],
+    );
+    const tracked = (yield* runStore.listRuns(bot.id, true)).filter(
+      (run) => run.chatId === chat.id && run.workerId === undefined,
+    );
+    const workers = (yield* workerStore.list(bot.id)).filter((worker) => worker.chatId === chat.id);
+    const automations = (yield* runStore.listAutomations(bot.id)).filter(
+      (entry) => entry.destination.type === "job_chat" && entry.destination.jobChatId === chat.id,
+    );
+    const avatarAssets = yield* chatDeletions.assets(chat);
+    const stamp = yield* fingerprint({
+      chat,
+      bot: bot.authVersion,
+      ownedThreads,
+      worktrees,
+      native,
+      tracked,
+      workers,
+      automations,
+      avatarAssets,
+    });
+    return { ownedThreads, worktrees, native, tracked, workers, automations, avatarAssets, stamp };
+  });
+  const inspectJobImpact = Effect.fn("BotService.inspectJobImpact")(function* (
+    bot: BotRecord,
+    chat: BotStore.StoredBotChat,
+  ) {
+    const state = yield* jobImpactState(bot, chat);
+    const worktrees = yield* Effect.forEach(state.worktrees, (candidate) =>
+      deletion.inspectJobWorktree({ bot, ownedThreads: state.ownedThreads }, candidate),
+    );
+    const unstarted = state.tracked.filter((run) => run.status === "queued");
+    const preview: BotChatDeletePreview = {
+      botId: bot.id,
+      chatId: chat.id,
+      disposition: "deletable",
+      impactVersion: yield* fingerprint([state.stamp, worktrees]),
+      activeRuns: state.native.filter(({ status }) => status !== "queued").length,
+      queuedMessages:
+        state.native.filter(({ status }) => status === "queued").length + unstarted.length,
+      workers: state.workers.length,
+      automations: state.automations.length,
+      worktrees,
     };
-    yield* authorizationCommit(
-      store.transaction(
+    return { state, preview };
+  });
+  const previewDeleteChat = Effect.fn("BotService.previewDeleteChat")(function* (
+    input: BotChatIdInput,
+  ) {
+    const bot = yield* needBot(input.botId);
+    const chat = yield* needChat(input);
+    if (chat.kind !== "job")
+      return {
+        ...input,
+        disposition:
+          chat.kind === "home" ? ("home_protected" as const) : ("assigned_unassign_only" as const),
+        impactVersion: yield* fingerprint([chat.id, chat.kind]),
+        activeRuns: 0,
+        queuedMessages: 0,
+        workers: 0,
+        automations: 0,
+        worktrees: [],
+      };
+    yield* needJob(input);
+    return (yield* inspectJobImpact(bot, chat)).preview;
+  }, serialized);
+  type ChatDeletionJob = NonNullable<Effect.Success<ReturnType<typeof chatDeletions.find>>>;
+  const chatDeletionReport = ({
+    snapshot: _snapshot,
+    clientRequestId: _request,
+    ...report
+  }: ChatDeletionJob) => report;
+  const publishChatDeletion = (bot: BotRecord) =>
+    publish(bot).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not publish Job Chat deletion update", { botId: bot.id, cause }),
+      ),
+    );
+  const resumeChatDeletion = Effect.fn("BotService.resumeChatDeletion")(function* (
+    job: ChatDeletionJob,
+  ) {
+    let report: BotChatDeletionReport = chatDeletionReport(job);
+    if (report.status === "completed") return report;
+    const { snapshot, botId, chatId } = job;
+    report = { ...report, status: "running", lastError: null, updatedAt: yield* now };
+    const step = Effect.fnUntraced(function* (
+      name: string,
+      action: Effect.Effect<unknown, Y3BotsError>,
+    ) {
+      if (report.completedSteps.includes(name)) return;
+      yield* action;
+      report = {
+        ...report,
+        completedSteps: [...report.completedSteps, name],
+        updatedAt: yield* now,
+      };
+      yield* chatDeletions.update(report);
+    });
+    const result = yield* Effect.gen(function* () {
+      yield* chatDeletions.update(report);
+      const bot = yield* needBot(botId);
+      const chat = yield* needChat({ botId, chatId });
+      if (chat.kind !== "job" || chat.threadId !== snapshot.threadId || snapshot.bot.id !== botId)
+        return yield* deletionFailure(
+          botId,
+          "The deletion snapshot no longer matches the Job Chat.",
+        );
+      yield* step(
+        "execution_detached",
         Effect.gen(function* () {
-          yield* store.updateChat(chat);
-          if (status === "archived") {
-            yield* store.revokeNativeMessages(chat.id);
-            yield* workerStore.revokeChatWorkers(chat.id);
-            yield* automation.clearQueued(bot.id, "chat_archived", { chatId: chat.id });
+          yield* workers.abortWorkers(bot, new Set([chatId]));
+          for (const threadId of snapshot.ownedThreads) {
+            yield* stopOwnedThread(botId, threadId, "Job Chat deleted", false);
+            yield* awaitDeletionEffects(botId, threadId);
+            yield* forgetProviderSessions(botId, threadId, true, "Job Chat deleted");
+            yield* terminals
+              .close({ threadId, deleteHistory: true })
+              .pipe(Effect.mapError((cause) => deletionFailure(botId, String(cause))));
           }
+          yield* automation.stopChatRuns(bot, chatId);
+        }),
+      );
+      yield* step(
+        "worktrees_inspected",
+        Effect.gen(function* () {
+          for (const candidate of snapshot.ownedWorktrees) {
+            if (report.preservedWorktrees.some(({ path }) => path === candidate.path)) continue;
+            const preserved = snapshot.approvedWorktrees?.includes(candidate.path)
+              ? yield* deletion.reclaimJobWorktree(snapshot, candidate)
+              : { path: candidate.path, reasons: ["confirmation_unverified"] };
+            if (preserved !== null) {
+              report = {
+                ...report,
+                preservedWorktrees: [...report.preservedWorktrees, preserved],
+                updatedAt: yield* now,
+              };
+              yield* chatDeletions.update(report);
+            }
+          }
+        }),
+      );
+      yield* step("proposals_reclaimed", chatDeletions.purgeProposals(report, snapshot));
+      yield* step(
+        "candidate_files_reclaimed",
+        Effect.forEach(
+          snapshot.avatarAssets,
+          (asset) => deletion.removeJobAsset(botId, asset, snapshot.avatarDirectoryIdentity),
+          { discard: true },
+        ),
+      );
+      yield* step(
+        "threads_deleted",
+        Effect.forEach(snapshot.ownedThreads, (id) => deleteOwnedThread(botId, id), {
+          discard: true,
+        }),
+      );
+      const completed = {
+        ...report,
+        status: "completed" as const,
+        completedSteps: [...report.completedSteps, "chat_deleted"],
+        updatedAt: yield* now,
+      };
+      yield* store.transaction(
+        Effect.gen(function* () {
+          yield* chatDeletions.purgeChat(completed);
+          yield* chatDeletions.update(completed);
+        }),
+      );
+      return { report: completed, bot };
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.gen(function* () {
+          const failed = {
+            ...report,
+            status: "failed" as const,
+            lastError: cause.detail ?? cause.message,
+            updatedAt: yield* now,
+          };
+          yield* chatDeletions.update(failed);
+          return { report: failed };
         }),
       ),
     );
-    if (status === "archived") {
-      yield* invalidateThreadAuthority(bot, chat.id);
-      yield* workers.tick(bot);
-    }
-    yield* publish(bot);
-    return yield* chatWithTitle(chat);
-  }, serializedWithMcpCleanup);
+    if ("bot" in result) yield* publishChatDeletion(result.bot);
+    return result.report;
+  });
+  const resumeFencedChatDeletion = (job: ChatDeletionJob) =>
+    serializedWithMcpCleanup(
+      Effect.gen(function* () {
+        const latest = (yield* chatDeletions.find(job.botId, job.chatId, job.deletionId)) ?? job;
+        if (latest.status === "completed") return chatDeletionReport(latest);
+        for (const threadId of latest.snapshot.ownedThreads) yield* fenceThreadMcp(threadId);
+        return yield* resumeChatDeletion(latest);
+      }),
+    );
+  const deleteChat = Effect.fn("BotService.deleteChat")(function* (input: BotDeleteChatInput) {
+    const job = yield* serializedWithMcpCleanup(
+      Effect.gen(function* () {
+        const existing = yield* chatDeletions.find(input.botId, input.chatId);
+        if (existing !== undefined) {
+          if (existing.clientRequestId !== input.clientRequestId)
+            return yield* deletionFailure(
+              input.botId,
+              "A deletion request already exists for this Job Chat.",
+            );
+          return existing;
+        }
+        const bot = yield* needBot(input.botId);
+        const chat = yield* needJob(input);
+        const ids = yield* jobOwnedThreads(chat);
+        const impactChanged = () =>
+          new Y3BotsError({
+            code: "impact_changed",
+            botId: bot.id,
+            detail: "Refresh the Job Chat deletion preview.",
+          });
+        const job = yield* orchestrator.withThreadAuthorityLocks(
+          ids,
+          Effect.gen(function* () {
+            const { state, preview } = yield* inspectJobImpact(bot, chat);
+            if (
+              preview.impactVersion !== input.impactVersion ||
+              state.ownedThreads.some((id) => !ids.includes(id))
+            )
+              return yield* impactChanged();
+            const job: ChatDeletionJob = {
+              deletionId: yield* random.uuidV4(),
+              botId: bot.id,
+              chatId: chat.id,
+              clientRequestId: input.clientRequestId,
+              status: "running",
+              preservedWorktrees: preview.worktrees.flatMap(({ disposition, ...worktree }) =>
+                disposition === "reclaimable" ? [] : [worktree],
+              ),
+              completedSteps: ["fenced"],
+              lastError: null,
+              updatedAt: yield* now,
+              snapshot: {
+                bot,
+                threadId: chat.threadId,
+                ownedThreads: state.ownedThreads,
+                ownedWorktrees: state.worktrees,
+                approvedWorktrees: preview.worktrees.flatMap(({ path, disposition }) =>
+                  disposition === "reclaimable" ? [path] : [],
+                ),
+                avatarAssets: state.avatarAssets,
+                avatarDirectoryIdentity: yield* deletion.avatarDirectoryIdentity,
+              },
+            };
+            yield* authorizationCommit(
+              store.transaction(
+                Effect.gen(function* () {
+                  if ((yield* jobImpactState(bot, chat)).stamp !== state.stamp)
+                    return yield* impactChanged();
+                  yield* chatDeletions.start(job);
+                  yield* fenceJob(bot, chat, true);
+                }),
+              ),
+            );
+            return job;
+          }),
+        );
+        for (const threadId of job.snapshot.ownedThreads) yield* fenceThreadMcp(threadId);
+        yield* publishChatDeletion(bot);
+        return job;
+      }),
+    );
+    return yield* resumeFencedChatDeletion(job);
+  });
+  const getChatDeletionReport = Effect.fn("BotService.getChatDeletionReport")(function* (
+    input: BotGetChatDeletionReportInput,
+  ) {
+    const job = yield* chatDeletions.find(input.botId, input.chatId, input.deletionId);
+    return job === undefined ? null : chatDeletionReport(job);
+  });
+  yield* forkParked(
+    Effect.gen(function* () {
+      for (const job of yield* chatDeletions.pending) {
+        yield* resumeFencedChatDeletion(job).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not resume Job Chat deletion", { cause }),
+          ),
+        );
+      }
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not read pending Job Chat deletions", { cause }),
+      ),
+    ),
+  );
   const markChatRead = Effect.fn("BotService.markChatRead")(function* (
     input: BotMarkChatReadInput,
   ) {
@@ -1983,6 +2402,7 @@ const make = Effect.gen(function* () {
       chatId: chat.id,
       targetThreadId: chat.threadId,
       triggerKind: "manual" as const,
+      source: "manual" as const,
       occurrenceId: BotOccurrenceId.make(input.clientRequestId),
       status: delivery === "queued" ? ("queued" as const) : ("running" as const),
       waitingReason: delivery === "queued" ? ("chat_busy" as const) : null,
@@ -2044,6 +2464,293 @@ const make = Effect.gen(function* () {
     }
     return { bot, chat, shell };
   });
+  const coordinatorCaller = Effect.fn("BotService.coordinatorCaller")(function* (
+    caller: McpThreadCaller,
+  ) {
+    const forbidden = new Y3BotsError({
+      code: "forbidden",
+      detail: "Coordinator tools require a current interactive Bot Home turn.",
+    });
+    if (
+      caller.subagent ||
+      (yield* bridge.authorityEpoch(caller.threadId)) !== (caller.authorityEpoch ?? 0) ||
+      (yield* mcpSessions.read(caller.threadId))?.providerSessionId !== caller.providerSessionId
+    )
+      return yield* forbidden;
+    const { chat, bot, shell } = yield* interactiveCaller(caller.threadId, true);
+    if (
+      !bot ||
+      chat?.kind !== "home" ||
+      chat.id !== bot.homeChatId ||
+      shell.activeRunId === null ||
+      (yield* workerStore.findByThread(caller.threadId)) !== undefined
+    )
+      return yield* forbidden;
+    yield* bridge.assertChatScope(bot, chat);
+    const run = yield* projection
+      .getRun(shell.id, shell.activeRunId)
+      .pipe(Effect.mapError(() => forbidden));
+    if (
+      run === undefined ||
+      run.completedAt !== null ||
+      run.modelSelection.instanceId !== caller.providerInstanceId ||
+      (yield* store.nativeMessageVersion(shell.id, run.userMessageId, chat.id)) !== bot.authVersion
+    )
+      return yield* forbidden;
+    const startedModes =
+      run.activeAttemptId === null
+        ? undefined
+        : (yield* projection
+            .getThreadRecords(shell.id, ["attempts"], { attemptIds: [run.activeAttemptId] })
+            .pipe(Effect.mapError(() => forbidden))).attempts[0]?.startedModes;
+    // Bot read-only turns use approval-required with plan mode and a read-only provider sandbox.
+    const ceiling =
+      startedModes == null || startedModes.interactionMode === "plan"
+        ? "read-only"
+        : narrowerBotCeiling(
+            chat.permissionCeiling,
+            narrowerBotCeiling(startedModes.runtimeMode, shell.runtimeMode),
+          );
+    return { bot, ceiling };
+  });
+  type CoordinatorCaller = Parameters<typeof coordinatorCaller>[0];
+  const requireCoordinatorProject = Effect.fn("BotService.requireCoordinatorProject")(function* (
+    bot: BotRecord,
+    projectId: ProjectId,
+  ) {
+    const forbidden = new Y3BotsError({
+      code: "forbidden",
+      botId: bot.id,
+      authorizationReason: "project_not_authorized",
+      detail: "Ask the user to identify and authorize the project before starting work.",
+    });
+    if (!(yield* store.isProjectAuthorized(bot.id, projectId))) return yield* forbidden;
+    yield* sessions.requireExternalProject(projectId).pipe(Effect.mapError(() => forbidden));
+  });
+  const coordinatorActivity = Effect.fn("BotService.coordinatorActivity")(function* (botId: BotId) {
+    return {
+      ...(yield* liveTasks(botId)),
+      runs: yield* runStore.listRuns(botId, true),
+      workers: yield* workerStore.list(botId),
+    };
+  });
+  const coordinatorJobStatus = Effect.fn("BotService.coordinatorJobStatus")(function* (
+    chat: BotStore.StoredBotChat,
+    activity: Effect.Success<ReturnType<typeof coordinatorActivity>>,
+  ) {
+    const { items: runs } = yield* runStore.pageRuns({
+      botId: chat.botId,
+      chatId: chat.id,
+      limit: 1,
+    });
+    const shell = activity.shells.find((entry) => entry.chat.id === chat.id)?.shell;
+    const liveRuns = activity.runs.filter(
+      (run) => run.chatId === chat.id && run.workerId === undefined,
+    );
+    const pendingRequests = activity.requests.filter((request) => request.chatId === chat.id);
+    const latestRun = runs[0];
+    const { id, title, projectId, threadId, status } = chat;
+    const jobWorkers = activity.workers.filter((row) => row.chatId === id);
+    return {
+      job: { id, title, threadId, status, ...(projectId === undefined ? {} : { projectId }) },
+      runStatus:
+        pendingRequests.length > 0
+          ? ("needs_you" as const)
+          : shell?.activeRunId != null
+            ? ("running" as const)
+            : ((liveRuns.find(BotAutomations.isActiveBotRun) ?? liveRuns[0] ?? latestRun)?.status ??
+              null),
+      latestSummary: latestRun?.resultSummary ?? latestRun?.errorMessage ?? null,
+      pendingRequests,
+      workers: jobWorkers.map(({ id, title, status }) => ({ id, title, status })),
+    };
+  });
+  const coordinatorListProjects = Effect.fn("BotService.coordinatorListProjects")(function* (
+    caller: CoordinatorCaller,
+  ) {
+    const { bot } = yield* coordinatorCaller(caller);
+    return { projects: yield* listCoordinatorProjects(bot) };
+  }, serialized);
+  const listCoordinatorProjects = Effect.fn("BotService.listCoordinatorProjects")(function* (
+    bot: BotRecord,
+  ) {
+    const result = [];
+    for (const { projectId } of yield* store.projectAuthorizations(bot.id)) {
+      const project = yield* projects.getById(projectId).pipe(
+        Effect.tapError((cause) => Effect.logWarning("Could not list Bot project", { cause })),
+        Effect.mapError(() => new Y3BotsError({ code: "internal" })),
+      );
+      if (Option.isSome(project) && project.value.archivedAt === null)
+        result.push({
+          projectId,
+          name: project.value.title,
+          workspace: project.value.workspaceRoot,
+        });
+    }
+    return result;
+  });
+  const coordinatorListJobs = Effect.fn("BotService.coordinatorListJobs")(function* (
+    caller: CoordinatorCaller,
+  ) {
+    const { bot } = yield* coordinatorCaller(caller);
+    const jobs = [];
+    const projectIds = new Set(
+      (yield* listCoordinatorProjects(bot)).map(({ projectId }) => projectId),
+    );
+    const chats = (yield* store.listChats(bot.id)).filter(
+      (chat) =>
+        chat.kind === "job" && chat.projectId !== undefined && projectIds.has(chat.projectId),
+    );
+    if (chats.length === 0) return { jobs: [] };
+    const activity = yield* coordinatorActivity(bot.id);
+    for (const chat of yield* hydrateChatTitles(chats)) {
+      const { job, runStatus, workers, pendingRequests } = yield* coordinatorJobStatus(
+        chat,
+        activity,
+      );
+      jobs.push({
+        ...job,
+        runStatus,
+        pendingApprovalCount: pendingRequests.length,
+        workerCount: workers.length,
+      });
+    }
+    return { jobs };
+  }, serialized);
+  const coordinatorJob = Effect.fn("BotService.coordinatorJob")(function* (
+    bot: BotRecord,
+    chatId: BotChatId,
+  ) {
+    const job = yield* needJob({ botId: bot.id, chatId });
+    if (job.projectId === undefined)
+      return yield* new Y3BotsError({ code: "forbidden", botId: bot.id });
+    yield* requireCoordinatorProject(bot, job.projectId);
+    yield* bridge.assertChatScope(bot, job);
+    return job;
+  });
+  const coordinatorDispatch = Effect.fn("BotService.coordinatorDispatch")(function* (
+    caller: CoordinatorCaller,
+    input: {
+      readonly projectId?: ProjectId;
+      readonly chatId?: BotChatId;
+      readonly title?: string;
+      readonly text: string;
+      readonly idempotencyKey: BotClientRequestId;
+    },
+  ) {
+    const { bot, ceiling } = yield* coordinatorCaller(caller);
+    if (input.projectId !== undefined) yield* requireCoordinatorProject(bot, input.projectId);
+    const projectMismatch = new Y3BotsError({
+      code: "invalid_input",
+      botId: bot.id,
+      detail: "Choose a Job Chat in the explicitly authorized project.",
+    });
+    const receipt = yield* jobs.receipt(bot.id, input.idempotencyKey);
+    if (receipt !== undefined) {
+      const chat = yield* coordinatorJob(bot, receipt.chatId);
+      const run = yield* runStore.findRun(bot.id, receipt.runId);
+      if (
+        run === undefined ||
+        run.configSnapshot.prompt !== input.text ||
+        (input.projectId !== undefined && input.projectId !== chat.projectId) ||
+        (input.chatId !== undefined && input.chatId !== chat.id)
+      )
+        return yield* new Y3BotsError({
+          code: "conflict",
+          botId: bot.id,
+          detail: "That idempotency key was already used for another job request.",
+        });
+      return { chatId: chat.id, threadId: chat.threadId, runId: run.id, status: run.status };
+    }
+    let chat: BotStore.StoredBotChat;
+    if (input.chatId !== undefined) {
+      chat = yield* coordinatorJob(bot, input.chatId);
+      if (
+        chat.status !== "active" ||
+        (input.projectId !== undefined && chat.projectId !== input.projectId)
+      )
+        return yield* projectMismatch;
+      if (input.projectId !== undefined) {
+        const shell = yield* threads
+          .getThreadShell(chat.threadId)
+          .pipe(Effect.mapError(() => projectMismatch));
+        if (
+          shell?.activeRunId != null ||
+          shell?.pendingRuntimeRequest != null ||
+          (yield* runStore.listRuns(bot.id, true)).some((row) => row.chatId === chat.id) ||
+          (yield* workerStore.list(bot.id, true)).some((row) => row.chatId === chat.id) ||
+          (yield* sql`SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${chat.threadId} AND status = 'queued' LIMIT 1`.pipe(
+            Effect.mapError(() => projectMismatch),
+          )).length > 0
+        )
+          return yield* new Y3BotsError({
+            code: "conflict",
+            botId: bot.id,
+            detail: "Choose an idle Job Chat or omit chatId to create one.",
+          });
+      }
+    } else {
+      if (input.projectId === undefined) return yield* projectMismatch;
+      const jobChatId = BotChatId.make(
+        `coordinator-${yield* fingerprint([bot.id, input.idempotencyKey])}`,
+      );
+      chat = yield* sessions.launch({
+        bot,
+        kind: "job",
+        jobChatId,
+        projectId: input.projectId,
+        permissionCeiling: narrowerBotCeiling(ceiling, "approval-required"),
+        ...(input.title === undefined ? {} : { title: input.title }),
+      });
+    }
+    const run = yield* store.transaction(
+      Effect.gen(function* () {
+        if (input.chatId === undefined) yield* store.insertChat(chat);
+        return yield* automation.queueCoordinatorRun(
+          bot,
+          chat,
+          input.idempotencyKey,
+          input.text,
+          ceiling,
+        );
+      }),
+    );
+    yield* automation.reconcile(bot);
+    yield* publish(bot);
+    return {
+      chatId: chat.id,
+      threadId: chat.threadId,
+      runId: run.id,
+      status: (yield* runStore.findRun(bot.id, run.id))?.status ?? run.status,
+    };
+  }, serialized);
+  const coordinatorGetJobStatus = Effect.fn("BotService.coordinatorGetJobStatus")(function* (
+    caller: CoordinatorCaller,
+    chatId: BotChatId,
+  ) {
+    const { bot } = yield* coordinatorCaller(caller);
+    const chat = yield* chatWithTitle(yield* coordinatorJob(bot, chatId));
+    return yield* coordinatorJobStatus(chat, yield* coordinatorActivity(bot.id));
+  }, serialized);
+  const coordinatorCancelJob = Effect.fn("BotService.coordinatorCancelJob")(function* (
+    caller: CoordinatorCaller,
+    chatId: BotChatId,
+  ) {
+    const { bot } = yield* coordinatorCaller(caller);
+    const chat = yield* coordinatorJob(bot, chatId);
+    yield* stopJobExecution(bot, chat, "Cancelled by Bot Home");
+    yield* publish(bot);
+    return { chatId };
+  }, serialized);
+  const coordinatorArchiveJob = Effect.fn("BotService.coordinatorArchiveJob")(function* (
+    caller: CoordinatorCaller,
+    chatId: BotChatId,
+  ) {
+    const { bot } = yield* coordinatorCaller(caller);
+    yield* coordinatorJob(bot, chatId);
+    const chat = yield* setChatStatus({ botId: bot.id, chatId }, "archived");
+    return { chatId: chat.id };
+  }, serializedWithMcpCleanup);
   const generateAvatarFromChat = Effect.fn("BotService.generateAvatarFromChat")(function* (
     threadId: ThreadId,
     input: BotAvatarCreativeInput,
@@ -2655,8 +3362,20 @@ const make = Effect.gen(function* () {
     restore: (input: BotIdInput) => setStatus(input, "active", ["archived"]),
     createChat,
     markChatRead,
-    archiveChat: (input: BotChatIdInput) => setChatStatus(input, "archived"),
-    restoreChat: (input: BotChatIdInput) => setChatStatus(input, "active"),
+    renameChat,
+    previewDeleteChat,
+    deleteChat,
+    getChatDeletionReport,
+    coordinatorListProjects,
+    coordinatorListJobs,
+    coordinatorDispatch,
+    coordinatorGetJobStatus,
+    coordinatorCancelJob,
+    coordinatorArchiveJob,
+    archiveChat: (input: BotChatIdInput) =>
+      serializedWithMcpCleanup(setChatStatus(input, "archived")),
+    restoreChat: (input: BotChatIdInput) =>
+      serializedWithMcpCleanup(setChatStatus(input, "active")),
     listMemoryFiles,
     readMemoryFile,
     writeMemoryFile,

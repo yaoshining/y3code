@@ -92,7 +92,14 @@ function taskProps(item: BotTaskItem, detail: BotDetail) {
     reason: value.waitingReason,
     chat,
     date: "updatedAt" in value ? value.updatedAt : value.createdAt,
-    title: "title" in value ? value.title : chat?.title,
+    title:
+      item.kind === "run" &&
+      chat?.kind === "job" &&
+      (item.run.source === "coordinator" || item.run.source === "manual")
+        ? chat.title
+        : "title" in value
+          ? value.title
+          : chat?.title,
     threadId:
       item.kind === "run"
         ? item.run.targetThreadId
@@ -109,7 +116,12 @@ function taskProps(item: BotTaskItem, detail: BotDetail) {
 }
 function TaskSource({ item, chat }: { item: BotTaskItem; chat: BotChat | undefined }) {
   if (item.kind === "worker") return <T>Worker</T>;
-  if (item.kind === "run" && item.run.automationId) return <T>Automation</T>;
+  if (item.kind === "run") {
+    if (item.run.source === "coordinator") return <T>Coordinator</T>;
+    if (item.run.source === "worker") return <T>Worker</T>;
+    if (item.run.source === "automation" || item.run.automationId) return <T>Automation</T>;
+    if (item.run.source === "manual") return <T>Manual</T>;
+  }
   if (chat?.kind === "assigned") return <T>Assigned project thread</T>;
   return chat?.kind === "job" ? <T>Job chat</T> : <T>Home Chat</T>;
 }

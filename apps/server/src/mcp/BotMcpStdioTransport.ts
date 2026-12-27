@@ -8,13 +8,17 @@ import { mcpServerVariableRecord, type McpStdioTransport } from "@t3tools/contra
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { windowsKillJob, type WindowsKillJob } from "../process/windowsJob.ts";
 
-const signalProcess = (pid: number, signal: NodeJS.Signals | 0) => {
+const signalProcessGroup = (pgid: number, signal: NodeJS.Signals | 0) => {
   try {
-    process.kill(pid, signal);
+    process.kill(-pgid, signal);
     return true;
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ESRCH")
-      return false;
+    if (typeof error === "object" && error !== null && "code" in error) {
+      if (error.code === "ESRCH") return false;
+      // macOS can report EPERM for a zombie-only group until its members are reaped.
+      // It can also mean a live group is unsignalable, so keep waiting for ESRCH.
+      if (error.code === "EPERM") return true;
+    }
     throw error;
   }
 };
@@ -147,10 +151,9 @@ export class BotMcpStdioTransport implements Transport {
     const pid = this.pid;
     if (pid === undefined) return;
     if (this.platform !== "win32") {
-      const alive = () => signalProcess(-pid, 0);
-      if (signalProcess(-pid, "SIGTERM") && !(await waitForExit(alive, 12))) {
-        signalProcess(-pid, "SIGKILL");
-        if (!(await waitForExit(alive, 40)))
+      const exists = () => signalProcessGroup(pid, 0);
+      if (signalProcessGroup(pid, "SIGTERM") && !(await waitForExit(exists, 12))) {
+        if (signalProcessGroup(pid, "SIGKILL") && !(await waitForExit(exists, 40)))
           throw new Error("Could not confirm Bot MCP process group exit.");
       }
       return;

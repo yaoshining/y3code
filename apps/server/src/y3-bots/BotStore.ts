@@ -7,6 +7,7 @@ import {
   BotThreadAssignment,
   type BotChatId,
   type BotClientRequestId,
+  type CommandId,
   type EnvironmentId,
   type BotId,
   type BotUpdateInput,
@@ -39,6 +40,8 @@ import assignedProjectThreadsMigration from "./migrations/010_AssignedProjectThr
 import botCreateReceiptsMigration from "./migrations/011_BotCreateReceipts.ts";
 import multiProjectMigration from "./migrations/012_MultiProjectAuthorizationsAndDeletion.ts";
 import deletionFenceMigration from "./migrations/013_DeletionFence.ts";
+import jobCoordinationMigration from "./migrations/014_JobCoordinationAndChatLifecycle.ts";
+import threadLaunchMigration from "./migrations/015_ThreadLaunchProvenance.ts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -69,13 +72,13 @@ type Query<A> = Effect.Effect<A, Y3BotsError>;
 type CreateReceipt = { readonly botId: BotId; readonly requestFingerprint: string };
 type UpdateExpectation = Pick<BotUpdateInput, "expectedAuthVersion" | "expectedUpdatedAt">;
 
-const OwnedWorktree = Schema.Struct({
+export const OwnedWorktree = Schema.Struct({
   path: Schema.String,
   threadId: Schema.NullOr(ThreadId),
   projectId: ProjectId,
   identity: Schema.NullOr(Schema.String),
 });
-const OwnedAvatarAsset = Schema.Struct({
+export const OwnedAvatarAsset = Schema.Struct({
   assetId: BotAvatarAssetId,
   mimeType: Schema.Literals(["image/png", "image/webp"]),
 });
@@ -200,6 +203,16 @@ export class BotStore extends Context.Service<
     readonly findChatByThread: (threadId: ThreadId) => Query<StoredBotChat | undefined>;
     readonly ownsThread: (threadId: ThreadId) => Query<boolean>;
     readonly reserveThread: (threadId: ThreadId) => Query<void>;
+    readonly recordThreadLaunch: (
+      threadId: ThreadId,
+      botId: BotId,
+      commandId: CommandId,
+    ) => Query<void>;
+    readonly hasThreadLaunch: (
+      threadId: ThreadId,
+      botId: BotId,
+      commandId: CommandId,
+    ) => Query<boolean>;
     readonly authorizeNativeMessage: (
       thread: ThreadId,
       message: MessageId,
@@ -248,6 +261,8 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [11, botCreateReceiptsMigration],
         [12, multiProjectMigration],
         [13, deletionFenceMigration],
+        [14, jobCoordinationMigration],
+        [15, threadLaunchMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -752,6 +767,9 @@ const make = Effect.gen(function* () {
           SELECT threadId FROM y3_bot_deleted_threads WHERE botId = ${id}
         )`;
         yield* sql`DELETE FROM y3_bot_project_authorizations WHERE bot_id = ${id}`;
+        yield* sql`DELETE FROM y3_bot_home_job_reports WHERE bot_id = ${id}`;
+        yield* sql`DELETE FROM y3_bot_job_launch_receipts WHERE bot_id = ${id}`;
+        yield* sql`DELETE FROM y3_bot_chat_deletion_jobs WHERE bot_id = ${id}`;
         yield* sql`DELETE FROM y3_bot_bots WHERE id = ${id}`;
         return deletedBackingProjectId;
       },
@@ -849,6 +867,23 @@ const make = Effect.gen(function* () {
       (threadId: ThreadId) =>
         sql`INSERT OR IGNORE INTO y3_bot_owned_threads (thread_id) VALUES (${threadId})`.pipe(
           Effect.asVoid,
+        ),
+      mapStorageError,
+    ),
+    recordThreadLaunch: Effect.fn("BotStore.recordThreadLaunch")(
+      (threadId: ThreadId, botId: BotId, commandId: CommandId) =>
+        sql`INSERT INTO y3_bot_owned_threads (thread_id, launch_bot_id, launch_command_id)
+          VALUES (${threadId}, ${botId}, ${commandId})
+          ON CONFLICT (thread_id) DO UPDATE SET launch_bot_id = excluded.launch_bot_id,
+            launch_command_id = excluded.launch_command_id
+          WHERE launch_command_id IS NULL`.pipe(Effect.asVoid),
+      mapStorageError,
+    ),
+    hasThreadLaunch: Effect.fn("BotStore.hasThreadLaunch")(
+      (threadId: ThreadId, botId: BotId, commandId: CommandId) =>
+        sql`SELECT 1 FROM y3_bot_owned_threads WHERE thread_id = ${threadId}
+          AND launch_bot_id = ${botId} AND launch_command_id = ${commandId}`.pipe(
+          Effect.map((rows) => rows.length > 0),
         ),
       mapStorageError,
     ),

@@ -46,9 +46,12 @@ const messages = {
   Exclude<BotProviderCapabilityReason, typeof CODEY_STRICT_BOT_UPGRADE_REQUIRED>,
   string
 >;
-const codeyInstallCommand = 'bash codey/install.sh "$(git rev-parse HEAD)"';
+const codeyReleaseUrl = "https://github.com/yaoshining/codey/releases/latest";
+const codeyReleaseTag = "codey-v0.1.0";
 const codeyProbeCommand = "codey acp --probe-bot-capabilities";
-const codeyProtocol = "protocolVersion: 1";
+const codeyStrictStatus = 'strictPermissions.status = "supported"';
+const codeyRuntimeModes = "runtimeModes";
+const codeyUpgrade = msg`On the Bot host, use the prebuilt installer from the official Codey GitHub Release (${{ codeyReleaseUrl }}, for example ${{ codeyReleaseTag }}). The installer verifies the package with SHA-256 and requires no source checkout, Git, or npm install. For all five v3 permission tiers, run ${{ codeyProbeCommand }} and confirm ${{ codeyStrictStatus }} and that ${{ codeyRuntimeModes }} lists all five modes. Older v1/v2 builds still work for the modes they advertise. Then refresh the Codey provider.`;
 
 export type BotCapabilityFailure = BotProviderCapabilityReason;
 export type BotCapabilityResult = "supported" | BotCapabilityFailure;
@@ -59,17 +62,9 @@ export function botCapabilityMessage(
   driver?: ServerProvider["driver"],
 ) {
   if (reason === "non_readonly_unsupported" && driver === "codey") {
-    return resolve(
-      msg(
-        "This Codey version supports only read-only Bot sessions. Upgrade Codey for strict Bot v2 to use Approval required.",
-      ),
-    );
+    return `${resolve(msg("This Codey version supports only read-only Bot sessions."))} ${resolve(codeyUpgrade)}`;
   }
-  return reason === CODEY_STRICT_BOT_UPGRADE_REQUIRED
-    ? resolve(
-        msg`This Codey binary does not support strict-Bot ACP v1 (Codey PR #91+). On the macOS host with Node.js 22.19 or newer, check out a reviewed Codey commit that includes PR #91 and run the official installer from that checkout: ${{ codeyInstallCommand }}. Then run ${{ codeyProbeCommand }} and confirm ${{ codeyProtocol }} before refreshing the Codey provider.`,
-      )
-    : resolve(messages[reason]);
+  return resolve(reason === CODEY_STRICT_BOT_UPGRADE_REQUIRED ? codeyUpgrade : messages[reason]);
 }
 
 export function botDisplayStatus(

@@ -154,6 +154,7 @@ import {
 import { botThreadMenuItems, openBotThreadAssignment } from "../y3-bots/BotThreadAssignmentDialog";
 import {
   readBotControlledThread,
+  readGenericThreadDeleteBlock,
   readBotThreadAuthority,
   readCanRegenerateThreadTitle,
 } from "../y3-bots/state";
@@ -3060,8 +3061,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         messages,
       );
       const groups = joinableGroups(selectedThreads);
-      const botControlled = selectedThreads.some((thread) =>
-        readBotControlledThread(scopeThreadRef(thread.environmentId, thread.id)),
+      const hideDelete = selectedThreads.some((thread) =>
+        readGenericThreadDeleteBlock(scopeThreadRef(thread.environmentId, thread.id), thread),
       );
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
@@ -3130,15 +3131,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   )
                 : []),
             ],
-            [
-              {
-                id: "delete",
-                label: gt`Delete (${{ count }})`,
-                destructive: true,
-                disabled: botControlled || !canOperateThreads(selectedThreads),
-                ...(botControlled ? { detail: messages(unassignFirstLabel) } : {}),
-              },
-            ],
+            hideDelete
+              ? []
+              : [
+                  {
+                    id: "delete",
+                    label: gt`Delete (${{ count }})`,
+                    destructive: true,
+                    disabled: !canOperateThreads(selectedThreads),
+                  },
+                ],
           ]),
           position,
           source,
@@ -3389,7 +3391,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
-        const botControlled = readBotControlledThread(threadRef);
+        const botControlled = readBotControlledThread(threadRef, thread);
+        const hideDelete = readGenericThreadDeleteBlock(threadRef, thread) !== null;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
@@ -3436,11 +3439,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   confirmsDelete: confirmThreadDelete,
                 },
                 messages,
-              ).map((item) =>
-                botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
-                  ? { ...item, disabled: true, detail: messages(unassignFirstLabel) }
-                  : item,
-              ),
+              )
+                .filter((item) => item.id !== "delete" || !hideDelete)
+                .map((item) =>
+                  botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
+                    ? { ...item, disabled: true, detail: messages(unassignFirstLabel) }
+                    : item,
+                ),
               ...botThreadMenuItems(threadRef, thread, messages),
             ],
             position,
@@ -3466,6 +3471,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             });
           return;
         }
+        if (clicked.value === "delete" && readGenericThreadDeleteBlock(threadRef)) return;
         if (botBlocksThreadAction(clicked.value) && readBotControlledThread(threadRef)) {
           toastManager.add({ type: "warning", title: messages(unassignFirstLabel) });
           return;

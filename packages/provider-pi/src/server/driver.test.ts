@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -18,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -295,6 +297,70 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
         assert.isTrue(ordinary.some(({ args }) => args.includes("rpc")));
         assert.isFalse(ordinary.some(({ args }) => args.includes("acp")));
       }),
+  );
+
+  it.effect("publishes the product release advisory without waiting for GitHub on refresh", () =>
+    Effect.gen(function* () {
+      const hostSettings = yield* TestProviderHost.TestProviderHostSettings;
+      yield* Effect.acquireRelease(
+        hostSettings.set({ ...DEFAULT_SERVER_SETTINGS, enableProviderUpdateChecks: true }),
+        () => hostSettings.set({ ...DEFAULT_SERVER_SETTINGS, enableProviderUpdateChecks: false }),
+      );
+      const { spawner } = yield* makePiSpawner();
+      const lookup = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const client = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          assert.equal(
+            request.url,
+            "https://api.github.com/repos/yaoshining/codey/releases/latest",
+          );
+          yield* Deferred.succeed(lookup, undefined);
+          yield* Deferred.await(release);
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              tag_name: "codey-v0.2.0",
+              draft: false,
+              prerelease: false,
+              assets: [{ name: "codey-0.2.0-linux-x64.tar.gz" }],
+            }),
+          );
+        }),
+      );
+      const instance = yield* CodeyDriver.create({
+        instanceId: ProviderInstanceId.make("codey-release-test"),
+        displayName: undefined,
+        environment: [],
+        enabled: true,
+        config: CodeyDriver.defaultConfig(),
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Architecture, "x64"),
+      );
+      const probed = yield* instance.snapshot.refresh;
+      assert.equal(probed.status, "ready");
+      assert.equal(probed.version, "0.1.0");
+      assert.isNull(probed.versionAdvisory?.latestVersion ?? null);
+      yield* Deferred.await(lookup);
+      const advisory = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.versionAdvisory?.latestVersion === "0.2.0"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(release, undefined);
+      const enriched = Option.getOrThrow(yield* Fiber.join(advisory));
+      assert.include(enriched.versionAdvisory, {
+        currentVersion: "0.1.0",
+        latestVersion: "0.2.0",
+        status: "behind_latest",
+        canUpdate: false,
+        canInstallVersion: false,
+      });
+      assert.isNull((yield* instance.snapshot.resolveMaintenance()).packageName);
+    }),
   );
 
   it.effect("keeps each workspace's skills and commands separate from the machine catalog", () =>

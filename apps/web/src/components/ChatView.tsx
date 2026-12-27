@@ -431,7 +431,7 @@ import { useBotThreadAuthority, y3Bots } from "../y3-bots/state";
 import { MarkBotChatRead } from "../y3-bots/MarkBotChatRead";
 import { BotThreadAssignmentActions } from "../y3-bots/BotThreadAssignmentDialog";
 import { useBotProposalTimelineItems } from "../y3-bots/useBotProposalTimelineItems";
-import type { BotAvatarTimelineItem } from "../y3-bots/useBotAvatarTimelineItems";
+import type { ExtraTimelineItem } from "./chat/MessagesTimeline.logic";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
@@ -536,7 +536,7 @@ export interface ChatWorkspaceOptions {
   detailsTriggerContainer?: HTMLElement | null;
   detailsAnchor?: RefObject<HTMLElement | null>;
   timelineAfter?: ReactNode;
-  extraTimelineItems?: readonly BotAvatarTimelineItem[];
+  extraTimelineItems?: readonly ExtraTimelineItem[];
   modelSelection?: ModelSelection;
   sendBlock?: string;
 }

@@ -2,7 +2,11 @@ import { BotMcpServerCompatibility, Y3BotsError } from "@t3tools/contracts";
 import { BotExecutionBridge, isBotThread } from "../y3-bots/BotExecutionBridge.ts";
 import { botMcpCompatibilityError } from "../y3-bots/BotMcpCompatibility.ts";
 import { isExternalBotMcp } from "@t3tools/y3-bots/permissions";
-import { selectBotSkills } from "../y3-bots/BotSkillAuthorizations.ts";
+import {
+  botSkillReauthorizationMessage,
+  selectBotSkills,
+  verifyBotSkillPin,
+} from "../y3-bots/BotSkillAuthorizations.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { StrictBotMcp } from "../mcp/AgentMcpServers.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -232,6 +236,8 @@ export class ProviderSessionOpenError extends Schema.TaggedError<ProviderSession
     return `Failed to open provider instance ${this.instanceId} session ${this.providerSessionId}.`;
   }
 }
+
+const isProviderSessionOpenError = Schema.is(ProviderSessionOpenError);
 
 export class ProviderSessionLookupError extends Schema.TaggedError<ProviderSessionLookupError>()(
   "ProviderSessionLookupError",
@@ -1046,39 +1052,62 @@ export const layerWithOptions = (
               new Y3BotsError({ code: "unavailable", reason: "bot_mcp_gateway_unavailable" }),
             );
           const canonicalWorkspace =
-            writableCodey && input.cwd !== null
+            strictProtocol !== undefined &&
+            input.cwd !== null &&
+            (writableCodey || policy.tools.skills.length > 0)
               ? yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(denied))
               : undefined;
           const selected = selectBotSkills(provider, input.cwd, policy.tools.skills);
+          const reauthorize = (name: string) => denied(botSkillReauthorizationMessage(name));
+          const checkPin = (pin: Parameters<typeof verifyBotSkillPin>[0], selectedPath: string) =>
+            verifyBotSkillPin(pin, selectedPath).pipe(
+              Effect.mapError((issue) => denied(botSkillReauthorizationMessage(pin.name, issue))),
+            );
           const pins =
-            canonicalWorkspace === undefined || selected.length === 0
+            strictProtocol === undefined || policy.tools.skills.length === 0
               ? []
               : yield* bots.skillPins(policy.botId).pipe(Effect.mapError(denied));
-          const skills =
-            canonicalWorkspace === undefined
-              ? selected
+          const scoped = pins.filter(({ workspace }) => workspace === canonicalWorkspace);
+          for (const pin of scoped) {
+            if (
+              policy.tools.skills.includes(pin.name) &&
+              !selected.some((skill) => skill.name === pin.name)
+            ) {
+              yield* checkPin(pin, pin.path);
+              return yield* reauthorize(pin.name);
+            }
+          }
+          const skillPins =
+            strictProtocol === undefined
+              ? []
               : yield* Effect.forEach(selected, ({ name, path }) =>
                   Effect.gen(function* () {
-                    const canonical = yield* fileSystem
-                      .realPath(path)
-                      .pipe(Effect.mapError(denied));
-                    const authorized = pins.filter(
-                      (pin) => pin.workspace === canonicalWorkspace && pin.name === name,
-                    );
-                    const pin = authorized.find((pin) => pin.path === canonical);
-                    if (pin !== undefined) return { name, path: canonical, sha256: pin.sha256 };
-                    if (authorized.length > 0)
-                      return yield* denied(
-                        "An allowlisted Bot skill no longer resolves to its authorized path.",
-                      );
-                    return { name, path };
+                    const localPins = scoped.filter((pin) => pin.name === name);
+                    const candidates =
+                      localPins.length > 0 ? localPins : pins.filter((pin) => pin.name === name);
+                    const canonical = candidates.some((pin) => pin.path === path)
+                      ? path
+                      : yield* fileSystem
+                          .realPath(path)
+                          .pipe(Effect.mapError(() => reauthorize(name)));
+                    const pin = candidates.find((pin) => pin.path === canonical);
+                    if (pin === undefined) return yield* reauthorize(name);
+                    return { pin, selectedPath: path };
                   }),
                 );
+          const skills =
+            strictProtocol === undefined
+              ? selected
+              : skillPins.map(({ pin }) => ({
+                  name: pin.name,
+                  path: pin.path,
+                  ...(writableCodey ? { sha256: pin.sha256 } : {}),
+                }));
           const botPolicy = {
             ceiling: policy.ceiling,
             skills,
             builtinMcp: botBuiltinMcp,
-            ...(canonicalWorkspace === undefined ? {} : { canonicalWorkspace }),
+            ...(!writableCodey || canonicalWorkspace === undefined ? {} : { canonicalWorkspace }),
           };
           const fingerprint = McpProviderSessions.hashToolInput({
             lane:
@@ -1094,6 +1123,9 @@ export const layerWithOptions = (
             instanceId: input.modelSelection.instanceId,
             cwd: input.cwd,
             botPolicy,
+            ...(strictProtocol === 1 && skillPins.length > 0
+              ? { skillDigests: skillPins.map(({ pin }) => pin.sha256) }
+              : {}),
             tools: access.tools.fingerprint,
             mcpServers: [...policy.tools.mcpServers].sort(),
           });
@@ -1105,6 +1137,11 @@ export const layerWithOptions = (
             },
             fingerprint,
             writableCodey,
+            verifySkills: Effect.forEach(
+              skillPins,
+              ({ pin, selectedPath }) => checkPin(pin, selectedPath),
+              { discard: true },
+            ),
           };
         },
       );
@@ -4316,39 +4353,46 @@ export const layerWithOptions = (
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
-                  adapter.openSession({
-                    threadId: input.threadId,
-                    providerSessionId: input.providerSessionId,
-                    modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
-                    ...(botAccess === undefined
-                      ? {}
-                      : {
-                          botPolicy: botAccess.botPolicy,
-                          botPolicyFingerprint: botAccess.fingerprint,
-                          ...(authorizeApproval === undefined
+                  // ACP v1 accepts paths only. Verify the pinned bytes after the installation gate waits.
+                  (botAccess?.verifySkills ?? Effect.void).pipe(
+                    Effect.andThen(
+                      Effect.suspend(() =>
+                        adapter.openSession({
+                          threadId: input.threadId,
+                          providerSessionId: input.providerSessionId,
+                          modelSelection: input.modelSelection,
+                          runtimePolicy: input.runtimePolicy,
+                          ...(botAccess === undefined
                             ? {}
                             : {
-                                authorizeBotApproval: (scope: Scope.Scope) =>
-                                  bots.authorizeApprovalSend(scope, authorizeApproval),
+                                botPolicy: botAccess.botPolicy,
+                                botPolicyFingerprint: botAccess.fingerprint,
+                                ...(authorizeApproval === undefined
+                                  ? {}
+                                  : {
+                                      authorizeBotApproval: (scope: Scope.Scope) =>
+                                        bots.authorizeApprovalSend(scope, authorizeApproval),
+                                    }),
+                              }),
+                          promptSuggestions: promptSuggestionsEnabled,
+                          backgroundCompaction: backgroundCompactionEnabled,
+                          ...(input.resumeFromSession === undefined || !resumeMatchesBotPolicy
+                            ? {}
+                            : { resumeFromSession: input.resumeFromSession }),
+                          ...(input.initialNativeThreadId === undefined || !allowNativeHistory
+                            ? {}
+                            : { initialNativeThreadId: input.initialNativeThreadId }),
+                          ...(input.initialProviderItemIdentityVersion === undefined ||
+                          !allowNativeHistory
+                            ? {}
+                            : {
+                                initialProviderItemIdentityVersion:
+                                  input.initialProviderItemIdentityVersion,
                               }),
                         }),
-                    promptSuggestions: promptSuggestionsEnabled,
-                    backgroundCompaction: backgroundCompactionEnabled,
-                    ...(input.resumeFromSession === undefined || !resumeMatchesBotPolicy
-                      ? {}
-                      : { resumeFromSession: input.resumeFromSession }),
-                    ...(input.initialNativeThreadId === undefined || !allowNativeHistory
-                      ? {}
-                      : { initialNativeThreadId: input.initialNativeThreadId }),
-                    ...(input.initialProviderItemIdentityVersion === undefined ||
-                    !allowNativeHistory
-                      ? {}
-                      : {
-                          initialProviderItemIdentityVersion:
-                            input.initialProviderItemIdentityVersion,
-                        }),
-                  }),
+                      ),
+                    ),
+                  ),
                   requestIdleRelease && adapter.requiresInstallationWhileRunning
                     ? { scope: sessionScope, requestIdleRelease, closed: sessionClosed }
                     : undefined,
@@ -4371,13 +4415,14 @@ export const layerWithOptions = (
                       ),
                     ),
                   ),
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderSessionOpenError({
-                        instanceId: input.modelSelection.instanceId,
-                        providerSessionId: input.providerSessionId,
-                        cause,
-                      }),
+                  Effect.mapError((cause) =>
+                    isProviderSessionOpenError(cause)
+                      ? cause
+                      : new ProviderSessionOpenError({
+                          instanceId: input.modelSelection.instanceId,
+                          providerSessionId: input.providerSessionId,
+                          cause,
+                        }),
                   ),
                   withMetrics({
                     counter: providerSessionsTotal,

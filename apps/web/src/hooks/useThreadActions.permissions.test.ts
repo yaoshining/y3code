@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
     };
     session: { status: "ready" | "stopped" } | null;
     runtime?: null;
+    source?: { botAssigned: boolean };
     latestTurn: null;
   }[],
   archivedThreads: [] as ReturnType<typeof archivedShell>[],
@@ -398,6 +399,22 @@ describe("thread action permissions", () => {
       ]);
     },
   );
+
+  it("rechecks Bot authority after an ordinary thread deletion was confirmed", async () => {
+    state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+    const confirming = Promise.withResolvers<void>();
+    const choice = Promise.withResolvers<boolean>();
+    state.confirm.mockImplementationOnce(() => {
+      confirming.resolve();
+      return choice.promise;
+    });
+    const result = useThreadActions().confirmAndDeleteThread(target);
+    await confirming.promise;
+    state.threads[0]!.source = { botAssigned: true };
+    choice.resolve(true);
+    expect((await result)._tag).toBe("Failure");
+    expect(state.requests).toEqual([]);
+  });
 
   it("names an archived thread in its delete confirmation and preserves it on cancel", async () => {
     state.threads = [];

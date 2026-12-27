@@ -39,7 +39,9 @@ it("guides an old Codey instance through sign-in before showing the upgrade inst
     reasons: ["codey_strict_bot_upgrade_required"],
   } as const;
   expect(recovery(old, { status: "unauthenticated" })).toMatch(/^Sign in to the provider/);
-  expect(recovery(old)).toContain("does not support strict-Bot ACP v1");
+  expect(recovery(old)).toContain(
+    "use the prebuilt installer from the official Codey GitHub Release (https://github.com/yaoshining/codey/releases/latest",
+  );
 });
 
 it("does not recommend a read-only Bot if both sandboxes failed to verify", () => {

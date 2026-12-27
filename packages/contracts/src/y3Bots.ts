@@ -387,6 +387,7 @@ export const BotAutomation = withSchedule({
   ...BotAutomationFields,
   id: BotAutomationId,
   nextRunAt: Schema.NullOr(IsoDateTime),
+  needsRetarget: Schema.optionalKey(Schema.Boolean),
   lastRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: Schema.NullOr(BotRunStatus),
   createdAt: IsoDateTime,
@@ -413,6 +414,7 @@ export const BotRunSummary = Schema.Struct({
   chatId: BotChatId,
   targetThreadId: ThreadId,
   triggerKind: BotTriggerKind,
+  source: Schema.optionalKey(Schema.Literals(["automation", "manual", "worker", "coordinator"])),
   occurrenceId: BotOccurrenceId,
   title: Schema.optionalKey(BotTitle),
   status: BotRunStatus,
@@ -458,6 +460,19 @@ export const BotTaskItem = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("runtime_request"), request: BotPendingTask }),
 ]);
 export type BotTaskItem = typeof BotTaskItem.Type;
+export const BotHomeJobReport = Schema.Struct({
+  reportId: TrimmedNonEmptyString,
+  botId: BotId,
+  jobChatId: BotChatId,
+  jobTitle: BotTitle,
+  projectId: Schema.optionalKey(ProjectId),
+  runId: BotRunId,
+  eventKind: Schema.Literals(["completed", "failed", "needs_you"]),
+  summary: Schema.String,
+  pendingRequestId: Schema.optionalKey(RuntimeRequestId),
+  createdAt: IsoDateTime,
+});
+export type BotHomeJobReport = typeof BotHomeJobReport.Type;
 export const BotDetail = Schema.Struct({
   ...BotAvailabilityFields,
   ...BotProjectAuthorizationFields,
@@ -465,6 +480,7 @@ export const BotDetail = Schema.Struct({
   chats: Schema.Array(BotChat),
   workers: Schema.Array(BotWorker),
   items: Schema.Array(BotTaskItem),
+  homeJobReports: Schema.optionalKey(Schema.Array(BotHomeJobReport)),
   memoryFiles: Schema.Array(BotMemoryFile),
   automations: Schema.Array(BotAutomation),
 });
@@ -681,6 +697,7 @@ export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError"
     "invalid_input",
     "forbidden",
     "invalid_transition",
+    "impact_changed",
     "confirmation_mismatch",
     "deleted",
     "conflict",
@@ -818,6 +835,49 @@ export const BotDeleteResult = Schema.Struct({
   ...BotIdInput.fields,
   report: Schema.optionalKey(BotDeletionReport),
 });
+export const BotRenameChatInput = Schema.Struct({
+  ...BotChatIdInput.fields,
+  title: BotTitle,
+  clientRequestId: Schema.optionalKey(BotClientRequestId),
+});
+export type BotRenameChatInput = typeof BotRenameChatInput.Type;
+export const BotChatDeletePreview = Schema.Struct({
+  ...BotChatIdInput.fields,
+  disposition: Schema.Literals(["deletable", "home_protected", "assigned_unassign_only"]),
+  impactVersion: TrimmedNonEmptyString,
+  activeRuns: NonNegativeInt,
+  queuedMessages: NonNegativeInt,
+  workers: NonNegativeInt,
+  automations: NonNegativeInt,
+  worktrees: Schema.Array(
+    Schema.Struct({
+      ...BotPreservedWorktree.fields,
+      disposition: Schema.Literals(["reclaimable", "preserve", "unverified"]),
+    }),
+  ),
+});
+export type BotChatDeletePreview = typeof BotChatDeletePreview.Type;
+export const BotDeleteChatInput = Schema.Struct({
+  ...BotChatIdInput.fields,
+  impactVersion: BotChatDeletePreview.fields.impactVersion,
+  clientRequestId: BotClientRequestId,
+});
+export type BotDeleteChatInput = typeof BotDeleteChatInput.Type;
+export const BotChatDeletionReport = Schema.Struct({
+  ...BotChatIdInput.fields,
+  deletionId: TrimmedNonEmptyString,
+  status: BotDeletionReport.fields.status,
+  preservedWorktrees: BotDeletionReport.fields.preservedWorktrees,
+  completedSteps: BotDeletionReport.fields.completedSteps,
+  lastError: BotDeletionReport.fields.lastError,
+  updatedAt: IsoDateTime,
+});
+export type BotChatDeletionReport = typeof BotChatDeletionReport.Type;
+export const BotGetChatDeletionReportInput = Schema.Struct({
+  ...BotChatIdInput.fields,
+  deletionId: Schema.optionalKey(BotChatDeletionReport.fields.deletionId),
+});
+export type BotGetChatDeletionReportInput = typeof BotGetChatDeletionReportInput.Type;
 export const BotCreateChatInput = Schema.Struct({
   ...BotIdInput.fields,
   title: Schema.optionalKey(BotTitle),
@@ -1217,6 +1277,10 @@ export const Y3_BOTS_WS_METHODS = {
   unassignThread: "y3Bots.unassignThread",
   transferThread: "y3Bots.transferThread",
   createChat: "y3Bots.createChat",
+  renameChat: "y3Bots.renameChat",
+  previewDeleteChat: "y3Bots.previewDeleteChat",
+  deleteChat: "y3Bots.deleteChat",
+  getChatDeletionReport: "y3Bots.getChatDeletionReport",
   archiveChat: "y3Bots.archiveChat",
   restoreChat: "y3Bots.restoreChat",
   markChatRead: "y3Bots.markChatRead",
@@ -1305,6 +1369,14 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.unassignThread, BotUnassignThreadInput, BotThreadAuthority),
   botRpc(methods.transferThread, BotTransferThreadInput, BotThreadAuthority),
   botRpc(methods.createChat, BotCreateChatInput, BotChat),
+  botRpc(methods.renameChat, BotRenameChatInput, BotChat),
+  botRpc(methods.previewDeleteChat, BotChatIdInput, BotChatDeletePreview),
+  botRpc(methods.deleteChat, BotDeleteChatInput, BotChatDeletionReport),
+  botRpc(
+    methods.getChatDeletionReport,
+    BotGetChatDeletionReportInput,
+    Schema.NullOr(BotChatDeletionReport),
+  ),
   botRpc(methods.archiveChat, BotChatIdInput, BotChat),
   botRpc(methods.restoreChat, BotChatIdInput, BotChat),
   botRpc(methods.markChatRead, BotMarkChatReadInput, Schema.Void),

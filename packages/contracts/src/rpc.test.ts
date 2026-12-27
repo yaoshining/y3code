@@ -16,6 +16,8 @@ import {
   BotAvatarProposal,
   BotAuthorizeProjectInput,
   BotChat,
+  BotChatDeletePreview,
+  BotChatDeletionReport,
   BotCheckMcpCompatibilityInput,
   BotCheckSkillCompatibilityInput,
   BotMcpCompatibilityReport,
@@ -27,6 +29,7 @@ import {
   BotCreateReceipt,
   BotDeleteInput,
   BotGetCreateReceiptInput,
+  BotHomeJobReport,
   BotUpsertAutomationInput,
   Y3_BOTS_WS_METHODS,
 } from "./y3Bots.ts";
@@ -186,6 +189,7 @@ describe("WebSocket RPC contracts", () => {
         methods.unassignThread,
         methods.transferThread,
         methods.createChat,
+        methods.renameChat,
         methods.archiveChat,
         methods.restoreChat,
         methods.sendChatMessage,
@@ -222,6 +226,9 @@ describe("WebSocket RPC contracts", () => {
         methods.archive,
         methods.restore,
         methods.delete,
+        methods.previewDeleteChat,
+        methods.deleteChat,
+        methods.getChatDeletionReport,
         methods.authorizeProject,
         methods.revokeProjectAuthorization,
         methods.migrateChatRuntime,
@@ -246,6 +253,41 @@ describe("WebSocket RPC contracts", () => {
         expect(clientRpcRequiredScopes(tag, undefined)).toEqual(scopes);
       }
     }
+  });
+
+  it("requires an impact version and request ID before accepting Job Chat deletion", () => {
+    const methods = Y3_BOTS_WS_METHODS;
+    const preview = WsRpcGroup.requests.get(methods.previewDeleteChat);
+    const remove = WsRpcGroup.requests.get(methods.deleteChat);
+    const report = WsRpcGroup.requests.get(methods.getChatDeletionReport);
+    if (!remove || !report) throw new Error("Job Chat deletion is not registered");
+    expect(preview?.successSchema).toBe(BotChatDeletePreview);
+    expect(remove.successSchema).toBe(BotChatDeletionReport);
+    const target = { botId: "bot-1", chatId: "chat-1" };
+    const confirmed = { ...target, impactVersion: "impact-1", clientRequestId: "delete-1" };
+    const decodeRequest = Schema.decodeUnknownExit(remove.payloadSchema);
+    expect(Exit.isSuccess(decodeRequest(confirmed))).toBe(true);
+    expect(Exit.isFailure(decodeRequest({ ...confirmed, impactVersion: undefined }))).toBe(true);
+    expect(Exit.isFailure(decodeRequest({ ...confirmed, clientRequestId: undefined }))).toBe(true);
+    const decodeReport = Schema.decodeExit(report.successSchema);
+    expect(Exit.isSuccess(decodeReport(null))).toBe(true);
+  });
+
+  it("decodes passive Home job reports without a user-action target on terminal events", () => {
+    const decode = Schema.decodeUnknownSync(BotHomeJobReport);
+    const report = {
+      reportId: "report-1",
+      botId: "bot-1",
+      jobChatId: "chat-1",
+      jobTitle: "Release check",
+      runId: "run-1",
+      eventKind: "completed",
+      summary: "The release check passed.",
+      createdAt: "2026-08-03T01:00:00.000Z",
+    };
+    expect(decode(report)).toEqual(report);
+    const approval = { ...report, eventKind: "needs_you", pendingRequestId: "request-1" };
+    expect(decode(approval)).toEqual(approval);
   });
 
   it("carries only safe metadata in Bot Skill checks and rejections", () => {

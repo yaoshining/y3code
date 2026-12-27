@@ -91,6 +91,9 @@ export function BotSkillCompatibilityNotice({
   const m = useMessages();
   const locale = useLocale();
   if (!compatibility.blocked) return null;
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+  const formatKiB = (bytes: number) => `${number.format(bytes / 1024)} KiB`;
+  const formatBytes = (bytes: number) => `${number.format(bytes)} B`;
   return (
     <div className="grid justify-items-start gap-1 text-xs">
       {compatibility.checking && (
@@ -106,17 +109,21 @@ export function BotSkillCompatibilityNotice({
       {compatibility.issues.size > 0 && (
         <ul role="alert" className="grid max-h-32 gap-1 overflow-auto text-warning">
           {[...compatibility.issues.values()].map(({ name, reason, sizeBytes, maxBytes }) => {
-            const format = (bytes: number, precision = 1) =>
-              `${new Intl.NumberFormat(locale, { maximumFractionDigits: precision }).format(bytes / 1024)} KiB`;
+            const oversized = reason === "too_large";
             const size =
               sizeBytes === undefined
                 ? gt`Size unavailable`
-                : format(sizeBytes, sizeBytes > maxBytes && sizeBytes - maxBytes < 52 ? 3 : 1);
+                : oversized
+                  ? formatBytes(sizeBytes)
+                  : formatKiB(sizeBytes);
+            const limit = oversized
+              ? `${formatBytes(maxBytes)} (${formatKiB(maxBytes)})`
+              : formatKiB(maxBytes);
             return (
               <li key={name} className="wrap-anywhere">
                 <span className="font-medium">{name}</span>
                 {": "}
-                {size} / {format(maxBytes)}
+                {size} / {limit}
                 {" · "}
                 {reason ? m(reasons[reason]) : gt`The host did not report a compatibility reason.`}
               </li>

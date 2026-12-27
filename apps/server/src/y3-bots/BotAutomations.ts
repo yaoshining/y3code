@@ -1,5 +1,8 @@
 import {
   BotAutomationId,
+  BotOccurrenceId,
+  type BotChat,
+  type RuntimeRequestId,
   BotRunId,
   CommandId,
   MessageId,
@@ -10,6 +13,7 @@ import {
   type BotChatId,
   type BotId,
   type BotListRunsInput,
+  type BotPermissionCeiling,
   type BotRecord,
   type BotRunAutomationNowInput,
   type BotRunIdInput,
@@ -18,7 +22,13 @@ import {
   type BotWaitingReason,
 } from "@t3tools/contracts";
 import { truncate } from "@t3tools/shared/String";
-import { admitBotTrigger, botOccurrenceId } from "@t3tools/y3-bots/admission";
+import {
+  admitBotTrigger,
+  botOccurrenceId,
+  DEFAULT_BOT_RUN_BOUNDS,
+} from "@t3tools/y3-bots/admission";
+import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";
+import * as BotJobStore from "./BotJobStore.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -54,6 +64,10 @@ export const pageItems = <A>(
 
 export const isActiveBotRun = (run: Pick<StoredBotRun, "status">) =>
   run.status === "running" || run.status === "needs_you";
+const isTrackedParent = (run: StoredBotRun) =>
+  run.workerId === undefined && (run.automationId !== undefined || run.source === "coordinator");
+const rowResultItems = (status: string, run: StoredBotRun) =>
+  run.source === "coordinator" && (status === "completed" || status === "failed");
 const scheduledGraceMs = 60_000;
 const missedScheduleNotice = "Scheduled Bot run skipped because its start window elapsed.";
 const nextSlot = (
@@ -76,6 +90,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
   const store = yield* BotStore.BotStore;
   const sessions = yield* BotSessions.BotSessions;
   const runs = yield* makeRunStore;
+  const jobs = yield* BotJobStore.make;
   const workers = yield* makeWorkerStore;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -107,8 +122,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     const now = yield* timestamp;
     for (const row of yield* runs.listRuns(botId, true)) {
       if (
-        row.workerId === undefined &&
-        row.automationId !== undefined &&
+        isTrackedParent(row) &&
         row.status === "queued" &&
         (filter.automationId === undefined || row.automationId === filter.automationId) &&
         (filter.chatId === undefined || row.chatId === filter.chatId)
@@ -157,6 +171,16 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     const now = yield* timestamp;
     let destination = input.destination;
     if (destination.type === "job_chat") {
+      if (
+        previous?.needsRetarget &&
+        destination.jobChatId === undefined &&
+        destination.projectId === undefined
+      )
+        return yield* new Y3BotsError({
+          code: "invalid_input",
+          botId: bot.id,
+          detail: "Choose a new destination for this automation.",
+        });
       const jobChatId =
         destination.jobChatId ??
         (previous?.destination.type === "job_chat" ? previous.destination.jobChatId : undefined);
@@ -404,6 +428,65 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     });
     return row;
   }, store.transaction);
+  const queueCoordinatorRun = Effect.fn("BotAutomations.queueCoordinatorRun")(function* (
+    bot: BotRecord,
+    chat: BotChat,
+    key: string,
+    text: string,
+    callerCeiling: BotPermissionCeiling,
+  ) {
+    yield* execution.assertChatScope(bot, chat);
+    const pending = (yield* runs.listRuns(bot.id, true)).filter(
+      (run) => run.chatId === chat.id && run.status === "queued" && isTrackedParent(run),
+    );
+    if (pending.length >= DEFAULT_BOT_RUN_BOUNDS.maxQueueDepth)
+      return yield* new Y3BotsError({
+        code: "conflict",
+        botId: bot.id,
+        detail: "The Job Chat queue is full.",
+      });
+    const policy = yield* execution.permissions({
+      bot,
+      projectId: chat.projectId,
+      ceiling: narrowerBotCeiling(chat.permissionCeiling, callerCeiling),
+      runtimeMode: "approval-required",
+    });
+    const id = BotRunId.make(yield* random.uuidV4());
+    const now = yield* timestamp;
+    const run: StoredBotRun = {
+      id,
+      botId: bot.id,
+      chatId: chat.id,
+      targetThreadId: chat.threadId,
+      source: "coordinator",
+      triggerKind: "manual",
+      occurrenceId: BotOccurrenceId.make(id),
+      commandId: CommandId.make(`y3-bot-run:${id}`),
+      messageId: MessageId.make(`y3-bot-run:${id}`),
+      configSnapshot: {
+        modelSelection: chat.frozenModelSelection,
+        permissionCeiling: policy.ceiling,
+        toolAllowlist: policy.tools,
+        bounds: DEFAULT_BOT_RUN_BOUNDS,
+        timezone: "UTC",
+        scheduledFor: null,
+        prompt: text,
+        authVersion: bot.authVersion,
+      },
+      status: "queued",
+      waitingReason: "queued",
+      resultSummary: null,
+      errorMessage: null,
+      startedAt: null,
+      finishedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      turnsUsed: 0,
+    };
+    yield* runs.insertRun(run);
+    yield* jobs.saveReceipt(bot.id, key, { ...run, runId: id });
+    return run;
+  }, store.transaction);
   const findNativeRun = Effect.fn("BotAutomations.findNativeRun")(function* (run: StoredBotRun) {
     const records = yield* orchestrator
       .getThreadRecords(run.targetThreadId, [
@@ -438,11 +521,48 @@ export const make = Effect.fn("BotAutomations.make")(function* (
   const patchRun = Effect.fn("BotAutomations.patchRun")(function* (
     run: StoredBotRun,
     patch: Partial<StoredBotRun>,
+    pendingRequestId?: RuntimeRequestId,
   ) {
     const row = { ...run, ...patch, updatedAt: yield* timestamp };
+    const status = row.status;
+    const chat =
+      row.source === "coordinator" &&
+      (status === "completed" || status === "failed" || status === "needs_you")
+        ? yield* store.findChat(row.botId, row.chatId)
+        : undefined;
+    const titles =
+      chat === undefined
+        ? {}
+        : yield* threads
+            .getThreadTitles([chat.threadId])
+            .pipe(Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})));
     yield* store.transaction(
       Effect.gen(function* () {
         yield* runs.updateRun(row);
+        if (
+          chat !== undefined &&
+          (status === "completed" || status === "failed" || status === "needs_you")
+        ) {
+          yield* jobs.report({
+            reportId: `${row.id}:${status}`,
+            botId: row.botId,
+            jobChatId: chat.id,
+            jobTitle: truncate(titles[chat.threadId] ?? chat.title, 200),
+            ...(chat.projectId === undefined ? {} : { projectId: chat.projectId }),
+            ...(pendingRequestId === undefined ? {} : { pendingRequestId }),
+            runId: row.id,
+            eventKind: status,
+            createdAt: row.updatedAt,
+            summary:
+              row.resultSummary ??
+              row.errorMessage ??
+              (status === "needs_you"
+                ? "The Job Chat needs your input."
+                : status === "failed"
+                  ? "The Job Chat run failed."
+                  : "The Job Chat run completed."),
+          });
+        }
         if (row.automationId !== undefined) {
           const automation = (yield* runs.listAutomations(row.botId)).find(
             ({ id }) => id === row.automationId,
@@ -502,14 +622,10 @@ export const make = Effect.fn("BotAutomations.make")(function* (
               : "authorization_revoked";
       return yield* terminal(isActiveBotRun(run) ? "stopped" : "skipped", reason);
     }
-    if (
+    const expired =
       isActiveBotRun(run) &&
       run.startedAt !== null &&
-      Date.parse(now) - Date.parse(run.startedAt) >= run.configSnapshot.bounds.maxElapsedMs
-    ) {
-      yield* interrupt(run);
-      return yield* terminal("stopped", "budget_exhausted");
-    }
+      Date.parse(now) - Date.parse(run.startedAt) >= run.configSnapshot.bounds.maxElapsedMs;
     const { native, records, chain, messages, cohort } = yield* findNativeRun(run);
     if (native !== undefined) {
       const nodes = new Set(
@@ -566,7 +682,8 @@ export const make = Effect.fn("BotAutomations.make")(function* (
             : null;
       if (
         isRunning &&
-        (turnCount > run.configSnapshot.bounds.maxTurns ||
+        (expired ||
+          turnCount > run.configSnapshot.bounds.maxTurns ||
           children.length + activeNative > run.configSnapshot.bounds.maxConcurrentWorkers)
       ) {
         yield* interrupt(run);
@@ -583,19 +700,42 @@ export const make = Effect.fn("BotAutomations.make")(function* (
         run.turnsUsed === turnCount
       )
         return run;
-      return yield* patchRun(run, {
-        status,
-        waitingReason,
-        turnsUsed: turnCount,
-        finishedAt:
-          isRunning || native.completedAt === null ? null : DateTime.formatIso(native.completedAt),
-        resultSummary:
-          status === "completed"
-            ? ([...messages.values()]
-                .findLast((message) => message.role === "assistant" && message.runId === native.id)
-                ?.text.slice(0, 512) ?? null)
-            : null,
-      });
+      const items = rowResultItems(status, run)
+        ? (yield* orchestrator
+            .getThreadRecords(run.targetThreadId, ["turnItems"], {
+              turnItemRunId: native.id,
+              turnItemTypes: ["assistant_message", "error"],
+            })
+            .pipe(Effect.mapError(internal))).turnItems
+        : [];
+      return yield* patchRun(
+        run,
+        {
+          status,
+          waitingReason,
+          errorMessage:
+            status === "failed"
+              ? (items.findLast((item) => item.type === "error")?.failure.message.slice(0, 512) ??
+                null)
+              : null,
+          turnsUsed: turnCount,
+          finishedAt:
+            isRunning || native.completedAt === null
+              ? null
+              : DateTime.formatIso(native.completedAt),
+          resultSummary:
+            status === "completed"
+              ? ([...messages.values()]
+                  .findLast(
+                    (message) => message.role === "assistant" && message.runId === native.id,
+                  )
+                  ?.text.slice(0, 512) ??
+                items.findLast((item) => item.type === "assistant_message")?.text.slice(0, 512) ??
+                null)
+              : null,
+        },
+        status === "needs_you" ? requests[0]?.id : undefined,
+      );
     }
     const receipt = yield* receipts.getByCommandId(run.commandId).pipe(Effect.mapError(internal));
     if (Option.isSome(receipt))
@@ -604,6 +744,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
         null,
         receipt.value.error ?? "The accepted run is missing from the thread projection.",
       );
+    if (expired) return yield* terminal("stopped", "budget_exhausted");
     const slot = run.configSnapshot.scheduledFor;
     if (slot !== null && Date.parse(now) - Date.parse(slot) > scheduledGraceMs) {
       const automation = (yield* runs.listAutomations(bot.id)).find(
@@ -617,7 +758,9 @@ export const make = Effect.fn("BotAutomations.make")(function* (
       });
     }
     if (!(yield* sessions.isModelAvailable(run.configSnapshot.modelSelection)))
-      return yield* terminal("skipped", "model_unavailable");
+      return yield* run.source === "coordinator"
+        ? terminal("failed", "model_unavailable", "The Job Chat model is unavailable.")
+        : terminal("skipped", "model_unavailable");
     if (chat.projectId === undefined)
       return yield* terminal("failed", null, "The target chat has no project.");
     if (!isActiveBotRun(run) && records.runs.some((candidate) => candidate.completedAt === null)) {
@@ -661,17 +804,29 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     return yield* patchRun(active, { turnsUsed: 1 });
   });
   const promote = Effect.fn("BotAutomations.promote")(function* (bot: BotRecord) {
-    const pending = (yield* runs.listRuns(bot.id, true)).filter(
-      ({ workerId, automationId }) => workerId === undefined && automationId !== undefined,
-    );
+    const pending = (yield* runs.listRuns(bot.id, true)).filter(isTrackedParent);
     let changed = false;
+    const occupied = new Set<BotChatId>();
+    let automationOccupied = false;
     for (const row of pending.filter(isActiveBotRun)) {
       const updated = yield* advance(bot, row);
       changed ||= updated !== row;
-      if (isActiveBotRun(updated)) return changed;
+      if (!isActiveBotRun(updated)) continue;
+      occupied.add(row.chatId);
+      if (row.automationId !== undefined) automationOccupied = true;
     }
-    const queued = pending.findLast((row) => row.status === "queued");
-    if (queued !== undefined) changed = (yield* advance(bot, queued)) !== queued || changed;
+    for (const row of pending.toReversed()) {
+      if (
+        row.status !== "queued" ||
+        occupied.has(row.chatId) ||
+        (row.automationId !== undefined && automationOccupied)
+      )
+        continue;
+      const updated = yield* advance(bot, row);
+      changed ||= updated !== row;
+      occupied.add(row.chatId);
+      if (row.automationId !== undefined) automationOccupied = true;
+    }
     return changed;
   });
   const tick = Effect.fn("BotAutomations.tick")(function* (bot: BotRecord) {
@@ -708,6 +863,38 @@ export const make = Effect.fn("BotAutomations.make")(function* (
   return {
     tick,
     reconcile: promote,
+    queueCoordinatorRun,
+    stopChatRuns: Effect.fn("BotAutomations.stopChatRuns")(function* (
+      bot: BotRecord,
+      chatId: BotChatId,
+    ) {
+      for (const run of yield* runs.listRuns(bot.id, true)) {
+        if (run.chatId !== chatId || !isTrackedParent(run)) continue;
+        if (isActiveBotRun(run)) yield* interrupt(run);
+        yield* patchRun(run, {
+          status: "stopped",
+          waitingReason: null,
+          finishedAt: yield* timestamp,
+        });
+      }
+    }),
+    pauseChatAutomations: Effect.fn("BotAutomations.pauseChatAutomations")(function* (
+      botId: BotId,
+      chatId: BotChatId,
+      detach: boolean,
+    ) {
+      for (const entry of yield* runs.listAutomations(botId)) {
+        if (entry.destination.type !== "job_chat" || entry.destination.jobChatId !== chatId)
+          continue;
+        yield* runs.saveAutomation({
+          ...entry,
+          enabled: false,
+          nextRunAt: null,
+          updatedAt: yield* timestamp,
+          ...(detach ? { destination: { type: "job_chat" as const }, needsRetarget: true } : {}),
+        });
+      }
+    }),
     reschedule,
     upsert,
     remove,
@@ -734,12 +921,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
         });
       }
       for (const row of yield* runs.listRuns(botId, true)) {
-        if (
-          !chatIds.has(row.chatId) ||
-          row.workerId !== undefined ||
-          row.automationId === undefined
-        )
-          continue;
+        if (!chatIds.has(row.chatId) || !isTrackedParent(row)) continue;
         if (isActiveBotRun(row)) yield* interrupt(row);
         if (row.status === "queued" || isActiveBotRun(row))
           yield* patchRun(row, {
@@ -751,8 +933,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     }),
     abortRuns: Effect.fn("BotAutomations.abortRuns")(function* (bot: BotRecord) {
       for (const row of yield* runs.listRuns(bot.id, true))
-        if (row.workerId === undefined && row.automationId !== undefined && isActiveBotRun(row))
-          yield* interrupt(row);
+        if (isTrackedParent(row) && isActiveBotRun(row)) yield* interrupt(row);
     }),
     list: runs.listRuns,
     listRuns: Effect.fn("BotAutomations.listRuns")(function* (input: BotListRunsInput) {
@@ -768,7 +949,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
     }),
     stopRun: Effect.fn("BotAutomations.stopRun")(function* (input: BotRunIdInput) {
       const run = yield* runs.findRun(input.botId, input.runId);
-      if (run === undefined || run.workerId !== undefined || run.automationId === undefined)
+      if (run === undefined || !isTrackedParent(run))
         return yield* new Y3BotsError({ code: "not_found", botId: input.botId });
       if (!isActiveBotRun(run) && run.status !== "queued") return run;
       if (isActiveBotRun(run)) yield* interrupt(run);

@@ -22,6 +22,8 @@ it.effect("validates and pins only readable regular Codey skills at or below 128
       ["hmos-dfx-analyzer", 55_780],
       ["boundary", 131_072],
       ["too-big", 131_073],
+      ["malformed", "invalid_file"],
+      ["unterminated", "invalid_file"],
       ["unreadable", "unreadable"],
       ["symlink", "invalid_file"],
       ["directory", "invalid_file"],
@@ -33,8 +35,18 @@ it.effect("validates and pins only readable regular Codey skills at or below 128
         yield* fs.makeDirectory(dir);
         const file = path.join(dir, "SKILL.md");
         if (typeof value === "number") {
-          const header = `---\nname: ${name}\ndescription: test skill\n---\n`;
-          yield* fs.writeFileString(file, header + "x".repeat(value - header.length));
+          const header = `\uFEFF---\r\nname: ${name}\r\ndescription: test skill\r\n---\r\n# 操作指南\r\n`;
+          yield* fs.writeFileString(file, header + "x".repeat(value - Buffer.byteLength(header)));
+        } else if (name === "malformed") {
+          yield* fs.writeFileString(
+            file,
+            "---\nname: malformed\ndescription: [broken\n---\n# Body",
+          );
+        } else if (name === "unterminated") {
+          yield* fs.writeFileString(
+            file,
+            "---\nname: unterminated\ndescription: test skill\n# Body",
+          );
         } else if (name === "unreadable") {
           yield* fs.writeFileString(file, "unreadable", { mode: 0o000 });
         } else if (name === "symlink") {
@@ -88,9 +100,15 @@ it.effect("validates and pins only readable regular Codey skills at or below 128
           status: "unsupported",
           reason: "too_large",
         },
-        ...entries
-          .slice(4)
-          .map(([name, reason]) => ({ name, maxBytes, status: "unsupported", reason })),
+        ...entries.slice(4).map(([name, reason]) => ({
+          name,
+          maxBytes,
+          status: "unsupported",
+          reason,
+          ...(name === "malformed" || name === "unterminated"
+            ? { sizeBytes: expect.any(Number) }
+            : {}),
+        })),
         { name: "unknown", maxBytes, status: "unsupported", reason: "not_found" },
       ],
     });

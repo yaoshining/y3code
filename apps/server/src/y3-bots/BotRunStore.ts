@@ -30,6 +30,7 @@ const automationFields = BotAutomation.members[0].fields;
 const StoredAutomation = Schema.Struct({
   ...automationFields,
   enabled: Schema.Literals([0, 1]),
+  needsRetarget: Schema.Literals([0, 1]),
   scheduleKind: Schema.Literals(["once", "recurring"]),
   schedule: Schema.fromJsonString(
     Schema.Union(BotAutomation.members.map((member) => member.fields.schedule)),
@@ -53,14 +54,14 @@ export const makeRunStore = Effect.gen(function* () {
   const automationSelect = sql`
     SELECT id, bot_id AS botId, name, prompt, schedule_kind AS scheduleKind,
       schedule_json AS schedule, timezone, destination, job_chat_id AS jobChatId,
-      job_chat_title AS jobChatTitle, enabled, bounds_json AS bounds,
+      job_chat_title AS jobChatTitle, enabled, needs_retarget AS needsRetarget, bounds_json AS bounds,
       offline_policy AS offlinePolicy, next_run_at AS nextRunAt, last_run_at AS lastRunAt,
       last_run_status AS lastRunStatus, cursor_at AS cursorAt, created_at AS createdAt,
       updated_at AS updatedAt FROM y3_bot_automations
   `;
   const runSelect = sql`
     SELECT id, bot_id AS botId, automation_id AS automationId, chat_id AS chatId,
-      target_thread_id AS targetThreadId, trigger_kind AS triggerKind,
+      target_thread_id AS targetThreadId, trigger_kind AS triggerKind, source,
       occurrence_id AS occurrenceId, title, command_id AS commandId, COALESCE(root_message_id, message_id) AS messageId,
       status, waiting_reason AS waitingReason, config_snapshot_json AS configSnapshot,
       result_summary AS resultSummary, error_message AS errorMessage, turns_used AS turnsUsed,
@@ -74,10 +75,11 @@ export const makeRunStore = Effect.gen(function* () {
     );
     return yield* Effect.forEach(
       rows,
-      ({ jobChatId, jobChatTitle, destination, enabled, cursorAt, ...rest }) =>
+      ({ jobChatId, jobChatTitle, destination, enabled, needsRetarget, cursorAt, ...rest }) =>
         parseAutomation({
           ...rest,
           enabled: enabled === 1,
+          ...(needsRetarget === 1 ? { needsRetarget: true } : {}),
           destination:
             destination === "home"
               ? { type: destination }
@@ -110,6 +112,7 @@ export const makeRunStore = Effect.gen(function* () {
           ? (automation.destination.jobChatTitle ?? null)
           : null,
       enabled: automation.enabled ? 1 : 0,
+      needs_retarget: automation.needsRetarget ? 1 : 0,
       bounds_json: yield* encodeBounds(automation.bounds),
       offline_policy: automation.offlinePolicy,
       next_run_at: automation.nextRunAt,
@@ -161,6 +164,13 @@ export const makeRunStore = Effect.gen(function* () {
       chat_id: run.chatId,
       target_thread_id: run.targetThreadId,
       trigger_kind: run.triggerKind,
+      source:
+        run.source ??
+        (run.workerId !== undefined
+          ? "worker"
+          : run.automationId !== undefined
+            ? "automation"
+            : "manual"),
       occurrence_id: run.occurrenceId,
       title: run.title ?? null,
       command_id: run.commandId,
@@ -194,8 +204,9 @@ export const makeRunStore = Effect.gen(function* () {
     saveAutomation,
     listRuns,
     pageRuns: Effect.fn("BotRunStore.pageRuns")(function* (input: BotListRunsInput) {
-      const scope = input.scope === "worker_followup" ? sql`IS NOT NULL` : sql`IS NULL`;
-      const filter = sql`bot_id = ${input.botId} AND worker_id ${scope}
+      const workerScope = input.scope === "worker_followup" ? sql`IS NOT NULL` : sql`IS NULL`;
+      const filter = sql`bot_id = ${input.botId} AND worker_id ${workerScope}
+        ${input.scope === "automation" ? sql`AND source = 'automation' AND automation_id IS NOT NULL` : sql``}
         ${input.automationId === undefined ? sql`` : sql`AND automation_id = ${input.automationId}`}
         ${input.chatId === undefined ? sql`` : sql`AND chat_id = ${input.chatId}`}`;
       const [cursor] =

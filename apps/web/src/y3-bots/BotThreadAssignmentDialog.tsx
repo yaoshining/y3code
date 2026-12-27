@@ -73,17 +73,26 @@ export function openBotThreadAssignment(threadRef: ScopedThreadRef, mode: Assign
 
 export function botThreadMenuItems(
   threadRef: ScopedThreadRef,
-  thread: { id: ThreadId; projectId: ProjectId; archivedAt?: string | null },
+  thread: {
+    id: ThreadId;
+    projectId: ProjectId;
+    archivedAt?: string | null;
+    source?: { botAssigned?: boolean };
+  },
   m: MessageResolver,
 ): ContextMenuItem<BotThreadMenuAction>[] {
   const { environmentId } = threadRef;
   if (!appAtomRegistry.get(y3Bots.enabledAtom(environmentId))) return [];
   const assignment = readBotThreadAuthority(threadRef)?.assignment;
   const canPreview = appAtomRegistry.get(y3Bots.listEligibleBotsPermissionAtom(environmentId));
-  if (assignment) {
+  if (assignment || thread.source?.botAssigned === true) {
     return [
-      { id: "bot-open", label: m(openBotLabel), separatorBefore: true },
-      ...(canPreview && appAtomRegistry.get(y3Bots.transferThread.permissionAtom(environmentId))
+      ...(assignment
+        ? [{ id: "bot-open" as const, label: m(openBotLabel), separatorBefore: true }]
+        : []),
+      ...(assignment &&
+      canPreview &&
+      appAtomRegistry.get(y3Bots.transferThread.permissionAtom(environmentId))
         ? [{ id: "bot-transfer" as const, label: m(transferLabel) }]
         : []),
       ...(canPreview && appAtomRegistry.get(y3Bots.unassignThread.permissionAtom(environmentId))
