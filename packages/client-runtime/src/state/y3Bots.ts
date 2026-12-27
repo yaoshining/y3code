@@ -12,6 +12,7 @@ import {
   type BotIndexEvent,
   type BotIndexSnapshot,
   type BotMemoryMutationResult,
+  type BotMcpServerCompatibility,
   type BotThreadAuthority,
   type EnvironmentId,
   type ServerConfig,
@@ -19,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -50,6 +52,11 @@ const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 export function botAvatarGenerationFailureReason(cause: Cause.Cause<unknown>) {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
   return isY3BotsError(error) ? error.avatarGenerationReason : undefined;
+}
+
+export function botMcpIssues(cause: Cause.Cause<unknown>): readonly BotMcpServerCompatibility[] {
+  const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+  return isY3BotsError(error) ? (error.mcpIssues ?? []) : [];
 }
 
 export function isBotCreateOutcomeUnknown(result: AtomCommandResult<unknown, unknown>) {
@@ -295,7 +302,8 @@ type ReadMethod = (typeof methods)[
   | "listEligibleBotsForProject"
   | "previewThreadAssignment"
   | "getDeletionReport"
-  | "listDeletionReports"];
+  | "listDeletionReports"
+  | "checkMcpCompatibility"];
 type WriteMethod = Exclude<
   (typeof methods)[keyof typeof methods],
   ReadMethod | typeof methods.subscribeIndex
@@ -477,6 +485,13 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       execute,
       refreshTrigger: ({ environmentId, input }) => {
+        if (tag === methods.checkMcpCompatibility) {
+          return Atom.make((get) => [
+            get(serverConfigValueAtom(environmentId)),
+            get(availabilityVersion(environmentId)),
+            get(featureInvalidation(environmentId)(tag)),
+          ]);
+        }
         if (
           tag === methods.listRolePresets ||
           tag === methods.listEligibleBotsForProject ||
@@ -689,6 +704,22 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       label: tag,
       tag,
       unavailable,
+      onSettled: ({ environmentId }, registry, exit) =>
+        Effect.sync(() => {
+          if (
+            (tag === methods.create ||
+              tag === methods.update ||
+              tag === methods.confirmCreateProposal ||
+              tag === methods.resume) &&
+            Exit.isFailure(exit) &&
+            botMcpIssues(exit.cause).length > 0
+          ) {
+            registry.update(
+              featureInvalidation(environmentId)(methods.checkMcpCompatibility),
+              (value) => value + 1,
+            );
+          }
+        }),
       onSuccess: (target, registry, result) =>
         Effect.sync(() => {
           const { environmentId, input } = target;
@@ -812,6 +843,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     },
     list: query(methods.list),
     get: getBot,
+    checkMcpCompatibility: query(methods.checkMcpCompatibility),
     // Reconciliation needs a fresh, single-shot read instead of a cached live query.
     getCreateReceipt: request(methods.getCreateReceipt),
     readCreateProposals: request(methods.listCreateProposals),

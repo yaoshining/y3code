@@ -23,6 +23,11 @@ import { BotAvatar } from "./BotAvatar";
 import { BotAvatarCandidates } from "./BotAvatarCandidates";
 import { BotAvatarGenerator } from "./BotAvatarGenerator";
 import { botCapabilityResult } from "./botCapability";
+import {
+  BotMcpCompatibilityNotice,
+  BotMcpServerStatus,
+  useBotMcpCompatibility,
+} from "./BotMcpCompatibility";
 import { BotCreateOutcomeNotice, useBotCreateOutcome } from "./BotCreateOutcome";
 import {
   BotCard,
@@ -132,12 +137,27 @@ function BotCreateProposalCard({
     providers,
     selection,
     proposal.permissionCeiling,
-    proposal.enabledMcpServers,
+    [],
     gateway,
   );
   const provider = providers.find(({ instanceId }) => selection.providerInstanceId === instanceId);
   const host = environments.find((entry) => entry.environmentId === environmentId);
   const projectIds = proposalProjectIds(proposal);
+  const compatibility = useBotMcpCompatibility(
+    environmentId,
+    !refine && !cancelled && !createdId && serverProposal.status === "pending"
+      ? {
+          providerInstanceId: selection.providerInstanceId,
+          model: selection.model,
+          permissionCeiling: proposal.permissionCeiling,
+          selectedServers: proposal.enabledMcpServers,
+          authorizedProjectIds: projectIds,
+        }
+      : null,
+  );
+  const proposedServers = [...compatibility.servers.values()].filter(({ name }) =>
+    proposal.enabledMcpServers.includes(name),
+  );
   const projectNames = projectIds.map(
     (id) =>
       projects.find((project) => project.environmentId === environmentId && project.id === id)
@@ -167,6 +187,7 @@ function BotCreateProposalCard({
     canConfirm &&
     !busy &&
     !creation.blocked &&
+    !compatibility.blocked &&
     serverProposal.status === "pending" &&
     capability === "supported" &&
     (!elevated || acknowledged);
@@ -174,6 +195,7 @@ function BotCreateProposalCard({
   function submit() {
     if (!confirmEnabled || lock.current) return;
     setConflicted(false);
+    compatibility.clearRejection();
     void creation.submit(
       { proposal },
       () =>
@@ -188,6 +210,7 @@ function BotCreateProposalCard({
           },
         }),
       (cause) => {
+        if (compatibility.showRejection(cause)) return true;
         if (!isBotProposalConflict(cause)) return false;
         setConflicted(true);
         onConflict();
@@ -331,6 +354,17 @@ function BotCreateProposalCard({
             <div className="wrap-anywhere">{gt`Skills: ${{ list: proposal.enabledSkills.join(", ") || gt`None` }}`}</div>
             <div className="wrap-anywhere">{gt`MCP allowlist: ${{ list: proposal.enabledMcpServers.join(", ") || gt`None` }}`}</div>
           </div>
+          {proposedServers.length > 0 && (
+            <ul className="grid max-h-32 gap-1.5 overflow-auto text-xs sm:grid-cols-2">
+              {proposedServers.map((server) => (
+                <li key={server.name} className="wrap-anywhere">
+                  <span className="font-medium">{server.name}</span>
+                  <BotMcpServerStatus server={server} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <BotMcpCompatibilityNotice compatibility={compatibility} />
           {candidates && (
             <BotAvatarCandidates
               environmentId={environmentId}

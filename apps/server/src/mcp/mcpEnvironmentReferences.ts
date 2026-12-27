@@ -36,6 +36,7 @@ export function environmentReferenceNames(servers: ReadonlyArray<ResolvedMcpServ
 export function expandEnvironmentReferences(
   servers: ReadonlyArray<ResolvedMcpServer>,
   lookup: (name: string) => string | undefined,
+  options?: { readonly requireNonBlank?: boolean },
 ): { readonly servers: ReadonlyArray<ResolvedMcpServer>; readonly missing: ReadonlyArray<string> } {
   const missing: string[] = [];
   const expanded = servers.flatMap((server): ReadonlyArray<ResolvedMcpServer> => {
@@ -43,6 +44,10 @@ export function expandEnvironmentReferences(
     const expand = (value: string) =>
       value.replace(REFERENCE, (_match, name: string, fallback: string | undefined) => {
         const variable = lookup(name);
+        if (options?.requireNonBlank && !variable?.trim()) {
+          if (!fallback?.trim()) unset.add(name);
+          return fallback ?? "";
+        }
         // As in a shell, a default also stands in for an empty variable.
         if (fallback !== undefined)
           return variable === undefined || variable === "" ? fallback : variable;

@@ -96,7 +96,7 @@ const assign = (job: bigint, process: bigint) =>
   call("AssignProcessToJobObject", [job, process], false) !== 0;
 
 // JobObjectBasicProcessIdList has two DWORD counts followed by pointer-sized process IDs.
-const jobPids = (job: bigint) => {
+const jobPids = (job: bigint, strict: boolean) => {
   const { DataType, load } = loadFfi();
   let capacity = 64;
   while (capacity <= 65536) {
@@ -117,6 +117,7 @@ const jobPids = (job: bigint) => {
     if (ok === 0 || count > capacity) break;
     return Array.from({ length: count }, (_, i) => Number(buffer.readBigUInt64LE(8 + i * 8)));
   }
+  if (strict) throw new Error("Could not query Windows job members.");
   return [];
 };
 
@@ -154,8 +155,10 @@ const assignDescendants = (job: bigint, rootPid: number, rootCreated: bigint) =>
  */
 export interface WindowsKillJob {
   readonly stop: () => void;
+  readonly requestStop: () => void;
+  readonly closeVerified: () => void;
   /** Processes in the job now, or none once it has been stopped. */
-  readonly pids: () => ReadonlyArray<number>;
+  readonly pids: (strict?: boolean) => ReadonlyArray<number>;
 }
 
 export function windowsKillJob(pid: number): WindowsKillJob | undefined {
@@ -176,15 +179,33 @@ export function windowsKillJob(pid: number): WindowsKillJob | undefined {
       } catch {}
     }
     let ended = false;
+    let terminating = false;
+    const requestStop = () => {
+      if (ended || terminating) return;
+      if (call("TerminateJobObject", [job, 1], false) === 0)
+        throw new Error("Could not terminate Windows job.");
+      terminating = true;
+    };
+    const closeVerified = () => {
+      if (ended) return;
+      if (call("CloseHandle", [job], false) === 0)
+        throw new Error("Could not close Windows job handle.");
+      ended = true;
+    };
     const stop = () => {
       if (ended) return;
-      ended = true;
       try {
         call("TerminateJobObject", [job, 1], false);
         call("CloseHandle", [job], false);
       } catch {}
+      ended = true;
     };
-    return { stop, pids: () => (ended ? [] : jobPids(job)) };
+    return {
+      stop,
+      requestStop,
+      closeVerified,
+      pids: (strict = false) => (ended ? [] : jobPids(job, strict)),
+    };
   } catch {
     return undefined;
   }

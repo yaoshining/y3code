@@ -17,6 +17,9 @@ import {
   TurnItemId,
   WS_METHODS,
   WsRpcGroup,
+  Y3_BOTS_WS_METHODS,
+  type BotCheckMcpCompatibilityInput,
+  type BotMcpCompatibilityReport,
   type VcsStatusStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -575,6 +578,12 @@ const handlers: Record<string, (input: never) => unknown> = {
       };
     }),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
+  [Y3_BOTS_WS_METHODS.checkMcpCompatibility]: ({
+    selectedServers,
+  }: BotCheckMcpCompatibilityInput) =>
+    Effect.succeed({
+      servers: selectedServers.map((name) => ({ name, status: "supported" })),
+    } satisfies BotMcpCompatibilityReport),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -737,6 +746,15 @@ export function publishFakeThread(thread: FakeThread, detail = false): void {
         { kind: "synchronized" },
       ]),
     );
+}
+
+export function setFakeMcpGatewayEnabled(mcpGatewayEnabled: boolean): void {
+  baseServerConfig = {
+    ...baseServerConfig,
+    settings: { ...baseServerConfig.settings, mcpGatewayEnabled },
+  };
+  for (const subscriber of configSubscribers)
+    Effect.runSync(Queue.offer(subscriber, configSnapshot()));
 }
 
 export function setFakeBotsEnabled(botsEnabled: boolean): void {

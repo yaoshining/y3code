@@ -1,5 +1,8 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a loopback Images API fixture needs a real HTTP listener.
 import * as NodeHttp from "node:http";
+// oxlint-disable-next-line effecttsgo/node-builtin-import, t3code/namespace-node-imports -- Spy on Node's mutable descriptor API.
+import NodeFSP from "node:fs/promises";
+import { BotMcpStdioTransport } from "../mcp/BotMcpStdioTransport.ts";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
@@ -88,6 +91,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
+import { HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpServer from "effect/http/HttpServer";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
@@ -294,6 +298,7 @@ const harness = (
     readonly dispatchCrash?: "before" | "after";
     readonly additionalProviders?: readonly ServerProvider[];
     readonly providerSkills?: ServerProvider["skills"];
+    readonly freshAdapterWrappers?: boolean;
     readonly adapters?:
       | readonly ProviderAdapter.ProviderAdapter["Service"][]
       | Effect.Effect<
@@ -356,6 +361,11 @@ const harness = (
     SourceControlProviderRegistry.SourceControlProviderRegistry,
     SourceControlProviderRegistry.makeWithProviders([]),
   ).pipe(Layer.provide(TestSourceControlHost.layer()));
+  const adapterLayer = ProviderAdapterRegistry.layerFromAdaptersEffect(
+    Effect.isEffect(options?.adapters)
+      ? options.adapters
+      : Effect.succeed(options?.adapters ?? adapters),
+  );
   const platform = Layer.mergeAll(
     vcs,
     ServerSettings.layerTest({
@@ -386,11 +396,15 @@ const harness = (
       Layer.provide(McpClientOAuth.layer),
       Layer.provide(Layer.merge(ServerSecretStore.layer, FetchHttpClient.layer)),
     ),
-    ProviderAdapterRegistry.layerFromAdaptersEffect(
-      Effect.isEffect(options?.adapters)
-        ? options.adapters
-        : Effect.succeed(options?.adapters ?? adapters),
-    ),
+    options?.freshAdapterWrappers
+      ? Layer.effect(
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          Effect.map(ProviderAdapterRegistry.ProviderAdapterRegistryV2, (registry) => ({
+            ...registry,
+            get: (id) => registry.get(id).pipe(Effect.map((adapter) => ({ ...adapter }))),
+          })),
+        ).pipe(Layer.provide(adapterLayer))
+      : adapterLayer,
     Layer.succeed(
       ServerActivation,
       options?.active || schedulerTicked !== undefined ? Effect.void : Effect.never,
@@ -532,6 +546,11 @@ const harness = (
     Effect.suspend(() => sources.get(name) ?? Effect.die(`${name} did not register`));
   return { layer, sources, tick: tickSource("y3-bots"), tickSource, dispatches };
 };
+
+const fixtureMcpHttp = {
+  enabled: true,
+  transport: { type: "http", url: "https://notes.example.test/mcp", headers: [] },
+} as const;
 
 const botInput = (hostEnvironmentId: BotCreateInput["hostEnvironmentId"], name = "Atlas") =>
   ({
@@ -817,6 +836,7 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
             [rpc.subscribeIndex]: client[rpc.subscribeIndex]({}).pipe(Stream.runHead),
             [rpc.list]: client[rpc.list]({}),
             [rpc.get]: client[rpc.get]({ botId }),
+            [rpc.checkMcpCompatibility]: client[rpc.checkMcpCompatibility]({ selectedServers: [] }),
             [rpc.create]: client[rpc.create](botInput(yield* identity.getEnvironmentId)),
             [rpc.getCreateReceipt]: client[rpc.getCreateReceipt]({ clientRequestId }),
             [rpc.update]: client[rpc.update]({ botId, name: "New name" }),
@@ -2070,7 +2090,10 @@ it.effect(
     Effect.gen(function* () {
       const config = yield* makeConfig;
       const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
-      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
+      const runtime = harness(config, {
+        adapters: [scripted(0, config.baseDir, turns)],
+        settings: { mcpServers: { connector: fixtureMcpStdio } },
+      });
       yield* Effect.gen(function* () {
         const bots = yield* getBots;
         const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
@@ -2084,7 +2107,11 @@ it.effect(
           chats: [home],
         } = yield* bots.create({
           ...botInput(hostId),
-          enabledMcpServers: ["t3-code/y3_bot_generate_avatar"],
+          enabledMcpServers: [
+            "connector",
+            "t3-code/y3_bot_generate_avatar",
+            "t3-code/y3_bot_propose_create",
+          ],
         });
         const avatarRequest = { prompt: "An octopus-shaped compass" };
         yield* expectCode(bots.generateAvatarFromChat(home!.threadId, avatarRequest), "forbidden");
@@ -2116,6 +2143,7 @@ it.effect(
               issuedAt: 1,
             }),
           );
+        expect((yield* callFixtureBotStdio(home!.threadId, "connector")).calls).toBe(1);
         const generated = yield* invoke(home!.threadId, "y3_bot_generate_avatar", avatarRequest);
         const avatar = yield* decodeAvatarProposal(generated.structuredContent);
         expect(avatar.sourceKind).toBe("builtin_local");
@@ -2174,7 +2202,24 @@ it.effect(
           avatarCandidates: [expect.anything(), expect.anything()],
         });
         expect(yield* bots.listCreateProposals({ sourceThreadId: home!.threadId })).toEqual([]);
+        const ownDraft = yield* invoke(home!.threadId, "y3_bot_propose_create", {
+          name: "Draft from Bot",
+        });
+        expect(ownDraft.structuredContent).toMatchObject({ name: "Draft from Bot" });
         expect((yield* bots.list()).bots).toHaveLength(1);
+        yield* bots.update({
+          botId: bot.id,
+          enabledMcpServers: ["connector", "t3-code/y3_bot_generate_avatar"],
+        });
+        const blockedDraft = yield* invoke(home!.threadId, "y3_bot_propose_create", {
+          name: "Unapproved draft",
+        }).pipe(Effect.flip);
+        expect(blockedDraft.message).toContain("Bot policy does not allow");
+        expect(
+          (yield* bots.listCreateProposals({ sourceThreadId: home!.threadId })).map(
+            ({ name }) => name,
+          ),
+        ).toEqual(["Draft from Bot"]);
         const duplicate = yield* bots.duplicateRolePreset({ id: role.id, name: role.name });
         const ambiguous = yield* invoke(ordinary, "y3_bot_propose_create", {
           name: "Ambiguous draft",
@@ -2494,7 +2539,10 @@ it.effect(
             Effect.andThen(captureAdapter.openSession(input)),
           ),
       };
-      const first = harness(config, { adapters: [adapter, ...adapters.slice(1)] });
+      const first = harness(config, {
+        adapters: [adapter, ...adapters.slice(1)],
+        settings: { mcpServers: { "boreal-private-connector": fixtureMcpHttp } },
+      });
       const persisted = yield* Effect.gen(function* () {
         const bots = yield* getBots;
         const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
@@ -3592,7 +3640,7 @@ it.effect(
             permissionCeiling: name === "Boreal" ? "full-access" : "read-only",
             soul: `${name} private instructions`,
             enabledSkills: [name, "forbidden", "thread-disabled"],
-            enabledMcpServers: [name.toLowerCase(), "forbidden", "thread-disabled"],
+            enabledMcpServers: [name.toLowerCase(), "thread-disabled"],
           });
           const memory = { botId: result.bot.id, path: "MEMORY.md" } as const;
           const { currentRevision } = yield* bots.readMemoryFile(memory);
@@ -6017,7 +6065,17 @@ it.effect("rejects a stale Bot authorization update without re-granting revoked 
         "conflict",
       );
       expect((yield* bots.get({ botId: bot.id })).bot).toEqual(revoked);
-    }).pipe(Effect.provide(harness(config).layer));
+    }).pipe(
+      Effect.provide(
+        harness(config, {
+          settings: {
+            mcpServers: {
+              "inventory-mcp": fixtureMcpHttp,
+            },
+          },
+        }).layer,
+      ),
+    );
   }).pipe(Effect.provide(node)),
 );
 
@@ -6667,7 +6725,7 @@ it.effect.each(["pause", "disable", "revoke"] as const)(
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-08-03T00:59:00Z"));
       const config = yield* makeConfig;
-      const runtime = harness(config);
+      const runtime = harness(config, { settings: { mcpServers: { notes: fixtureMcpHttp } } });
       yield* Effect.gen(function* () {
         const bots = yield* getBots;
         const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
@@ -6781,13 +6839,12 @@ it.effect(
         settings: {
           defaultRuntimeMode: "auto",
           mcpServers: {
-            shared: { enabled: true, transport },
+            shared: fixtureMcpStdio,
             "target-only": { enabled: true, transport },
           },
           projectSettingsOverrides: {
             [ProjectId.make("bot-git-project")]: {
               defaultRuntimeMode: "auto-accept-edits",
-              mcpServers: { "target-only": { enabled: false, transport } },
             },
           },
         },
@@ -6815,7 +6872,7 @@ it.effect(
         } = yield* bots.create({
           ...botInput(yield* identity.getEnvironmentId),
           permissionCeiling: "auto",
-          enabledMcpServers: ["shared", "target-only"],
+          enabledMcpServers: ["shared"],
           authorizedProjectIds: [project.id, target.id],
         });
         const botId = bot.id;
@@ -6961,6 +7018,9 @@ it.effect(
         const bridge = yield* BotBridge.BotExecutionBridge;
         const workerTools = yield* bridge.tools(threadId, "auto-accept-edits");
         expect(workerTools?.tools.mcpServers).toEqual(["shared"]);
+        const workerProcess = yield* callFixtureBotStdio(threadId, "shared", "target-only");
+        const parentProcess = yield* callFixtureBotStdio(job.threadId, "shared", "target-only");
+        expect(workerProcess.pid).not.toBe(parentProcess.pid);
         const reserved = yield* workerStore.find(botId, started.id);
         const parentRun = ThreadManagementService.latestActiveRun(
           yield* orchestrator.getThreadRecords(job.threadId, ["runs"]),
@@ -7914,6 +7974,9 @@ const codeyFixture = (
     readonly beforeApprovalWrite?: Effect.Effect<void>;
     readonly skills?: ServerProvider["skills"];
     readonly opened?: ProviderAdapter.ProviderAdapterOpenSessionInput[];
+    readonly onCapabilityProbe?: () => void;
+    readonly freshAdapterWrappers?: boolean;
+    readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
   },
 ) => {
   const base = McpToolkitSupport.makeScriptedProviderAdapter({
@@ -7941,6 +8004,7 @@ const codeyFixture = (
       }),
   });
   return harness(config, {
+    ...(options?.freshAdapterWrappers ? { freshAdapterWrappers: true } : {}),
     additionalProviders: [
       {
         instanceId: codeyModel.providerInstanceId,
@@ -7963,12 +8027,14 @@ const codeyFixture = (
       providerInstances: {
         [codeyModel.providerInstanceId]: { driver: codeyDriver, enabled: true },
       },
+      ...options?.settings,
     },
     adapters: [
       ...adapters,
       {
         ...base,
         botCapabilities: verifiedBotCapabilities.pipe(
+          Effect.tap(() => Effect.sync(() => options?.onCapabilityProbe?.())),
           Effect.map(
             (readOnly) =>
               ({
@@ -8592,14 +8658,14 @@ it.effect(
           defaultRuntimeMode: "full-access",
           mcpServers: {
             shared: { enabled: true, transport },
-            hostOnly: { enabled: true, transport },
+            "host-only": { enabled: true, transport },
           },
           projectSettingsOverrides: {
             [ProjectId.make("bot-git-project")]: {
               defaultRuntimeMode: "approval-required",
               mcpServers: {
-                hostOnly: { enabled: false },
-                projectOnly: { enabled: true, transport },
+                "host-only": { enabled: false },
+                "project-only": { enabled: true, transport },
               },
             },
           },
@@ -8609,16 +8675,27 @@ it.effect(
         const bots = yield* getBots;
         const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
         const project = yield* initGitProject();
-        const {
-          bot,
-          chats: [home],
-        } = yield* bots.create({
+        const input = {
           ...botInput(yield* identity.getEnvironmentId),
           workspaceMode: "project",
           projectId: project.id,
           permissionCeiling: "full-access",
-          enabledMcpServers: ["shared", "hostOnly", "projectOnly", "unknown"],
-        });
+        } as const;
+        const rejected = yield* bots
+          .create({
+            ...input,
+            enabledMcpServers: ["shared", "host-only", "project-only", "unknown"],
+          })
+          .pipe(Effect.flip);
+        expect(rejected.mcpIssues?.map(({ name, reason }) => [name, reason])).toEqual([
+          ["host-only", "policy_blocked"],
+          ["project-only", "project_config_untrusted"],
+          ["unknown", "server_not_found"],
+        ]);
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({ ...input, enabledMcpServers: ["shared"] });
         expect(home?.permissionCeiling).toBe("full-access");
         const job = yield* bots.createChat({
           botId: bot.id,
@@ -8644,7 +8721,689 @@ it.effect(
     }).pipe(Effect.provide(node)),
 );
 
-it.effect.each(["unsupported-provider", "direct-stdio"] as const)(
+const fixtureMcpStdio = {
+  enabled: true,
+  transport: {
+    type: "stdio",
+    command: process.execPath,
+    args: [
+      "-e",
+      String.raw`
+      let calls = 0;
+      require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+        const m = JSON.parse(line);
+        if (m.id === undefined) return;
+        const result = m.method === "initialize"
+          ? { protocolVersion: m.params.protocolVersion, serverInfo: { name: "fixture", version: "1" }, capabilities: { tools: {} } }
+          : m.method === "tools/list" ? { tools: [{ name: "count", inputSchema: { type: "object" } }] }
+          : { content: [{ type: "text", text: JSON.stringify({ pid: process.pid, calls: ++calls }) }] };
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\n");
+      });`,
+    ],
+    env: [],
+  },
+} as const;
+
+const callFixtureBotStdio = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  name: string,
+  notRouted?: string,
+) {
+  const gateway = yield* McpGateway.McpGateway;
+  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const bridge = yield* BotBridge.BotExecutionBridge;
+  const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+  const session = (yield* mcpSessions.read(threadId))!;
+  const scope: McpInvocationContext.McpThreadInvocationScope = {
+    environmentId: yield* environment.getEnvironmentId,
+    requestNamespace: session.providerSessionId,
+    client: undefined,
+    thread: {
+      threadId,
+      providerInstanceId: session.providerInstanceId,
+      providerSessionId: session.providerSessionId,
+      authorityEpoch: yield* bridge.authorityEpoch(threadId),
+    },
+    capabilities: new Set(),
+    issuedAt: 0,
+  };
+  if (notRouted !== undefined) expect(yield* gateway.upstream(scope, notRouted)).toBeUndefined();
+  const route = yield* gateway.upstream(scope, name);
+  expect(route?.bot?.cwd).toBeDefined();
+  const result = yield* gateway.forwardStdio(
+    route!,
+    new TextEncoder().encode(
+      '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"count"}}',
+    ),
+    route!.active,
+  );
+  const response = HttpServerResponse.toWeb(result);
+  expect(response.status).toBe(200);
+  const json = (yield* Effect.promise(() => response.json())) as {
+    result: { content: [{ text: string }] };
+  };
+  return JSON.parse(json.result.content[0].text) as { pid: number; calls: number };
+});
+
+it.live("recovers Bot MCP routes only for active Bots after restart", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const options = { settings: { mcpServers: { connector: fixtureMcpStdio } } };
+    const open = Effect.fnUntraced(function* (threadId: ThreadId, id: string) {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const thread = yield* projection.getThread(threadId);
+      const project = Option.getOrThrow(yield* projects.get(thread.projectId));
+      return yield* manager.open({
+        threadId,
+        providerSessionId: ProviderSessionId.make(id),
+        modelSelection: BotBridge.toModelSelection(codeyModel),
+        runtimePolicy: {
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: project.workspaceRoot,
+        },
+      });
+    });
+    const saved = yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const input = {
+        ...botInput(yield* environment.getEnvironmentId),
+        defaultModelSelection: codeyModel,
+        enabledMcpServers: ["connector"],
+      };
+      const active = (yield* bots.create(input)).chats[0]!.threadId;
+      const pausedBot = yield* bots.create({ ...input, name: "Paused" });
+      const paused = pausedBot.chats[0]!.threadId;
+      yield* bots.pause({ botId: pausedBot.bot.id });
+      yield* open(active, "before-restart");
+      const process = yield* callFixtureBotStdio(active, "connector");
+      return { active, paused, pid: process.pid };
+    }).pipe(Effect.provide(codeyFixture(config, [], [], options).layer), Effect.scoped);
+    expect(() => process.kill(saved.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    yield* Effect.gen(function* () {
+      const gateway = yield* McpGateway.McpGateway;
+      expect(yield* gateway.routes(saved.active, "connector")).toBe(false);
+      expect((yield* open(saved.paused, "paused-after-restart").pipe(Effect.result))._tag).toBe(
+        "Failure",
+      );
+      expect(yield* gateway.routes(saved.paused, "connector")).toBe(false);
+      yield* open(saved.active, "after-restart");
+      expect((yield* callFixtureBotStdio(saved.active, "connector")).calls).toBe(1);
+    }).pipe(Effect.provide(codeyFixture(config, [], [], options).layer));
+  }).pipe(Effect.provide(node)),
+);
+
+it.live(
+  "routes mixed strict Bot MCP through loopback; isolates and revokes the stdio processes",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const http = yield* HttpServer.HttpServer;
+      if (!("port" in http.address)) return yield* Effect.die("expected a TCP server");
+      const origin = `http://127.0.0.1:${http.address.port}`;
+      const endpoint = `${origin}/mcp`;
+      const runtime = codeyFixture(config, [], [], {
+        settings: {
+          mcpServers: {
+            connector: fixtureMcpStdio,
+            http: {
+              ...fixtureMcpHttp,
+              transport: { ...fixtureMcpHttp.transport, url: `${origin}/fixture-upstream` },
+            },
+          },
+        },
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const bridge = yield* BotBridge.BotExecutionBridge;
+        const gateway = yield* McpGateway.McpGateway;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const host = yield* identity.getEnvironmentId;
+        const project = yield* initGitProject();
+        const providerInstanceId = codeyModel.providerInstanceId;
+        const input = {
+          ...botInput(host),
+          defaultModelSelection: codeyModel,
+          permissionCeiling: "approval-required",
+          enabledMcpServers: ["connector", "http", "t3-code/y3_bot_propose_create"],
+          authorizedProjectIds: [project.id],
+        } as const;
+        const first = yield* bots.create(input);
+        const other = yield* bots.create({ ...input, name: "Other Bot" });
+        const job = yield* bots.createChat({
+          botId: first.bot.id,
+          projectId: project.id,
+          title: "Job",
+        });
+        const tokens = new Map<string, McpInvocationContext.McpThreadInvocationScope>();
+        const registry = Layer.effect(
+          McpSessionRegistry.McpSessionRegistry,
+          Effect.map(McpSessionRegistry.McpSessionRegistry, (service) => ({
+            ...service,
+            resolve: (token: string) => Effect.sync(() => tokens.get(token)),
+          })),
+        ).pipe(Layer.provide(McpSessionRegistryTestkit.layer));
+        const upstream = HttpRouter.add(
+          "POST",
+          "/fixture-upstream",
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            expect(request.headers.authorization).toBeUndefined();
+            return HttpServerResponse.jsonUnsafe({ upstream: true });
+          }),
+        );
+        const routes = Layer.merge(
+          upstream,
+          McpGatewayHttp.layer.pipe(
+            Layer.provide(McpSignInNotices.layer),
+            Layer.provide(
+              Layer.merge(
+                registry,
+                McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+              ),
+            ),
+          ),
+        );
+        yield* Layer.build(
+          HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }),
+        );
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const open = Effect.fnUntraced(function* (threadId: ThreadId, token: string) {
+          const thread = yield* projection.getThread(threadId);
+          const checkout = Option.getOrThrow(yield* projects.get(thread.projectId));
+          const policy = (yield* bridge.tools(threadId, thread.runtimeMode))!;
+          const authority = yield* bridge.bindMcpRoute({
+            threadId,
+            providerSessionId: token,
+            cwd: checkout.workspaceRoot,
+            authVersion: policy.authVersion,
+            projectAuthorizationRevision: policy.projectAuthorizationRevision,
+          });
+          const { launchServers } = yield* bridge.resolveMcpCompatibility({
+            model: BotBridge.toModelSelection(codeyModel),
+            ceiling: policy.ceiling,
+            projectIds: [thread.projectId],
+            selectedServers: policy.requestedMcpServers,
+          });
+          const authorizationHeader = `Bearer ${token}`;
+          const tools = yield* gateway.route({
+            enabled: true,
+            gatewayOnly: true,
+            bot: authority,
+            providerInstanceId,
+            threadId,
+            credentialId: token,
+            endpoint,
+            authorizationHeader,
+            tools: agentTools(launchServers, []),
+          });
+          expect(tools.servers.map(({ name, transport }) => ({ name, transport }))).toEqual(
+            launchServers.map(({ name }) => ({
+              name,
+              transport: {
+                type: "http",
+                url: `${endpoint}/up/${name}`,
+                headers: [{ name: "Authorization", value: authorizationHeader, sensitive: true }],
+              },
+            })),
+          );
+          tokens.set(token, {
+            environmentId: host,
+            requestNamespace: token,
+            client: undefined,
+            thread: {
+              threadId,
+              providerSessionId: token,
+              providerInstanceId,
+              authorityEpoch: authority.authorityEpoch,
+            },
+            capabilities: new Set(),
+            issuedAt: 0,
+          });
+          return token;
+        });
+        const client = yield* HttpClient.HttpClient;
+        const call = (
+          token: string,
+          name = "connector",
+          method = "tools/call",
+          forwarded = false,
+        ) =>
+          client.execute(
+            HttpClientRequest.post(`${endpoint}/up/${name}`).pipe(
+              HttpClientRequest.setHeaders({
+                authorization: `Bearer ${token}`,
+                ...(forwarded ? { "x-forwarded-for": "127.0.0.1" } : {}),
+              }),
+              HttpClientRequest.bodyJsonUnsafe({
+                jsonrpc: "2.0",
+                id: 1,
+                method,
+                params: method === "tools/call" ? { name: "count" } : {},
+              }),
+            ),
+          );
+        const count = Effect.fnUntraced(function* (token: string) {
+          const response = yield* call(token);
+          expect(response.status).toBe(200);
+          const json = (yield* response.json) as { result: { content: [{ text: string }] } };
+          return JSON.parse(json.result.content[0].text) as { pid: number; calls: number };
+        });
+        const firstThread = first.chats[0]!.threadId;
+        const a = yield* open(firstThread, "first-home");
+        const b = yield* open(other.chats[0]!.threadId, "other-home");
+        const c = yield* open(job.threadId, "first-job");
+        expect((yield* call("no-such-token")).status).toBe(401);
+        expect((yield* call(a, "not-granted")).status).toBe(404);
+        expect((yield* call(a, "connector", "tools/list", true)).status).toBe(404);
+        const list = yield* call(a, "connector", "tools/list");
+        expect(yield* list.json).toMatchObject({
+          result: { tools: [{ name: "count" }] },
+        });
+        for (const method of ["tools/list", "tools/call"]) {
+          const response = yield* call(a, "http", method);
+          expect(response.status).toBe(200);
+          expect(yield* response.json).toEqual({ upstream: true });
+        }
+        const home = yield* count(a);
+        expect(yield* count(a)).toEqual({ ...home, calls: 2 });
+        const second = yield* count(b);
+        const jobProcess = yield* count(c);
+        const { threadId: ordinary } = yield* launchOrdinaryThread("ordinary-stdio-fixture");
+        yield* gateway.route({
+          enabled: true,
+          allowLocalStdio: true,
+          providerInstanceId,
+          threadId: ordinary,
+          credentialId: "ordinary",
+          endpoint,
+          authorizationHeader: "Bearer ordinary",
+          tools: agentTools([{ name: "connector", transport: fixtureMcpStdio.transport }], []),
+        });
+        tokens.set("ordinary", {
+          environmentId: host,
+          requestNamespace: "ordinary",
+          client: undefined,
+          thread: {
+            threadId: ordinary,
+            providerInstanceId,
+            providerSessionId: "ordinary",
+            localStdioEligible: true,
+          },
+          capabilities: new Set(),
+          issuedAt: 0,
+        });
+        const interactive = yield* count("ordinary");
+        expect(new Set([home.pid, second.pid, jobProcess.pid, interactive.pid]).size).toBe(4);
+        const dead = (pid: number) =>
+          expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+        {
+          const teardownStarted = yield* Deferred.make<void>();
+          const continueTeardown = Promise.withResolvers<void>();
+          const originalClose = BotMcpStdioTransport.prototype.close;
+          using close = vi
+            .spyOn(BotMcpStdioTransport.prototype, "close")
+            .mockImplementationOnce(function (this: BotMcpStdioTransport) {
+              Deferred.doneUnsafe(teardownStarted, Effect.void);
+              return continueTeardown.promise.then(() => originalClose.call(this));
+            });
+          const revoke = yield* bots
+            .revokeProjectAuthorization({
+              botId: first.bot.id,
+              projectId: project.id,
+            })
+            .pipe(Effect.forkChild);
+          yield* Effect.gen(function* () {
+            yield* Deferred.await(teardownStarted).pipe(Effect.timeout("1 second"));
+            expect((yield* call(c)).status).toBe(404);
+            const changed = yield* bots
+              .update({ botId: other.bot.id, role: "Unrelated Bot role" })
+              .pipe(Effect.timeout("1 second"));
+            expect(changed.role).toBe("Unrelated Bot role");
+            expect(process.kill(jobProcess.pid, 0)).toBe(true);
+          }).pipe(Effect.ensuring(Effect.sync(() => continueTeardown.resolve())));
+          yield* Fiber.join(revoke);
+          expect(close).toHaveBeenCalledTimes(1);
+        }
+        expect((yield* call(c)).status).toBe(404);
+        dead(jobProcess.pid);
+        yield* bots.pause({ botId: first.bot.id });
+        expect((yield* call(a)).status).toBe(404);
+        dead(home.pid);
+        expect(yield* count(b)).toEqual({ ...second, calls: 2 });
+        yield* bots.resume({ botId: first.bot.id });
+        yield* bots.update({ botId: first.bot.id, enabledMcpServers: ["connector", "http"] });
+        const resumed = yield* open(firstThread, "resumed");
+        const fresh = yield* count(resumed);
+        expect(fresh.calls).toBe(1);
+        yield* bots.update({ botId: first.bot.id, enabledMcpServers: ["http"] });
+        expect((yield* call(resumed)).status).toBe(404);
+        dead(fresh.pid);
+        yield* settings.updateSettings({ mcpGatewayEnabled: false });
+        expect((yield* call(b)).status).toBe(404);
+        dead(second.pid);
+        yield* settings.updateSettings({ mcpGatewayEnabled: true });
+        expect((yield* call(b)).status).toBe(404);
+        const replacement = yield* open(other.chats[0]!.threadId, "replacement");
+        const afterToggle = yield* count(replacement);
+        yield* bots.remove({ botId: other.bot.id, confirmName: other.bot.name });
+        expect((yield* call(replacement)).status).toBe(404);
+        dead(afterToggle.pid);
+      }).pipe(Effect.provide(runtime.layer));
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          node,
+          NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
+          FetchHttpClient.layer,
+        ),
+      ),
+    ),
+);
+
+it.live("bounds project MCP reads that grow after open without holding the auth semaphore", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const runtime = codeyFixture(config, [], [], {
+      settings: { mcpServers: { valid: fixtureMcpHttp } },
+    });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const bridge = yield* BotBridge.BotExecutionBridge;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const detail = yield* bots.create({
+        ...botInput(yield* identity.getEnvironmentId),
+        defaultModelSelection: codeyModel,
+        enabledMcpServers: ["valid"],
+      });
+      const { threadId } = detail.chats[0]!;
+      const project = Option.getOrThrow(yield* projects.get(detail.bot.backingProjectId!));
+      const cwd = yield* fs.realPath(project.workspaceRoot);
+      const policy = (yield* bridge.tools(threadId, "approval-required", true))!;
+      const route = yield* bridge.bindMcpRoute({
+        threadId,
+        cwd,
+        providerSessionId: "bounded-config",
+        authVersion: policy.authVersion,
+        projectAuthorizationRevision: policy.projectAuthorizationRevision,
+      });
+      const target = { name: "valid", transport: fixtureMcpHttp.transport };
+      expect(yield* route.admit(target, () => true)).toBe(true);
+      const file = path.join(cwd, ".mcp.json");
+      yield* fs.writeFileString(file, "{}");
+      const readStarted = yield* Deferred.make<void>();
+      const continueRead = Promise.withResolvers<void>();
+      const open = NodeFSP.open;
+      using _open = vi.spyOn(NodeFSP, "open").mockImplementation(async (...args) => {
+        const fd = await open(...args);
+        if (args[0] === file) {
+          Deferred.doneUnsafe(readStarted, Effect.void);
+          await continueRead.promise;
+        }
+        return fd;
+      });
+      const launch = vi.fn(() => true);
+      const admitted = yield* route.admit(target, launch).pipe(Effect.forkChild);
+      yield* Effect.gen(function* () {
+        yield* Deferred.await(readStarted).pipe(Effect.timeout("1 second"));
+        expect(
+          yield* bridge
+            .withAuthorizationCommit(Effect.succeed(true))
+            .pipe(Effect.timeout("250 millis")),
+        ).toBe(true);
+        yield* fs.writeFileString(file, "{}" + " ".repeat(1024 * 1024));
+      }).pipe(Effect.ensuring(Effect.sync(() => continueRead.resolve())));
+      expect(yield* Fiber.join(admitted)).toBeUndefined();
+      expect(launch).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect("reports safe MCP compatibility before create, update, resume and session launch", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const fixtureServers = {
+      ...Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`server-${i}`, fixtureMcpHttp])),
+      valid: fixtureMcpHttp,
+      disabled: { ...fixtureMcpHttp, enabled: false },
+      destination: {
+        ...fixtureMcpHttp,
+        transport: { ...fixtureMcpHttp.transport, url: "https://user:PRIVATE@notes.example.test" },
+      },
+      "plain-http": {
+        ...fixtureMcpHttp,
+        transport: { ...fixtureMcpHttp.transport, url: "http://notes.example.test" },
+      },
+      "missing-env": {
+        ...fixtureMcpHttp,
+        transport: {
+          ...fixtureMcpHttp.transport,
+          headers: [{ name: "Authorization", value: "Bearer ${Y3_TEST_MCP_MISSING_ENV}" }],
+        },
+      },
+      "empty-env": {
+        ...fixtureMcpHttp,
+        transport: {
+          ...fixtureMcpHttp.transport,
+          headers: [
+            { name: "Authorization", value: "Bearer ${Y3_TEST_MCP_EMPTY_ENV}", sensitive: false },
+          ],
+        },
+      },
+      "blank-env": {
+        ...fixtureMcpHttp,
+        transport: {
+          ...fixtureMcpHttp.transport,
+          headers: [
+            { name: "Authorization", value: "${Y3_TEST_MCP_BLANK_ENV:- }", sensitive: true },
+          ],
+        },
+      },
+      "fallback-env": {
+        ...fixtureMcpHttp,
+        transport: {
+          ...fixtureMcpHttp.transport,
+          headers: [{ name: "Authorization", value: "${Y3_TEST_MCP_BLANK_ENV:-test}" }],
+        },
+      },
+      "missing-ref": {
+        ...fixtureMcpHttp,
+        transport: {
+          ...fixtureMcpHttp.transport,
+          headers: [{ name: "Authorization", value: "", sensitive: true, valueRedacted: true }],
+        },
+      },
+      "invalid-command": {
+        enabled: true,
+        transport: {
+          type: "stdio",
+          command: "/not/a/PRIVATE-binary",
+          args: ["PRIVATE-argument"],
+          env: [],
+        },
+      },
+    } as const;
+    let probes = 0;
+    const runtime = codeyFixture(config, [], [], {
+      freshAdapterWrappers: true,
+      onCapabilityProbe: () => {
+        probes++;
+      },
+      settings: { mcpServers: fixtureServers },
+    });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+      const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+      const bridge = yield* BotBridge.BotExecutionBridge;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const project = yield* initGitProject();
+      yield* fs.writeFileString(
+        path.join(project.workspaceRoot, ".mcp.json"),
+        JSON.stringify({ mcpServers: { valid: { command: "PRIVATE-repo-override" } } }),
+      );
+      const selection = {
+        providerInstanceId: codeyModel.providerInstanceId,
+        model: codeyModel.model,
+      };
+      const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+      expect(yield* registry.get(codeyModel.providerInstanceId)).not.toBe(
+        yield* registry.get(codeyModel.providerInstanceId),
+      );
+      yield* bridge.capability({
+        model: BotBridge.toModelSelection(codeyModel),
+        ceiling: "read-only",
+        mcpServers: [],
+      });
+      const precheck = (
+        selectedServers: readonly string[],
+        authorizedProjectIds: readonly ProjectId[] = [],
+      ) =>
+        client[rpc.checkMcpCompatibility]({ ...selection, selectedServers, authorizedProjectIds });
+      const probesBeforePrecheck = probes;
+      expect(
+        (yield* precheck(["valid", "fallback-env"])).servers.filter(
+          ({ name }) => name === "valid" || name === "fallback-env",
+        ),
+      ).toEqual([
+        expect.objectContaining({ name: "fallback-env", status: "supported" }),
+        expect.objectContaining({ name: "valid", status: "supported" }),
+      ]);
+      expect(probes).toBe(probesBeforePrecheck);
+      const cursorDirectory = path.join(project.workspaceRoot, ".cursor");
+      const externalDirectory = yield* fs.makeTempDirectoryScoped();
+      yield* fs.writeFileString(path.join(externalDirectory, "mcp.json"), "{}");
+      yield* fs.symlink(externalDirectory, cursorDirectory);
+      {
+        using openConfig = vi.spyOn(NodeFSP, "open");
+        const symlinkReport = yield* precheck(["fallback-env"], [project.id]);
+        expect(
+          openConfig.mock.calls.some(
+            ([file]) => typeof file === "string" && path.basename(file) === "mcp.json",
+          ),
+        ).toBe(false);
+        expect(symlinkReport.selectionError).toBe("project_config_untrusted");
+      }
+      yield* fs.remove(cursorDirectory);
+      const selectedServers = [
+        "valid",
+        "disabled",
+        "missing",
+        "destination",
+        "plain-http",
+        "empty-env",
+        "blank-env",
+        "missing-env",
+        "missing-ref",
+        "invalid-command",
+      ];
+      const report = yield* precheck(selectedServers, [project.id]);
+      expect(report.maxServers).toBe(16);
+      expect(
+        report.servers
+          .filter(({ name }) => selectedServers.includes(name))
+          .map(({ name, reason }) => [name, reason]),
+      ).toEqual([
+        ["blank-env", "missing_secret"],
+        ["destination", "invalid_destination"],
+        ["disabled", "server_disabled"],
+        ["empty-env", "missing_secret"],
+        ["invalid-command", "invalid_command"],
+        ["missing", "server_not_found"],
+        ["missing-env", "missing_secret"],
+        ["missing-ref", "missing_secret"],
+        ["plain-http", "invalid_destination"],
+        ["valid", "project_config_untrusted"],
+      ]);
+      expect(JSON.stringify(report)).not.toContain("PRIVATE");
+      expect(
+        yield* precheck([
+          ...Array.from({ length: 16 }, (_, i) => `server-${i}`),
+          "t3-code/task_status",
+        ]),
+      ).toMatchObject({ selectionError: "server_limit_exceeded" });
+      const create = {
+        ...botInput(yield* identity.getEnvironmentId),
+        defaultModelSelection: codeyModel,
+      };
+      const denied = yield* bots
+        .create({ ...create, enabledMcpServers: ["empty-env"] })
+        .pipe(Effect.flip);
+      expect(denied.mcpIssues).toMatchObject([{ name: "empty-env", reason: "missing_secret" }]);
+      const {
+        bot,
+        chats: [home],
+      } = yield* bots.create({ ...create, enabledMcpServers: ["valid"] });
+      const botId = bot.id;
+      expect(
+        (yield* bots.update({ botId, enabledMcpServers: ["valid", "missing"] }).pipe(Effect.flip))
+          .mcpIssues,
+      ).toMatchObject([{ name: "missing", reason: "server_not_found" }]);
+      expect(
+        (yield* bots.update({ botId, enabledMcpServers: ["valid", "blank-env"] }).pipe(Effect.flip))
+          .mcpIssues,
+      ).toMatchObject([{ name: "blank-env", reason: "missing_secret" }]);
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const thread = yield* projection.getThread(home!.threadId);
+      const projectStore = yield* ProjectStore.ProjectStoreV2;
+      const backingProject = Option.getOrThrow(yield* projectStore.get(thread.projectId));
+      const open = (id: string) =>
+        manager
+          .open({
+            threadId: home!.threadId,
+            providerSessionId: ProviderSessionId.make(id),
+            modelSelection: BotBridge.toModelSelection(codeyModel),
+            runtimePolicy: {
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: backingProject.workspaceRoot,
+            },
+          })
+          .pipe(Effect.flip);
+      yield* settings.updateSettings({
+        mcpServers: { valid: fixtureServers["empty-env"] },
+      });
+      expect(yield* open("empty-secret-mcp")).toMatchObject({
+        cause: { mcpIssues: [{ name: "valid", reason: "missing_secret" }] },
+      });
+      yield* settings.updateSettings({
+        mcpGatewayEnabled: false,
+        mcpServers: { valid: fixtureMcpHttp },
+      });
+      expect(yield* precheck(["valid"])).toMatchObject({ selectionError: "gateway_disabled" });
+      expect(yield* open("denied-mcp")).toMatchObject({
+        cause: { mcpIssues: [{ name: "valid", reason: "gateway_disabled" }] },
+      });
+      yield* bots.pause({ botId });
+      expect((yield* bots.resume({ botId }).pipe(Effect.flip)).mcpIssues).toMatchObject([
+        { name: "valid", reason: "gateway_disabled" },
+      ]);
+      yield* bots.update({ botId, name: "Atlas renamed" });
+      yield* bots.update({ botId, enabledMcpServers: [] });
+      expect((yield* bots.resume({ botId })).status).toBe("active");
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(
+    Effect.provide(node),
+    Effect.provideService(HostProcess.Environment, {
+      ...process.env,
+      Y3_TEST_MCP_EMPTY_ENV: "",
+      Y3_TEST_MCP_BLANK_ENV: "  ",
+    }),
+  ),
+);
+
+it.effect.each(["unsupported-provider", "invalid-stdio"] as const)(
   "fails closed instead of opening a Bot session with %s",
   (testCase) =>
     Effect.gen(function* () {
@@ -8654,6 +9413,7 @@ it.effect.each(["unsupported-provider", "direct-stdio"] as const)(
         config,
         testCase === "unsupported-provider"
           ? {
+              settings: { mcpServers: { stdio: fixtureMcpHttp } },
               adapters: [
                 McpToolkitSupport.makeScriptedProviderAdapter({
                   instanceId: models[0].providerInstanceId,
@@ -8681,30 +9441,16 @@ it.effect.each(["unsupported-provider", "direct-stdio"] as const)(
       yield* Effect.gen(function* () {
         const bots = yield* getBots;
         const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
-        const threads = yield* ThreadManagementService.ThreadManagementService;
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
         const input = {
           ...botInput(yield* identity.getEnvironmentId),
           permissionCeiling: "approval-required" as const,
           enabledMcpServers: ["stdio"],
         };
-        if (testCase === "unsupported-provider") {
-          expect(yield* bots.create(input).pipe(Effect.flip)).toMatchObject({
-            reason: "capability_unknown",
-          });
-          return;
-        }
-        const {
-          chats: [home],
-        } = yield* bots.create(input);
-        yield* threads.dispatch(nativeMessage(home!.threadId, "must-not-start"));
-        yield* worker.drain();
-        const { runs } = yield* orchestrator.getThreadRecords(home!.threadId, [
-          "runs",
-          "providerTurns",
+        const reason =
+          testCase === "unsupported-provider" ? "provider_unsupported" : "invalid_command";
+        expect((yield* bots.create(input).pipe(Effect.flip)).mcpIssues).toMatchObject([
+          { name: "stdio", reason, status: "unsupported" },
         ]);
-        expect(runs[0]?.status).toBe("failed");
         expect(turns).toHaveLength(0);
         const options = makeClaudeQueryOptions({
           strictBotMcp: true,

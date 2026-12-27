@@ -161,11 +161,11 @@ const makeHandler = Effect.gen(function* () {
     const route = yield* gateway.upstream(scope, name);
     const allowed =
       route !== undefined &&
-      (yield* stillAllowed(
-        scope.thread.threadId,
-        route.upstream,
-        scope.thread.authorityEpoch ?? 0,
-      ));
+      (yield* route.bot === undefined
+        ? stillAllowed(scope.thread.threadId, route.upstream, scope.thread.authorityEpoch ?? 0)
+        : route.bot
+            .admit(route.upstream, () => route.isActiveNow?.() === true)
+            .pipe(Effect.map((allowed) => allowed === true)));
     if (route === undefined || !allowed) {
       yield* Effect.logWarning("mcp-gateway.refused", {
         threadId: scope.thread.threadId,
@@ -198,8 +198,10 @@ const makeHandler = Effect.gen(function* () {
     if (upstream.transport.type === "stdio") {
       if (
         !isDirectLoopbackRequest(request) ||
-        scope.thread.localStdioEligible !== true ||
-        scope.thread.subagent === true
+        (route.bot === undefined &&
+          (scope.thread.localStdioEligible !== true ||
+            scope.thread.subagent === true ||
+            (yield* bots.ownsThread(scope.thread.threadId))))
       )
         return HttpServerResponse.empty({ status: 404 });
       if (method !== "POST" || body === undefined) {
@@ -210,10 +212,14 @@ const makeHandler = Effect.gen(function* () {
         return (
           current?.thread.providerSessionId === scope.thread.providerSessionId &&
           (yield* route.active) &&
-          (yield* stillAllowed(scope.thread.threadId, upstream, current.thread.authorityEpoch ?? 0))
+          (yield* route.bot === undefined
+            ? stillAllowed(scope.thread.threadId, upstream, current.thread.authorityEpoch ?? 0)
+            : route.bot
+                .admit(upstream, () => route.isActiveNow?.() === true)
+                .pipe(Effect.map((allowed) => allowed === true)))
         );
       });
-      return yield* gateway.forwardStdio(route, upstream.transport, body, authorized);
+      return yield* gateway.forwardStdio(route, body, authorized);
     }
     const httpUpstream = { name: upstream.name, transport: upstream.transport };
 
@@ -276,7 +282,11 @@ const makeHandler = Effect.gen(function* () {
         current?.thread.providerSessionId === scope.thread.providerSessionId &&
         current.thread.threadId === scope.thread.threadId &&
         (yield* route.active) &&
-        (yield* stillAllowed(scope.thread.threadId, upstream, current.thread.authorityEpoch ?? 0))
+        (yield* route.bot === undefined
+          ? stillAllowed(scope.thread.threadId, upstream, current.thread.authorityEpoch ?? 0)
+          : route.bot
+              .admit(upstream, () => route.isActiveNow?.() === true)
+              .pipe(Effect.map((allowed) => allowed === true)))
       );
     });
     const revokedResponse = HttpServerResponse.empty({ status: 404 });
@@ -357,11 +367,16 @@ const layerPolicyWatch = Layer.effectDiscard(
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     yield* settings.streamChanges.pipe(
       Stream.runForEach((snapshot) =>
-        gateway.policyChanged((threadId, target) =>
-          projections.getThreadShell(threadId).pipe(
-            Effect.map((thread) => gatewayStillAllows(snapshot, thread, target)),
-            Effect.orElseSucceed(() => false),
+        (snapshot.mcpGatewayEnabled ? Effect.void : gateway.revokeBotRoutes()).pipe(
+          Effect.onExit(() =>
+            gateway.policyChanged((threadId, target) =>
+              projections.getThreadShell(threadId).pipe(
+                Effect.map((thread) => gatewayStillAllows(snapshot, thread, target)),
+                Effect.orElseSucceed(() => false),
+              ),
+            ),
           ),
+          Effect.catch((cause) => Effect.logWarning(cause.message)),
         ),
       ),
       Effect.forkScoped,

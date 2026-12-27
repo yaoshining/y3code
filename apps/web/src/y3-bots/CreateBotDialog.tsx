@@ -54,6 +54,7 @@ import {
   useBotGatewayAvailable,
   useBotProviders,
 } from "./BotControls";
+import { BotMcpCompatibilityNotice, useBotMcpCompatibility } from "./BotMcpCompatibility";
 import { BotRolePresetsDialog } from "./BotRolePresetsDialog";
 import { useBotsEnabledHosts, useBotWritableHosts, y3Bots } from "./state";
 import { useCopyBotAvatarCandidate } from "./useBotAvatarUpload";
@@ -153,6 +154,19 @@ export function CreateBotDialog({
     ceiling,
     avatarStylePrompt,
   } = draft;
+  const compatibility = useBotMcpCompatibility(
+    environmentId,
+    {
+      ...(selection && {
+        providerInstanceId: selection.providerInstanceId,
+        model: selection.model,
+      }),
+      permissionCeiling: ceiling,
+      authorizedProjectIds,
+      selectedServers: servers,
+    },
+    true,
+  );
   const refreshStamp = useAtomValue(providerManualRefreshStampAtom(environmentId));
   const rejectionKey = JSON.stringify([
     environmentId,
@@ -168,7 +182,7 @@ export function CreateBotDialog({
   } | null>(null);
   const liveReason = rejection?.key === rejectionKey ? rejection.reason : undefined;
   const capability =
-    liveReason ?? botCapabilityResult(providers, selection, ceiling, servers, gatewayAvailable);
+    liveReason ?? botCapabilityResult(providers, selection, ceiling, [], gatewayAvailable);
   const canCreate = useAtomValue(y3Bots.create.permissionAtom(environmentId));
   const canConfirm = useAtomValue(y3Bots.confirmCreateProposal.permissionAtom(environmentId));
   const savePreset = useAtomValue(y3Bots.upsertRolePreset.permissionAtom(environmentId));
@@ -188,6 +202,7 @@ export function CreateBotDialog({
     (proposal ? canConfirm && proposal.status === "pending" : canCreate) &&
     !pending &&
     !creation.blocked &&
+    !compatibility.blocked &&
     name.trim() !== "" &&
     capability === "supported" &&
     (ceiling === "read-only" || confirmedCeiling === ceiling);
@@ -281,7 +296,12 @@ export function CreateBotDialog({
       onClose={() => {
         if (!pending) onClose();
       }}
-      status={<BotCreateOutcomeNotice {...creation} className="shrink-0 px-6 pb-2" />}
+      status={
+        <div className="grid shrink-0 gap-2 px-6 pb-2 empty:hidden">
+          <BotCreateOutcomeNotice {...creation} />
+          <BotMcpCompatibilityNotice compatibility={compatibility} />
+        </div>
+      }
       footer={
         <Button type="submit" variant="silk" disabled={!canSubmit}>
           <T>Create &amp; Enable</T>
@@ -291,6 +311,7 @@ export function CreateBotDialog({
         event.preventDefault();
         if (!canSubmit || selection === null || lock.current) return;
         setConflicted(false);
+        compatibility.clearRejection();
         const base = {
           name: name.trim(),
           role: role.trim(),
@@ -315,7 +336,8 @@ export function CreateBotDialog({
                 },
               }),
             (cause) => {
-              if (showCapabilityFailure(cause, rejectionKey)) return true;
+              if (compatibility.showRejection(cause) || showCapabilityFailure(cause, rejectionKey))
+                return true;
               if (!isBotProposalConflict(cause)) return false;
               setConflicted(true);
               onConflict?.();
@@ -335,7 +357,8 @@ export function CreateBotDialog({
                 environmentId,
                 input: { ...input, avatar, clientRequestId, hostEnvironmentId: environmentId },
               }),
-            (cause) => showCapabilityFailure(cause, rejectionKey),
+            (cause) =>
+              compatibility.showRejection(cause) || showCapabilityFailure(cause, rejectionKey),
           );
         }
       }}
@@ -490,6 +513,7 @@ export function CreateBotDialog({
         providers={providers}
         skills={skills}
         mcpServers={servers}
+        compatibility={compatibility}
         disabled={creation.pending}
         onSkills={(value) => edit("skills", value)}
         onMcpServers={(value) => edit("servers", value)}

@@ -612,8 +612,41 @@ export const BotAvatarGenerationFailureReason = Schema.Literals([
 ]);
 export type BotAvatarGenerationFailureReason = typeof BotAvatarGenerationFailureReason.Type;
 
+export const BotMcpCompatibilityReason = Schema.Literals([
+  "gateway_disabled",
+  "gateway_unavailable",
+  "server_not_found",
+  "server_disabled",
+  "missing_secret",
+  "invalid_command",
+  "invalid_destination",
+  "transport_unsupported",
+  "provider_unsupported",
+  "project_config_untrusted",
+  "policy_blocked",
+  "server_limit_exceeded",
+]);
+export type BotMcpCompatibilityReason = typeof BotMcpCompatibilityReason.Type;
+
+export const BotMcpServerCompatibility = Schema.Struct({
+  name: Schema.String,
+  transport: Schema.optionalKey(Schema.Literals(["http", "stdio"])),
+  status: Schema.Literals(["supported", "unsupported"]),
+  reason: Schema.optionalKey(BotMcpCompatibilityReason),
+  affectedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+});
+export type BotMcpServerCompatibility = typeof BotMcpServerCompatibility.Type;
+
+export const BotMcpCompatibilityReport = Schema.Struct({
+  servers: Schema.Array(BotMcpServerCompatibility),
+  selectionError: Schema.optionalKey(BotMcpCompatibilityReason),
+  maxServers: Schema.optionalKey(PositiveInt),
+});
+export type BotMcpCompatibilityReport = typeof BotMcpCompatibilityReport.Type;
+
 export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError", {
   reason: Schema.optionalKey(BotProviderCapabilityReason),
+  mcpIssues: Schema.optionalKey(Schema.Array(BotMcpServerCompatibility)),
   avatarGenerationReason: Schema.optionalKey(BotAvatarGenerationFailureReason),
   blockingReasonCode: Schema.optionalKey(BotThreadBlockingReason),
   authorizationReason: Schema.optionalKey(Schema.Literal("project_not_authorized")),
@@ -687,6 +720,16 @@ export const BotCreateInput = Schema.Union([
     authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   }),
 ]);
+export const BotCheckMcpCompatibilityInput = Schema.Struct({
+  botId: Schema.optionalKey(BotId),
+  providerInstanceId: Schema.optionalKey(ProviderInstanceId),
+  model: Schema.optionalKey(TrimmedNonEmptyString),
+  permissionCeiling: Schema.optionalKey(BotPermissionCeiling),
+  authorizedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+  selectedServers: ToolIds,
+});
+export type BotCheckMcpCompatibilityInput = typeof BotCheckMcpCompatibilityInput.Type;
+
 export const BotGetCreateReceiptInput = Schema.Struct({ clientRequestId: BotCreateRequestId });
 export type BotGetCreateReceiptInput = typeof BotGetCreateReceiptInput.Type;
 export const BotCreateReceipt = Schema.Union([
@@ -1121,6 +1164,7 @@ export const Y3_BOTS_WS_METHODS = {
   subscribeIndex: "y3Bots.subscribeIndex",
   list: "y3Bots.list",
   get: "y3Bots.get",
+  checkMcpCompatibility: "y3Bots.checkMcpCompatibility",
   create: "y3Bots.create",
   getCreateReceipt: "y3Bots.getCreateReceipt",
   update: "y3Bots.update",
@@ -1200,6 +1244,7 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.list, EmptyInput, BotListResult),
   botRpc(methods.get, BotIdInput, BotDetail),
   botRpc(methods.create, BotCreateInput, BotDetail),
+  botRpc(methods.checkMcpCompatibility, BotCheckMcpCompatibilityInput, BotMcpCompatibilityReport),
   botRpc(methods.getCreateReceipt, BotGetCreateReceiptInput, BotCreateReceipt),
   botRpc(methods.update, BotUpdateInput, BotRecord),
   botRpc(methods.pause, BotIdInput, BotRecord),

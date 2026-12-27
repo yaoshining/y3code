@@ -16,6 +16,9 @@ import {
   BotAvatarProposal,
   BotAuthorizeProjectInput,
   BotChat,
+  BotCheckMcpCompatibilityInput,
+  BotMcpCompatibilityReport,
+  Y3BotsError,
   BotCreateChatInput,
   BotCreateInput,
   BotDeletionReport,
@@ -27,6 +30,8 @@ import {
 } from "./y3Bots.ts";
 
 const isDeletionReport = Schema.is(BotDeletionReport);
+const decodeMcpCompatibility = Schema.decodeSync(BotMcpCompatibilityReport);
+const decodeBotError = Schema.decodeSync(Y3BotsError);
 const decodeBotChat = Schema.decodeUnknownExit(BotChat);
 
 describe("WebSocket RPC contracts", () => {
@@ -156,6 +161,7 @@ describe("WebSocket RPC contracts", () => {
         methods.subscribeIndex,
         methods.list,
         methods.get,
+        methods.checkMcpCompatibility,
         methods.getCreateReceipt,
         methods.markChatRead,
         methods.listTasks,
@@ -236,6 +242,29 @@ describe("WebSocket RPC contracts", () => {
         expect(clientRpcRequiredScopes(tag, undefined)).toEqual(scopes);
       }
     }
+  });
+
+  it("carries only safe metadata in Bot MCP checks and rejections", () => {
+    const method = WsRpcGroup.requests.get(Y3_BOTS_WS_METHODS.checkMcpCompatibility);
+    expect(method?.payloadSchema).toBe(BotCheckMcpCompatibilityInput);
+    expect(method?.successSchema).toBe(BotMcpCompatibilityReport);
+    const issue = {
+      name: "connector",
+      status: "unsupported",
+      transport: "stdio",
+      reason: "missing_secret",
+    } as const;
+    const unsafe = { ...issue, command: "/private/command", args: ["private"], stderr: "private" };
+    expect(decodeMcpCompatibility({ servers: [unsafe] })).toEqual({
+      servers: [issue],
+    });
+    expect(
+      decodeBotError({
+        _tag: "Y3BotsError",
+        code: "unavailable",
+        mcpIssues: [unsafe],
+      }).mcpIssues,
+    ).toEqual([issue]);
   });
 
   it("supports optional bounded Bot create request IDs and explicit receipt statuses", () => {

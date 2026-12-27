@@ -18,10 +18,12 @@ import {
   ProjectId,
   Y3BotsError,
   type BotIndexEvent,
+  type BotMcpCompatibilityReport,
   type BotSummary,
   type ServerConfig,
 } from "@t3tools/contracts";
 import { it as effectIt } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -48,6 +50,7 @@ import {
   applyBotIndexEvent,
   botBackingProjectIds,
   botAvatarGenerationFailureReason,
+  botMcpIssues,
   createBotBackingProjectCache,
   createY3BotsEnvironmentAtoms,
   isOrdinaryProject,
@@ -388,7 +391,9 @@ type TestBotRpc =
   | typeof methods.undoAvatarChange
   | typeof methods.listAvatarProposals
   | typeof methods.generateAvatarCandidates
-  | typeof methods.cancelAvatarGeneration;
+  | typeof methods.cancelAvatarGeneration
+  | typeof methods.checkMcpCompatibility
+  | typeof methods.resume;
 type TestBotClient = {
   [Tag in TestBotRpc]?: (
     input: EnvironmentRpcInput<Tag>,
@@ -469,7 +474,7 @@ const mountBotClient = Effect.fnUntraced(function* (
       ),
     { suspendOnWaiting: true },
   );
-  return { bots, registry, supervisor, session };
+  return { bots, config, registry, supervisor, session };
 });
 
 effectIt.effect.each(BotAvatarGenerationFailureReason.literals)(
@@ -957,6 +962,106 @@ effectIt.effect.each(["missing", "deleted"] as const)(
     }),
 );
 
+effectIt.effect("isolates MCP compatibility for a new draft from an older in-flight reply", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("compatibility-host");
+    const started = yield* Queue.unbounded<string>();
+    const finished = yield* Queue.unbounded<string>();
+    const older = yield* Deferred.make<BotMcpCompatibilityReport>();
+    const newer = yield* Deferred.make<BotMcpCompatibilityReport>();
+    const { bots, registry } = yield* mountBotClient(environmentId, {
+      [methods.subscribeIndex]: () => Stream.never,
+      [methods.checkMcpCompatibility]: ({ model }) =>
+        Effect.uninterruptible(
+          Queue.offer(started, model!).pipe(
+            Effect.andThen(Deferred.await(model === "older" ? older : newer)),
+            Effect.tap(() => Queue.offer(finished, model!)),
+          ),
+        ),
+    });
+    const model = Atom.make("older");
+    const current = Atom.make((get) =>
+      get(
+        bots.checkMcpCompatibility({
+          environmentId,
+          input: { model: get(model), selectedServers: ["docs"] },
+        }),
+      ),
+    );
+    registry.mount(current);
+    expect(yield* Queue.take(started)).toBe("older");
+    registry.set(model, "newer");
+    expect(yield* Queue.take(started)).toBe("newer");
+    const report = { servers: [{ name: "docs", status: "supported" }] } as const;
+    yield* Deferred.succeed(newer, report);
+    expect(yield* Queue.take(finished)).toBe("newer");
+    expect(yield* AtomRegistry.getResult(registry, current, { suspendOnWaiting: true })).toEqual(
+      report,
+    );
+    yield* Deferred.succeed(older, {
+      servers: [{ name: "docs", status: "unsupported", reason: "server_disabled" }],
+    });
+    expect(yield* Queue.take(finished)).toBe("older");
+    yield* TestClock.adjust(0);
+    expect(AsyncResult.getOrElse(registry.get(current), () => null)).toEqual(report);
+  }),
+);
+
+effectIt.effect(
+  "refreshes compatibility on host settings changes, provider recovery, and structured resume refusals",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("compatibility-drift");
+      const botId = BotId.make("atlas");
+      const issues = [{ name: "docs", status: "unsupported", reason: "missing_secret" }] as const;
+      const reads = yield* Queue.unbounded<number>();
+      const events = yield* Queue.unbounded<BotIndexEvent>();
+      let count = 0;
+      const { bots, config, registry } = yield* mountBotClient(environmentId, {
+        [methods.subscribeIndex]: () => Stream.fromQueue(events),
+        [methods.checkMcpCompatibility]: () =>
+          Queue.offer(reads, ++count).pipe(Effect.as({ servers: [] })),
+        [methods.resume]: () =>
+          Effect.fail(new Y3BotsError({ code: "unavailable", mcpIssues: issues })),
+      });
+      const index = bots.index(environmentId);
+      registry.mount(index);
+      yield* Queue.offer(events, { type: "snapshot", revision: 1, bots: [] });
+      yield* AtomRegistry.getResult(registry, index);
+      const compatibility = bots.checkMcpCompatibility({
+        environmentId,
+        input: { botId, selectedServers: ["docs"] },
+      });
+      registry.mount(compatibility);
+      expect(yield* Queue.take(reads)).toBe(1);
+      const before = registry.get(config);
+      registry.set(config, {
+        ...before,
+        settings: { ...before.settings, mcpGatewayEnabled: false },
+      });
+      expect(yield* Queue.take(reads)).toBe(2);
+      yield* Queue.offer(events, {
+        type: "delta",
+        fromRevision: 1,
+        revision: 2,
+        upserted: [],
+        removed: [],
+        availabilityChanged: true,
+      });
+      expect(yield* Queue.take(reads)).toBe(3);
+      const failure = yield* Effect.flip(
+        bots.resume.run(registry, { environmentId, input: { botId } }),
+      );
+      expect(botMcpIssues(Cause.fail(failure))).toEqual(issues);
+      expect(yield* Queue.take(reads)).toBe(4);
+      expect(
+        botMcpIssues(
+          Cause.fail(new Y3BotsError({ code: "unavailable", detail: "docs: missing_secret" })),
+        ),
+      ).toEqual([]);
+    }),
+);
+
 effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
   Effect.gen(function* () {
     const environmentId = EnvironmentId.make("disabled");
@@ -998,6 +1103,7 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
       bots.getAvatarCapabilities(target),
       bots.listAvatarProposals(target),
       bots.listCreateProposals(target),
+      bots.checkMcpCompatibility({ environmentId, input: { selectedServers: ["docs"] } }),
     ];
     for (const atom of extensionQueries) registry.mount(atom);
     bots.retryIndex(environmentId, registry);

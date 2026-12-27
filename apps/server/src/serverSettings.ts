@@ -341,7 +341,9 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
-type SettingsWriteGuard = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+type SettingsWriteGuard = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+) => Effect.Effect<A, E | ServerSettingsError, R>;
 
 const makeSettingsWriter = Effect.gen(function* () {
   const semaphore = yield* Semaphore.make(1);

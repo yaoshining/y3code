@@ -22,12 +22,13 @@ import type {
   BotUpsertRolePresetInput,
   EnvironmentId,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { requestConfirmDialog } from "../confirmDialog";
 import { ArchiveIcon, PauseIcon, PlayIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { useAtomCommand } from "../state/use-atom-command";
+import { useStableCallback } from "../hooks/useStableCallback";
 import {
   BotAllowlistFields,
   BotCard,
@@ -43,6 +44,8 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { BotPageBody, BotWorkbench, type BotPanel } from "./BotWorkbench";
 import { y3Bots } from "./state";
 import { BotProjectAuthorizations } from "./BotProjectAuthorizations";
+import { BotMcpCompatibilityNotice, useBotMcpCompatibility } from "./BotMcpCompatibility";
+import { botProjectIds } from "./botProjectScope";
 import { BotDeletionReportsButton } from "./BotDeletionReports";
 
 export function BotPauseButton({
@@ -145,6 +148,7 @@ export function BotSettingsTab({
   >({});
   const [updatedAtEdit, setUpdatedAtEdit] = useState<string | null>(null);
   const [conflicted, setConflicted] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const reload = useAtomRefresh(y3Bots.get({ environmentId, input: { botId: bot.id } }));
   const name = draft.name ?? bot.name;
   const role = draft.role ?? bot.role;
@@ -156,6 +160,17 @@ export function BotSettingsTab({
   const ceiling = draft.permissionCeiling ?? bot.permissionCeiling;
   const skills = draft.enabledSkills ?? bot.enabledSkills;
   const servers = draft.enabledMcpServers ?? bot.enabledMcpServers;
+  const compatibility = useBotMcpCompatibility(
+    environmentId,
+    {
+      botId: bot.id,
+      ...(model && { providerInstanceId: model.providerInstanceId, model: model.model }),
+      permissionCeiling: ceiling,
+      authorizedProjectIds: botProjectIds(detail),
+      selectedServers: servers,
+    },
+    true,
+  );
   const editing = Object.values(draft).some((value) => value !== undefined);
   const [pending, setPending] = useState(false);
   const editField = <K extends keyof typeof draft>(field: K, value: (typeof draft)[K]) => {
@@ -187,8 +202,8 @@ export function BotSettingsTab({
         );
   const capability =
     savedBotProviderReason(model, bot.defaultModelSelection, detail.capabilityReason) ??
-    botCapabilityResult(providers, model, ceiling, servers, gatewayAvailable);
-  const update = useAtomCommand(y3Bots.update);
+    botCapabilityResult(providers, model, ceiling, [], gatewayAvailable);
+  const update = useAtomCommand(y3Bots.update, { reportFailure: false });
   const archive = useAtomCommand(y3Bots.archive);
   const restore = useAtomCommand(y3Bots.restore);
   const canUpdate = useAtomValue(y3Bots.update.permissionAtom(environmentId));
@@ -254,34 +269,56 @@ export function BotSettingsTab({
       : {}),
   };
   const settingsChanged = conflicted || (editing && updatedAtEdit !== bot.updatedAt);
+  const canSaveToolAuthority = capability === "supported" && !compatibility.blocked;
   const canReauthorize =
-    canUpdate && !editing && !pending && !settingsChanged && bot.enabledSkills.length > 0;
+    canUpdate &&
+    !editing &&
+    !settingsChanged &&
+    canSaveToolAuthority &&
+    bot.enabledSkills.length > 0;
+
+  async function saveSettings(input: BotUpdateInput) {
+    setSaveFailed(false);
+    compatibility.clearRejection();
+    const result = await update({ environmentId, input });
+    if (result._tag === "Success") return true;
+    if (!compatibility.showRejection(result.cause)) {
+      const error = Option.getOrUndefined(Cause.findErrorOption(result.cause));
+      if (error?._tag === "Y3BotsError" && error.code === "conflict") setConflicted(true);
+      else setSaveFailed(true);
+    }
+    return false;
+  }
+
+  const saveSkillAuthorization = useStableCallback(async (expectedUpdatedAt: string) => {
+    if (!canReauthorize || expectedUpdatedAt !== bot.updatedAt) return;
+    if (
+      await saveSettings({
+        botId: bot.id,
+        enabledSkills: bot.enabledSkills,
+        reauthorizeSkills: true,
+        expectedUpdatedAt,
+      })
+    ) {
+      setSkillsReauthorized(true);
+    }
+  });
   async function reauthorizeSkills() {
-    if (!canReauthorize) return;
+    if (!canReauthorize || pending) return;
     setPending(true);
     setSkillsReauthorized(false);
     const confirmed = await requestConfirmDialog(
       gt`Re-authorize the current skill files? Review them for changes before confirming.`,
       { initialFocus: "cancel" },
     );
-    if (confirmed) {
-      const result = await update({
-        environmentId,
-        input: {
-          botId: bot.id,
-          enabledSkills: bot.enabledSkills,
-          reauthorizeSkills: true,
-          expectedUpdatedAt: bot.updatedAt,
-        },
-      });
-      if (result._tag === "Success") setSkillsReauthorized(true);
-      else {
-        const error = Option.getOrUndefined(Cause.findErrorOption(result.cause));
-        if (error?._tag === "Y3BotsError" && error.code === "conflict") setConflicted(true);
-      }
-    }
+    if (confirmed) await saveSkillAuthorization(bot.updatedAt);
     setPending(false);
   }
+  const savesToolAuthority =
+    patch.defaultModelSelection !== undefined ||
+    patch.permissionCeiling !== undefined ||
+    patch.enabledSkills !== undefined ||
+    patch.enabledMcpServers !== undefined;
   const enabled =
     canUpdate &&
     !pending &&
@@ -289,11 +326,7 @@ export function BotSettingsTab({
     Object.keys(patch).length > 1 &&
     name.trim() !== "" &&
     model !== null &&
-    (capability === "supported" ||
-      (patch.defaultModelSelection === undefined &&
-        patch.permissionCeiling === undefined &&
-        patch.enabledSkills === undefined &&
-        patch.enabledMcpServers === undefined));
+    (!savesToolAuthority || canSaveToolAuthority);
   return (
     <>
       <BotWorkbench
@@ -402,17 +435,14 @@ export function BotSettingsTab({
                 event.preventDefault();
                 if (!enabled || model === null) return;
                 setPending(true);
-                const result = await update({
-                  environmentId,
-                  input: { ...patch, expectedUpdatedAt: updatedAtEdit ?? bot.updatedAt },
-                });
-                if (result._tag === "Success") {
+                if (
+                  await saveSettings({
+                    ...patch,
+                    expectedUpdatedAt: updatedAtEdit ?? bot.updatedAt,
+                  })
+                ) {
                   setDraft((current) => (current === draft ? {} : current));
                   setUpdatedAtEdit(null);
-                } else {
-                  const error = Option.getOrUndefined(Cause.findErrorOption(result.cause));
-                  if (error?._tag === "Y3BotsError" && error.code === "conflict")
-                    setConflicted(true);
                 }
                 setPending(false);
               }}
@@ -432,6 +462,7 @@ export function BotSettingsTab({
                       setDraft({});
                       setUpdatedAtEdit(null);
                       setConflicted(false);
+                      setSaveFailed(false);
                     }}
                   >
                     <T>Discard draft and reload</T>
@@ -502,6 +533,8 @@ export function BotSettingsTab({
                   providers={providers}
                   skills={skills}
                   mcpServers={servers}
+                  compatibility={compatibility}
+                  disabled={pending}
                   onSkills={(values) =>
                     editField(
                       "enabledSkills",
@@ -515,13 +548,14 @@ export function BotSettingsTab({
                     )
                   }
                 />
+                <BotMcpCompatibilityNotice compatibility={compatibility} />
                 {bot.enabledSkills.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={!canReauthorize}
+                      disabled={!canReauthorize || pending}
                       onClick={() => void reauthorizeSkills()}
                     >
                       <T>Re-authorize skills</T>
@@ -534,6 +568,11 @@ export function BotSettingsTab({
                   </div>
                 )}
               </BotCard>
+              {saveFailed && (
+                <p role="alert" className="text-sm text-destructive-foreground">
+                  {resolve(msg("Could not save. Try again."))}
+                </p>
+              )}
               <div className="flex justify-end">
                 <Button type="submit" variant="silk" disabled={!enabled}>
                   <T>Save settings</T>

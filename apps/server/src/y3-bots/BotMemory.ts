@@ -52,6 +52,7 @@ export class BotMemory extends Context.Service<
   BotMemory,
   {
     readonly initialize: (botId: BotId, isolated: boolean) => Effect.Effect<string, Y3BotsError>;
+    readonly verifiedWorkspace: (botId: BotId) => Effect.Effect<string, Y3BotsError>;
     readonly withMutations: <A, E, R>(
       use: (mutations: MemoryMutations) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
@@ -257,6 +258,11 @@ const make = Effect.gen(function* () {
   } satisfies MemoryMutations;
 
   return BotMemory.of({
+    verifiedWorkspace: Effect.fn("BotMemory.verifiedWorkspace")(function* (botId) {
+      const workspace = path.join(yield* root(botId), "workspace");
+      yield* checkDirectory(workspace);
+      return workspace;
+    }, memoryFailure),
     initialize: Effect.fn("BotMemory.initialize")(function* (botId, isolated) {
       const botRoot = yield* root(botId, true);
       yield* fs.makeDirectory(path.join(botRoot, "topics"), { mode: 0o700, recursive: true });

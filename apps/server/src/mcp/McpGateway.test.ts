@@ -873,7 +873,7 @@ it.live("forwards local Codey stdio only from loopback and denies stale credenti
     yield* Layer.build(
       HttpRouter.serve(localHttp, { disableListenLog: true, disableLogger: true }),
     );
-    const routed = yield* gateway.route({
+    const routeInput = {
       enabled: true,
       allowLocalStdio: true,
       providerInstanceId: ProviderInstanceId.make("codey"),
@@ -882,7 +882,13 @@ it.live("forwards local Codey stdio only from loopback and denies stale credenti
       endpoint,
       authorizationHeader: "Bearer session-local-codey",
       tools: agentTools([stdio], []),
-    });
+    };
+    assert.deepStrictEqual(
+      (yield* gateway.route({ ...routeInput, gatewayOnly: true })).servers,
+      [],
+    );
+    assert.isFalse(yield* gateway.routes(threadA, stdio.name));
+    const routed = yield* gateway.route(routeInput);
     assert.deepStrictEqual(routed.servers[0]?.transport, {
       type: "http",
       url: endpoint + "/up/local-fixture",

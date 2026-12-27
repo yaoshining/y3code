@@ -245,6 +245,7 @@ import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import { BotExecutionBridge, readBotCapabilities } from "./y3-bots/BotExecutionBridge.ts";
+import { botCapabilityProbeForInstance } from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -2317,7 +2318,10 @@ export const layerServerConfigWsRpc = (options: {
                       .getInstance(provider.instanceId)
                       .pipe(
                         Effect.flatMap((instance) =>
-                          readBotCapabilities(instance?.orchestrationAdapter, provider),
+                          readBotCapabilities(
+                            instance && botCapabilityProbeForInstance(instance),
+                            provider,
+                          ),
                         ),
                       )
                   : readBotCapabilities(undefined)

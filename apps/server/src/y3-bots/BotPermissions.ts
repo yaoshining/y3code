@@ -22,7 +22,7 @@ export const botReadOnlyMcpTools: ReadonlySet<string> = new Set([
   "t3_thread_read",
   "task_status",
 ]);
-const builtinMcp = [
+export const botBuiltinMcp = [
   "t3-code",
   "t3-code/delegate_task",
   ...[...botReadOnlyMcpTools, ...BOT_PROPOSAL_TOOL_NAMES].map((name) => `t3-code/${name}`),
@@ -62,7 +62,7 @@ export const makePermissionResolver = Effect.gen(function* () {
       const tools = resolveAgentTools(current, id);
       return {
         skills: skillNames.filter((name) => !isSkillDisabled(tools.disabledSkills, name)),
-        mcpServers: [...builtinMcp, ...tools.servers.map(({ name }) => name)],
+        mcpServers: [...botBuiltinMcp, ...tools.servers.map(({ name }) => name)],
       };
     };
     const isolated = projectId != null && projectId === bot.backingProjectId;
@@ -76,7 +76,12 @@ export const makePermissionResolver = Effect.gen(function* () {
               Effect.map(Option.flatten),
               Effect.map(Option.filter((project) => project.archivedAt === null)),
             );
-    return effectiveBotPermissions({
+    const requestedMcpServers = bot.enabledMcpServers.filter((name) => {
+      const server = name.split("/", 1)[0]!;
+      const switches = threadOverrides?.mcpServers;
+      return switches?.[name] !== false && switches?.[server] !== false;
+    });
+    const policy = effectiveBotPermissions({
       host: {
         ceiling: settings.managedPolicy?.limits?.maxRuntimeMode ?? "full-access",
         tools: toolsAt(null),
@@ -102,11 +107,7 @@ export const makePermissionResolver = Effect.gen(function* () {
                 ([key, enabled]) => !enabled && key.toLowerCase() === name.toLowerCase(),
               ),
           ),
-          mcpServers: bot.enabledMcpServers.filter((name) => {
-            const server = name.split("/", 1)[0]!;
-            const switches = threadOverrides?.mcpServers;
-            return switches?.[name] !== false && switches?.[server] !== false;
-          }),
+          mcpServers: requestedMcpServers,
         },
       },
       chat: { ceiling, runtimeMode },
@@ -118,5 +119,11 @@ export const makePermissionResolver = Effect.gen(function* () {
               authorized: { ceiling: snapshot.permissionCeiling, tools: snapshot.toolAllowlist },
             },
     });
+    return {
+      ...policy,
+      requestedMcpServers: requestedMcpServers.filter(
+        (name) => snapshot === undefined || snapshot.toolAllowlist.mcpServers.includes(name),
+      ),
+    };
   });
 });

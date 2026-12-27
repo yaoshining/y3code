@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { ServerIcon, ShieldCheckIcon } from "lucide-react";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { useId, useState, type FormEventHandler, type ReactNode } from "react";
-import { AsyncResult } from "effect/reactivity";
 import {
   RuntimeMode,
   isRuntimeModeAbove,
@@ -34,6 +33,7 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { useEnvironmentProviders } from "../state/environments";
+import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { useRelativeTimeState } from "../hooks/useRelativeTimeState";
 import { useClientSettings } from "../hooks/useSettings";
@@ -46,6 +46,7 @@ import {
   isBotProviderAuthBlocked,
   type BotCapabilityResult,
 } from "./botCapability";
+import { BotMcpServerStatus, type BotMcpCompatibility } from "./BotMcpCompatibility";
 import { BotCapabilityAlert } from "./BotStatusAlerts";
 import { botModelLabel, botProviderLabel, botRuntimeLabel } from "./botModelDisplay";
 
@@ -389,6 +390,7 @@ export function BotAllowlistFields({
   providers,
   skills,
   mcpServers,
+  compatibility,
   disabled = false,
   onSkills,
   onMcpServers,
@@ -397,12 +399,18 @@ export function BotAllowlistFields({
   providers: ReadonlyArray<ServerProvider>;
   skills: readonly string[];
   mcpServers: readonly string[];
+  compatibility?: BotMcpCompatibility;
   disabled?: boolean;
   onSkills: (values: readonly string[]) => void;
   onMcpServers: (values: readonly string[]) => void;
 }) {
-  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const discovered = useAtomValue(serverEnvironment.agentMcpServers({ environmentId, input: {} }));
+  const config = useAtomValue(
+    serverEnvironment.configValueAtom(compatibility ? null : environmentId),
+  );
+  const discovered = useEnvironmentQuery(
+    compatibility ? null : serverEnvironment.agentMcpServers({ environmentId, input: {} }),
+  );
+  const mcpStatusId = useId();
   const skillOptions = new Set([
     ...skills,
     ...providers.flatMap((provider) =>
@@ -413,13 +421,21 @@ export function BotAllowlistFields({
   const createTool = `t3-code/${BOT_PROPOSAL_TOOL_NAMES[1]}`;
   const servers = new Set([
     ...mcpServers,
+    ...(compatibility?.servers.keys() ?? []),
     ...Object.keys(config?.settings.mcpServers ?? {}),
-    ...(AsyncResult.getOrElse(discovered, () => null)
-      ?.servers.filter((server) => !server.unsupported)
-      .map(({ name }) => name) ?? []),
+    ...(discovered.data?.servers.filter((server) => !server.unsupported).map(({ name }) => name) ??
+      []),
   ]);
   const change = (values: readonly string[], value: string, enabled: boolean) =>
     enabled ? [...values, value] : values.filter((item) => item !== value);
+  const isMcpDisabled = (name: string) =>
+    disabled ||
+    (compatibility !== undefined &&
+      !mcpServers.includes(name) &&
+      (compatibility.state !== "ready" || compatibility.servers.get(name)?.status !== "supported"));
+  const externalServers = [...servers].filter(
+    (value) => value !== avatarTool && value !== createTool,
+  );
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <fieldset className="min-w-0 rounded-lg border p-2">
@@ -449,19 +465,27 @@ export function BotAllowlistFields({
           <T>Enabled MCP servers</T>
         </legend>
         <div className="grid max-h-28 gap-2 overflow-auto px-1 py-0.5">
-          {[...servers]
-            .filter((value) => value !== avatarTool && value !== createTool)
-            .map((value) => (
-              <label key={value} className="flex min-w-0 items-center gap-2 text-xs">
-                <Checkbox
-                  checked={mcpServers.includes(value)}
-                  disabled={disabled}
-                  onCheckedChange={(enabled) => onMcpServers(change(mcpServers, value, enabled))}
-                />
-                <span className="truncate">{value}</span>
-              </label>
-            ))}
-          {servers.size === 0 && (
+          {externalServers.map((value, index) => (
+            <label key={value} className="flex min-w-0 items-start gap-2 text-xs">
+              <Checkbox
+                aria-label={value}
+                aria-describedby={compatibility ? `${mcpStatusId}-${index}` : undefined}
+                checked={mcpServers.includes(value)}
+                disabled={isMcpDisabled(value)}
+                onCheckedChange={(enabled) => onMcpServers(change(mcpServers, value, enabled))}
+              />
+              <span className="wrap-anywhere">
+                <span>{value}</span>
+                {compatibility && (
+                  <BotMcpServerStatus
+                    id={`${mcpStatusId}-${index}`}
+                    server={compatibility.servers.get(value)}
+                  />
+                )}
+              </span>
+            </label>
+          ))}
+          {externalServers.length === 0 && (!compatibility || compatibility.state === "ready") && (
             <p className="text-xs text-muted-foreground">
               <T>No MCP servers discovered</T>
             </p>
@@ -476,7 +500,7 @@ export function BotAllowlistFields({
           <label className="flex items-start gap-2 text-xs">
             <Checkbox
               checked={mcpServers.includes(avatarTool)}
-              disabled={disabled}
+              disabled={isMcpDisabled(avatarTool)}
               onCheckedChange={(enabled) => onMcpServers(change(mcpServers, avatarTool, enabled))}
             />
             <span>
@@ -484,12 +508,15 @@ export function BotAllowlistFields({
               <span className="block text-muted-foreground">
                 <T>The Bot can suggest new avatars. You decide whether to apply one.</T>
               </span>
+              {compatibility && (
+                <BotMcpServerStatus server={compatibility.servers.get(avatarTool)} />
+              )}
             </span>
           </label>
           <label className="flex items-start gap-2 text-xs">
             <Checkbox
               checked={mcpServers.includes(createTool)}
-              disabled={disabled}
+              disabled={isMcpDisabled(createTool)}
               onCheckedChange={(enabled) => onMcpServers(change(mcpServers, createTool, enabled))}
             />
             <span>
@@ -497,6 +524,9 @@ export function BotAllowlistFields({
               <span className="block text-muted-foreground">
                 <T>The Bot can draft a new Bot for you to review. Only you can confirm creation.</T>
               </span>
+              {compatibility && (
+                <BotMcpServerStatus server={compatibility.servers.get(createTool)} />
+              )}
             </span>
           </label>
         </div>

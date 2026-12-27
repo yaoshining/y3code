@@ -1,6 +1,7 @@
 import {
   ProviderInstanceId,
   ProviderSetupError,
+  type BotProviderCapabilities,
   type OrchestrationV2ProviderCapabilities,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -15,8 +16,37 @@ import { brokenRuntimeError } from "../provider/providerCompatibility.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
 const isProviderSetupError = Schema.is(ProviderSetupError);
+
+function makeBotCapabilityProbe(adapter: ProviderAdapter.ProviderAdapter["Service"]) {
+  let observed: BotProviderCapabilities | undefined;
+  const read = adapter.botCapabilities?.pipe(
+    Effect.tap((value) =>
+      Effect.sync(() => {
+        observed = value;
+      }),
+    ),
+  );
+  return {
+    observed: Effect.sync(() => observed),
+    ...(read === undefined ? {} : { botCapabilities: read }),
+  };
+}
+
+// A live instance is the registry's config generation, including resolved secret changes.
+const botCapabilityProbes = new WeakMap<
+  ProviderInstance,
+  ReturnType<typeof makeBotCapabilityProbe>
+>();
+export function botCapabilityProbeForInstance(instance: ProviderInstance) {
+  const existing = botCapabilityProbes.get(instance);
+  if (existing !== undefined) return existing;
+  const probe = makeBotCapabilityProbe(instance.orchestrationAdapter);
+  botCapabilityProbes.set(instance, probe);
+  return probe;
+}
 
 export class ProviderAdapterRegistryLookupError extends Schema.TaggedError<ProviderAdapterRegistryLookupError>()(
   "ProviderAdapterRegistryLookupError",
@@ -49,6 +79,9 @@ export interface ProviderAdapterRegistryV2Shape {
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<ProviderAdapter.ProviderAdapter["Service"], ProviderAdapterRegistryV2Error>;
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
+  readonly botCapabilityProbe?: (
+    instanceId: ProviderInstanceId,
+  ) => Effect.Effect<ReturnType<typeof makeBotCapabilityProbe> | undefined>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
       readonly driver: ProviderAdapter.ProviderAdapter["Service"]["driver"];
@@ -75,6 +108,12 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const manifest = yield* ModelManifest.ModelManifest;
     return ProviderAdapterRegistryV2.of({
+      botCapabilityProbe: Effect.fn("ProviderAdapterRegistryV2.botCapabilityProbe")(
+        (id: ProviderInstanceId) =>
+          instances
+            .getInstance(id)
+            .pipe(Effect.map((instance) => instance && botCapabilityProbeForInstance(instance))),
+      ),
       get: Effect.fn("ProviderAdapterRegistryV2.get")(function (instanceId) {
         return instances.getInstance(instanceId).pipe(
           Effect.flatMap((instance) => {
@@ -192,8 +231,12 @@ function makeRegistry(
     }
     return adapter;
   });
+  const probes = new Map(
+    adapters.map((adapter) => [adapter.instanceId, makeBotCapabilityProbe(adapter)]),
+  );
   return {
     get,
+    botCapabilityProbe: (id) => Effect.sync(() => probes.get(id)),
     list: () => Effect.succeed(adapters.map((adapter) => adapter.instanceId)),
     ...(continuationKeys === undefined
       ? {}
