@@ -5803,6 +5803,16 @@ it.live.each(["bot", "job"] as const)("honors Worker checkout safety when deleti
               (event) => event.type === "run.updated" && event.payload.status === "completed",
             );
             yield* effects.drain();
+            // The checkpoint can drain before the run-end reaction enqueues the completion steer.
+            yield* waitFor(
+              parent.threadId,
+              0,
+              (event) =>
+                event.type === "message.updated" &&
+                event.payload.delegatedCompletion?.taskIds.some((id) => id === worker.taskId) ===
+                  true,
+            );
+            yield* effects.drain();
             yield* waitFor(
               parent.threadId,
               0,
