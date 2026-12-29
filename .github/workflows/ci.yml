@@ -33,7 +33,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - run: |
-          node --test .github/scripts/y3-release.test.mjs
+          node --test .github/scripts/y3-release.test.mjs .github/scripts/y3-publish-release.test.mjs
           for script in .github/scripts/y3-*.sh; do bash -n "$script"; done
   # Skips jobs a pull request cannot affect: a web change does not run the
   # server shards, a server change does not run the mobile tests, and the macOS

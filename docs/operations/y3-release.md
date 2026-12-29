@@ -22,4 +22,4 @@
 - 版本/下载 JSON：https://github.com/yaoshining/y3code/releases/latest/download/version.json
 - 官网：https://y3code.softeehub.com/
 
-公开成功后用 Y3_WEBSITE_SYNC_TOKEN（仅目标官网仓库的 repository_dispatch 所需权限）通知 yaoshining/y3code-website。官网接收流程重新验证发布后提交静态元数据，由官网现有部署渠道上线。通知失败可重跑失败的同步 job，不重发安装包或覆盖公开 release。首次需配置官网写入权限、部署触发并验收线上版本与日志。
+公开成功后用 Y3_WEBSITE_SYNC_TOKEN（仅目标官网仓库的 repository_dispatch 所需权限）通知 yaoshining/y3code-website。官网接收流程重新验证发布后提交静态元数据，由官网现有部署渠道上线。通知失败可重跑失败的同步 job，不重发安装包或覆盖公开 release。如果公开已成功但最终状态读取失败，重跑失败的 publish job 会只读核对同一 latest tag、全部资产摘要和实际元数据，不覆盖任何公开资产，然后继续网站同步。首次需配置官网写入权限、部署触发并验收线上版本与日志。

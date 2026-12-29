@@ -33,7 +33,7 @@ build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 
 [[ -x "$build_tools/apksigner" && -x "$build_tools/aapt" ]]
 dest="$RUNNER_TEMP/y3-android-artifact"
 mkdir -p "$dest"
-apk="$dest/Y3-Code-$T3CODE_MOBILE_VERSION-android.apk"
+apk="$work/Y3-Code-$T3CODE_MOBILE_VERSION-android.apk"
 "$build_tools/apksigner" sign --ks "$work/release.jks" --ks-key-alias "$Y3_ANDROID_KEY_ALIAS" \
   --ks-pass env:Y3_ANDROID_KEYSTORE_PASSWORD --key-pass env:Y3_ANDROID_KEY_PASSWORD \
   --out "$apk" "$apk_dir/app-release.apk"
@@ -41,5 +41,7 @@ found="$("$build_tools/apksigner" verify --print-certs "$apk" | node .github/scr
 [[ "${found,,}" == "${Y3_ANDROID_CERT_SHA256,,}" ]] || { echo "::error::Android signing certificate mismatch."; exit 1; }
 package="$("$build_tools/aapt" dump badging "$apk" | sed -n '/^package: /p')"
 [[ "$package" == *"name='$T3CODE_ANDROID_PACKAGE'"* && "$package" == *"versionCode='$Y3_ANDROID_VERSION_CODE'"* && "$package" == *"versionName='$T3CODE_MOBILE_VERSION'"* ]]
+cp "$apk" "$dest/"
 printf '{"target":"android","version":"%s","revision":"%s"}\n' "$T3CODE_MOBILE_VERSION" "$(git rev-parse HEAD)" > "$dest/BUILD.json"
+
 
