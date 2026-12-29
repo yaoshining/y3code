@@ -7,7 +7,6 @@ on:
         description: Platform to package
         type: choice
         options:
-          - all
           - mac-arm64
           - mac-x64
           - linux-x64
@@ -18,9 +17,6 @@ on:
         description: Full commit SHA reachable from main (blank builds main)
         type: string
         required: false
-  pull_request:
-    paths:
-      - .github/workflows/y3-extra-desktop-artifacts.yml
 
 permissions:
   contents: read
@@ -29,8 +25,7 @@ jobs:
   targets:
     if: >-
       github.repository == 'yaoshining/y3code' &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
@@ -38,10 +33,10 @@ jobs:
       - id: select
         shell: bash
         env:
-          SELECTION: ${{ inputs.platform || 'all' }}
+          SELECTION: ${{ inputs.platform }}
         run: |
           set -euo pipefail
-          matrix="$(jq -c --arg choice "$SELECTION" '{include: [.[] | select($choice == "all" or .id == $choice)]}' <<'TARGETS'
+          matrix="$(jq -c --arg choice "$SELECTION" '{include: [.[] | select(.id == $choice)]}' <<'TARGETS'
           [{"id":"mac-arm64","runner":"macos-26","platform":"mac","target":"dmg","arch":"arm64","rust":"aarch64-apple-darwin","ext":"dmg"},{"id":"mac-x64","runner":"macos-26-intel","platform":"mac","target":"dmg","arch":"x64","rust":"x86_64-apple-darwin","ext":"dmg"},{"id":"linux-x64","runner":"ubuntu-24.04","platform":"linux","target":"AppImage","arch":"x64","rust":"x86_64-unknown-linux-gnu","ext":"AppImage"},{"id":"linux-arm64","runner":"ubuntu-24.04-arm","platform":"linux","target":"AppImage","arch":"arm64","rust":"aarch64-unknown-linux-gnu","ext":"AppImage"},{"id":"windows-arm64","runner":"windows-11-arm","platform":"win","target":"nsis","arch":"arm64","rust":"aarch64-pc-windows-msvc","ext":"exe"}]
           TARGETS
           )"
@@ -64,7 +59,6 @@ jobs:
         shell: bash
         env:
           REQUESTED_SHA: ${{ inputs.commit }}
-          PR_SHA: ${{ github.event.pull_request.head.sha }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
@@ -72,10 +66,7 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           # These are Git patterns, not paths for Git Bash to translate.
           MSYS2_ARG_CONV_EXCL='*' git sparse-checkout set --no-cone '/*' '!/.repos/'
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            git fetch --no-tags --depth=1 origin "$PR_SHA"
-            git -c checkout.workers=0 checkout --detach FETCH_HEAD
-          elif [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]]; then
+          if [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]]; then
             git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
             git -c checkout.workers=0 checkout --detach FETCH_HEAD
           else

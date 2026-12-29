@@ -7,9 +7,6 @@ on:
         description: Full commit SHA reachable from main (blank builds main)
         type: string
         required: false
-  pull_request:
-    paths:
-      - .github/workflows/y3-windows-x64-artifact.yml
 
 permissions:
   contents: read
@@ -18,8 +15,7 @@ jobs:
   package:
     if: >-
       github.repository == 'yaoshining/y3code' &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -29,7 +25,6 @@ jobs:
         shell: bash
         env:
           REQUESTED_SHA: ${{ inputs.commit }}
-          PR_SHA: ${{ github.event.pull_request.head.sha }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
@@ -37,10 +32,7 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           # These are Git patterns, not paths for Git Bash to translate.
           MSYS2_ARG_CONV_EXCL='*' git sparse-checkout set --no-cone '/*' '!/.repos/'
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            git fetch --no-tags --depth=1 origin "$PR_SHA"
-            git -c checkout.workers=0 checkout --detach FETCH_HEAD
-          elif [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]]; then
+          if [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]]; then
             git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
             git -c checkout.workers=0 checkout --detach FETCH_HEAD
           else

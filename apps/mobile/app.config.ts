@@ -126,6 +126,18 @@ const y3Scheme = variant.scheme.replace("t3code", "y3code");
 const appScheme =
   repoEnv.Y3CODE_MOBILE_SCHEME?.trim() || repoEnv.T3CODE_MOBILE_SCHEME?.trim() || y3Scheme;
 const androidPackage = repoEnv.T3CODE_ANDROID_PACKAGE?.trim() || variant.androidPackage;
+const configuredAndroidVersionCode = repoEnv.Y3_ANDROID_VERSION_CODE?.trim();
+const androidVersionCode = configuredAndroidVersionCode
+  ? Number(configuredAndroidVersionCode)
+  : undefined;
+if (
+  configuredAndroidVersionCode &&
+  (!/^[1-9][0-9]{0,9}$/.test(configuredAndroidVersionCode) ||
+    androidVersionCode === undefined ||
+    androidVersionCode > 2_100_000_000)
+) {
+  throw new Error("Y3_ANDROID_VERSION_CODE must be a positive Android version code.");
+}
 function resolveHostedAppOrigin(value: string | undefined): URL | null {
   try {
     const url = new URL(value ?? "");
@@ -335,6 +347,7 @@ const config: ExpoConfig = {
     scheme: Array.from(new Set([appScheme, y3Scheme, variant.scheme])),
     icon: variant.assets.appIcon,
     package: androidPackage,
+    ...(androidVersionCode === undefined ? {} : { versionCode: androidVersionCode }),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),

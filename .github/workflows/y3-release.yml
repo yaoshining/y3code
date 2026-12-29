@@ -1,0 +1,245 @@
+name: Y3 formal release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Validate release metadata for this version (no builds or publishing)"
+        required: true
+        default: "0.1.0"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  T3CODE_CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+  T3CODE_CLERK_JWT_TEMPLATE: ${{ vars.CLERK_JWT_TEMPLATE }}
+  T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.CLERK_CLI_OAUTH_CLIENT_ID }}
+  T3CODE_RELAY_URL: ${{ vars.Y3_RELAY_URL }}
+  T3CODE_HOSTED_APP_URL: ${{ vars.Y3_HOSTED_APP_URL }}
+
+concurrency:
+  group: y3-release-${{ github.event_name == 'push' && 'formal' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'yaoshining/y3code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      revision: ${{ steps.plan.outputs.revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /.github/scripts/
+            /docs/operations/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          export RELEASE_REVISION="$(git rev-parse HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # Fetch commits and trees, never fetch the unrelated .repos blobs.
+            fetch_depth=()
+            [[ "$(git rev-parse --is-shallow-repository)" != true ]] || fetch_depth+=(--unshallow)
+            git fetch --no-tags --filter=blob:none "${fetch_depth[@]}" origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$RELEASE_REVISION" origin/main || {
+              echo "::error::Only commits on main may be released."; exit 1;
+            }
+            export RELEASE_TAG="$GITHUB_REF_NAME"
+          else
+            export RELEASE_TAG="v$REQUESTED_VERSION"
+          fi
+          node .github/scripts/y3-release.mjs plan | tee -a "$GITHUB_OUTPUT"
+
+  quality:
+    if: github.event_name == 'push'
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    with:
+      full_release: true
+
+  desktop:
+    if: github.event_name == 'push'
+    needs: [plan, quality]
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: Package ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config libx11-dev libxkbfile-dev imagemagick
+      - name: Set up Rust
+        shell: bash
+        run: rustup target add ${{ matrix.rust }}
+      - name: Prepare Windows native tooling
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $python = Get-Command python.exe -ErrorAction Stop
+          "PYTHON=$($python.Source)" >> $env:GITHUB_ENV
+          "npm_config_python=$($python.Source)" >> $env:GITHUB_ENV
+          (Join-Path $HOME '.vite-plus/bin') >> $env:GITHUB_PATH
+          (Join-Path $env:GITHUB_WORKSPACE 'node_modules/.bin') >> $env:GITHUB_PATH
+      - name: Build tagged desktop package
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARGET: ${{ matrix.id }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          PACKAGE_FORMAT: ${{ matrix.format }}
+          CSC_LINK: ${{ matrix.platform == 'mac' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_API_KEY_CONTENT: ${{ matrix.platform == 'mac' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ matrix.platform == 'mac' && secrets.APPLE_API_ISSUER || '' }}
+          T3CODE_CLERK_PASSKEY_RP_DOMAINS: ${{ matrix.platform == 'mac' && vars.CLERK_PASSKEY_RP_DOMAINS || '' }}
+          T3CODE_APPLE_TEAM_ID: ${{ matrix.platform == 'mac' && (vars.APPLE_TEAM_ID || secrets.APPLE_TEAM_ID) || '' }}
+          MACOS_PROVISIONING_PROFILE: ${{ matrix.platform == 'mac' && secrets.MACOS_PROVISIONING_PROFILE || '' }}
+          AZURE_TENANT_ID: ${{ matrix.platform == 'win' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ matrix.platform == 'win' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ matrix.platform == 'win' && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ matrix.platform == 'win' && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT || '' }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ matrix.platform == 'win' && secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME || '' }}
+          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ matrix.platform == 'win' && secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME || '' }}
+          AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ matrix.platform == 'win' && secrets.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME || '' }}
+        run: bash .github/scripts/y3-build-desktop.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: y3-release-${{ matrix.id }}
+          path: ${{ runner.temp }}/y3-desktop-artifact/
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    if: github.event_name == 'push'
+    needs: [plan, quality]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build Y3 Android APK
+        env:
+          APP_VARIANT: production
+          T3CODE_MOBILE_VERSION: ${{ needs.plan.outputs.version }}
+          T3CODE_ANDROID_PACKAGE: io.github.yaoshining.y3code
+          Y3_ANDROID_VERSION_CODE_BASE: ${{ vars.Y3_ANDROID_VERSION_CODE_BASE }}
+        run: bash .github/scripts/y3-build-android.sh build
+      - name: Sign and verify Y3 Android APK
+        env:
+          APP_VARIANT: production
+          T3CODE_MOBILE_VERSION: ${{ needs.plan.outputs.version }}
+          T3CODE_ANDROID_PACKAGE: io.github.yaoshining.y3code
+          Y3_ANDROID_VERSION_CODE_BASE: ${{ vars.Y3_ANDROID_VERSION_CODE_BASE }}
+          Y3_ANDROID_CERT_SHA256: ${{ vars.Y3_ANDROID_CERT_SHA256 }}
+          Y3_ANDROID_KEYSTORE_BASE64: ${{ secrets.Y3_ANDROID_KEYSTORE_BASE64 }}
+          Y3_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.Y3_ANDROID_KEYSTORE_PASSWORD }}
+          Y3_ANDROID_KEY_ALIAS: ${{ secrets.Y3_ANDROID_KEY_ALIAS }}
+          Y3_ANDROID_KEY_PASSWORD: ${{ secrets.Y3_ANDROID_KEY_PASSWORD }}
+        run: bash .github/scripts/y3-build-android.sh sign
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: y3-release-android
+          path: ${{ runner.temp }}/y3-android-artifact/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [plan, desktop, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: y3-release-*
+          path: release-input
+      - name: Stage assets, checksums and updater metadata
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          node .github/scripts/y3-release.mjs collect release-input release-assets
+          vp exec node scripts/merge-release-update-manifests.ts release-assets
+          node .github/scripts/y3-release.mjs manifest release-assets
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REVISION: ${{ needs.plan.outputs.revision }}
+        run: bash .github/scripts/y3-publish-release.sh
+
+  sync_website:
+    if: github.event_name == 'push'
+    needs: [plan, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Request website sync for the published release
+        env:
+          GH_TOKEN: ${{ secrets.Y3_WEBSITE_SYNC_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Configure Y3_WEBSITE_SYNC_TOKEN to dispatch to yaoshining/y3code-website. A missing token does not undo the published release.}"
+          gh api repos/yaoshining/y3code-website/dispatches \
+            -f event_type=y3-release-published -f "client_payload[tag]=$RELEASE_TAG"
