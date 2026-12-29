@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 export const REPOSITORY = "yaoshining/y3code";
 
@@ -96,7 +96,7 @@ export function parseAndroidSigningCertificate(output) {
 }
 
 async function assetFiles(dir) {
-  const entries = await readdir(dir, { withFileTypes: true });
+  const entries = await NodeFSP.readdir(dir, { withFileTypes: true });
   if (!entries.length || entries.some((entry) => !entry.isFile() || !SAFE_NAME.test(entry.name))) {
     throw new Error("Empty artifact directory or invalid asset file: " + dir);
   }
@@ -106,10 +106,10 @@ async function assetFiles(dir) {
 export async function collectAssets(input, output, identity) {
   const expected = [...TARGETS, { id: "android", extension: "apk" }];
   const seen = new Set();
-  await mkdir(output);
+  await NodeFSP.mkdir(output);
   for (const { id, extension } of expected) {
-    const dir = join(input, "y3-release-" + id);
-    const metadata = JSON.parse(await readFile(join(dir, "BUILD.json"), "utf8"));
+    const dir = NodePath.join(input, "y3-release-" + id);
+    const metadata = JSON.parse(await NodeFSP.readFile(NodePath.join(dir, "BUILD.json"), "utf8"));
     if (
       metadata.target !== id ||
       metadata.version !== identity.version ||
@@ -122,18 +122,22 @@ export async function collectAssets(input, output, identity) {
       throw new Error("Expected one installer for " + id);
     }
     for (const file of files) {
-      if (!RELEASE_EXT.test(file) || seen.has(file) || !(await stat(join(dir, file))).size) {
+      if (
+        !RELEASE_EXT.test(file) ||
+        seen.has(file) ||
+        !(await NodeFSP.stat(NodePath.join(dir, file))).size
+      ) {
         throw new Error("Invalid, empty or duplicate release asset: " + file);
       }
       seen.add(file);
-      await copyFile(join(dir, file), join(output, file));
+      await NodeFSP.copyFile(NodePath.join(dir, file), NodePath.join(output, file));
     }
   }
 }
 
 async function sha256(path) {
-  const hash = createHash("sha256");
-  for await (const data of createReadStream(path)) hash.update(data);
+  const hash = NodeCrypto.createHash("sha256");
+  for await (const data of NodeFS.createReadStream(path)) hash.update(data);
   return hash.digest("hex");
 }
 
@@ -144,7 +148,7 @@ export async function writeManifest(dir, identity, { notesMarkdown, publishedAt 
   const { parseUpdateManifest } = await import("../../scripts/lib/update-manifest.ts");
   for (const [file, required] of Object.entries(REQUIRED_PLATFORM_FILES)) {
     if (!files.includes(file)) throw new Error("Missing required updater feed: " + file);
-    const raw = await readFile(join(dir, file), "utf8");
+    const raw = await NodeFSP.readFile(NodePath.join(dir, file), "utf8");
     const manifest = parseUpdateManifest(raw, file, "Y3");
     if (manifest.version !== identity.version)
       throw new Error("Incorrect updater version in " + file);
@@ -152,11 +156,11 @@ export async function writeManifest(dir, identity, { notesMarkdown, publishedAt 
       const name = item.url;
       if (!SAFE_NAME.test(name) || !files.includes(name))
         throw new Error("Missing updater asset: " + name);
-      const sha = createHash("sha512");
-      for await (const data of createReadStream(join(dir, name))) sha.update(data);
+      const sha = NodeCrypto.createHash("sha512");
+      for await (const data of NodeFS.createReadStream(NodePath.join(dir, name))) sha.update(data);
       if (
         item.sha512 !== sha.digest("base64") ||
-        item.size !== (await stat(join(dir, name))).size
+        item.size !== (await NodeFSP.stat(NodePath.join(dir, name))).size
       ) {
         throw new Error("Updater digest or size mismatch: " + name);
       }
@@ -181,7 +185,7 @@ export async function writeManifest(dir, identity, { notesMarkdown, publishedAt 
     assets.push({
       name,
       url: download + name,
-      sha256: await sha256(join(dir, name)),
+      sha256: await sha256(NodePath.join(dir, name)),
       ...(target ? { target } : {}),
     });
   }
@@ -199,13 +203,16 @@ export async function writeManifest(dir, identity, { notesMarkdown, publishedAt 
     notesMarkdown,
     assets,
   };
-  await writeFile(join(dir, "version.json"), JSON.stringify(metadata, null, 2) + "\n");
+  await NodeFSP.writeFile(
+    NodePath.join(dir, "version.json"),
+    JSON.stringify(metadata, null, 2) + "\n",
+  );
   const sums = [
     ...assets,
-    { name: "version.json", sha256: await sha256(join(dir, "version.json")) },
+    { name: "version.json", sha256: await sha256(NodePath.join(dir, "version.json")) },
   ];
-  await writeFile(
-    join(dir, "SHA256SUMS"),
+  await NodeFSP.writeFile(
+    NodePath.join(dir, "SHA256SUMS"),
     sums.map(({ sha256: hash, name }) => hash + "  " + name + "\n").join(""),
   );
   return metadata;
@@ -232,7 +239,7 @@ async function cli() {
     return;
   }
   const notes = releaseNotes(
-    await readFile("docs/operations/y3-release-notes.md", "utf8"),
+    await NodeFSP.readFile("docs/operations/y3-release-notes.md", "utf8"),
     identity.version,
   );
   if (action === "plan") {
@@ -246,10 +253,10 @@ async function cli() {
       notesMarkdown: notes,
       publishedAt: new Date().toISOString(),
     });
-    await writeFile("release-notes.md", notes);
+    await NodeFSP.writeFile("release-notes.md", notes);
     return;
   }
   throw new Error("Unknown release command: " + action);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await cli();
+if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]).href) await cli();
