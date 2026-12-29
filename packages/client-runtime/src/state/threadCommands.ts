@@ -265,6 +265,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     CE,
   >(
     command: AtomCommand<Target<Input>, A, CE>,
+    hasHomeAuthorization?: (input: Input) => boolean,
   ): AtomCommand<Target<Input>, A, CE | EnvironmentRpcUnavailableError> {
     return {
       ...command,
@@ -290,6 +291,7 @@ export function createThreadEnvironmentAtoms<R, E>(
           if (
             execution.syncing ||
             (shell &&
+              !hasHomeAuthorization?.(input) &&
               input.expectedAuthorityEpoch !== undefined &&
               input.expectedAuthorityEpoch !== (execution.epoch ?? 0))
           ) {
@@ -304,7 +306,9 @@ export function createThreadEnvironmentAtoms<R, E>(
             environmentId,
             input: {
               ...input,
-              ...(execution.epoch === undefined ? {} : { expectedAuthorityEpoch: execution.epoch }),
+              ...(input.expectedAuthorityEpoch !== undefined || execution.epoch === undefined
+                ? {}
+                : { expectedAuthorityEpoch: execution.epoch }),
               ...(execution.botAssigned ? { botAssigned: true } : {}),
             },
           });
@@ -346,7 +350,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     setRuntimeMode: threadCommand("set-runtime-mode", setThreadRuntimeMode),
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
-    startTurn: withAuthority(threadCommand("start-turn", startThreadTurn)),
+    startTurn: withAuthority(
+      threadCommand("start-turn", startThreadTurn),
+      (input) => input.botHomeAuthorization !== undefined,
+    ),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),
     respondToApproval: withAuthority(threadCommand("respond-to-approval", respondToThreadApproval)),
     respondToUserInput: withAuthority(

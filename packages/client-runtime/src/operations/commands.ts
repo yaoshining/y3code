@@ -223,6 +223,10 @@ interface StartThreadBootstrap {
 export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly botAssigned?: boolean;
   readonly expectedAuthorityEpoch?: number;
+  readonly botHomeAuthorization?: {
+    readonly expectedAccessScopeEpoch: number;
+    readonly expectedInteractionMode: ProviderInteractionMode;
+  };
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -972,10 +976,18 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     (botControlled && (input.dispatchMode === "steer" || input.dispatchMode === "restart"))
       ? "queue"
       : (input.dispatchMode ?? "auto");
-  const authority =
-    input.expectedAuthorityEpoch === undefined
+  const home = input.botHomeAuthorization;
+  const authority = {
+    ...(input.expectedAuthorityEpoch === undefined
       ? {}
-      : { expectedAuthorityEpoch: input.expectedAuthorityEpoch };
+      : { expectedAuthorityEpoch: input.expectedAuthorityEpoch }),
+    ...(home === undefined
+      ? {}
+      : {
+          expectedAccessScopeEpoch: home.expectedAccessScopeEpoch,
+          expectedInteractionMode: home.expectedInteractionMode,
+        }),
+  };
   if (requestedMode === "start") {
     return yield* dispatchMessage(
       {

@@ -41,7 +41,7 @@ describe("resumeThread", () => {
     const { calls, base } = setup();
     const result = await resumeThread({ ...base, resumableRunId: runId, queueHeld: true });
 
-    expect(result._tag).toBe("Success");
+    expect(result?._tag).toBe("Success");
     expect(calls.map((call) => call.command)).toEqual(["startTurn", "resumeQueue"]);
     expect(calls[0]?.input).toMatchObject({
       manualContinuationOfRunId: runId,
@@ -73,6 +73,26 @@ describe("resumeThread", () => {
       "startTurn",
     ]);
   });
+
+  it.each([
+    { id: ThreadId.make("y3-bot-home"), resumableRunId: runId },
+    { id: ThreadId.make("y3-bot-home"), resumableRunId: null },
+    { id: ThreadId.make("assigned"), resumableRunId: runId, botAssigned: true },
+  ])(
+    "does not continue Bot runs or release their held queues ($resumableRunId)",
+    async ({ id, resumableRunId, botAssigned }) => {
+      const { calls, base } = setup();
+      const result = await resumeThread({
+        ...base,
+        thread: { ...base.thread, id, botAssigned: botAssigned === true },
+        resumableRunId,
+        queueHeld: true,
+        interactionMode: "plan",
+      });
+      expect(result).toBeNull();
+      expect(calls).toEqual([]);
+    },
+  );
 
   it("resumes a held queue directly when no run needs continuing", async () => {
     const { calls, base } = setup();

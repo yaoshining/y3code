@@ -164,12 +164,15 @@ export interface EventSinkV2Shape {
       "driver" | "providerInstanceId" | "appThreadId" | "nativeThreadRef"
     >;
     readonly onlyIf?: Effect.Effect<boolean, unknown>;
+    readonly providerThreadUpdatesIf?: Effect.Effect<boolean> | undefined;
     readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
+    readonly onlyIf?: Effect.Effect<boolean, unknown>;
+    readonly providerThreadUpdatesIf?: Effect.Effect<boolean> | undefined;
     readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly threadId: ThreadId;
@@ -195,6 +198,7 @@ export interface EventSinkV2Shape {
   >;
   /** Commits only if the expected attempt and ordinal still own the provider thread, protecting newer attempts. */
   readonly writeIfProviderThreadOwner: (input: {
+    readonly onlyIf?: Effect.Effect<boolean>;
     readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly providerThreadId: ProviderThreadId;
@@ -739,6 +743,16 @@ const layerBase: Layer.Layer<
       return result === undefined ? [] : [result];
     }, Effect.uninterruptible);
 
+    const filterProviderThreadUpdates = (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      include: Effect.Effect<boolean> | undefined,
+    ) =>
+      include === undefined
+        ? Effect.succeed(events)
+        : Effect.map(include, (allowed) =>
+            allowed ? events : events.filter((event) => event.type !== "provider-thread.updated"),
+          );
+
     const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
         Pick<
@@ -839,9 +853,13 @@ const layerBase: Layer.Layer<
           }
           // Checkpoint capture can finish after a cohort writer reads its parent run.
           // Merge in this transaction so the event log and projection keep that completion.
+          const allowed = yield* filterProviderThreadUpdates(
+            input.events,
+            input.providerThreadUpdatesIf,
+          );
           const candidates = input.includeThread
-            ? yield* filterThreadEvents(input.events, input.includeThread)
-            : input.events;
+            ? yield* filterThreadEvents(allowed, input.includeThread)
+            : allowed;
           const events = input.updateDelegatedCompletionOnly
             ? yield* updateDelegatedCompletionOnly(candidates, () => true)
             : candidates;
@@ -909,7 +927,8 @@ const layerBase: Layer.Layer<
             if (
               current === undefined ||
               current.status !== input.expectedStatus ||
-              current.active_attempt_id !== input.activeAttemptId
+              current.active_attempt_id !== input.activeAttemptId ||
+              (input.onlyIf !== undefined && !(yield* input.onlyIf))
             ) {
               return {
                 committed: false as const,
@@ -935,10 +954,14 @@ const layerBase: Layer.Layer<
               }
             }
 
+            const events = yield* filterProviderThreadUpdates(
+              input.events,
+              input.providerThreadUpdatesIf,
+            );
             const normalized = yield* normalizeEvents(
               input.guardPendingRequestCancellations === true
-                ? yield* guardRequestCancellations(input.events)
-                : input.events,
+                ? yield* guardRequestCancellations(events)
+                : events,
               undefined,
               input.keepStoredContextUsage,
             );
@@ -1007,7 +1030,8 @@ const layerBase: Layer.Layer<
           if (
             current === undefined ||
             current.active_attempt_id !== input.activeAttemptId ||
-            current.last_run_ordinal !== input.expectedLastRunOrdinal
+            current.last_run_ordinal !== input.expectedLastRunOrdinal ||
+            (input.onlyIf !== undefined && !(yield* input.onlyIf))
           ) {
             return {
               committed: false as const,

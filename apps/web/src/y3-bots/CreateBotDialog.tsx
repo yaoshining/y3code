@@ -539,6 +539,9 @@ export function CreateBotDialog({
         onSkills={(value) => edit("skills", value)}
         onMcpServers={(value) => edit("servers", value)}
       />
+      <p className="text-sm text-muted-foreground">
+        <T>New Bots start with Workspace access.</T>
+      </p>
       <BotPermissionSelect
         value={ceiling}
         provider={providers.find(({ instanceId }) => instanceId === selection?.providerInstanceId)}

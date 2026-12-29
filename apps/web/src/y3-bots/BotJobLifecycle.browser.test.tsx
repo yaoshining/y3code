@@ -141,7 +141,7 @@ async function setup(
   start: "home" | "job" | "cold-assigned" | "cold-ordinary" | "cold-archive",
   withReports = false,
   differentDefault = false,
-  options: { secondJob?: boolean; detailReady?: Promise<void> } = {},
+  options: { secondJob?: boolean; detailReady?: Promise<void>; hostScope?: boolean } = {},
 ) {
   const coldStart = start.startsWith("cold-");
   let settingsWrite = true;
@@ -262,6 +262,9 @@ async function setup(
     bot: {
       id: botId,
       homeChatId: homeId,
+      accessScope: options.hostScope ? "host" : "workspace",
+      accessScopeEpoch: options.hostScope ? 1 : 0,
+      effectiveAccessScope: options.hostScope ? "unsupported" : "workspace",
       hostEnvironmentId: ENVIRONMENT_ID,
       name: "Lifecycle Bot",
       avatar: { kind: "emoji", emoji: "🤖" },
@@ -769,7 +772,7 @@ it("requires fresh confirmation after changed impact and keeps the report open o
 
 it("protects Home Chat and keeps ordinary assigned threads on the Unassign path", async () => {
   await using stack = new AsyncDisposableStack();
-  const { router, preview, remove } = await setup(stack, "home");
+  const { router, preview, remove } = await setup(stack, "home", false, false, { hostScope: true });
   // AppRoot owns the router and locale.
   await using screen = await render(<AppRoot router={router} />, { router: false, locale: false });
   await expect.element(heading("Home Chat")).toBeVisible();
@@ -790,6 +793,8 @@ it("protects Home Chat and keeps ordinary assigned threads on the Unassign path"
     to: "/$environmentId/$threadId",
     params: { environmentId: ENVIRONMENT_ID, threadId: assignedThread.id },
   });
+  await expect.element(page.getByText("Workspace", { exact: true }).last()).toBeVisible();
+  expect(page.getByText(/Host Full Access/).query()).toBeNull();
   const unassign = page.getByRole("menuitem", { name: "Unassign (take over myself)" });
   const deleteItem = page.getByRole("menuitem", { name: /^Delete(?:…)?$/ });
   await button(`Thread actions for ${assignedThread.title}`).click();

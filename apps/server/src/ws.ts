@@ -3218,6 +3218,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
   OrchestrationDispatchWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const { currentSession, clientAnalyticsProps: originProps } = options;
+      const bots = yield* BotExecutionBridge;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3284,6 +3285,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       )
                   ).pipe(
                     Effect.provide(intakeContext),
+                    Effect.provideService(BotExecutionBridge, bots),
                     Effect.provideService(
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
@@ -3313,6 +3315,9 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       message: detail ?? "Failed to dispatch orchestration V2 command",
                       ...(detail === undefined ? {} : { detail }),
                       ...(command.type === "thread.visit" && deleted ? { refusal: "deleted" } : {}),
+                      ...(isY3BotsError(reason) && reason.homeAuthorizationChanged === true
+                        ? { refusal: "bot_home_authorization_changed" }
+                        : {}),
                       cause,
                     });
                   }),

@@ -42,6 +42,7 @@ import {
   useBotChatModelControls,
 } from "./BotChatDialogs";
 import { useAtomCommand } from "../state/use-atom-command";
+import { BotAccessScopeBadge } from "./BotAccessScopeBadge";
 import { BotDialog, BotModelDisplay, BotPermissionLabel } from "./BotControls";
 import { readBotThreadAuthority, y3Bots } from "./state";
 
@@ -532,6 +533,7 @@ function BotThreadAssignmentDialog({
         </Button>
       }
     >
+      {!takingOver && <BotAccessScopeBadge scope="workspace" />}
       <p className="text-sm text-muted-foreground">
         <T>
           The thread ID, message history, branch, worktree, and pull request links are preserved. A

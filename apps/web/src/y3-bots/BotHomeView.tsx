@@ -2,6 +2,9 @@ import {
   botActivationCapability,
   botCapabilityMessage,
   botCapabilityResult,
+  botHostAccessSupport,
+  effectiveBotAccessScope,
+  botHomeCapabilityResult,
   botDisplayStatus,
   savedBotProviderReason,
 } from "./botCapability";
@@ -112,6 +115,9 @@ import { useBotProjectScope } from "./BotChatScope";
 import { botChatProjectId } from "./botProjectScope";
 import { botWorkspaceGrant, useBotWorkspaceContext } from "./botWorkspaceContext";
 import { BotChatScope } from "./BotChatScope";
+import { BotAccessScopeBadge } from "./BotAccessScopeBadge";
+import { BotHomeAccessScope } from "./BotAccessScope";
+import { BOT_HOME_AUTHORIZATION_SYNCING } from "@t3tools/client-runtime/state/y3Bots";
 import { BotChatRegenerateTitleButton } from "./BotChatRegenerateTitleButton";
 import { useBotThreadAuthority, y3Bots } from "./state";
 import { buildThreadRouteParams } from "../threadRoutes";
@@ -560,6 +566,7 @@ function BotHome({
           <BotChatView
             environmentId={environmentId}
             detail={detail}
+            detailFresh={detailFresh}
             homeControlsReady={
               detailFresh && (summary === undefined || summary.status === "active")
             }
@@ -615,6 +622,7 @@ function BotHome({
         <BotSettingsTab
           environmentId={environmentId}
           detail={detail}
+          detailFresh={detailFresh}
           panel={panel}
           summary={botSummary}
           onDelete={() => setDialog("delete")}
@@ -907,6 +915,7 @@ function BotChatTree({
 function BotChatView({
   environmentId,
   detail,
+  detailFresh,
   homeControlsReady,
   homeIndexReadOnly,
   chat,
@@ -928,6 +937,7 @@ function BotChatView({
   chat: BotChat;
   panel: BotPanel;
   context: React.ReactNode;
+  detailFresh: boolean;
   homeControlsReady: boolean;
   homeIndexReadOnly: boolean;
   workers: readonly BotWorker[];
@@ -992,9 +1002,11 @@ function BotChatView({
     narrowCeiling(bot.permissionCeiling, chat.permissionCeiling),
     managed?.limits?.maxRuntimeMode ?? "full-access",
   );
-  const homeActionsActive =
-    homeControlsReady && connected && bot.status === "active" && chat.status === "active";
   const homeReadOnly = ceiling === "read-only" || homeIndexReadOnly;
+  const homePlan = shell?.interactionMode === "plan";
+  const homeRuntimeCeiling = homeReadOnly
+    ? "read-only"
+    : narrowCeiling(ceiling, shell?.runtimeMode ?? ceiling);
   const shellSelection = shell?.modelSelection;
   const model = shellSelection
     ? {
@@ -1004,9 +1016,37 @@ function BotChatView({
       }
     : chat.frozenModelSelection;
   const provider = providers.find(({ instanceId }) => instanceId === model.providerInstanceId);
+  const homeScope =
+    chat.kind === "home"
+      ? effectiveBotAccessScope(
+          bot,
+          detailFresh && connected,
+          botHostAccessSupport(provider),
+          shell ? homePlan : undefined,
+        )
+      : null;
+  const homeRevoking = homeScope === "revoking";
+  const homeActionsActive =
+    homeControlsReady &&
+    connected &&
+    !homeRevoking &&
+    bot.status === "active" &&
+    chat.status === "active";
   const capability =
     savedBotProviderReason(model, bot.defaultModelSelection, detail.capabilityReason) ??
-    botCapabilityResult(providers, model, ceiling, bot.enabledMcpServers, gatewayAvailable);
+    (chat.kind === "home"
+      ? botHomeCapabilityResult(
+          providers,
+          model,
+          homeRuntimeCeiling,
+          bot.enabledMcpServers,
+          gatewayAvailable,
+          {
+            plan: homePlan,
+            accessScope: bot.accessScope,
+          },
+        )
+      : botCapabilityResult(providers, model, ceiling, bot.enabledMcpServers, gatewayAvailable));
   const activation = botActivationCapability(
     providers,
     bot,
@@ -1021,9 +1061,14 @@ function BotChatView({
         )
       : provider;
   const delegateReady =
-    canDelegate && botWorkspace?.kind === "project" && runningParent && ceiling !== "read-only";
-  const sendBlock =
-    bot.status === "archived"
+    !homeRevoking &&
+    canDelegate &&
+    botWorkspace?.kind === "project" &&
+    runningParent &&
+    ceiling !== "read-only";
+  const sendBlock = homeRevoking
+    ? botCapabilityMessage(resolve, "host_access_teardown_unconfirmed")
+    : bot.status === "archived"
       ? gt`Restore the Bot to continue chatting.`
       : bot.status === "paused"
         ? gt`Resume the Bot to continue chatting.`
@@ -1033,9 +1078,13 @@ function BotChatView({
             ? gt`Syncing chat model…`
             : chatProjectId && botWorkspace?.kind === "blocked"
               ? botWorkspace.reason
-              : connected && capability !== "supported"
-                ? botCapabilityMessage(resolve, capability, provider?.driver)
-                : undefined;
+              : homeScope === "unsupported"
+                ? botCapabilityMessage(resolve, "host_access_unsupported")
+                : homeScope === "unverified"
+                  ? resolve(BOT_HOME_AUTHORIZATION_SYNCING)
+                  : connected && capability !== "supported"
+                    ? botCapabilityMessage(resolve, capability, provider?.driver)
+                    : undefined;
   const isActiveWorker = (worker: BotWorker) =>
     worker.status === "running" || worker.status === "needs_you";
   const selectedWorkers = workers
@@ -1110,6 +1159,11 @@ function BotChatView({
                 </Button>
               </div>
             </div>
+            {homeScope !== null ? (
+              <BotHomeAccessScope environmentId={environmentId} botId={bot.id} scope={homeScope} />
+            ) : (
+              <BotAccessScopeBadge scope="workspace" />
+            )}
             {bot.status === "paused" && (
               <BotStatusAlert
                 kind="paused"
@@ -1227,6 +1281,7 @@ function BotChatView({
               workspace={{
                 hideHeader: true,
                 botWorkspace,
+                ...(chat.kind === "home" ? { botHome: bot } : {}),
                 detailsTriggerContainer,
                 detailsAnchor,
                 modelSelection: toThreadSelection(model),
@@ -1483,6 +1538,11 @@ function WorkerView({
           <BotFacts
             rows={[
               { id: "host", label: <T>Host</T>, value: host?.label ?? environmentId },
+              {
+                id: "access-scope",
+                label: <T>Access Scope</T>,
+                value: <BotAccessScopeBadge scope="workspace" />,
+              },
               { id: "project", label: <T>Project</T>, value: project?.title ?? <T>Unknown</T> },
               ...(botWorkspace?.kind === "project"
                 ? [

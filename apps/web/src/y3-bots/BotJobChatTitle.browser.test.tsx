@@ -150,6 +150,9 @@ async function renderBot(
     bot: {
       id: botId,
       homeChatId: homeId,
+      accessScope: "workspace",
+      accessScopeEpoch: 0,
+      effectiveAccessScope: "workspace",
       hostEnvironmentId: ENVIRONMENT_ID,
       name: "Title test Bot",
       avatar: { kind: "emoji", emoji: "🤖" },

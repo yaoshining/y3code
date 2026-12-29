@@ -213,7 +213,7 @@ it("a first New worktree send reaches launch while Git status is pending", async
 });
 
 it.each(["image only", "text with an image"] as const)(
-  "a failed first send (%s) keeps the new draft and lets the user copy any failed message text",
+  "a failed first send (%s) keeps the new draft and lets the user recover the failed message",
   async (kind) => {
     using _environment = installFakeEnvironment([]);
     __setClientSettingsForTests({
@@ -264,11 +264,6 @@ it.each(["image only", "text with an image"] as const)(
 
     await expect.element(page.getByText("Message not sent")).toBeVisible();
     await expect.element(editor).toHaveTextContent("next draft");
-    if (kind === "image only") {
-      // With no text there is nothing to copy.
-      expect(page.getByText("Copy message", { exact: true }).query()).toBeNull();
-      return;
-    }
 
     const copied = new DataTransfer();
     using _copyText = vi
@@ -286,7 +281,7 @@ it.each(["image only", "text with an image"] as const)(
       }
     });
     await page.getByRole("button", { name: "Copy message", exact: true }).click();
-    await vi.waitFor(() => expect(copied.getData("text/plain")).toContain("Describe this"));
+    await vi.waitFor(() => expect(copied.getData("text/plain")).toContain("shot.png"));
     await editor.click();
     await act(() =>
       editor
@@ -295,7 +290,10 @@ it.each(["image only", "text with an image"] as const)(
           new ClipboardEvent("paste", { clipboardData: copied, bubbles: true, cancelable: true }),
         ),
     );
-    expect(editor.element().textContent).toContain("Describe this");
+    expect(editor.element().textContent).toContain("next draft");
+    if (kind === "text with an image") {
+      expect(editor.element().textContent).toContain("Describe this");
+    }
     await vi.waitFor(() =>
       expect(page.getByRole("img", { name: "shot.png" }).elements()).toHaveLength(1),
     );
@@ -615,6 +613,9 @@ it.each([
         enabledSkills: [],
         enabledMcpServers: [],
         homeChatId: chatId,
+        accessScope: "workspace",
+        accessScopeEpoch: 0,
+        effectiveAccessScope: "workspace",
         authVersion: 0,
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -841,6 +842,9 @@ it("atomically confirms an edited Bot proposal only after elevated permission co
       enabledSkills: [],
       enabledMcpServers: proposal.enabledMcpServers,
       homeChatId: BotChatId.make("echo-home"),
+      accessScope: "workspace",
+      accessScopeEpoch: 0,
+      effectiveAccessScope: "workspace",
       authVersion: 0,
       createdAt: at,
       updatedAt: at,

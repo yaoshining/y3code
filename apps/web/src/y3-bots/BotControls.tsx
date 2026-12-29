@@ -146,7 +146,7 @@ const workspacePermissionHints = {
   ),
   auto: msg("Apply the provider’s automatic approval policy within the Bot workspace."),
   "full-access": msg(
-    "Allow all actions within the Bot workspace without approval. Access outside it remains restricted.",
+    "Full access auto-approves workspace actions. It does not grant Host Full Access.",
   ),
 } satisfies Record<BotPermissionCeiling, string>;
 
@@ -158,7 +158,7 @@ export function BotWorkspacePermissionHint({
   provider: ServerProvider | undefined;
 }) {
   const m = useMessages();
-  if (!hasCodeyWorkspacePermissions(provider)) return null;
+  if (mode !== "full-access" && !hasCodeyWorkspacePermissions(provider)) return null;
   return <p className="text-xs text-muted-foreground">{m(workspacePermissionHints[mode])}</p>;
 }
 

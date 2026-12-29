@@ -25,6 +25,8 @@ import {
   type OrchestrationV2Subagent,
   type BotPermissionCeiling,
   type BotRecord,
+  type BotEffectiveAccessScope,
+  supportsCodeyBotHostAccess,
   MessageId,
   type ModelSelection,
   type OrchestrationV2ServerCommand,
@@ -94,14 +96,20 @@ const unknownBotCapabilities: BotProviderCapabilities = {
 };
 export const readBotCapabilities = (
   adapter: Pick<ProviderAdapter["Service"], "botCapabilities"> | undefined,
-  provider?: Pick<ServerProvider, "auth">,
+  provider?: Pick<ServerProvider, "auth"> & Partial<Pick<ServerProvider, "driver">>,
 ) =>
   (adapter?.botCapabilities ?? Effect.succeed(unknownBotCapabilities)).pipe(
-    Effect.map((capabilities): BotProviderCapabilities =>
-      capabilities.authState !== "network_error" && provider?.auth.status === "unauthenticated"
-        ? { ...capabilities, authState: "unauthenticated" }
-        : capabilities,
-    ),
+    Effect.map((capabilities): BotProviderCapabilities => ({
+      ...capabilities,
+      hostAccess:
+        (provider?.driver === undefined || provider.driver === "codey") &&
+        supportsCodeyBotHostAccess(capabilities)
+          ? "supported"
+          : "unsupported",
+      ...(capabilities.authState !== "network_error" && provider?.auth.status === "unauthenticated"
+        ? { authState: "unauthenticated" as const }
+        : {}),
+    })),
   );
 
 type PermissionResolver = Effect.Success<typeof makePermissionResolver>;
@@ -125,9 +133,16 @@ export const BotHomeModelSync = Context.Reference<typeof BotThreadLaunch.Service
   { defaultValue: () => undefined },
 );
 
+type MessageDispatch = Extract<OrchestrationV2ServerCommand, { type: "message.dispatch" }>;
 type WithHomeMessageDispatch = <A, E, R>(
-  threadId: ThreadId,
+  command: MessageDispatch,
   dispatch: Effect.Effect<A, E, R>,
+) => Effect.Effect<A, E | Y3BotsError, R>;
+type HomeMessageDispatchWrapper = <A, E, R>(
+  threadId: ThreadId,
+  check: Check<void>,
+  dispatch: Effect.Effect<A, E, R>,
+  prepareHome: boolean,
 ) => Effect.Effect<A, E | Y3BotsError, R>;
 
 // Stamped at the authorized client entry point; the wire cannot supply this key.
@@ -147,6 +162,7 @@ type BotCommand = OrchestrationV2ServerCommand & {
   readonly [BotMessageAdmission]?: {
     readonly chatId: BotChat["id"];
     readonly authVersion: number;
+    readonly accessScopeEpoch: number;
     readonly revocationGeneration: number;
     readonly workerId?: BotWorkerId;
     readonly policy?: Policy;
@@ -164,7 +180,14 @@ type WorkerReportControls = ProjectionStore.ProjectionRecords<
 const workerIsActive = (worker: StoredBotWorker) =>
   worker.status === "running" || worker.status === "needs_you" || worker.status === "queued";
 
-type Policy = Effect.Success<ReturnType<PermissionResolver>>;
+type Policy = Effect.Success<ReturnType<PermissionResolver>> & {
+  readonly effectiveAccessScope: Extract<
+    BotEffectiveAccessScope,
+    "workspace" | "host" | "plan_workspace_readonly"
+  >;
+  readonly accessScopeEpoch: number;
+  readonly interactionMode: "plan" | "default";
+};
 type Check<A> = Effect.Effect<A, Y3BotsError>;
 type McpCompatibilityResolver = Effect.Success<typeof makeBotMcpCompatibility>;
 type McpCompatibilityInput = Omit<
@@ -173,14 +196,16 @@ type McpCompatibilityInput = Omit<
 > & {
   readonly model?: Pick<ModelSelection, "instanceId" | "model">;
   readonly ceiling: BotPermissionCeiling;
+  readonly hostAccess?: boolean;
   readonly passive?: boolean;
 };
 const disabledMcpCompatibility = () => Effect.fail(disabledError);
 interface ExecutionBridge {
   readonly registerHomeMessageDispatch: (
-    wrap: WithHomeMessageDispatch,
+    wrap: HomeMessageDispatchWrapper,
   ) => Effect.Effect<void, never, Scope.Scope>;
   readonly withHomeMessageDispatch: WithHomeMessageDispatch;
+  readonly checkHomeMessageIntake: (command: MessageDispatch) => Check<void>;
   readonly withAuthorizationCommit: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E, R>;
@@ -193,6 +218,10 @@ interface ExecutionBridge {
   readonly allowsAutomaticTitle: (threadId: ThreadId) => Check<boolean>;
   readonly isHomeChat: (threadId: ThreadId) => Check<boolean>;
   readonly authorityEpoch: (threadId: ThreadId) => Check<number>;
+  readonly permissionEpoch: (threadId: ThreadId) => Check<number>;
+  readonly codeyProcess: BotStore.BotStore["Service"]["codeyProcess"];
+  readonly recordCodeyProcess: BotStore.BotStore["Service"]["recordCodeyProcess"];
+  readonly forgetCodeyProcess: BotStore.BotStore["Service"]["forgetCodeyProcess"];
   readonly withToolAuthority: <A, E, R>(
     threadId: ThreadId,
     epoch: number,
@@ -210,10 +239,13 @@ interface ExecutionBridge {
     cascadeIds?: readonly ThreadId[],
   ) => Check<void>;
   readonly authStateChanges: Stream.Stream<ProviderInstanceId>;
+  readonly supportsHostAccess: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
   readonly capability: (input: {
     readonly model: ModelSelection;
     readonly ceiling: BotPermissionCeiling;
     readonly requestedCeiling?: BotPermissionCeiling;
+    readonly hostAccess?: boolean;
+    readonly passive?: boolean;
     readonly mcpServers: readonly string[];
   }) => Effect.Effect<"supported" | BotProviderCapabilityReason>;
   readonly resolveMcpCompatibility: (input: McpCompatibilityInput) => Check<
@@ -392,10 +424,21 @@ const checkAuthorityCommit = Effect.fn("BotExecutionBridge.checkAuthorityCommit"
   }
 });
 
+const homeExpectations = (command: BotCommand): command is BotCommand & MessageDispatch =>
+  command.type === "message.dispatch" &&
+  (command.expectedAccessScopeEpoch !== undefined || command.expectedInteractionMode !== undefined);
+const invalidHomeExpectations = () =>
+  new Y3BotsError({
+    code: "invalid_input",
+    detail: "Home authorization expectations can only be sent to Bot Home.",
+  });
+const rejectHomeExpectations = (command: BotCommand) =>
+  homeExpectations(command) ? Effect.fail(invalidHomeExpectations()) : Effect.void;
 const zeroEpoch = () => Effect.succeed(0);
 const disabled: ExecutionBridge = {
   registerHomeMessageDispatch: () => Effect.void,
-  withHomeMessageDispatch: (_threadId, dispatch) => dispatch,
+  withHomeMessageDispatch: (_command, dispatch) => dispatch,
+  checkHomeMessageIntake: rejectHomeExpectations,
   withAuthorizationCommit: (effect) => effect,
   authorizeApprovalSend: () => Effect.succeed(false),
   skillPins: () => Effect.succeed([]),
@@ -403,6 +446,10 @@ const disabled: ExecutionBridge = {
   allowsAutomaticTitle: () => Effect.succeed(true),
   isHomeChat: () => Effect.succeed(false),
   authorityEpoch: zeroEpoch,
+  permissionEpoch: zeroEpoch,
+  codeyProcess: () => Effect.undefined,
+  recordCodeyProcess: () => Effect.fail(disabledError),
+  forgetCodeyProcess: () => Effect.fail(disabledError),
   withToolAuthority: (threadId, epoch, effect) =>
     assertAuthorityEpoch(zeroEpoch, threadId, epoch).pipe(Effect.andThen(effect)),
   hasActiveToolCall: () => false,
@@ -411,10 +458,14 @@ const disabled: ExecutionBridge = {
   assertWorkspaceActionAllowed: () => Effect.void,
   assertChatScope: () => Effect.fail(disabledError),
   permissions: () => Effect.fail(disabledError),
-  beforeThreadMutation: (command) => checkAuthorityCommit(zeroEpoch, command, () => Effect.void),
+  beforeThreadMutation: (command) =>
+    rejectHomeExpectations(command).pipe(
+      Effect.andThen(checkAuthorityCommit(zeroEpoch, command, () => Effect.void)),
+    ),
   authStateChanges: Stream.empty,
   capability: () => Effect.succeed("provider_unavailable"),
   requireCapability: () => Effect.fail(disabledError),
+  supportsHostAccess: () => Effect.succeed(false),
   resolveMcpCompatibility: disabledMcpCompatibility,
   bindMcpRoute: disabledMcpCompatibility,
   checkAcceptanceTurn: ({ messageId }) =>
@@ -427,7 +478,8 @@ const disabled: ExecutionBridge = {
   onWorkspacePrepared: () => Effect.void,
   context: () => Effect.succeed(""),
   tools: () => Effect.undefined,
-  beforeDispatch: (command) => admitAuthority(zeroEpoch, command),
+  beforeDispatch: (command) =>
+    rejectHomeExpectations(command).pipe(Effect.andThen(admitAuthority(zeroEpoch, command))),
   skipsDelegatedFollowup: () => Effect.succeed(false),
   workerReportControls: (_threadId, controls) => Effect.succeed(controls),
   reserveWorker: () => Effect.undefined,
@@ -619,6 +671,7 @@ const make = Effect.gen(function* () {
   );
   const authChanges = yield* PubSub.sliding<ProviderInstanceId>(64);
   const lastAuth = new Map<ProviderInstanceId, BotProviderAuthState>();
+  const observedCapabilities = new Map<ProviderInstanceId, BotProviderCapabilities>();
   const beforeThreadMutation = Effect.fn("BotExecutionBridge.beforeThreadMutation")(function* (
     threadId: ThreadId,
     drainingCommand?: BotCommand["type"],
@@ -899,10 +952,22 @@ const make = Effect.gen(function* () {
     runtimeMode: RuntimeMode,
     snapshot: Parameters<PermissionResolver>[0]["snapshot"],
   ) {
-    const parent = yield* permissions({
+    const home = worker === undefined && chat.kind === "home";
+    const interactiveHome = home && snapshot === undefined;
+    yield* store.permissionEpoch(threadId);
+    const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
+    const interactionMode = shell?.interactionMode ?? "default";
+    const plan = home && interactionMode === "plan";
+    if (home && bot.hostAccessRevoking === true)
+      return yield* new Y3BotsError({
+        code: "unavailable",
+        reason: "host_access_teardown_unconfirmed",
+        botId: bot.id,
+      });
+    const base = yield* permissions({
       bot,
       projectId: chat.projectId,
-      ceiling: chat.permissionCeiling,
+      ceiling: plan ? "read-only" : chat.permissionCeiling,
       runtimeMode,
       threadOverrides:
         chat.kind === "assigned"
@@ -911,6 +976,23 @@ const make = Effect.gen(function* () {
           : undefined,
       ...(snapshot === undefined ? {} : { snapshot }),
     });
+    const host = interactiveHome && !plan && bot.accessScope === "host";
+    if (host && base.ceiling !== "full-access")
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        reason: "full_access_required",
+        botId: bot.id,
+      });
+    const scope = {
+      effectiveAccessScope: host
+        ? "host"
+        : plan && interactiveHome
+          ? "plan_workspace_readonly"
+          : "workspace",
+      accessScopeEpoch: home ? bot.accessScopeEpoch : 0,
+      interactionMode,
+    } as const;
+    const parent = { ...base, ...scope };
     if (worker === undefined) {
       if (
         chat.kind !== "home" ||
@@ -929,9 +1011,8 @@ const make = Effect.gen(function* () {
         },
       };
     }
-    const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
     const tools = intersectBotToolAllowlist(parent.tools, worker.toolAllowlist);
-    return yield* permissions({
+    const child = yield* permissions({
       bot: {
         ...bot,
         enabledSkills: tools.skills,
@@ -944,6 +1025,7 @@ const make = Effect.gen(function* () {
       runtimeMode,
       ...(snapshot === undefined ? {} : { snapshot }),
     });
+    return { ...child, ...scope };
   });
   const probeBotCapabilities = Effect.fnUntraced(function* (provider: ServerProvider) {
     const probe = yield* adapters.botCapabilityProbe?.(provider.instanceId) ?? Effect.undefined;
@@ -953,10 +1035,26 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => undefined));
     return yield* readBotCapabilities(adapter, provider);
   });
+  const supportsHostAccess = Effect.fn("BotExecutionBridge.supportsHostAccess")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const provider = (yield* providers.getProviders).find(
+      (entry) => entry.instanceId === instanceId,
+    );
+    return (
+      provider?.driver === "codey" &&
+      provider.enabled &&
+      provider.installed &&
+      provider.status !== "error" &&
+      supportsCodeyBotHostAccess(yield* probeBotCapabilities(provider))
+    );
+  });
   const negotiateCapability = Effect.fn("BotExecutionBridge.negotiateCapability")(function* ({
     model,
     ceiling,
     requestedCeiling,
+    hostAccess,
+    passive,
     mcpServers,
   }: Parameters<ExecutionBridge["capability"]>[0]) {
     const provider = (yield* providers.getProviders).find(
@@ -964,9 +1062,15 @@ const make = Effect.gen(function* () {
     );
     const externalMcpRequested = mcpServers.some(isExternalBotMcp);
     const capabilities =
-      provider?.enabled && provider.installed ? yield* probeBotCapabilities(provider) : undefined;
+      provider?.enabled && provider.installed
+        ? passive
+          ? (provider.botCapabilities ?? observedCapabilities.get(model.instanceId))
+          : yield* probeBotCapabilities(provider)
+        : undefined;
+    if (!passive && capabilities !== undefined)
+      observedCapabilities.set(model.instanceId, capabilities);
     const authState = capabilities?.authState;
-    if (authState !== undefined && lastAuth.get(model.instanceId) !== authState) {
+    if (!passive && authState !== undefined && lastAuth.get(model.instanceId) !== authState) {
       lastAuth.set(model.instanceId, authState);
       yield* PubSub.publish(authChanges, model.instanceId);
     }
@@ -977,6 +1081,7 @@ const make = Effect.gen(function* () {
       ceiling,
       requestedCeiling,
       externalMcpRequested,
+      ...(hostAccess === undefined ? {} : { hostAccess }),
       gatewayAvailable:
         (externalMcpRequested || (provider?.driver === "codey" && ceiling !== "read-only")) &&
         Option.isSome(gateway) &&
@@ -987,7 +1092,9 @@ const make = Effect.gen(function* () {
     });
     const protocol =
       reason === "supported" && provider?.driver === "codey"
-        ? selectCodeyBotProtocol(capabilities, ceiling)
+        ? hostAccess
+          ? 4
+          : selectCodeyBotProtocol(capabilities, ceiling)
         : undefined;
     return { reason, protocol };
   });
@@ -1019,6 +1126,7 @@ const make = Effect.gen(function* () {
           model,
           capabilities,
           ceiling: input.ceiling,
+          ...(input.hostAccess === undefined ? {} : { hostAccess: input.hostAccess }),
           gatewayAvailable: true,
         }) === "supported";
       const resolved = yield* resolveMcp({
@@ -1200,6 +1308,7 @@ const make = Effect.gen(function* () {
       yield* requireCapability({
         model: modelSelection,
         ceiling: policy.ceiling,
+        hostAccess: policy.effectiveAccessScope === "host",
         mcpServers: policy.tools.mcpServers,
         botId: bot.id,
       }).pipe(
@@ -1355,6 +1464,7 @@ const make = Effect.gen(function* () {
         [BotMessageAdmission]: {
           chatId: chat.id,
           authVersion: bot.authVersion,
+          accessScopeEpoch: policy.accessScopeEpoch,
           revocationGeneration: chat.revocationGeneration,
           ...(worker === undefined ? {} : { workerId: worker.id, policy }),
         },
@@ -1603,18 +1713,53 @@ const make = Effect.gen(function* () {
     return { bot, chat, worker, thread, cwd, directory };
   });
 
-  const homeMessageDispatch = yield* Ref.make<WithHomeMessageDispatch | undefined>(undefined);
+  const checkHomeExpectations = Effect.fn("BotExecutionBridge.checkHomeExpectations")(function* (
+    command: BotCommand,
+  ) {
+    if (!homeExpectations(command)) return;
+    const { expectedAccessScopeEpoch, expectedInteractionMode, threadId } = command;
+    const chat = yield* store.findChatByThread(threadId);
+    const bot = chat?.kind === "home" ? yield* store.find(chat.botId) : undefined;
+    if (bot === undefined || chat?.id !== bot.homeChatId) return yield* invalidHomeExpectations();
+    const shell = yield* projection.getThreadShell(threadId).pipe(Effect.catch(projectionError));
+    if (
+      shell === null ||
+      (expectedAccessScopeEpoch !== undefined &&
+        expectedAccessScopeEpoch !== bot.accessScopeEpoch) ||
+      (expectedInteractionMode !== undefined && expectedInteractionMode !== shell.interactionMode)
+    )
+      return yield* new Y3BotsError({
+        code: "conflict",
+        homeAuthorizationChanged: true,
+        botId: bot.id,
+        detail: "Bot Home permissions or interaction mode changed. Review them and send again.",
+      });
+  });
+  const homeMessageDispatch = yield* Ref.make<HomeMessageDispatchWrapper | undefined>(undefined);
   const service: ExecutionBridge = {
     registerHomeMessageDispatch: (wrap) =>
       Effect.acquireRelease(Ref.set(homeMessageDispatch, wrap), () =>
         Ref.set(homeMessageDispatch, undefined),
       ),
-    withHomeMessageDispatch: (threadId, dispatch) =>
-      isBotThread(threadId)
+    withHomeMessageDispatch: (command, dispatch) =>
+      isBotThread(command.threadId)
         ? Ref.get(homeMessageDispatch).pipe(
-            Effect.flatMap((wrap) => (wrap === undefined ? dispatch : wrap(threadId, dispatch))),
+            Effect.flatMap((wrap) =>
+              wrap === undefined
+                ? dispatch
+                : wrap(command.threadId, checkHomeExpectations(command), dispatch, true),
+            ),
           )
         : dispatch,
+    checkHomeMessageIntake: (command) =>
+      homeExpectations(command)
+        ? Ref.get(homeMessageDispatch).pipe(
+            Effect.flatMap((wrap) => {
+              const check = checkHomeExpectations(command);
+              return wrap === undefined ? check : wrap(command.threadId, check, Effect.void, false);
+            }),
+          )
+        : Effect.void,
     withAuthorizationCommit,
     bindMcpRoute: Effect.fn("BotExecutionBridge.bindMcpRoute")(function* (input) {
       const { threadId, providerSessionId, authVersion, projectAuthorizationRevision } = input;
@@ -1726,6 +1871,10 @@ const make = Effect.gen(function* () {
     allowsAutomaticTitle: (threadId) => isHomeChat(threadId).pipe(Effect.map((home) => !home)),
     isHomeChat,
     authorityEpoch,
+    permissionEpoch: store.permissionEpoch,
+    codeyProcess: store.codeyProcess,
+    recordCodeyProcess: store.recordCodeyProcess,
+    forgetCodeyProcess: store.forgetCodeyProcess,
     resolveMcpCompatibility,
     withToolAuthority,
     hasActiveToolCall: (threadId) => activeToolCalls.has(threadId),
@@ -1752,6 +1901,7 @@ const make = Effect.gen(function* () {
       cascadeIds = [],
     ) {
       yield* beforeCommand(command, cascadeIds);
+      yield* checkHomeExpectations(command);
       const delivery = yield* BotThreadReferences.AcceptanceDispatch;
       if (
         command.type === "message.dispatch" &&
@@ -1813,6 +1963,7 @@ const make = Effect.gen(function* () {
     authStateChanges: Stream.fromPubSub(authChanges),
     capability,
     requireCapability,
+    supportsHostAccess,
     onWorkspacePrepared: Effect.fn("BotExecutionBridge.onWorkspacePrepared")(
       function* (threadId, events) {
         const run = events.find(
@@ -1856,6 +2007,8 @@ const make = Effect.gen(function* () {
         if (
           admitted.chatId !== chat.id ||
           admitted.authVersion !== bot.authVersion ||
+          admitted.accessScopeEpoch !==
+            (worker === undefined && chat.kind === "home" ? bot.accessScopeEpoch : 0) ||
           admitted.revocationGeneration !== chat.revocationGeneration ||
           admitted.workerId !== worker?.id
         )
@@ -2023,14 +2176,20 @@ const make = Effect.gen(function* () {
       if (worker !== undefined || chat.kind !== "home") return context.content;
       const authorized = yield* store.projectAuthorizations(bot.id);
       return [
-        "In an interactive Home turn, coordinate project work: Home → Job Chat → Worker. Use Job Chats for project work; only Job Chats or assigned project threads may delegate Workers.",
-        "Require an exact authorized project ID. Ask the user if the project is unclear or unauthorized; never widen project access. Job reports arrive passively and do not start a Home turn.",
-        `Authorized project IDs: ${
-          authorized
-            .slice(0, 20)
-            .map(({ projectId }) => projectId)
-            .join(", ") || "none"
-        }. Use y3_bot_list_projects to check current access and project names.`,
+        "Bot Home is a standalone, long-lived workspace. Execute non-project tasks directly in Home within the granted scope: network operations, device debugging, file management, LAN diagnostics, and local tooling. Do not ask for a project or create placeholder projects or Job Chats for these tasks.",
+        ...(authorized.length === 0
+          ? [
+              "No external projects are authorized. If a task specifically requires external project source code, ask the user to authorize that project before proceeding.",
+            ]
+          : [
+              "Only for tasks involving external project source code, use an exact authorized project ID and coordinate through Home → Job Chat → Worker. Ask if the target project is unclear; never widen project access. Job reports arrive passively and do not start a Home turn.",
+              `Authorized project IDs: ${authorized
+                .slice(0, 20)
+                .map(({ projectId }) => projectId)
+                .join(
+                  ", ",
+                )}. Use y3_bot_list_projects if you need current project names or access for an external source-code task.`,
+            ]),
         context.content,
       ].join("\n\n");
     }),
@@ -2118,6 +2277,7 @@ const make = Effect.gen(function* () {
     }),
     beforeDispatch: Effect.fn("BotExecutionBridge.beforeDispatch")(function* (input: BotCommand) {
       yield* beforeCommand(input);
+      yield* checkHomeExpectations(input);
       const targets = protectedThreads(input);
       const command = yield* admitAuthority(authorityEpoch, input);
       if (
@@ -2171,6 +2331,7 @@ const make = Effect.gen(function* () {
                   [BotMessageAdmission]: {
                     chatId: chat.id,
                     authVersion: bot.authVersion,
+                    accessScopeEpoch: chat.kind === "home" ? bot.accessScopeEpoch : 0,
                     revocationGeneration: chat.revocationGeneration,
                   },
                 }
@@ -2363,6 +2524,7 @@ const makeDisabled = Effect.gen(function* () {
             ? Effect.forEach([command.threadId, ...cascadeIds], ensureUnowned, { discard: true })
             : Effect.void,
         ),
+        Effect.andThen(rejectHomeExpectations(command)),
         Effect.andThen(checkAuthorityCommit(authorityEpoch, command, ensureNotAssigned)),
       ),
     beforeTurn: ({ threadId }) =>
@@ -2381,6 +2543,7 @@ const makeDisabled = Effect.gen(function* () {
             : Effect.void,
         ),
         Effect.andThen(Effect.forEach(protectedThreads(command), ensureUnowned, { discard: true })),
+        Effect.andThen(rejectHomeExpectations(command)),
         Effect.andThen(admitAuthority(authorityEpoch, command)),
       ),
   } satisfies ExecutionBridge;

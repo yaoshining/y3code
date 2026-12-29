@@ -23,6 +23,9 @@ const now = "2026-12-24T12:00:00Z";
 const earlier = "2026-12-24T11:00:00Z";
 const timestamps = { createdAt: earlier, updatedAt: now };
 const bot: BotRecord = {
+  accessScope: "workspace",
+  accessScopeEpoch: 0,
+  effectiveAccessScope: "workspace",
   id: botId,
   avatar: { kind: "emoji", value: "🤖" },
   name: "Bot",

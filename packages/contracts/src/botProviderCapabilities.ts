@@ -32,7 +32,50 @@ export const BotStrictWritableCapability = CodeyStrictWritableIsolation.mapField
   reasons: Schema.Array(Schema.String),
 }));
 
-export type CodeyBotProtocol = 1 | 2 | 3;
+export type CodeyBotProtocol = 1 | 2 | 3 | 4;
+
+export const CodeyStrictHostIsolation = Schema.Struct({
+  protocolVersion: Schema.Literal(4),
+  accessScope: Schema.Literal("host"),
+  permissionSemantics: Schema.Literal("host_full_access"),
+  backend: Schema.Literal("darwin-host-managed"),
+  mcpIsolation: Schema.Literal("gateway_only"),
+  skillsIsolation: Schema.Literal("allowlist_only"),
+  hostNetwork: Schema.Literal("allow"),
+  localDevices: Schema.Literal("allow"),
+});
+
+const strictHostProbeFields = {
+  ...CodeyStrictHostIsolation.fields,
+  platform: Schema.String,
+  reasons: Schema.Array(Schema.String),
+};
+export const BotStrictHostCapability = Schema.Union([
+  Schema.Struct({
+    ...strictHostProbeFields,
+    status: Schema.Literal("supported"),
+    runtimeModes: Schema.Tuple([Schema.Literal("full-access")]),
+  }),
+  Schema.Struct({
+    ...strictHostProbeFields,
+    status: Schema.Literal("unsupported"),
+    runtimeModes: Schema.Tuple([]),
+  }),
+]);
+
+const isStrictHost = Schema.is(BotStrictHostCapability);
+
+export function supportsCodeyBotHostAccess(
+  capabilities: Partial<BotProviderCapabilities> | undefined,
+) {
+  const host = capabilities?.strictHostAccess;
+  return (
+    isStrictHost(host) &&
+    host.status === "supported" &&
+    host.platform === "darwin" &&
+    host.reasons.length === 0
+  );
+}
 
 export const CodeyStrictPermissionsIsolation = CodeyStrictWritableIsolation.mapFields((fields) => ({
   ...fields,
@@ -62,6 +105,8 @@ export const BotProviderCapabilities = Schema.Struct({
   reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   strictWritable: Schema.optionalKey(BotStrictWritableCapability),
   strictPermissions: Schema.optionalKey(BotStrictPermissionsCapability),
+  strictHostAccess: Schema.optionalKey(BotStrictHostCapability),
+  hostAccess: Schema.optionalKey(Schema.Literals(["supported", "unsupported"])),
 });
 export type BotProviderCapabilities = typeof BotProviderCapabilities.Type;
 
@@ -76,6 +121,10 @@ export const BotProviderCapabilityReason = Schema.Literals([
   "bot_mcp_gateway_unavailable",
   CODEY_STRICT_BOT_UPGRADE_REQUIRED,
   "non_readonly_unsupported",
+  "host_access_unsupported",
+  "full_access_required",
+  "confirmation_required",
+  "host_access_teardown_unconfirmed",
   "runtime_mode_unsupported",
   "writable_sandbox_unavailable",
   "capability_unknown",

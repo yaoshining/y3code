@@ -43,7 +43,10 @@ import deletionFenceMigration from "./migrations/013_DeletionFence.ts";
 import jobCoordinationMigration from "./migrations/014_JobCoordinationAndChatLifecycle.ts";
 import threadLaunchMigration from "./migrations/015_ThreadLaunchProvenance.ts";
 import homeModelSyncMigration from "./migrations/016_HomeModelSync.ts";
+import accessScopeMigration from "./migrations/018_BotAccessScope.ts";
 import homeThreadReferencesMigration from "./migrations/017_HomeThreadReferencesAndAcceptance.ts";
+import permissionEpochMigration from "./migrations/019_BotPermissionEpoch.ts";
+import codeyProcessesMigration from "./migrations/020_BotCodeyProcesses.ts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -51,6 +54,10 @@ const encodeSkillPins = Schema.encodeEffect(SkillPinsJson);
 
 const BotRow = Schema.Struct({
   ...BotRecord.fields,
+  accessScopeGrantedAt: Schema.NullOr(Schema.String),
+  accessScopeRevokedAt: Schema.NullOr(Schema.String),
+  hostAccessRevoking: Schema.Literals([0, 1]),
+  hostAccessError: Schema.NullOr(Schema.String),
   avatar: Schema.fromJsonString(BotRecord.fields.avatar),
   defaultModelSelection: Schema.fromJsonString(BotRecord.fields.defaultModelSelection),
   enabledSkills: Schema.fromJsonString(BotRecord.fields.enabledSkills),
@@ -227,6 +234,15 @@ export class BotStore extends Context.Service<
       chat: BotChatId,
     ) => Query<number | undefined>;
     readonly revokeNativeMessages: (chat: BotChatId) => Query<void>;
+    readonly permissionEpoch: (thread: ThreadId) => Query<number>;
+    readonly permissionTeardownPending: (thread: ThreadId) => Query<boolean>;
+    readonly advancePermissionEpoch: (thread: ThreadId, teardown: boolean) => Query<void>;
+    readonly finishPermissionTeardown: (thread: ThreadId) => Query<void>;
+    readonly codeyProcess: (
+      thread: ThreadId,
+    ) => Query<{ launchId: string; pgid: number } | undefined>;
+    readonly recordCodeyProcess: (thread: ThreadId, launchId: string, pgid: number) => Query<void>;
+    readonly forgetCodeyProcess: (thread: ThreadId, launchId: string) => Query<void>;
     readonly insertChat: (chat: StoredBotChat) => Query<void>;
     readonly updateChat: (chat: StoredBotChat) => Query<void>;
     readonly updateChatRuntime: (chat: StoredBotChat, updateCeiling: boolean) => Query<void>;
@@ -268,6 +284,9 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [15, threadLaunchMigration],
         [16, homeModelSyncMigration],
         [17, homeThreadReferencesMigration],
+        [18, accessScopeMigration],
+        [19, permissionEpochMigration],
+        [20, codeyProcessesMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -287,7 +306,10 @@ const make = Effect.gen(function* () {
       backing_project_id AS backingProjectId, default_model_selection AS defaultModelSelection,
       permission_ceiling AS permissionCeiling, enabled_skills AS enabledSkills,
       enabled_mcp_servers AS enabledMcpServers, home_chat_id AS homeChatId,
-      auth_version AS authVersion, created_at AS createdAt, updated_at AS updatedAt
+      auth_version AS authVersion, created_at AS createdAt, updated_at AS updatedAt,
+      access_scope AS accessScope, access_scope_granted_at AS accessScopeGrantedAt,
+      access_scope_revoked_at AS accessScopeRevokedAt, access_scope_epoch AS accessScopeEpoch,
+      host_access_revoking AS hostAccessRevoking, host_access_error AS hostAccessError
     FROM y3_bot_bots
   `;
   const selectChats = sql`
@@ -320,6 +342,23 @@ const make = Effect.gen(function* () {
             ...(projectId === null ? {} : { projectId }),
             ...(backingProjectId === null ? {} : { backingProjectId }),
           })),
+        ),
+      ),
+      Effect.map((rows) =>
+        rows.map(
+          ({
+            accessScopeGrantedAt,
+            accessScopeRevokedAt,
+            hostAccessRevoking,
+            hostAccessError,
+            ...row
+          }): BotRecord => ({
+            ...row,
+            ...(accessScopeGrantedAt === null ? {} : { accessScopeGrantedAt }),
+            ...(accessScopeRevokedAt === null ? {} : { accessScopeRevokedAt }),
+            ...(hostAccessRevoking === 0 ? {} : { hostAccessRevoking: true }),
+            ...(hostAccessError === null ? {} : { hostAccessError }),
+          }),
         ),
       ),
     );
@@ -362,6 +401,12 @@ const make = Effect.gen(function* () {
     backing_project_id: bot.backingProjectId ?? null,
     default_model_selection: JSON.stringify(bot.defaultModelSelection),
     permission_ceiling: bot.permissionCeiling,
+    access_scope: bot.accessScope,
+    access_scope_epoch: bot.accessScopeEpoch,
+    access_scope_granted_at: bot.accessScopeGrantedAt ?? null,
+    access_scope_revoked_at: bot.accessScopeRevokedAt ?? null,
+    host_access_revoking: bot.hostAccessRevoking === true ? 1 : 0,
+    host_access_error: bot.hostAccessError ?? null,
     enabled_skills: JSON.stringify(bot.enabledSkills),
     enabled_mcp_servers: JSON.stringify(bot.enabledMcpServers),
     home_chat_id: bot.homeChatId,
@@ -917,6 +962,62 @@ const make = Effect.gen(function* () {
         sql`UPDATE y3_bot_native_message_authorizations SET auth_version = -1 WHERE chat_id = ${chat}`.pipe(
           Effect.asVoid,
         ),
+      mapStorageError,
+    ),
+    permissionEpoch: Effect.fn("BotStore.permissionEpoch")(function* (threadId) {
+      const [row] = yield* sql<{
+        epoch: number;
+        pending: number;
+      }>`SELECT epoch, teardown_pending AS pending
+        FROM y3_bot_permission_epochs WHERE thread_id = ${threadId}`.pipe(mapStorageError);
+      if (row?.pending === 1)
+        return yield* new Y3BotsError({
+          code: "unavailable",
+          reason: "host_access_teardown_unconfirmed",
+        });
+      return row?.epoch ?? 0;
+    }),
+    permissionTeardownPending: Effect.fn("BotStore.permissionTeardownPending")(
+      function* (threadId) {
+        const [row] = yield* sql<{ pending: number }>`SELECT teardown_pending AS pending
+        FROM y3_bot_permission_epochs WHERE thread_id = ${threadId}`.pipe(mapStorageError);
+        return row?.pending === 1;
+      },
+    ),
+    advancePermissionEpoch: Effect.fn("BotStore.advancePermissionEpoch")(
+      (threadId, teardown) =>
+        sql`INSERT INTO y3_bot_permission_epochs (thread_id, epoch, teardown_pending)
+        VALUES (${threadId}, 1, ${teardown ? 1 : 0}) ON CONFLICT (thread_id) DO UPDATE SET
+        epoch = epoch + 1, teardown_pending = MAX(teardown_pending, excluded.teardown_pending)`.pipe(
+          Effect.asVoid,
+        ),
+      mapStorageError,
+    ),
+    finishPermissionTeardown: Effect.fn("BotStore.finishPermissionTeardown")(
+      (threadId) =>
+        sql`UPDATE y3_bot_permission_epochs SET teardown_pending = 0 WHERE thread_id = ${threadId}`.pipe(
+          Effect.asVoid,
+        ),
+      mapStorageError,
+    ),
+    codeyProcess: Effect.fn("BotStore.codeyProcess")(
+      (threadId) =>
+        sql<{ launchId: string; pgid: number }>`SELECT launch_id AS launchId, pgid
+          FROM y3_bot_codey_processes WHERE thread_id = ${threadId}`.pipe(
+          Effect.map((rows) => rows[0]),
+        ),
+      mapStorageError,
+    ),
+    recordCodeyProcess: Effect.fn("BotStore.recordCodeyProcess")(
+      (threadId, launchId, pgid) =>
+        sql`INSERT INTO y3_bot_codey_processes (thread_id, launch_id, pgid)
+          VALUES (${threadId}, ${launchId}, ${pgid})`.pipe(Effect.asVoid),
+      mapStorageError,
+    ),
+    forgetCodeyProcess: Effect.fn("BotStore.forgetCodeyProcess")(
+      (threadId, launchId) =>
+        sql`DELETE FROM y3_bot_codey_processes WHERE thread_id = ${threadId}
+          AND launch_id = ${launchId}`.pipe(Effect.asVoid),
       mapStorageError,
     ),
     insertChat: Effect.fn("BotStore.insertChat")(

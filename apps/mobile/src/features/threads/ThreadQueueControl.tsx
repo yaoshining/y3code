@@ -280,7 +280,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       contentContainerClassName="pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
-      {workflow?.isHeld && queuedRuns.length > 0 ? (
+      {!botControlled && workflow?.isHeld && queuedRuns.length > 0 ? (
         <View className="gap-2 px-5 py-3">
           <Text className="text-sm text-foreground-muted">
             <T>Queue paused</T>
@@ -289,7 +289,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             label={gt`Resume queue`}
             disabled={workspaceMissing || resuming || busyRunId !== null}
             onPress={async () => {
-              if (workspaceMissing || busyRef.current) return;
+              if (workspaceMissing || busyRef.current || isBotComposerThread(target)) return;
               busyRef.current = true;
               setResuming(true);
               const result = await resumeHeldQueue({

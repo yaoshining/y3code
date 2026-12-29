@@ -13,6 +13,11 @@ import {
 } from "@t3tools/client-runtime/mcp-apps";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { isBotOriginatedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import {
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  captureBotHomeSendAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
 import { CommandId, MessageId } from "@t3tools/contracts";
 import {
   mcpAppAllowAttribute,
@@ -44,7 +49,9 @@ import { resolveThreadLink, useThreadShell } from "../../state/entities";
 import { mcpAppEnvironment } from "../../state/mcpApps";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
-import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
+import { y3Bots } from "../../state/server";
+import { botHomeOutboxFields, enqueueThreadOutboxMessage } from "../../state/thread-outbox";
+import { composerThreadSourceAtom } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { mcpAppRelayDocument } from "./mcpAppRelayDocument";
@@ -385,6 +392,19 @@ export function ThreadMcpApp(props: {
         }
       },
       sendMessage: async (text) => {
+        const { environmentId, conversationThreadId: threadId } = latest.current.props;
+        const botOrigin = isBotOriginatedThread(threadId);
+        const homeAuthorization = botOrigin
+          ? captureBotHomeSendAuthorization(
+              appAtomRegistry.get(y3Bots.homeForThread(environmentId)(threadId)),
+              appAtomRegistry.get(
+                composerThreadSourceAtom(scopeThreadRef(environmentId, threadId)),
+              ),
+            )
+          : undefined;
+        if (homeAuthorization === null) {
+          throw new McpAppHostRefusal({ message: m(BOT_HOME_AUTHORIZATION_SYNCING) });
+        }
         if (
           !(await confirm(
             m(msg`Send this message from ${{ server: app.server }}?`),
@@ -397,8 +417,9 @@ export function ThreadMcpApp(props: {
         }
         requireCurrentDocument();
         await enqueueThreadOutboxMessage({
-          environmentId: latest.current.props.environmentId,
-          threadId: latest.current.props.conversationThreadId,
+          environmentId,
+          threadId,
+          ...botHomeOutboxFields(botOrigin, homeAuthorization),
           messageId: MessageId.make(uuidv4()),
           commandId: CommandId.make(uuidv4()),
           text,

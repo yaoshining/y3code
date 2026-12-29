@@ -466,6 +466,101 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
   );
 });
 
+it.layer(layerTest)("Codey strict Bot startup", (it) => {
+  it.effect.each([1, 2, 3])(
+    "rejects Host Access on a v%s binary without spawning a session",
+    (version) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const executable = path.join(cwd, "codey");
+        const trace = path.join(cwd, "trace");
+        const probe = {
+          protocolVersion: 1,
+          platform: "darwin",
+          readOnlySandbox: "supported",
+          mcpIsolation: "gateway_only",
+          skillsIsolation: "allowlist_only",
+          reasons: [],
+          ...(version === 2
+            ? {
+                strictWritable: {
+                  protocolVersion: 2,
+                  sandbox: "workspace-write",
+                  backend: "darwin-seatbelt",
+                  approval: "acp_request_permission_once",
+                  approvalTools: ["edit", "write", "bash", "mcp"],
+                  mcpIsolation: "gateway_only",
+                  skillsIsolation: "allowlist_only",
+                  workerNetwork: "deny",
+                  status: "supported",
+                  runtimeModes: ["approval-required"],
+                  reasons: [],
+                },
+              }
+            : {}),
+          ...(version === 3
+            ? {
+                strictPermissions: {
+                  protocolVersion: 3,
+                  sandbox: "workspace-write",
+                  backend: "darwin-seatbelt",
+                  approval: "bounded_permission_modes",
+                  permissionSemantics: "workspace_bound",
+                  approvalTools: ["edit", "write", "bash", "mcp"],
+                  mcpIsolation: "gateway_only",
+                  skillsIsolation: "allowlist_only",
+                  workerNetwork: "deny",
+                  status: "supported",
+                  runtimeModes: ["full-access"],
+                  reasons: [],
+                },
+              }
+            : {}),
+        };
+        yield* fs.writeFileString(
+          executable,
+          `#!${process.execPath}\nconst args = process.argv.slice(2);\nrequire('node:fs').appendFileSync(${JSON.stringify(trace)}, JSON.stringify(args) + '\\n');\nif (args[1] === '--probe-bot-capabilities') process.stdout.write(${JSON.stringify(JSON.stringify(probe))});\n`,
+          { mode: 0o700 },
+        );
+        const instanceId = ProviderInstanceId.make("codey-legacy-host-test");
+        const instance = yield* CodeyDriver.create({
+          instanceId,
+          displayName: undefined,
+          environment: [],
+          enabled: true,
+          config: { ...CodeyDriver.defaultConfig(), binaryPath: executable },
+        }).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+        const botPolicy = {
+          ceiling: "full-access",
+          skills: [],
+          builtinMcp: false,
+          effectiveAccessScope: "host",
+          strictProtocol: 4,
+        } as const;
+        const failure = yield* instance.orchestrationAdapter
+          .openSession({
+            botPolicy,
+            threadId: ThreadId.make("strict-host"),
+            providerSessionId: ProviderSessionId.make("strict-host"),
+            modelSelection: { instanceId, model: "dummy" },
+            runtimePolicy: { cwd, runtimeMode: "full-access", interactionMode: "default" },
+          })
+          .pipe(Effect.scoped, Effect.flip);
+        assert.propertyVal(failure.cause, "reason", "host_access_unsupported");
+        assert.deepEqual(
+          (yield* fs.readFileString(trace))
+            .trim()
+            .split("\n")
+            .map((line): string[] => JSON.parse(line))
+            .filter(([command]) => command !== "--version"),
+          [["acp", "--probe-bot-capabilities"]],
+        );
+      }),
+  );
+});
+
 it.layer(layerTest)("PiDriver maintenance", (it) => {
   // Arch-style packages ship Pi's standalone release under /usr/lib and launch it from a
   // /usr/bin wrapper script; that build refuses `pi update --self`.

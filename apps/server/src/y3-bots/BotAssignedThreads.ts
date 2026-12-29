@@ -216,7 +216,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
     chat: BotStore.StoredBotChat,
     model: BotModelSelection,
     modelOnly: boolean,
-    fenceMcp: Effect.Effect<void, never, R>,
+    fenceMcp: (threadId: ThreadId) => Effect.Effect<void, never, R>,
     verify: (thread: OrchestrationV2AppThread) => Effect.Effect<
       | {
           permissionCeiling: BotPermissionCeiling;
@@ -234,6 +234,15 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
         botId,
         detail: "The Bot chat workspace is unavailable.",
       });
+    const workerThreads = sql<{
+      threadId: ThreadId;
+    }>`SELECT worker.worker_thread_id AS "threadId"
+      FROM y3_bot_workers AS worker
+      JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = worker.worker_thread_id
+      WHERE worker.chat_id = ${chat.id} AND thread.deleted_at IS NULL`.pipe(
+      Effect.map((rows) => rows.map(({ threadId }) => threadId)),
+      Effect.mapError(fault),
+    );
     const ensureIdle = Effect.fn("BotAssignedThreads.ensureModelMigrationIdle")(function* (
       probeRuntime: boolean,
     ) {
@@ -257,15 +266,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
         return yield* conflict("The Bot chat changed before its model could be updated.");
       const blocker = yield* busyBlocker({ records, chat }, probeRuntime);
       if (blocker !== null) return yield* new Y3BotsError({ code: "conflict", ...blocker });
-      const workerThreads = yield* sql<{
-        threadId: ThreadId;
-      }>`SELECT worker.worker_thread_id AS "threadId"
-        FROM y3_bot_workers AS worker
-        JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = worker.worker_thread_id
-        WHERE worker.chat_id = ${chat.id} AND thread.deleted_at IS NULL`.pipe(
-        Effect.mapError(fault),
-      );
-      for (const id of [threadId, ...workerThreads.map((row) => row.threadId)]) {
+      for (const id of [threadId, ...(yield* workerThreads)]) {
         const background = yield* orchestrator
           .getThreadRecords(id, ["turnItems", "providerThreads"], {
             turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
@@ -304,6 +305,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
       [threadId],
       bridge.withAuthorizationCommit(
         Effect.gen(function* () {
+          yield* store.permissionEpoch(threadId);
           const { thread, providerSessions } = yield* ensureIdle(true);
           const selection = toModelSelection(model);
           const sameModel =
@@ -327,6 +329,20 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
             permissionCeiling: modes?.permissionCeiling ?? chat.permissionCeiling,
             updatedAt: BotStore.nextBotUpdatedAt(chat.updatedAt, DateTime.formatIso(now)),
           };
+          const policyChanged =
+            modes !== undefined &&
+            (updated.permissionCeiling !== chat.permissionCeiling ||
+              modes.runtimeMode !== thread.runtimeMode ||
+              modes.interactionMode !== thread.interactionMode);
+          const teardown =
+            policyChanged &&
+            ((updated.permissionCeiling !== chat.permissionCeiling &&
+              narrowerBotCeiling(chat.permissionCeiling, updated.permissionCeiling) ===
+                updated.permissionCeiling) ||
+              (modes.runtimeMode !== thread.runtimeMode &&
+                narrowerBotCeiling(thread.runtimeMode, modes.runtimeMode) === modes.runtimeMode) ||
+              (modes.interactionMode === "plan" && thread.interactionMode !== "plan"));
+          const affected = policyChanged ? [threadId, ...(yield* workerThreads)] : [threadId];
           const events: OrchestrationV2DomainEvent[] = [
             {
               id: EventId.make(yield* random.uuidV4()),
@@ -350,7 +366,7 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
             },
           ];
           const effects: PendingOrchestrationEffectV2[] = [];
-          for (const session of providerSessions) {
+          for (const session of teardown ? [] : providerSessions) {
             events.push({
               id: EventId.make(yield* random.uuidV4()),
               type: "provider-session.detached",
@@ -394,17 +410,26 @@ export const make = Effect.fn("BotAssignedThreads.make")(function* (
                   )
                     return yield* conflict("The thread changed before its model could be updated.");
                 }),
-                onAccepted: () =>
-                  store.updateChatRuntime(
+                onAccepted: Effect.fn("BotAssignedThreads.commitRuntimePolicy")(function* () {
+                  yield* store.updateChatRuntime(
                     updated,
                     updated.permissionCeiling !== chat.permissionCeiling,
-                  ),
+                  );
+                  if (policyChanged) {
+                    for (const id of affected) yield* store.advancePermissionEpoch(id, teardown);
+                    yield* store.revokeNativeMessages(chat.id);
+                  }
+                }),
               })
               .pipe(Effect.mapError(({ cause }) => (isY3BotsError(cause) ? cause : fault())));
             if (!result.committed) return yield* fault();
-            yield* fenceMcp;
+            for (const id of affected) yield* fenceMcp(id);
           }).pipe(Effect.uninterruptible);
-          return { status: "synced", chat: updated } as const;
+          return {
+            status: "synced",
+            chat: updated,
+            teardownThreads: teardown ? affected : [],
+          } as const;
         }),
       ),
     );

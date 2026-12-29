@@ -634,6 +634,7 @@ export function makeClaudeBotProbe(
     Effect.match({
       onSuccess: (): BotProviderCapabilities => ({
         readOnlySandbox: "supported",
+        hostAccess: "unsupported",
         mcpIsolation: "gateway_only",
         skillsIsolation: "allowlist_only",
         reasons: [],
@@ -641,6 +642,7 @@ export function makeClaudeBotProbe(
       onFailure: (error): BotProviderCapabilities => {
         const reason = isIsolationError(error) ? error.reason : "capability_unknown";
         return {
+          hostAccess: "unsupported",
           readOnlySandbox:
             reason === "sandbox_unavailable"
               ? "unavailable"

@@ -3889,6 +3889,8 @@ export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
     expectedAuthorityEpoch: Schema.optionalKey(NonNegativeInt),
+    expectedAccessScopeEpoch: Schema.optionalKey(NonNegativeInt),
+    expectedInteractionMode: Schema.optionalKey(ProviderInteractionMode),
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
@@ -4975,7 +4977,7 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     commandType: Schema.String,
     message: Schema.String,
     detail: Schema.optional(Schema.String),
-    refusal: Schema.optional(Schema.Literal("deleted")),
+    refusal: Schema.optional(Schema.Literals(["deleted", "bot_home_authorization_changed"])),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

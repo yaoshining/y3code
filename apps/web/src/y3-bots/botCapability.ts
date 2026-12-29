@@ -6,6 +6,7 @@ import {
   CODEY_STRICT_BOT_UPGRADE_REQUIRED,
   BotProviderCapabilityReason,
   evaluateCodeyBotMode,
+  supportsCodeyBotHostAccess,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { evaluateBotProviderCapability, isExternalBotMcp } from "@t3tools/y3-bots/permissions";
@@ -42,6 +43,16 @@ const messages = {
     "Codey failed to verify the writable sandbox on this host. Use a read-only Bot or check the Codey sandbox and refresh the provider.",
   ),
   capability_unknown: msg("Strict Bot isolation capabilities could not be verified."),
+  host_access_unsupported: msg(
+    "Host Full Access is not supported by this provider/version. It requires Codey strict ACP v4.",
+  ),
+  full_access_required: msg(
+    "Save Full access for both the Bot and Home Chat before granting Host Full Access.",
+  ),
+  confirmation_required: msg("Confirm the Host Full Access grant before continuing."),
+  host_access_teardown_unconfirmed: msg(
+    "The host could not confirm that the previous session stopped. Home Chat is blocked. Retry revocation.",
+  ),
 } satisfies Record<
   Exclude<BotProviderCapabilityReason, typeof CODEY_STRICT_BOT_UPGRADE_REQUIRED>,
   string
@@ -129,6 +140,42 @@ export function hasCodeyWorkspacePermissions(provider: ServerProvider | undefine
   );
 }
 
+export function botHostAccessSupport(
+  provider: ServerProvider | undefined,
+): "supported" | "unsupported" | "not_probed" | "probe_failed" {
+  if (!provider) return "not_probed";
+  if (provider.driver !== "codey") return "unsupported";
+  const capabilities = provider.botCapabilities;
+  if (provider.status === "error") return "probe_failed";
+  if (!provider.enabled || !provider.installed || !capabilities) return "not_probed";
+  if (supportsCodeyBotHostAccess(capabilities)) return "supported";
+  if (
+    capabilities.strictHostAccess === undefined &&
+    capabilities.readOnlySandbox === "unknown" &&
+    !capabilities.reasons?.includes(CODEY_STRICT_BOT_UPGRADE_REQUIRED)
+  )
+    return "probe_failed";
+  return "unsupported";
+}
+
+export function effectiveBotAccessScope(
+  bot: Pick<BotRecord, "hostAccessRevoking" | "effectiveAccessScope" | "accessScope">,
+  fresh: boolean,
+  support: ReturnType<typeof botHostAccessSupport>,
+  plan?: boolean,
+) {
+  if (bot.hostAccessRevoking || bot.effectiveAccessScope === "revoking") return "revoking";
+  if (!fresh) return "unverified";
+  if (plan ?? bot.effectiveAccessScope === "plan_workspace_readonly")
+    return "plan_workspace_readonly";
+  if (bot.effectiveAccessScope === "unsupported") return "unsupported";
+  if (bot.accessScope === "host" || bot.effectiveAccessScope === "host") {
+    if (support === "unsupported") return "unsupported";
+    if (support !== "supported") return "unverified";
+  }
+  return bot.effectiveAccessScope;
+}
+
 export function botPermissionModeSupported(
   provider: ServerProvider | undefined,
   mode: BotPermissionCeiling,
@@ -139,12 +186,38 @@ export function botPermissionModeSupported(
   );
 }
 
+export function botHomeCapabilityResult(
+  providers: ReadonlyArray<ServerProvider>,
+  model: BotModelSelection,
+  ceiling: BotPermissionCeiling,
+  servers: readonly string[],
+  gatewayAvailable: boolean,
+  lane: { readonly plan: boolean; readonly accessScope: BotRecord["accessScope"] },
+): BotCapabilityResult {
+  const hostAccess = !lane.plan && lane.accessScope === "host";
+  if (hostAccess) {
+    const probe = botHostAccessSupport(
+      providers.find(({ instanceId }) => instanceId === model.providerInstanceId),
+    );
+    if (probe === "not_probed" || probe === "probe_failed") return "capability_unknown";
+  }
+  return botCapabilityResult(
+    providers,
+    model,
+    lane.plan ? "read-only" : ceiling,
+    servers,
+    gatewayAvailable,
+    hostAccess,
+  );
+}
+
 export function botCapabilityResult(
   providers: ReadonlyArray<ServerProvider>,
   model: BotModelSelection | null,
   ceiling: BotPermissionCeiling,
   servers: readonly string[],
   gatewayAvailable: boolean,
+  hostAccess = false,
 ): BotCapabilityResult {
   const provider = providers.find(({ instanceId }) => instanceId === model?.providerInstanceId);
   return evaluateBotProviderCapability({
@@ -152,6 +225,7 @@ export function botCapabilityResult(
     model: model?.model ?? "",
     capabilities: provider?.botCapabilities,
     ceiling,
+    hostAccess,
     externalMcpRequested: servers.some(isExternalBotMcp),
     gatewayAvailable,
   });

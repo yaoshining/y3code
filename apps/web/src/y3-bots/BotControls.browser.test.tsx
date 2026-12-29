@@ -217,7 +217,9 @@ it.each([
     await page.getByRole("option", { name: labels[supported - 1]!, exact: true }).click();
     await expect.element(picker).toHaveTextContent(labels[supported - 1]!);
     if (supported === 5) {
-      await expect.element(screen.getByText(/Access outside it remains restricted/)).toBeVisible();
+      await expect
+        .element(screen.getByText(/Full access auto-approves workspace actions/))
+        .toBeVisible();
       expect(botCapabilityResult([selectedProvider], selection, "full-access", [], true)).toBe(
         "supported",
       );

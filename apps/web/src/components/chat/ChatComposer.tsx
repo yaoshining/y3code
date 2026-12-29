@@ -111,6 +111,10 @@ import {
   type ReactNode,
 } from "react";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
+import type {
+  BotHomeSendAuthorization,
+  SubmittedBotHomeAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
 import { createPortal, flushSync } from "react-dom";
 import {
   clampCollapsedComposerCursor,
@@ -610,7 +614,9 @@ export interface ChatComposerProps {
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
+    submittedHome?: SubmittedBotHomeAuthorization,
   ) => void;
+  botHomeAuthorization?: BotHomeSendAuthorization | null | undefined;
   onSteerNextQueuedMessage: () => boolean;
   captureDetachedSend?: () => (
     e?: { preventDefault: () => void },
@@ -2872,25 +2878,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return hasMessageToSend;
   };
 
+  type DeferredSubmission = {
+    readonly afterDictation?: boolean;
+    readonly submittedHome?: SubmittedBotHomeAuthorization;
+  };
   const submitComposerRef = useRef<
     (
       dispatchMode?: ComposerDispatchMode,
       submissionIntent?: ComposerSubmissionIntent,
-      options?: { readonly afterDictation?: boolean },
+      options?: DeferredSubmission,
     ) => void
   >(() => {});
   const submitComposer = (
     event?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
-    options?: {
-      readonly afterDictation?: boolean;
+    options?: DeferredSubmission & {
       readonly fromShortcut?: boolean;
       readonly ctrlEnter?: boolean;
     },
   ) => {
     if (voiceInputActive && !options?.afterDictation) {
       event?.preventDefault();
+      const submittedHome = options?.submittedHome ?? { authorization: props.botHomeAuthorization };
       const queuedOwnerKey = attachmentTargetKey;
       const cancelGeneration = composerAttachmentCancelGeneration(queuedOwnerKey);
       const capturedDraftTarget = composerDraftTarget;
@@ -2912,7 +2922,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         const stillLive =
           composerMountedRef.current && attachmentTargetKeyRef.current === queuedOwnerKey;
         if (stillLive) {
-          submitComposerRef.current(dispatchMode, submissionIntent, { afterDictation: true });
+          submitComposerRef.current(dispatchMode, submissionIntent, {
+            afterDictation: true,
+            submittedHome,
+          });
           return;
         }
         if (!capturedDetachedSend || !capturedSendContext) return;
@@ -2980,7 +2993,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (
       activeThreadId &&
       questionAttachmentTarget &&
-      submitAfterPreparingImages(() => submitComposerRef.current(dispatchMode, submissionIntent))
+      submitAfterPreparingImages(() =>
+        submitComposerRef.current(dispatchMode, submissionIntent, {
+          submittedHome: options?.submittedHome ?? { authorization: props.botHomeAuthorization },
+        }),
+      )
     ) {
       event?.preventDefault();
       return false;
@@ -3032,6 +3049,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               canSteer,
             }),
           submissionIntent,
+          options?.submittedHome,
         );
         return !providerInputRejectedRef.current;
       },

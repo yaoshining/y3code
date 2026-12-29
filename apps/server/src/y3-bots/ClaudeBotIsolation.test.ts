@@ -236,6 +236,7 @@ describe("Claude Bot isolation", () => {
         case "provider_network_error":
           assert.deepEqual(result, {
             readOnlySandbox: "supported",
+            hostAccess: "unsupported",
             mcpIsolation: "gateway_only",
             skillsIsolation: "allowlist_only",
             reasons: [],

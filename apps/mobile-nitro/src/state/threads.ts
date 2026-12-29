@@ -21,7 +21,16 @@ import {
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { translatableError, wasBotHomeAuthorizationChanged } from "@t3tools/client-runtime/errors";
+import {
+  BOT_HOME_AUTHORIZATION_CHANGED,
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  captureBotHomeSendAuthorization,
+  type SubmittedBotHomeAuthorization,
+  createY3BotsEnvironmentAtoms,
+} from "@t3tools/client-runtime/state/y3Bots";
+import * as Cause from "effect/Cause";
 import {
   type ChatAttachment,
   type EnvironmentId,
@@ -43,12 +52,31 @@ import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts"
 import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import {
+  resolveComposerHomeAuthorization,
   resolveComposerSendOverrides,
   resolveComposerThreadSource,
 } from "./composerThreadPolicy.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
+
+const y3Bots = createY3BotsEnvironmentAtoms(
+  connectionAtomRuntime,
+  serverEnvironment.configValueAtom,
+);
+const emptyBotHome = Atom.make(undefined);
+
+export function useBotHomeForComposer(ref: ThreadRef | null) {
+  return useAtomValue(ref ? y3Bots.homeForThread(ref.environmentId)(ref.threadId) : emptyBotHome);
+}
+
+export function captureComposerHomeAuthorization(
+  ref: ThreadRef,
+  home = appAtomRegistry.get(y3Bots.homeForThread(ref.environmentId)(ref.threadId)),
+) {
+  const { thread } = appAtomRegistry.get(composerThreadSourceAtom(ref));
+  return captureBotHomeSendAuthorization(home, thread ?? null);
+}
 
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const olderSettledThreads = createOlderSettledThreadAtoms(
@@ -399,8 +427,18 @@ export function sendMessage(
     readonly compactFirst?: boolean;
     /** The model the composer shows; without it, the composer's pick. */
     readonly modelSelection?: ModelSelection | null;
+    /** Captured before a composer awaits uploads or approvals. */
+    readonly submittedHome?: SubmittedBotHomeAuthorization;
   },
 ) {
+  const home = resolveComposerHomeAuthorization(input.submittedHome, () =>
+    captureComposerHomeAuthorization(input),
+  );
+  if (home === null) {
+    return Promise.resolve(
+      AsyncResult.failure(Cause.fail(translatableError(BOT_HOME_AUTHORIZATION_SYNCING))),
+    );
+  }
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
   if (thread === null) return Promise.resolve(null);
   const settings = appAtomRegistry.get(composerSettingsAtom(input));
@@ -433,7 +471,7 @@ export function sendMessage(
   const runtimeMode = botControlled
     ? (source?.runtimeMode ?? thread.projection.thread.runtimeMode)
     : (settings.runtimeMode ?? thread.projection.thread.runtimeMode);
-  const interactionMode = thread.projection.thread.interactionMode;
+  const interactionMode = home?.expectedInteractionMode ?? thread.projection.thread.interactionMode;
   const compaction = compactFirst
     ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: input.environmentId,
@@ -454,33 +492,48 @@ export function sendMessage(
       })
     : null;
   const send = () =>
-    runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
-      environmentId: input.environmentId,
-      input: {
-        threadId: input.threadId,
-        message: {
-          messageId: MessageId.make(randomUUID()),
-          role: "user",
-          text: restoreAttachmentOnlyBootstrapPrompt(
-            input.text,
-            (input.attachments ?? []).length > 0,
-          ),
-          attachments: input.attachments ?? [],
-          ...(input.context === undefined ? {} : { context: input.context }),
+    runAtomCommand(
+      appAtomRegistry,
+      threadEnvironment.startTurn,
+      {
+        environmentId: input.environmentId,
+        input: {
+          threadId: input.threadId,
+          message: {
+            messageId: MessageId.make(randomUUID()),
+            role: "user",
+            text: restoreAttachmentOnlyBootstrapPrompt(
+              input.text,
+              (input.attachments ?? []).length > 0,
+            ),
+            attachments: input.attachments ?? [],
+            ...(input.context === undefined ? {} : { context: input.context }),
+          },
+          ...(modelSelection ? { modelSelection } : {}),
+          runtimeMode,
+          interactionMode,
+          dispatchMode,
+          ...(botAssigned ? { botAssigned: true } : {}),
+          ...(home
+            ? { expectedAuthorityEpoch: home.expectedAuthorityEpoch, botHomeAuthorization: home }
+            : {}),
+          ...(freshContext ? { freshContext: true } : {}),
         },
-        ...(modelSelection ? { modelSelection } : {}),
-        runtimeMode,
-        interactionMode,
-        dispatchMode,
-        ...(botAssigned ? { botAssigned: true } : {}),
-        ...(freshContext ? { freshContext: true } : {}),
       },
-    });
+      { reportFailure: false },
+    );
   return (
     compaction === null
       ? send()
       : compaction.then((result) => (result._tag === "Success" ? send() : result))
   ).then((result) => {
+    if (
+      result._tag === "Failure" &&
+      wasBotHomeAuthorizationChanged(squashAtomCommandFailure(result))
+    ) {
+      y3Bots.refreshHomeAuthorization(input.environmentId, home?.botId, appAtomRegistry);
+      return AsyncResult.failure(Cause.fail(translatableError(BOT_HOME_AUTHORIZATION_CHANGED)));
+    }
     if (result._tag === "Success" && pick !== undefined) {
       updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
         current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },

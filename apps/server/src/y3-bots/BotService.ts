@@ -42,7 +42,8 @@ import {
   type BotSetAutomationEnabledInput,
   type BotTaskItem,
   type BotUpsertAutomationInput,
-  type ThreadId,
+  ThreadId,
+  type BotEffectiveAccessScope,
   type BotChat,
   type BotCheckSkillCompatibilityInput,
   type BotChatIdInput,
@@ -66,6 +67,8 @@ import {
   type BotMarkChatReadInput,
   type BotMemoryFileInput,
   type BotRecord,
+  type BotGrantHostAccessInput,
+  type BotRevokeHostAccessInput,
   type BotRollbackMemoryFileInput,
   type BotStatus,
   type ProviderInstanceId,
@@ -133,6 +136,7 @@ import {
   BotHomeModelSync,
   toModelSelection,
 } from "./BotExecutionBridge.ts";
+import { BOT_THREAD_PREFIX } from "./BotExecutionBridge.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotThreadReferences from "./BotThreadReferences.ts";
 import { coordinatorError } from "./BotCoordinatorErrors.ts";
@@ -225,7 +229,7 @@ const make = Effect.gen(function* () {
     workers.cancelRunWorkers,
     (bot): Effect.Effect<void, Y3BotsError> =>
       needChat({ botId: bot.id, chatId: bot.homeChatId }).pipe(
-        Effect.flatMap((home) => prepareHomeAdmission(bot, home)),
+        Effect.flatMap((home) => prepareHomeAdmission(bot, home, true)),
         Effect.asVoid,
       ),
   );
@@ -257,14 +261,26 @@ const make = Effect.gen(function* () {
   }, Effect.uninterruptible);
   const fenceThreadMcp = (threadId: ThreadId) =>
     gateway === undefined ? Effect.void : deferMcp(gateway.fenceThread(threadId));
+  const fenceThreadCredential = (threadId: ThreadId) =>
+    (mcpRegistry?.revokeThread(threadId) ?? Effect.void).pipe(
+      Effect.andThen(mcpSessions.clear(threadId)),
+      Effect.andThen(fenceThreadMcp(threadId)),
+    );
   const commitAndFenceMcp = <A, E, R>(
     commit: Effect.Effect<A, E, R>,
-    scope: (value: A) => { readonly botId: BotId; readonly projectId?: ProjectId } | undefined,
+    scope: (value: A) =>
+      | {
+          readonly botId: BotId;
+          readonly projectId?: ProjectId;
+          readonly threadIds?: readonly ThreadId[];
+        }
+      | undefined,
   ) =>
     authorizationCommit(
       Effect.gen(function* () {
         const value = yield* commit;
         const target = scope(value);
+        for (const threadId of target?.threadIds ?? []) yield* fenceThreadCredential(threadId);
         if (target !== undefined && gateway !== undefined)
           yield* deferMcp(gateway.fenceBotRoutes(target.botId, target.projectId));
         return value;
@@ -315,23 +331,25 @@ const make = Effect.gen(function* () {
     if (!chat) return yield* new Y3BotsError({ code: "not_found", botId });
     return chat;
   });
-  const invalidateThreadAuthority = Effect.fn("BotService.invalidateThreadAuthority")(function* (
-    bot: BotRecord,
-    chatId?: BotChatId,
-  ) {
-    const owners = [
-      ...(yield* store.listChats(bot.id))
+  const permissionOwners = Effect.fn("BotService.permissionOwners")(function* (botId: BotId) {
+    return [
+      ...(yield* store.listChats(botId))
         .filter(({ detachedAt }) => detachedAt === undefined)
         .map((chat) => ({
           chatId: chat.id,
           threadId: chat.threadId,
         })),
-      ...(yield* workerStore.list(bot.id)).map((worker) => ({
+      ...(yield* workerStore.list(botId)).map((worker) => ({
         chatId: worker.chatId,
         threadId: worker.workerThreadId,
       })),
     ];
-    for (const owner of owners) {
+  });
+  const invalidateThreadAuthority = Effect.fn("BotService.invalidateThreadAuthority")(function* (
+    bot: BotRecord,
+    chatId?: BotChatId,
+  ) {
+    for (const owner of yield* permissionOwners(bot.id)) {
       const { threadId } = owner;
       if (threadId === null || (chatId !== undefined && owner.chatId !== chatId)) continue;
       yield* fenceThreadMcp(threadId);
@@ -383,6 +401,7 @@ const make = Effect.gen(function* () {
     projectIds: readonly ProjectId[],
     allowedServers?: readonly string[],
     checkout?: { readonly projectId: ProjectId; readonly cwd: string },
+    hostAccess = false,
   ) {
     if (selectedServers.length === 0) return Effect.void;
     const { issues, isCurrent } = yield* bridge.resolveMcpCompatibility({
@@ -390,6 +409,7 @@ const make = Effect.gen(function* () {
       ceiling,
       selectedServers,
       projectIds,
+      hostAccess,
       ...(allowedServers === undefined ? {} : { allowedServers }),
       ...(checkout === undefined ? {} : { checkout }),
     });
@@ -446,8 +466,29 @@ const make = Effect.gen(function* () {
   });
   // Client revisions include scoped revocations; provider snapshots use only the global policy epoch.
   const publicBot = Effect.fn("BotService.publicBot")(function* (bot: BotRecord) {
+    const home = yield* store.findChat(bot.id, bot.homeChatId);
+    const shell =
+      home?.kind === "home"
+        ? yield* threads.getThreadShell(home.threadId).pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const effectiveAccessScope: BotEffectiveAccessScope =
+      bot.hostAccessRevoking === true
+        ? "revoking"
+        : shell?.interactionMode === "plan"
+          ? "plan_workspace_readonly"
+          : bot.accessScope === "workspace"
+            ? "workspace"
+            : home?.kind === "home" &&
+                shell !== null &&
+                bot.permissionCeiling === "full-access" &&
+                home.permissionCeiling === "full-access" &&
+                shell.runtimeMode === "full-access" &&
+                (yield* bridge.supportsHostAccess(home.frozenModelSelection.providerInstanceId))
+              ? "host"
+              : "unsupported";
     return {
       ...bot,
+      effectiveAccessScope,
       authVersion: bot.authVersion + (yield* store.projectRevocationVersion(bot.id)),
     };
   });
@@ -503,8 +544,16 @@ const make = Effect.gen(function* () {
     );
     return updated;
   }, Effect.uninterruptible);
-  const summarize = Effect.fn("BotService.summarize")(function* (bot: BotRecord) {
-    const reason = yield* bridge.capability(capabilityInput(bot));
+  const publicCapabilityInput = (bot: BotRecord) => ({
+    ...capabilityInput(bot),
+    hostAccess: bot.effectiveAccessScope === "host",
+    ...(bot.accessScope === "host" && bot.effectiveAccessScope === "plan_workspace_readonly"
+      ? { ceiling: "read-only" as const }
+      : {}),
+  });
+  const summarize = Effect.fn("BotService.summarize")(function* (bot: BotRecord, passive = false) {
+    const record = yield* publicBot(bot);
+    const reason = yield* bridge.capability({ ...publicCapabilityInput(record), passive });
     const { shells, requests } = yield* liveTasks(bot.id);
     const runs = yield* automation.list(bot.id, true);
     const running = runs.filter(BotAutomations.isActiveBotRun);
@@ -564,7 +613,7 @@ const make = Effect.gen(function* () {
         shell?.activityRunStatus === "starting" || shell?.activityRunStatus === "running",
     );
     return {
-      ...(yield* publicBot(bot)),
+      ...record,
       ...(yield* projectAuthorizationFields(bot.id)),
       latestMessagePreview: latest?.text?.slice(0, 512) ?? null,
       latestActivityAt: latest?.at ?? null,
@@ -615,8 +664,8 @@ const make = Effect.gen(function* () {
       ...metadata,
     } satisfies BotIndexDelta);
   });
-  const publish = Effect.fn("BotService.publish")(function* (bot: BotRecord) {
-    const upserted = bot.status === "archived" ? [] : [yield* summarize(bot)];
+  const publish = Effect.fn("BotService.publish")(function* (bot: BotRecord, passive = false) {
+    const upserted = bot.status === "archived" ? [] : [yield* summarize(bot, passive)];
     yield* publishIndexDelta(upserted, upserted.length === 0 ? [bot.id] : []);
   });
   const validateHomeModel = Effect.fn("BotService.validateHomeModel")(function* (
@@ -624,16 +673,18 @@ const make = Effect.gen(function* () {
     home: BotStore.StoredBotChat,
     runtimeMode: RuntimeMode,
     modelSelection = toModelSelection(bot.defaultModelSelection),
+    interactionMode: "default" | "plan" = "default",
   ) {
     const policy = yield* bridge.permissions({
       bot,
       projectId: home.projectId,
-      ceiling: home.permissionCeiling,
+      ceiling: interactionMode === "plan" ? "read-only" : home.permissionCeiling,
       runtimeMode,
     });
     yield* bridge.requireCapability({
       model: modelSelection,
       ceiling: policy.ceiling,
+      hostAccess: bot.accessScope === "host" && policy.ceiling === "full-access",
       mcpServers: policy.tools.mcpServers,
       botId: bot.id,
     });
@@ -645,9 +696,16 @@ const make = Effect.gen(function* () {
     runtimeMode: RuntimeMode,
     modelSelection: ReturnType<typeof toModelSelection>,
     worktreePath: string | null,
+    interactionMode: "default" | "plan",
   ) {
     yield* bridge.assertChatScope(bot, home);
-    const policy = yield* validateHomeModel(bot, home, runtimeMode, modelSelection);
+    const policy = yield* validateHomeModel(
+      bot,
+      home,
+      runtimeMode,
+      modelSelection,
+      interactionMode,
+    );
     const pins =
       policy.tools.skills.length === 0
         ? []
@@ -685,6 +743,8 @@ const make = Effect.gen(function* () {
       policy.requestedMcpServers,
       home.projectId === undefined ? [] : [home.projectId],
       policy.tools.mcpServers,
+      undefined,
+      bot.accessScope === "host" && policy.ceiling === "full-access",
     );
   });
   const reconcileHomeModel = Effect.fn("BotService.reconcileHomeModel")(function* (
@@ -715,7 +775,24 @@ const make = Effect.gen(function* () {
       .pipe(Effect.catch(internal));
     if (Orchestrator.threadHasUnfinishedWork(work)) return false;
     const modelSelection = toModelSelection(bot.defaultModelSelection);
-    yield* verifyHomeModel(bot, home, shell.runtimeMode, modelSelection, shell.worktreePath);
+    if (
+      bot.accessScope === "host" &&
+      modelSelection.instanceId !== home.frozenModelSelection.providerInstanceId &&
+      !(yield* bridge.supportsHostAccess(modelSelection.instanceId))
+    )
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        reason: "host_access_unsupported",
+        botId: bot.id,
+      });
+    yield* verifyHomeModel(
+      bot,
+      home,
+      shell.runtimeMode,
+      modelSelection,
+      shell.worktreePath,
+      shell.interactionMode,
+    );
     const { homeModelSyncPending: _pending, ...chat } = home;
     const record = store.updateChat({
       ...chat,
@@ -758,7 +835,9 @@ const make = Effect.gen(function* () {
   const prepareHomeAdmission = Effect.fn("BotService.prepareHomeAdmission")(function* (
     bot: BotRecord,
     home: BotStore.StoredBotChat,
+    autonomous = false,
   ) {
+    if (bot.hostAccessRevoking === true) return yield* homeBoundaryError(bot.id);
     if (home.kind !== "home" || !home.homeModelSyncPending) return home;
     if (yield* retryPendingHomeModel(bot)) {
       yield* publish(bot);
@@ -774,7 +853,14 @@ const make = Effect.gen(function* () {
     const modelSelection = toModelSelection(home.frozenModelSelection);
     if (shell === null || !modelSelectionsEqual(shell.modelSelection, modelSelection))
       return yield* unavailable();
-    yield* verifyHomeModel(bot, home, shell.runtimeMode, modelSelection, shell.worktreePath);
+    yield* verifyHomeModel(
+      autonomous ? { ...bot, accessScope: "workspace" } : bot,
+      home,
+      shell.runtimeMode,
+      modelSelection,
+      shell.worktreePath,
+      shell.interactionMode,
+    );
     return home;
   });
 
@@ -787,7 +873,7 @@ const make = Effect.gen(function* () {
     const activeAssignments = yield* store.listAssignments(hostEnvironmentId);
     return {
       revision: yield* Ref.get(revision),
-      bots: yield* Effect.forEach(bots, summarize),
+      bots: yield* Effect.forEach(bots, (bot) => summarize(bot)),
       ...(activeAssignments.length === 0 ? {} : { assignments: activeAssignments }),
       deletedBackingProjectIds: yield* store.listDeletedBackingProjects,
     };
@@ -1009,9 +1095,10 @@ const make = Effect.gen(function* () {
       ...tasks.filter((item) => !isActive(item)).slice(0, 30),
     ];
     const automations = yield* automation.listAutomations(botId);
-    const reason = yield* bridge.capability(capabilityInput(bot));
+    const record = yield* publicBot(bot);
+    const reason = yield* bridge.capability(publicCapabilityInput(record));
     return {
-      bot: yield* publicBot(bot),
+      bot: record,
       ...(yield* projectAuthorizationFields(botId)),
       ...(reason === "supported" ? {} : { capabilityReason: reason }),
       chats,
@@ -1201,6 +1288,9 @@ const make = Effect.gen(function* () {
           ...(projectId === undefined ? {} : { projectId }),
           homeChatId: BotChatId.make(yield* random.uuidV4()),
           authVersion: 0,
+          accessScope: "workspace",
+          accessScopeEpoch: 0,
+          effectiveAccessScope: "workspace",
           createdAt,
           updatedAt: createdAt,
         };
@@ -1306,13 +1396,11 @@ const make = Effect.gen(function* () {
         botId: bot.id,
         detail: "The Bot chat is inactive.",
       });
-    return yield* assignments.migrateIdleModel(
+    const migrated = yield* assignments.migrateIdleModel(
       chat,
       model,
       permissionCeiling === undefined,
-      (mcpRegistry?.revokeThread(chat.threadId) ?? Effect.void).pipe(
-        Effect.andThen(fenceThreadMcp(chat.threadId)),
-      ),
+      fenceThreadCredential,
       Effect.fnUntraced(function* (thread) {
         yield* bridge
           .assertChatScope(bot, chat)
@@ -1431,6 +1519,12 @@ const make = Effect.gen(function* () {
           };
       }),
     );
+    if (
+      migrated.status === "synced" &&
+      !(yield* completePermissionTeardown(bot.id, migrated.teardownThreads))
+    )
+      return yield* homeBoundaryError(bot.id);
+    return migrated;
   });
 
   const modelSyncStatus = (error: Y3BotsError): BotModelSyncReport["jobs"][number]["status"] => {
@@ -1457,6 +1551,190 @@ const make = Effect.gen(function* () {
     return error.code === "unavailable" ? "unavailable" : "failed";
   };
 
+  const beginHomeBoundary = (
+    bot: BotRecord,
+    at: string,
+    accessScope = bot.accessScope,
+  ): BotRecord => ({
+    ...bot,
+    accessScope,
+    accessScopeEpoch: bot.accessScopeEpoch + 1,
+    hostAccessRevoking: true,
+    updatedAt: BotStore.nextBotUpdatedAt(bot.updatedAt, at),
+    ...(accessScope === bot.accessScope
+      ? {}
+      : accessScope === "host"
+        ? { accessScopeGrantedAt: at }
+        : { accessScopeRevokedAt: at }),
+  });
+  const homeBoundaryError = (botId: BotId) =>
+    new Y3BotsError({ code: "unavailable", reason: "host_access_teardown_unconfirmed", botId });
+  const commitHomeBoundary = Effect.fn("BotService.commitHomeBoundary")(function* (
+    current: BotRecord,
+    next: BotRecord,
+    home: BotStore.StoredBotChat | undefined,
+  ) {
+    const threadId = home?.threadId ?? ThreadId.make(`${BOT_THREAD_PREFIX}${next.homeChatId}`);
+    yield* authorizationCommit(
+      store
+        .transaction(
+          Effect.gen(function* () {
+            yield* store.update(next, { expectedUpdatedAt: current.updatedAt });
+            yield* store.advancePermissionEpoch(threadId, true);
+            if (home !== undefined) yield* store.revokeNativeMessages(home.id);
+          }),
+        )
+        .pipe(Effect.andThen(fenceThreadCredential(threadId))),
+    );
+  }, Effect.uninterruptible);
+  const confirmPermissionTeardown = (botId: BotId, threadId: ThreadId, retry: boolean) =>
+    providerSessions.recreateBotSession(threadId, { retry }).pipe(
+      Effect.as(true),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not confirm Bot session teardown", {
+          botId,
+          threadId,
+          cause,
+        }).pipe(Effect.as(false)),
+      ),
+    );
+  const completePermissionTeardown = Effect.fn("BotService.completePermissionTeardown")(function* (
+    botId: BotId,
+    threadIds: readonly ThreadId[],
+    retry = false,
+  ) {
+    const results = yield* Effect.forEach(
+      threadIds,
+      (threadId) =>
+        confirmPermissionTeardown(botId, threadId, retry).pipe(
+          Effect.tap((closed) =>
+            closed ? authorizationCommit(store.finishPermissionTeardown(threadId)) : Effect.void,
+          ),
+        ),
+      { concurrency: 4 },
+    );
+    return results.every(Boolean);
+  }, Effect.uninterruptible);
+  const completeHomeBoundary = Effect.fn("BotService.completeHomeBoundary")(function* (
+    pending: BotRecord,
+    home: BotStore.StoredBotChat | undefined,
+    retry = false,
+  ) {
+    const threadId = home?.threadId ?? ThreadId.make(`${BOT_THREAD_PREFIX}${pending.homeChatId}`);
+    const closed = yield* confirmPermissionTeardown(pending.id, threadId, retry);
+    const { hostAccessRevoking: _barrier, hostAccessError: _error, ...ready } = pending;
+    const bot: BotRecord = closed
+      ? {
+          ...ready,
+          ...(retry ? { updatedAt: BotStore.nextBotUpdatedAt(pending.updatedAt, yield* now) } : {}),
+        }
+      : {
+          ...pending,
+          hostAccessError: "Could not confirm that the previous Bot provider session exited.",
+        };
+    yield* authorizationCommit(
+      store.transaction(
+        Effect.gen(function* () {
+          yield* store.update(bot, { expectedUpdatedAt: pending.updatedAt });
+          if (closed) yield* store.finishPermissionTeardown(threadId);
+        }),
+      ),
+    );
+    if (!closed) {
+      yield* publish(bot, true);
+      return yield* homeBoundaryError(bot.id);
+    }
+    return bot;
+  }, Effect.uninterruptible);
+  const retryHomeBoundary = Effect.fn("BotService.retryHomeBoundary")(function* (bot: BotRecord) {
+    const home = yield* store.findChat(bot.id, bot.homeChatId);
+    const pending =
+      bot.accessScope === "workspace" ? bot : beginHomeBoundary(bot, yield* now, "workspace");
+    if (pending !== bot) yield* commitHomeBoundary(bot, pending, home);
+    const ready = yield* completeHomeBoundary(pending, home, true);
+    yield* publish(ready, true);
+    return ready;
+  }, Effect.uninterruptible);
+  const retryChatTeardowns = Effect.fn("BotService.retryChatTeardowns")(function* (
+    bot: BotRecord,
+    chatId?: BotChatId,
+  ) {
+    const homeThread = (yield* store.findChat(bot.id, bot.homeChatId))?.threadId;
+    const pending = new Set<ThreadId>();
+    for (const owner of yield* permissionOwners(bot.id)) {
+      if (
+        owner.threadId === null ||
+        owner.threadId === homeThread ||
+        (chatId !== undefined && owner.chatId !== chatId)
+      )
+        continue;
+      if (yield* store.permissionTeardownPending(owner.threadId)) pending.add(owner.threadId);
+    }
+    if (pending.size === 0) return;
+    const closed = yield* completePermissionTeardown(bot.id, [...pending], true);
+    yield* publish(bot, true);
+    if (!closed) return yield* homeBoundaryError(bot.id);
+  }, Effect.uninterruptible);
+  const grantHostAccess = Effect.fn("BotService.grantHostAccess")(function* (
+    input: BotGrantHostAccessInput,
+  ) {
+    const bot = yield* needBot(input.botId);
+    const fail = (
+      reason: "full_access_required" | "host_access_unsupported" | "confirmation_required",
+    ) => new Y3BotsError({ code: "forbidden", reason, botId: bot.id });
+    if (input.confirmed !== true) return yield* fail("confirmation_required");
+    if (bot.updatedAt !== input.expectedUpdatedAt)
+      return yield* new Y3BotsError({ code: "conflict", botId: bot.id });
+    if (bot.hostAccessRevoking === true) return yield* homeBoundaryError(bot.id);
+    const home = yield* needChat({ botId: bot.id, chatId: bot.homeChatId });
+    const shell = yield* threads
+      .getThreadShell(home.threadId)
+      .pipe(Effect.mapError(() => fail("host_access_unsupported")));
+    if (
+      bot.status !== "active" ||
+      home.kind !== "home" ||
+      home.status !== "active" ||
+      shell === null
+    )
+      return yield* fail("host_access_unsupported");
+    const policy = yield* bridge.permissions({
+      bot,
+      projectId: home.projectId,
+      ceiling: home.permissionCeiling,
+      runtimeMode: shell.runtimeMode,
+    });
+    if (policy.ceiling !== "full-access") return yield* fail("full_access_required");
+    if (!(yield* bridge.supportsHostAccess(home.frozenModelSelection.providerInstanceId)))
+      return yield* fail("host_access_unsupported");
+    if (bot.accessScope === "host") return yield* publicBot(bot);
+    return yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const next = beginHomeBoundary(bot, yield* now, "host");
+        yield* commitHomeBoundary(bot, next, home);
+        const granted = yield* completeHomeBoundary(next, home);
+        yield* publish(granted);
+        return yield* publicBot(granted);
+      }),
+    );
+  }, serializedWithMcpCleanup);
+  const revokeHostAccess = Effect.fn("BotService.revokeHostAccess")(
+    function* (input: BotRevokeHostAccessInput) {
+      const bot = yield* needBot(input.botId);
+      if (bot.updatedAt !== input.expectedUpdatedAt)
+        return yield* new Y3BotsError({ code: "conflict", botId: bot.id });
+      if (bot.hostAccessRevoking === true) return yield* publicBot(yield* retryHomeBoundary(bot));
+      if (bot.accessScope === "workspace") return yield* publicBot(bot);
+      const home = yield* store.findChat(bot.id, bot.homeChatId);
+      const next = beginHomeBoundary(bot, yield* now, "workspace");
+      yield* commitHomeBoundary(bot, next, home);
+      const revoked = yield* completeHomeBoundary(next, home);
+      yield* publish(revoked, true);
+      return yield* publicBot(revoked);
+    },
+    Effect.uninterruptible,
+    serializedWithMcpCleanup,
+  );
+
   const update = Effect.fn("BotService.update")(function* ({
     botId,
     expectedAuthVersion,
@@ -1467,13 +1745,17 @@ const make = Effect.gen(function* () {
   }: BotUpdateInput) {
     const sameAllowlist = (left: readonly string[], right: readonly string[]) =>
       left.every((entry) => right.includes(entry)) && right.every((entry) => left.includes(entry));
-    const current = yield* needBot(botId);
+    let current = yield* needBot(botId);
     if (
       (expectedAuthVersion !== undefined &&
         (yield* publicBot(current)).authVersion !== expectedAuthVersion) ||
       (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt)
     )
       return yield* new Y3BotsError({ code: "conflict", botId });
+    if (patch.permissionCeiling !== undefined) {
+      if (current.hostAccessRevoking === true) current = yield* retryHomeBoundary(current);
+      yield* retryChatTeardowns(current);
+    }
     const updated = { ...current, ...patch };
     const changedSkills = !sameAllowlist(updated.enabledSkills, current.enabledSkills);
     const addedSkills = updated.enabledSkills.filter(
@@ -1485,6 +1767,28 @@ const make = Effect.gen(function* () {
       (name) => !current.enabledMcpServers.includes(name),
     );
     const changedCeiling = updated.permissionCeiling !== current.permissionCeiling;
+    const downgrade =
+      changedCeiling &&
+      narrowerBotCeiling(current.permissionCeiling, updated.permissionCeiling) ===
+        updated.permissionCeiling;
+    const providerChanged =
+      updated.defaultModelSelection.providerInstanceId !==
+      current.defaultModelSelection.providerInstanceId;
+    const needsHomeBoundary = downgrade || (providerChanged && current.accessScope === "host");
+    if (needsHomeBoundary && current.hostAccessRevoking === true)
+      return yield* homeBoundaryError(botId);
+    if (
+      providerChanged &&
+      !downgrade &&
+      current.accessScope === "host" &&
+      !(yield* bridge.supportsHostAccess(updated.defaultModelSelection.providerInstanceId))
+    )
+      return yield* new Y3BotsError({
+        code: "forbidden",
+        reason: "host_access_unsupported",
+        botId,
+      });
+    const nextScope = downgrade ? "workspace" : updated.accessScope;
     const bulkModelOnly =
       modelSyncScope === "home_and_idle_jobs" &&
       !reauthorizeSkills &&
@@ -1497,7 +1801,13 @@ const make = Effect.gen(function* () {
     );
     const home = changedModel ? yield* store.findChat(botId, current.homeChatId) : undefined;
     const changedModelOrCeiling = changedModel || changedCeiling;
-    const mustValidateMcp = changedModelOrCeiling || addedMcp;
+    const onlyNarrows =
+      downgrade &&
+      patch.defaultModelSelection === undefined &&
+      !addedMcp &&
+      !reauthorizeSkills &&
+      addedSkills.length === 0;
+    const mustValidateMcp = (changedModelOrCeiling && !onlyNarrows) || addedMcp;
     if (
       !reauthorizeSkills &&
       updated.defaultModelSelection.providerInstanceId !==
@@ -1551,7 +1861,14 @@ const make = Effect.gen(function* () {
         ),
         Effect.mapError(() => new Y3BotsError({ code: "internal", botId })),
       );
-      yield* validateHomeModel(updated, home, shell?.runtimeMode ?? "approval-required");
+      if (!downgrade)
+        yield* validateHomeModel(
+          { ...updated, accessScope: nextScope },
+          home,
+          shell?.runtimeMode ?? "approval-required",
+          toModelSelection(updated.defaultModelSelection),
+          shell?.interactionMode,
+        );
     }
     const { bot, changedAuthority } = yield* commitAndFenceMcp(
       store.transaction(
@@ -1568,16 +1885,19 @@ const make = Effect.gen(function* () {
             changedSkills ||
             updated.permissionCeiling !== current.permissionCeiling ||
             !sameAllowlist(updated.enabledMcpServers, current.enabledMcpServers);
-          const bot = {
+          const at = yield* now;
+          const edited = {
             ...updated,
-            updatedAt: BotStore.nextBotUpdatedAt(current.updatedAt, yield* now),
+            updatedAt: BotStore.nextBotUpdatedAt(current.updatedAt, at),
             authVersion: changedAuthority ? current.authVersion + 1 : current.authVersion,
           };
+          const bot = needsHomeBoundary ? beginHomeBoundary(edited, at, nextScope) : edited;
+          if (needsHomeBoundary && home !== undefined) yield* store.revokeNativeMessages(home.id);
           yield* store.update(bot, {
             ...(expectedAuthVersion === undefined
               ? {}
               : { expectedAuthVersion: current.authVersion }),
-            ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+            ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt: current.updatedAt }),
           });
           if (reauthorizeSkills || changedSkills) {
             const retained = reauthorizeSkills
@@ -1590,10 +1910,41 @@ const make = Effect.gen(function* () {
           if (home?.kind === "home")
             yield* store.updateChat({ ...home, homeModelSyncPending: true });
           if (changedAuthority) yield* automation.clearQueued(bot.id, "authorization_revoked");
-          return { bot, changedAuthority };
+          const homeThreadId =
+            home?.threadId ?? ThreadId.make(`${BOT_THREAD_PREFIX}${bot.homeChatId}`);
+          const affected = new Set<ThreadId>(needsHomeBoundary ? [homeThreadId] : []);
+          if (changedAuthority) {
+            for (const { threadId } of yield* permissionOwners(bot.id)) {
+              if (threadId !== null) affected.add(threadId);
+            }
+          }
+          for (const threadId of affected)
+            yield* store.advancePermissionEpoch(
+              threadId,
+              downgrade || (needsHomeBoundary && threadId === homeThreadId),
+            );
+          return {
+            bot,
+            changedAuthority,
+            threadIds: [...affected],
+            additionalTeardowns: downgrade ? [...affected].filter((id) => id !== homeThreadId) : [],
+          };
         }),
       ),
-      ({ changedAuthority }) => (changedAuthority ? { botId } : undefined),
+      ({ threadIds }) => (threadIds.length > 0 ? { botId, threadIds } : undefined),
+    ).pipe(
+      Effect.flatMap(({ bot, changedAuthority, additionalTeardowns }) =>
+        Effect.gen(function* () {
+          const closed = yield* completePermissionTeardown(botId, additionalTeardowns);
+          const ready = needsHomeBoundary ? yield* completeHomeBoundary(bot, home) : bot;
+          if (!closed) {
+            yield* publish(ready, true);
+            return yield* homeBoundaryError(botId);
+          }
+          return { bot: ready, changedAuthority };
+        }),
+      ),
+      Effect.uninterruptible,
     );
     if (changedAuthority) {
       yield* invalidateThreadAuthority(bot);
@@ -1699,15 +2050,23 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* verifyMcp;
           yield* store.update(bot);
-          if (status !== "active")
+          const threadIds: ThreadId[] = [];
+          if (status !== "active") {
             yield* automation.clearQueued(
               bot.id,
               status === "paused" ? "bot_paused" : "bot_archived",
             );
+            for (const { threadId } of yield* permissionOwners(bot.id)) {
+              if (threadId === null) continue;
+              yield* store.advancePermissionEpoch(threadId, false);
+              threadIds.push(threadId);
+            }
+          }
           yield* automation.reschedule(bot);
+          return threadIds;
         }),
       ),
-      () => (status === "active" ? undefined : { botId }),
+      (threadIds) => (status === "active" ? undefined : { botId, threadIds }),
     );
     if (status !== "active") {
       yield* invalidateThreadAuthority(bot);
@@ -2732,7 +3091,7 @@ const make = Effect.gen(function* () {
   const migrateChatRuntime = Effect.fn("BotService.migrateChatRuntime")(function* (
     input: BotMigrateChatRuntimeInput,
   ) {
-    const bot = yield* needBot(input.botId);
+    let bot = yield* needBot(input.botId);
     const chat = yield* needChat(input);
     if (input.useBotDefault === true && input.modelSelection !== undefined)
       return yield* new Y3BotsError({
@@ -2758,13 +3117,21 @@ const make = Effect.gen(function* () {
         botId: bot.id,
         detail: "Changing models on an assigned thread cannot change its permission ceiling.",
       });
+    if (input.permissionCeiling !== undefined) {
+      if (chat.kind === "home" && bot.hostAccessRevoking === true)
+        bot = yield* retryHomeBoundary(bot);
+      else if (chat.kind !== "home") yield* retryChatTeardowns(bot, chat.id);
+    }
     if (chat.kind !== "home") {
-      const migrated = yield* migrateIdleChatModel(
+      const migration = migrateIdleChatModel(
         bot,
         chat,
         requestedModel ?? chat.frozenModelSelection,
         input.permissionCeiling,
       );
+      const migrated = yield* input.permissionCeiling === undefined
+        ? migration
+        : Effect.uninterruptible(migration);
       if (migrated.status === "synced") yield* publish(bot);
       return yield* chatWithTitle(migrated.chat);
     }
@@ -2802,13 +3169,15 @@ const make = Effect.gen(function* () {
       });
     const model = requestedModel ?? chat.frozenModelSelection;
     const ceiling = input.permissionCeiling ?? chat.permissionCeiling;
+    const modelSelection = toModelSelection(model);
+    const modelChanged = !modelSelectionsEqual(shell.modelSelection, modelSelection);
+    if (!modelChanged && ceiling === chat.permissionCeiling) return yield* chatWithTitle(chat);
     const policy = yield* bridge.permissions({
       bot,
       projectId: chat.projectId,
       ceiling,
       runtimeMode: ceiling === "read-only" ? "approval-required" : ceiling,
     });
-    const modelSelection = toModelSelection(model);
     yield* bridge.requireCapability({
       model: modelSelection,
       ceiling: policy.ceiling,
@@ -2816,25 +3185,24 @@ const make = Effect.gen(function* () {
       mcpServers: policy.tools.mcpServers,
       botId: bot.id,
     });
-    const modelChanged = !modelSelectionsEqual(shell.modelSelection, modelSelection);
-    const ceilingEdited = input.permissionCeiling !== undefined;
-    if (modelChanged || ceilingEdited) {
-      const interactionMode = policy.readOnly ? "plan" : "default";
+    const ceilingChanged =
+      ceiling !== chat.permissionCeiling && policy.ceiling !== chat.permissionCeiling;
+    const downgrade =
+      ceilingChanged &&
+      narrowerBotCeiling(chat.permissionCeiling, policy.ceiling) === policy.ceiling;
+    if (downgrade && bot.hostAccessRevoking === true) return yield* homeBoundaryError(bot.id);
+    if (!modelChanged && !ceilingChanged) return yield* chatWithTitle(chat);
+    const transition = Effect.gen(function* () {
+      const pending = downgrade ? beginHomeBoundary(bot, yield* now, "workspace") : undefined;
+      if (pending !== undefined) yield* commitHomeBoundary(bot, pending, chat);
       const key = yield* random.uuidV4();
       yield* Effect.gen(function* () {
-        if (ceilingEdited && shell.runtimeMode !== policy.runtimeMode)
+        if (ceilingChanged && shell.runtimeMode !== policy.runtimeMode)
           yield* threads.dispatch({
             type: "thread.runtime-mode.set",
             commandId: CommandId.make(`y3-bot-migrate:${key}:mode`),
             threadId: chat.threadId,
             runtimeMode: policy.runtimeMode,
-          });
-        if (ceilingEdited && shell.interactionMode !== interactionMode)
-          yield* threads.dispatch({
-            type: "thread.interaction-mode.set",
-            commandId: CommandId.make(`y3-bot-migrate:${key}:interaction`),
-            threadId: chat.threadId,
-            interactionMode,
           });
         if (modelChanged)
           yield* threads.dispatch({
@@ -2850,16 +3218,17 @@ const make = Effect.gen(function* () {
         ),
         Effect.mapError(() => new Y3BotsError({ code: "internal", botId: bot.id })),
       );
-    }
-    const updated = {
-      ...chat,
-      frozenModelSelection: model,
-      permissionCeiling: policy.ceiling,
-      updatedAt: yield* now,
-    };
-    yield* authorizationCommit(store.updateChat(updated));
-    yield* publish(bot);
-    return yield* chatWithTitle(updated);
+      const updated = {
+        ...chat,
+        frozenModelSelection: model,
+        permissionCeiling: ceilingChanged ? policy.ceiling : chat.permissionCeiling,
+        updatedAt: yield* now,
+      };
+      yield* authorizationCommit(store.updateChat(updated));
+      yield* publish(pending === undefined ? bot : yield* completeHomeBoundary(pending, updated));
+      return yield* chatWithTitle(updated);
+    });
+    return yield* downgrade ? Effect.uninterruptible(transition) : transition;
   }, serializedWithMcpCleanup);
   const sendChatMessage = Effect.fn("BotService.sendChatMessage")(function* (
     input: BotSendChatMessageInput,
@@ -3109,18 +3478,25 @@ const make = Effect.gen(function* () {
       });
       if (policy.readOnly) return yield* coordinatorError("read_only_policy");
     }
-    yield* threads
-      .dispatch({
-        type: "thread.interaction-mode.set",
-        commandId: CommandId.make(yield* random.uuidV4()),
-        threadId: chat.threadId,
-        interactionMode: input.interactionMode,
-      })
-      .pipe(
-        Effect.provideService(BotDispatch, true),
-        Effect.mapError(() => coordinatorError("internal")),
-      );
-  }, serialized);
+    if (input.interactionMode === shell.interactionMode) return;
+    if (bot.hostAccessRevoking === true) return yield* homeBoundaryError(bot.id);
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const pending = beginHomeBoundary(bot, yield* now);
+        yield* commitHomeBoundary(bot, pending, chat);
+        const changed = yield* threads
+          .dispatch({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make(yield* random.uuidV4()),
+            threadId: chat.threadId,
+            interactionMode: input.interactionMode,
+          })
+          .pipe(Effect.provideService(BotDispatch, true), Effect.result);
+        yield* publish(yield* completeHomeBoundary(pending, chat));
+        if (changed._tag === "Failure") return yield* coordinatorError("internal");
+      }),
+    );
+  }, serializedWithMcpCleanup);
   const coordinatorReadReferencedThread = Effect.fn("BotService.coordinatorReadReferencedThread")(
     function* (
       caller: CoordinatorCaller,
@@ -3844,12 +4220,14 @@ const make = Effect.gen(function* () {
     );
   // Hold the same lock through native Home admission and dispatch so a settings write cannot
   // replace the selected model between the two.
-  yield* bridge.registerHomeMessageDispatch((threadId, dispatch) =>
+  yield* bridge.registerHomeMessageDispatch((threadId, check, dispatch, prepareHome) =>
     Effect.gen(function* () {
+      if (!prepareHome) return yield* serialized(check.pipe(Effect.andThen(dispatch)));
       const chat = yield* store.findChatByThread(threadId);
       if (chat?.kind !== "home") return yield* dispatch;
       return yield* serialized(
         Effect.gen(function* () {
+          yield* check;
           const bot = yield* needBot(chat.botId);
           if (bot.status === "active") {
             const home = yield* needChat({ botId: bot.id, chatId: chat.id });
@@ -4080,9 +4458,13 @@ const make = Effect.gen(function* () {
             );
             if (bots.length === 0) return;
             const activeBots = bots.filter(({ status }) => status !== "archived");
-            yield* publishIndexDelta(yield* Effect.forEach(activeBots, summarize), [], {
-              availabilityChanged: true,
-            });
+            yield* publishIndexDelta(
+              yield* Effect.forEach(activeBots, (bot) => summarize(bot)),
+              [],
+              {
+                availabilityChanged: true,
+              },
+            );
           }),
         ).pipe(
           Effect.catch((cause) =>
@@ -4142,6 +4524,8 @@ const make = Effect.gen(function* () {
     transferThread: (input: import("@t3tools/contracts").BotTransferThreadInput) =>
       changeThreadAuthority(input),
     migrateChatRuntime,
+    grantHostAccess,
+    revokeHostAccess,
     sendChatMessage,
     listTasks: (input: BotListTasksInput) => serialized(listTasks(input)),
     upsertAutomation: (input: BotUpsertAutomationInput) =>

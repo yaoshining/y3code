@@ -15718,5 +15718,7 @@
   "f21066241a7f203f": "Y3 Code odczytuje te dane z każdego agenta w całym systemie. Wybierz, którym agentom na to pozwolić.",
   "f7f2fc0f70691901": "No known rates for this usage",
   "f344f700d2f54a65": "Unpriced",
-  "62b25b8d3ff418a2": "Zaktualizuj Y3 Code, aby transkrybować na środowisku."
+  "62b25b8d3ff418a2": "Zaktualizuj Y3 Code, aby transkrybować na środowisku.",
+  "9c5454598988cd76": "Uprawnienia czatu głównego są jeszcze synchronizowane. Spróbuj ponownie, gdy będą dostępne.",
+  "b1f73b51eeb5ec7a": "Uprawnienia lub tryb czatu głównego uległy zmianie. Sprawdź ustawienia przed ponownym wysłaniem."
 }

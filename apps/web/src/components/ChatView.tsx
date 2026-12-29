@@ -2,7 +2,7 @@ import {
   composerRequiresModifier,
   composerShortcutEmpty,
 } from "@t3tools/client-runtime/composer-shortcut-context";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { thrownErrorMessage, wasBotHomeAuthorizationChanged } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { T, Var, msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
@@ -427,7 +427,14 @@ import {
   hasBotExecutionAuthority,
   resolveThreadExecutionAuthority,
 } from "@t3tools/client-runtime/state/composer-dispatch";
-import { useBotThreadAuthority, y3Bots } from "../y3-bots/state";
+import { useBotHomeForThread, useBotThreadAuthority, y3Bots } from "../y3-bots/state";
+import {
+  BOT_HOME_AUTHORIZATION_CHANGED,
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  captureBotHomeSendAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
+import type { BotRecord } from "@t3tools/contracts";
+import { BotAccessScopeBadge } from "../y3-bots/BotAccessScopeBadge";
 import { MarkBotChatRead } from "../y3-bots/MarkBotChatRead";
 import { botChatModelSyncing } from "../y3-bots/BotChatDialogs";
 import {
@@ -537,6 +544,7 @@ const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 export interface ChatWorkspaceOptions {
   hideHeader: boolean;
   botWorkspace?: BotWorkspaceContext | undefined;
+  botHome?: Pick<BotRecord, "id" | "accessScopeEpoch">;
   detailsTriggerContainer?: HTMLElement | null;
   detailsAnchor?: RefObject<HTMLElement | null>;
   timelineAfter?: ReactNode;
@@ -669,6 +677,9 @@ export default function ChatView(props: ChatViewProps) {
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
   const botAuthority = useBotThreadAuthority(routeKind === "server" ? routeThreadRef : null);
+  const indexedBotHome = useBotHomeForThread(
+    routeKind === "server" && !workspace?.botWorkspace ? routeThreadRef : null,
+  );
   const botsEnabled = useAtomValue(y3Bots.enabledAtom(environmentId));
   const routeThreadKey = scopedThreadKey(routeThreadRef);
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
@@ -740,6 +751,12 @@ export default function ChatView(props: ChatViewProps) {
     serverThread?.source ?? null,
     botAuthority,
     botsEnabled,
+  );
+  const botHomeAuthorization = captureBotHomeSendAuthorization(
+    workspace?.botHome ?? indexedBotHome,
+    serverThread
+      ? { authorityEpoch: execution.epoch ?? 0, interactionMode: serverThread.interactionMode }
+      : null,
   );
   const assignment = execution.assignment;
   const assignedModel = useAssignedThreadModelTarget(assignment ?? null);
@@ -2432,18 +2449,34 @@ export default function ChatView(props: ChatViewProps) {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
     }
+    if (workspace?.sendBlock) throw new Error(workspace.sendBlock);
+    if (botHomeAuthorization === null) throw new Error(messages(BOT_HOME_AUTHORIZATION_SYNCING));
     const result = await startThreadTurn({
       environmentId,
       input: {
         threadId: activeThreadId,
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode: botHomeAuthorization?.expectedInteractionMode ?? DEFAULT_INTERACTION_MODE,
+        ...(botHomeAuthorization
+          ? {
+              expectedAuthorityEpoch: botHomeAuthorization.expectedAuthorityEpoch,
+              botHomeAuthorization,
+            }
+          : {}),
         dispatchMode: "queue",
       },
     });
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
+      if (wasBotHomeAuthorizationChanged(error)) {
+        y3Bots.refreshHomeAuthorization(
+          environmentId,
+          botHomeAuthorization?.botId,
+          appAtomRegistry,
+        );
+        throw new Error(messages(BOT_HOME_AUTHORIZATION_CHANGED));
+      }
       throw error instanceof Error ? error : new Error(gt`Could not send the app's message.`);
     }
   };
@@ -3796,6 +3829,8 @@ export default function ChatView(props: ChatViewProps) {
     authoritySyncing: execution.syncing,
     botModelSyncing,
     expectedAuthorityEpoch: isServerThread ? (execution.epoch ?? 0) : undefined,
+    botHomeAuthorization,
+    sendBlock: workspace?.sendBlock,
     botInteractionMode: botOwned ? serverThread?.interactionMode : undefined,
     isLocalDraftThread,
     isGitRepo,
@@ -3873,7 +3908,14 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(onSend);
+  const onComposerSendStable = useStableCallback(
+    (
+      event?: Parameters<typeof onSend>[0],
+      dispatchMode?: Parameters<typeof onSend>[1],
+      intent?: Parameters<typeof onSend>[2],
+      submittedHome?: Parameters<typeof onSend>[5],
+    ) => onSend(event, dispatchMode, intent, undefined, undefined, submittedHome),
+  );
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -4400,6 +4442,7 @@ export default function ChatView(props: ChatViewProps) {
                 Assigned to <Var>{assignment.botName}</Var>
               </T>
             </span>
+            <BotAccessScopeBadge scope="workspace" />
             <BotThreadAssignmentActions assignment={assignment} showModel />
             <MarkBotChatRead
               key={`${assignment.botId}:${assignment.chatId}`}
@@ -4760,6 +4803,9 @@ export default function ChatView(props: ChatViewProps) {
                                         ? messages(BOT_AUTHORITY_SYNCING)
                                         : null) ??
                                       workspace?.sendBlock ??
+                                      (botHomeAuthorization === null
+                                        ? messages(BOT_HOME_AUTHORIZATION_SYNCING)
+                                        : null) ??
                                       (botModelSyncing ? gt`Syncing chat model…` : null) ??
                                       (botOwned && activeProject === null ? gt`Loading…` : null) ??
                                       (missingWorkspace && !queuedRunEdit.isEditing
@@ -4848,6 +4894,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onPageScrollRelease={onComposerPageScrollReleaseStable}
                                 onCompactContext={onComposerCompactContextStable}
                                 onSend={onComposerSendStable}
+                                botHomeAuthorization={botHomeAuthorization}
                                 onSteerNextQueuedMessage={steerNextQueuedMessageStable}
                                 captureDetachedSend={captureDetachedSend}
                                 onResume={onComposerResumeStable}

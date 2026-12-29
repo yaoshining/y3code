@@ -40,7 +40,18 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
 } from "@t3tools/contracts";
-import { wasBootstrapThreadDeleted, wasLaunchThreadIdTaken } from "@t3tools/client-runtime/errors";
+import {
+  wasBootstrapThreadDeleted,
+  wasBotHomeAuthorizationChanged,
+  wasLaunchThreadIdTaken,
+} from "@t3tools/client-runtime/errors";
+import {
+  BOT_HOME_AUTHORIZATION_CHANGED,
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  type BotHomeSendAuthorization,
+  type SubmittedBotHomeAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
+import { y3Bots } from "../../y3-bots/rpc";
 import {
   declinePendingApprovals,
   sendApprovalFeedback,
@@ -256,6 +267,8 @@ interface ComposerSendInput {
   readonly botModelSyncing?: boolean;
   readonly botAssigned: boolean;
   readonly expectedAuthorityEpoch: number | undefined;
+  readonly botHomeAuthorization: BotHomeSendAuthorization | null | undefined;
+  readonly sendBlock: string | undefined;
   readonly isLocalDraftThread: boolean;
   readonly isGitRepo: boolean;
   /** Undefined until the project folder's Git status has loaded. */
@@ -488,9 +501,17 @@ export function useComposerSend(input: ComposerSendInput) {
       readonly prompt: string;
       readonly sendContext: ReturnType<NonNullable<ComposerHandleRef["current"]>["getSendContext"]>;
     },
+    submittedHome?: SubmittedBotHomeAuthorization,
   ) => {
     e?.preventDefault();
-    if (authoritySyncing || input.botModelSyncing) return;
+    if (authoritySyncing || input.botModelSyncing || input.sendBlock) return;
+    const homeAuthorization = submittedHome
+      ? submittedHome.authorization
+      : input.botHomeAuthorization;
+    if (homeAuthorization === null) {
+      if (activeThread) setThreadError(activeThread.id, m(BOT_HOME_AUTHORIZATION_SYNCING));
+      return;
+    }
     const dispatchMode = botOwned
       ? phase === "running" || phase === "connecting"
         ? "queue"
@@ -1754,10 +1775,20 @@ export function useComposerSend(input: ComposerSendInput) {
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
           runtimeMode,
-          interactionMode: botInteractionMode ?? DEFAULT_INTERACTION_MODE,
+          interactionMode:
+            homeAuthorization?.expectedInteractionMode ??
+            botInteractionMode ??
+            DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
           ...(botAssigned ? { botAssigned } : {}),
-          ...(expectedAuthorityEpoch === undefined ? {} : { expectedAuthorityEpoch }),
+          ...(homeAuthorization
+            ? {
+                expectedAuthorityEpoch: homeAuthorization.expectedAuthorityEpoch,
+                botHomeAuthorization: homeAuthorization,
+              }
+            : expectedAuthorityEpoch === undefined
+              ? {}
+              : { expectedAuthorityEpoch }),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
@@ -1873,7 +1904,6 @@ export function useComposerSend(input: ComposerSendInput) {
         )
       ) {
         // A draft typed meanwhile keeps the composer, so the failed text stays reachable here.
-        const hasText = sendSnapshot.draftText.trim().length > 0;
         // Its attachments copy as context records, so pasting the message brings them back.
         const inlineContextIds = new Set(collectInlineContextIds(sendSnapshot.draftText));
         const failedRecords: ComposerContextRecord[] = [];
@@ -1923,20 +1953,20 @@ export function useComposerSend(input: ComposerSendInput) {
                 source: { environmentId, threadId: threadIdForSend },
                 records: failedRecords,
               });
-        // An image-only message has nothing to copy, but its failure still needs a notice.
+        const canCopy = failedText.trim().length > 0 || failedFragment !== null;
         toastManager.add(
           stackedThreadToast({
             type: "error",
             title: isAtomCommandInterrupted(failure)
               ? m(msg("Message may not have been sent"))
               : m(msg("Message not sent")),
-            description: hasText
+            description: canCopy
               ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
               : m(msg("Your new draft was kept.")),
             // The toast holds the only trace of the failed message, so it stays until dismissed.
             timeout: 0,
             data: { hideCopyButton: true },
-            ...(hasText
+            ...(canCopy
               ? {
                   actionProps: {
                     children: m(msg("Copy message")),
@@ -1994,9 +2024,15 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);
+        const homeAuthorizationChanged = wasBotHomeAuthorizationChanged(error);
+        if (homeAuthorizationChanged) {
+          y3Bots.refreshHomeAuthorization(environmentId, homeAuthorization?.botId, appAtomRegistry);
+        }
         setThreadError(
           threadIdForSend,
-          thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
+          homeAuthorizationChanged
+            ? m(BOT_HOME_AUTHORIZATION_CHANGED)
+            : (thrownErrorMessage(error, m) ?? m(msg("Failed to send message."))),
         );
         if (
           draftId &&
@@ -2076,6 +2112,9 @@ export function useComposerSend(input: ComposerSendInput) {
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
+    if (args[5] === undefined && input.botHomeAuthorization !== undefined) {
+      args[5] = { authorization: input.botHomeAuthorization };
+    }
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);

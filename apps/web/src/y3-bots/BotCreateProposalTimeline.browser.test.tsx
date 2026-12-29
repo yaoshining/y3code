@@ -193,6 +193,9 @@ it("interleaves Bot Home avatar and create proposals without leaking another Bot
       status: "active",
       hostEnvironmentId: ENVIRONMENT_ID,
       homeChatId: chatId,
+      accessScope: "workspace",
+      accessScopeEpoch: 0,
+      effectiveAccessScope: "workspace",
       authVersion: 1,
       updatedAt: time(0),
     },
@@ -313,6 +316,9 @@ it("preserves a pending confirmation and the retry error when its virtual row is
       hostEnvironmentId: ENVIRONMENT_ID,
       workspaceMode: "isolated",
       homeChatId: BotChatId.make("timeline-home"),
+      accessScope: "workspace",
+      accessScopeEpoch: 0,
+      effectiveAccessScope: "workspace",
       status: "active",
       authVersion: 1,
       updatedAt: time(172),
@@ -391,7 +397,7 @@ it("explains workspace-bound permissions and expires an open Refine dialog in pl
   stack.use(answerRpc(methods.listCreateProposals, () => Effect.succeed([proposal])));
   await using _screen = await mountApp();
   await expect
-    .element(rowFor(proposal).getByText(/Access outside it remains restricted/))
+    .element(rowFor(proposal).getByText(/Full access auto-approves workspace actions/))
     .toBeVisible();
   await rowFor(proposal).getByRole("button", { name: "Refine in dialog" }).click();
   const refine = page.getByRole("dialog", { name: "New Bot" });

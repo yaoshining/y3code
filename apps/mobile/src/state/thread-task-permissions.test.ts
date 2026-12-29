@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  BotId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
@@ -31,6 +32,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   grantedEnvironments: new Set<string>(),
   connectionState: "connected",
+  home: null as { id: import("@t3tools/contracts").BotId; accessScopeEpoch: number } | null,
   draft: {
     text: "Keep my draft",
     attachments: [] as DraftComposerImageAttachment[],
@@ -76,6 +78,7 @@ const state = vi.hoisted(() => ({
     modelSelection: { instanceId: "codex", model: "gpt-5.4" },
     runtimeMode: "full-access",
     interactionMode: "default",
+    authorityEpoch: 0,
     runtime: null,
     latestRun: null as unknown,
     botAssigned: false,
@@ -162,6 +165,10 @@ vi.mock("@effect/atom-react", async () => {
 });
 vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => null }));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
+vi.mock("./server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { y3Bots: { homeForThread: () => () => Atom.make(state.home) } };
+});
 vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ data: undefined }) }));
 vi.mock("./session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
@@ -293,6 +300,10 @@ beforeEach(() => {
   state.onPrepareAttachments = null;
   state.thread.latestRun = null;
   state.thread.botAssigned = false;
+  state.thread.id = "thread";
+  state.thread.interactionMode = "default";
+  state.thread.authorityEpoch = 0;
+  state.home = null;
   state.projection = null;
   state.serverConfig = {
     providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
@@ -344,6 +355,33 @@ describe("mobile task permissions", () => {
     expect(queued).not.toHaveProperty("modelSelection");
     expect(queued).not.toHaveProperty("compactBeforeSend");
     expect(queued).not.toHaveProperty("freshContext");
+  });
+
+  it("freezes a Home submission before awaiting the approval redirect", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.thread.id = "y3-bot-home";
+    state.thread.interactionMode = "plan";
+    state.thread.authorityEpoch = 4;
+    const botId = BotId.make("atlas");
+    state.home = { id: botId, accessScopeEpoch: 6 };
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    const declined = Promise.withResolvers<boolean>();
+    const send = composer.onSendMessage(undefined, () => declined.promise);
+    state.home.accessScopeEpoch = 7;
+    state.thread.interactionMode = "default";
+    state.thread.authorityEpoch = 5;
+    declined.resolve(true);
+    expect(await send).toBe("message");
+    expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        botHomeAuthorization: {
+          botId,
+          expectedAuthorityEpoch: 4,
+          expectedAccessScopeEpoch: 6,
+          expectedInteractionMode: "plan",
+        },
+      }),
+    );
   });
 
   it("keeps an open queued-message edit if assignment arrives while preparing the save", async () => {

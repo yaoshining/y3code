@@ -30,6 +30,7 @@ import {
   RunAttemptId,
   NodeId,
   ThreadId,
+  Y3BotsError,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -685,6 +686,7 @@ export const layer: Layer.Layer<
               "type" | "title" | "input" | "output" | "exitCode"
             >;
         readonly providerThreadUpdate?: OrchestrationV2ProviderThread;
+        readonly onlyIf?: Effect.Effect<boolean, unknown>;
         /** Checked right before the write; false leaves the run as it is. */
         readonly beforeWrite?: Effect.Effect<boolean>;
         readonly additionalEvents?: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -756,6 +758,7 @@ export const layer: Layer.Layer<
           runId,
           activeAttemptId: attempt.id,
           expectedStatus: "starting",
+          ...(input.onlyIf === undefined ? {} : { onlyIf: input.onlyIf }),
           events: [...events, ...(input.additionalEvents ?? [])],
         });
         // A steering restart that cannot start still ends a run whose earlier turns counted.
@@ -780,6 +783,7 @@ export const layer: Layer.Layer<
       "orchestrationV2.providerTurnStart.applyPreparedCompaction",
     )(function* (input: {
       readonly compaction: PreparedBackgroundCompaction;
+      readonly onlyIf: Effect.Effect<boolean, unknown>;
       readonly applyPreparedCompaction: NonNullable<
         ProviderAdapter.ProviderAdapterSessionRuntime["applyPreparedCompaction"]
       >;
@@ -923,6 +927,7 @@ export const layer: Layer.Layer<
           itemProviderThreadId: providerThread.id,
           item,
           providerThreadUpdate: command ? { ...switched, status: "idle" } : switched,
+          onlyIf: input.onlyIf,
           beforeWrite: enabled.pipe(
             Effect.flatMap((on) =>
               on ? backgroundCompactions.release(compaction) : Effect.succeed(false),
@@ -963,6 +968,18 @@ export const layer: Layer.Layer<
       admissionValid: Effect.Effect<boolean> | undefined,
     ) {
       const { runId, threadId } = input;
+      const permissionEpoch = yield* Effect.result(bots.permissionEpoch(threadId));
+      const permissionEpochIsCurrent = bots.permissionEpoch(threadId).pipe(
+        Effect.filterOrFail(
+          (current) => permissionEpoch._tag === "Success" && current === permissionEpoch.success,
+          () =>
+            new Y3BotsError({
+              code: "conflict",
+              detail: "Bot permissions changed while the provider turn was starting.",
+            }),
+        ),
+        Effect.as(true),
+      );
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
@@ -988,7 +1005,8 @@ export const layer: Layer.Layer<
       const acceptanceCheck = bots.checkAcceptanceTurn(botTurn);
       const acceptanceAdmission = yield* Effect.result(acceptanceCheck);
       const botAdmission = bots.beforeTurn(botTurn);
-      const admission = yield* Effect.result(botAdmission);
+      const admission =
+        permissionEpoch._tag === "Failure" ? permissionEpoch : yield* Effect.result(botAdmission);
       const botPolicy = admission._tag === "Success" ? admission.success : undefined;
       const effectiveThread =
         botPolicy === undefined
@@ -996,9 +1014,7 @@ export const layer: Layer.Layer<
           : {
               ...projection.thread,
               runtimeMode: botPolicy.runtimeMode,
-              interactionMode: botPolicy.readOnly
-                ? ("plan" as const)
-                : projection.thread.interactionMode,
+              interactionMode: botPolicy.readOnly ? ("plan" as const) : botPolicy.interactionMode,
             };
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
@@ -1375,6 +1391,7 @@ export const layer: Layer.Layer<
                     output: "Provider signed out",
                     exitCode: 0,
                   },
+            onlyIf: permissionEpochIsCurrent,
             providerThreadUpdate: {
               ...providerThread,
               status:
@@ -1418,6 +1435,7 @@ export const layer: Layer.Layer<
                 "This thread's worktree was removed. Send a message to recreate it before compacting.",
             }),
           },
+          onlyIf: permissionEpochIsCurrent,
           providerThreadUpdate: {
             ...providerThread,
             status:
@@ -1655,6 +1673,9 @@ export const layer: Layer.Layer<
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
+          ...(botPolicy !== undefined && permissionEpoch._tag === "Success"
+            ? { botPermissionEpoch: permissionEpoch.success }
+            : {}),
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
           ...(existingSessionProjection === undefined
             ? {}
@@ -1696,7 +1717,12 @@ export const layer: Layer.Layer<
         if (botPolicy === undefined) return;
         const live = yield* botAdmission;
         if (
+          permissionEpoch._tag !== "Success" ||
+          (yield* bots.permissionEpoch(threadId)) !== permissionEpoch.success ||
           live === undefined ||
+          live.effectiveAccessScope !== botPolicy.effectiveAccessScope ||
+          live.accessScopeEpoch !== botPolicy.accessScopeEpoch ||
+          live.interactionMode !== botPolicy.interactionMode ||
           live.readOnly !== botPolicy.readOnly ||
           live.runtimeMode !== botPolicy.runtimeMode ||
           live.tools.skills.join("\0") !== botPolicy.tools.skills.join("\0") ||
@@ -1707,6 +1733,7 @@ export const layer: Layer.Layer<
             cause: "Bot permissions changed while preparing this turn.",
           });
       }).pipe(
+        bots.withAuthorizationCommit,
         Effect.mapError(
           (cause) =>
             new ProviderAdapter.ProviderAdapterTurnStartError({
@@ -1778,6 +1805,7 @@ export const layer: Layer.Layer<
             summary:
               "This thread's earlier conversation reaches the agent with your next message. Send a message before compacting.",
           },
+          onlyIf: permissionEpochIsCurrent,
           providerThreadUpdate: {
             ...providerThread,
             status:
@@ -1902,6 +1930,7 @@ export const layer: Layer.Layer<
       if (preparedCompaction !== undefined) {
         const applied = yield* applyPreparedCompaction({
           compaction: preparedCompaction,
+          onlyIf: permissionEpochIsCurrent,
           applyPreparedCompaction: session.applyPreparedCompaction!,
           discard: session.discardPreparedCompaction,
           sessionThreshold: yield* (
@@ -2928,6 +2957,7 @@ export const layer: Layer.Layer<
         if (providerThread.status !== "error") {
           const abandonedAt = yield* DateTime.now;
           const abandoned = yield* eventSink.writeIfRunCurrent({
+            onlyIf: permissionEpochIsCurrent,
             threadId: projection.thread.id,
             runId: run.id,
             activeAttemptId: attempt.id,
@@ -3000,6 +3030,7 @@ export const layer: Layer.Layer<
           events: recoveryEventList,
         } = yield* recoveryRecords();
         const replacementWrite = yield* eventSink.writeIfRunCurrent({
+          onlyIf: permissionEpochIsCurrent,
           threadId: projection.thread.id,
           runId: run.id,
           activeAttemptId: attempt.id,
@@ -3256,6 +3287,7 @@ export const layer: Layer.Layer<
         }
       }
       const runningWrite = yield* eventSink.writeIfRunCurrent({
+        onlyIf: permissionEpochIsCurrent,
         threadId: projection.thread.id,
         runId: run.id,
         activeAttemptId: attempt.id,
@@ -3533,6 +3565,7 @@ export const layer: Layer.Layer<
             runId: run.id,
             activeAttemptId: attempt.id,
             expectedStatus: "running",
+            onlyIf: permissionEpochIsCurrent,
             events: [
               ...recoveryEventList,
               ...(yield* Effect.forEach(
@@ -3605,6 +3638,10 @@ export const layer: Layer.Layer<
         providerThread: runningProviderThread,
         attempt: runningAttempt,
         attemptId: attempt.id,
+        providerThreadUpdatesIf:
+          botPolicy === undefined
+            ? undefined
+            : permissionEpochIsCurrent.pipe(Effect.orElseSucceed(() => false)),
         baseline: providerSessions.holdForTurnStart(
           {
             providerSessionId,

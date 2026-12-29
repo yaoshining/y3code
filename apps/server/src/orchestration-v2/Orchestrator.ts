@@ -19235,14 +19235,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelledTask?: OrchestrationV2Subagent,
     pendingRestartStop?: PendingRestartStop,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
-    // Invalidate before planning: a turn may start while this command holds the lock.
-    if (
-      command.type === "message.dispatch" ||
-      command.type === "queued-message.promote-to-steer" ||
-      command.type === "thread.delete"
-    ) {
-      checkedSteers.delete(command.threadId);
-    }
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
       "orchestration_v2.command_type": command.type,
@@ -19251,6 +19243,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     yield* bots.beforeThreadMutation(command).pipe(mapDispatchError(command));
 
+    // Invalidate before planning: a turn may start while this command holds the lock.
+    if (
+      command.type === "message.dispatch" ||
+      command.type === "queued-message.promote-to-steer" ||
+      command.type === "thread.delete"
+    ) {
+      checkedSteers.delete(command.threadId);
+    }
     const existingReceipt = yield* commandReceipts.getByCommandId(command.commandId).pipe(
       Effect.mapError(
         (cause) =>

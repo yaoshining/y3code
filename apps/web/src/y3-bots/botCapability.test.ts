@@ -1,7 +1,12 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { mSource } from "gt-react";
 import { expect, it } from "vite-plus/test";
-import { botCapabilityMessage, botCapabilityResult } from "./botCapability";
+import {
+  botCapabilityMessage,
+  botCapabilityResult,
+  botHomeCapabilityResult,
+  botHostAccessSupport,
+} from "./botCapability";
 
 const provider = {
   instanceId: ProviderInstanceId.make("fixture"),
@@ -16,6 +21,88 @@ const provider = {
   auth: { status: "authenticated" },
   models: [{ slug: "fixture", name: "Fixture", isCustom: false, capabilities: null }],
 } satisfies ServerProvider;
+
+it("requires the strict v4 attestation instead of accepting a generic host access hint", () => {
+  const legacy = {
+    ...provider,
+    botCapabilities: {
+      readOnlySandbox: "supported",
+      mcpIsolation: "gateway_only",
+      skillsIsolation: "allowlist_only",
+      hostAccess: "supported",
+    },
+  } satisfies ServerProvider;
+  expect(botHostAccessSupport(legacy)).toBe("unsupported");
+  expect(botHostAccessSupport({ ...provider, driver: ProviderDriverKind.make("codex") })).toBe(
+    "unsupported",
+  );
+  expect(botHostAccessSupport(provider)).toBe("not_probed");
+  expect(
+    botHostAccessSupport({
+      ...legacy,
+      botCapabilities: { ...legacy.botCapabilities, readOnlySandbox: "unknown" },
+    }),
+  ).toBe("probe_failed");
+});
+
+it("chooses the Home lane before checking capabilities", () => {
+  const workspaceV3 = {
+    ...provider,
+    botCapabilities: {
+      readOnlySandbox: "supported",
+      mcpIsolation: "gateway_only",
+      skillsIsolation: "allowlist_only",
+      strictPermissions: {
+        protocolVersion: 3,
+        sandbox: "workspace-write",
+        backend: "darwin-seatbelt",
+        approval: "bounded_permission_modes",
+        approvalTools: ["edit", "write", "bash", "mcp"],
+        mcpIsolation: "gateway_only",
+        skillsIsolation: "allowlist_only",
+        workerNetwork: "deny",
+        permissionSemantics: "workspace_bound",
+        status: "supported",
+        runtimeModes: ["full-access"],
+        reasons: [],
+      },
+    },
+  } satisfies ServerProvider;
+  const hostV4 = {
+    ...workspaceV3,
+    botCapabilities: {
+      ...workspaceV3.botCapabilities,
+      strictHostAccess: {
+        protocolVersion: 4,
+        accessScope: "host",
+        status: "supported",
+        platform: "darwin",
+        backend: "darwin-host-managed",
+        permissionSemantics: "host_full_access",
+        mcpIsolation: "gateway_only",
+        skillsIsolation: "allowlist_only",
+        runtimeModes: ["full-access"],
+        hostNetwork: "allow",
+        localDevices: "allow",
+        reasons: [],
+      },
+    },
+  } satisfies ServerProvider;
+  const check = (candidate: ServerProvider, plan: boolean, accessScope: "host" | "workspace") =>
+    botHomeCapabilityResult(
+      [candidate],
+      { providerInstanceId: provider.instanceId, model: "fixture" },
+      "full-access",
+      [],
+      true,
+      { plan, accessScope },
+    );
+  expect(check(workspaceV3, false, "workspace")).toBe("supported");
+  expect(check(workspaceV3, false, "host")).toBe("host_access_unsupported");
+  expect(check(workspaceV3, true, "host")).toBe("supported");
+  expect(check(hostV4, false, "host")).toBe("supported");
+  expect(check(provider, false, "host")).toBe("capability_unknown");
+});
 
 function recovery(
   botCapabilities: ServerProvider["botCapabilities"],

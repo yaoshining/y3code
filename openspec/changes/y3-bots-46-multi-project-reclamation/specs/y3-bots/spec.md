@@ -92,6 +92,26 @@ Y3 Strict Bot sessions SHALL be separate from ordinary Codey sessions. On a macO
 - **AND** only an authorization write SHALL pin file bytes, with mandatory trusted pins for writable-root Skills in v2/v3 and a read-only allowlist in v1
 - **AND** Codey SHALL validate raw size, verify supplied pins at load, and separately reject expanded bodies over 128 KiB at use; reopening SHALL NOT re-pin changed bytes.
 
+### Requirement: Explicit Host Full Access for interactive Home
+
+Bots SHALL default to Workspace access, with execution permission configured independently. Home SHALL be able to execute non-project work directly in its private workspace. Full access execution permission alone SHALL NOT expand that workspace.
+
+#### Scenario: Confirm a supported Host Full Access grant
+
+- **WHEN** a privileged operator confirms a grant naming the Bot host against the current Bot revision
+- **THEN** the host SHALL require both Bot and Home Full access ceilings and an attested Codey strict ACP v4 `strictHostAccess` lane on Home's current provider
+- **AND** the host SHALL fence and replace the existing Home provider session before allowing host commands, files, network, or local device access as the host OS user
+- **AND** the MCP gateway allowlist and Skill authorization pins SHALL still apply
+- **AND** creation, role presets, Agent proposals, Job Chats, assigned threads, Workers, and automations SHALL NOT grant or inherit host access.
+
+#### Scenario: Read live scope and revoke regardless of provider availability
+
+- **WHEN** an operator opens Home or Bot Settings
+- **THEN** the client SHALL distinguish the server-confirmed effective scope from the configured grant and SHALL NOT show host scope as active for unsupported providers, Plan, or revocation pending
+- **AND** workspace file controls SHALL remain bound to the private directory or authorized project.
+- **WHEN** a privileged operator revokes against the current Bot revision
+- **THEN** the host SHALL accept revocation independently of provider capability and readiness and SHALL block Home while the previous session's teardown is unconfirmed.
+
 ### Requirement: Autonomous Home → Job Chat → Worker coordination
 
 Home SHALL coordinate project work without inheriting the Job Chat's workspace authority or automatically starting new Home turns.
@@ -106,7 +126,8 @@ Home SHALL coordinate project work without inheriting the Job Chat's workspace a
 #### Scenario: Keep coordinator writes behind the Home interaction mode
 
 - **WHEN** an operator changes a writable Home between Plan and Execution
-- **THEN** the host SHALL update only the Home interaction mode, not its model, workspace, or runtime permission ceiling
+- **THEN** the host SHALL preserve the Home model, workspace, permission ceiling, and configured access grant while fencing the previous session
+- **AND** Plan mode SHALL use strict ACP v1 read-only regardless of configured scope on Codey
 - **AND** it SHALL reject writes unless both the calling turn and the current Home allow execution; an effectively read-only Home SHALL NOT gain execution authority
 - **AND** Plan mode SHALL allow scoped reads but block Job dispatch, follow-up, cancellation, archival, and acceptance delivery.
 

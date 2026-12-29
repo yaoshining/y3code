@@ -6,6 +6,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { botChatProjectId, botProjectIds } from "./botProjectScope";
 import { BotChatScope, useBotProjectScope } from "./BotChatScope";
+import { BotAccessScopeBadge } from "./BotAccessScopeBadge";
 import { BotChatRegenerateTitleButton } from "./BotChatRegenerateTitleButton";
 import {
   BotClientRequestId,
@@ -651,6 +652,7 @@ export function NewJobChatDialog({
         if (result._tag === "Success") onCreated(result.value);
       }}
     >
+      <BotAccessScopeBadge scope="workspace" />
       <BotField label={gt`Chat title (optional)`}>
         <Input
           value={title}
@@ -730,6 +732,7 @@ export function MigrateChatDialog({
     !pending &&
     detail.bot.status === "active" &&
     chat.status === "active" &&
+    (!isHome || modelOnly || effectiveCeiling !== chat.permissionCeiling) &&
     (!modelOnly ||
       (model !== null &&
         !modelSelectionsEqual(
@@ -932,6 +935,7 @@ export function DelegateWorkerDialog({
         if (result._tag === "Success") onClose();
       }}
     >
+      <BotAccessScopeBadge scope="workspace" />
       <BotField label={gt`Worker task title`}>
         <Input
           value={title}

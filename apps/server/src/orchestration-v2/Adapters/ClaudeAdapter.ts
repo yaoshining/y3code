@@ -6911,8 +6911,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
-        const strictBotPolicy =
-          input.botPolicy?.ceiling === "read-only" ? input.botPolicy : undefined;
+        const strictBotPolicy = input.botPolicy;
+        if (
+          strictBotPolicy !== undefined &&
+          (strictBotPolicy.ceiling !== "read-only" ||
+            ("effectiveAccessScope" in strictBotPolicy &&
+              strictBotPolicy.effectiveAccessScope === "host"))
+        )
+          return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
+            driver: CLAUDE_PROVIDER,
+            providerSessionId: input.providerSessionId,
+            cause: "Strict Claude Bot sessions require a read-only policy.",
+          });
         const stagedBotSkills =
           strictBotPolicy === undefined
             ? undefined

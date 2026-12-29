@@ -190,7 +190,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
 
   return (
     <ScrollPage paddingHorizontal={20} paddingTop={8} paddingBottom={24} background={theme.sheet}>
-      {workflow?.isHeld && queuedRuns.length > 0 ? (
+      {!botControlled && workflow?.isHeld && queuedRuns.length > 0 ? (
         <View key="held" layout={{ gap: 8, paddingTop: 12, paddingBottom: 12 }}>
           <Text fontSize={14} color={theme.muted}>
             {m(msg("Queue paused"))}
@@ -203,7 +203,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
               setResuming(true);
               void resumeQueue(target).then((result) => {
                 setResuming(false);
-                if (result._tag === "Failure") {
+                if (result?._tag === "Failure") {
                   const reason =
                     Cause.pretty(result.cause).split("\n")[0] ?? mNow(msg("Try again."));
                   setFailure({ reason });

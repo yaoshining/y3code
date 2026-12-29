@@ -145,7 +145,18 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { isBotComposerThread, sendMessage } from "../../state/threads.ts";
+import {
+  captureComposerHomeAuthorization,
+  isBotComposerThread,
+  sendMessage,
+  useBotHomeForComposer,
+} from "../../state/threads.ts";
+import {
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  type SubmittedBotHomeAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
+import { resolveComposerHomeAuthorization } from "../../state/composerThreadPolicy.ts";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -1064,10 +1075,15 @@ export const Composer = memo(function Composer(props: {
     config: picks.config,
     idle: controls?.busy !== true && (controls?.queuedCount ?? 0) === 0,
   });
-  const failureText = (cause: Cause.Cause<unknown>) => Cause.pretty(cause).split("\n")[0] ?? null;
+  const failureText = (cause: Cause.Cause<unknown>) =>
+    thrownErrorMessage(Cause.squash(cause), m) ?? Cause.pretty(cause).split("\n")[0] ?? null;
+  const home = useBotHomeForComposer(props.onSend === undefined ? props.threadRef : null);
 
   // Attachments upload with their progress in the strip, then leave the draft with the text.
-  const send = async (followUp?: ActiveTurnComposerAction) => {
+  const send = async (
+    followUp?: ActiveTurnComposerAction,
+    submittedHome?: SubmittedBotHomeAuthorization,
+  ) => {
     if (!canSend || !attachmentsCurrent()) return;
     setError(null);
     const sending = attachments;
@@ -1165,6 +1181,16 @@ export const Composer = memo(function Composer(props: {
         reason: feedbackCommand,
         clearDraft,
       });
+      return;
+    }
+    const homeAuthorization =
+      props.onSend || queuedEdit !== null || sideChat
+        ? undefined
+        : resolveComposerHomeAuthorization(submittedHome, () =>
+            captureComposerHomeAuthorization(props.threadRef, home),
+          );
+    if (homeAuthorization === null) {
+      setError(m(BOT_HOME_AUTHORIZATION_SYNCING));
       return;
     }
     let references: ReadonlyArray<ChatAttachment> = [];
@@ -1282,6 +1308,7 @@ export const Composer = memo(function Composer(props: {
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
     const result = await sendMessage({
       ...props.threadRef,
+      submittedHome: { authorization: homeAuthorization },
       text: reviewComments.text,
       attachments: references,
       ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
@@ -1311,15 +1338,25 @@ export const Composer = memo(function Composer(props: {
     settle(failure);
   };
 
-  const queuedFollowUp = useRef<ActiveTurnComposerAction | undefined>(undefined);
+  const queuedDictationSend = useRef<{
+    readonly followUp: ActiveTurnComposerAction | undefined;
+    readonly submittedHome: SubmittedBotHomeAuthorization;
+  } | null>(null);
   const sendDictation = (followUp?: ActiveTurnComposerAction) => {
-    if (canSendDictation && attachmentsCurrent() && dictation.queueSend()) {
-      queuedFollowUp.current = followUp;
+    if (!canSendDictation || !attachmentsCurrent()) return;
+    const authorization =
+      props.onSend || queuedEdit !== null
+        ? undefined
+        : captureComposerHomeAuthorization(props.threadRef, home);
+    if (dictation.queueSend()) {
+      queuedDictationSend.current = { followUp, submittedHome: { authorization } };
     }
   };
   const sendAfterDictation = useEffectEvent(() => {
     if (!attachmentsCurrent() || !dictation.takeQueuedSend()) return;
-    void send(queuedFollowUp.current);
+    const queued = queuedDictationSend.current;
+    queuedDictationSend.current = null;
+    if (queued) void send(queued.followUp, queued.submittedHome);
   });
   // Wait until the render includes both the voice result and any late imports.
   useEffect(() => {

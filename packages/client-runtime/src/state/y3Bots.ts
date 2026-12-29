@@ -16,6 +16,7 @@ import {
   type BotSkillCompatibility,
   type BotThreadAuthority,
   type EnvironmentId,
+  type ProviderInteractionMode,
   type ServerConfig,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -39,6 +40,7 @@ import {
 import { translatableMessage } from "../errors/translatable.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
+import { isBotOriginatedThread } from "./composerDispatch.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 import {
   type AtomCommandResult,
@@ -52,6 +54,42 @@ import {
 
 const isY3BotsError = Schema.is(Y3BotsError);
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
+
+export const BOT_HOME_AUTHORIZATION_SYNCING = msg(
+  "Home Chat permissions are still syncing. Try again when they’re available.",
+);
+export const BOT_HOME_AUTHORIZATION_CHANGED = msg(
+  "Home Chat permissions or mode changed. Review the settings before sending again.",
+);
+
+export interface BotHomeSendAuthorization {
+  readonly botId: BotId;
+  readonly expectedAuthorityEpoch: number;
+  readonly expectedAccessScopeEpoch: number;
+  readonly expectedInteractionMode: ProviderInteractionMode;
+}
+
+// A submitted non-Home send still carries a wrapper so it cannot recapture authority later.
+export interface SubmittedBotHomeAuthorization {
+  readonly authorization: BotHomeSendAuthorization | null | undefined;
+}
+
+export function captureBotHomeSendAuthorization(
+  home: Pick<BotRecord, "id" | "accessScopeEpoch"> | null | undefined,
+  thread: {
+    readonly authorityEpoch?: number;
+    readonly interactionMode: ProviderInteractionMode;
+  } | null,
+): BotHomeSendAuthorization | null | undefined {
+  if (!home) return home;
+  if (!thread) return null;
+  return {
+    botId: home.id,
+    expectedAuthorityEpoch: thread.authorityEpoch ?? 0,
+    expectedAccessScopeEpoch: home.accessScopeEpoch,
+    expectedInteractionMode: thread.interactionMode,
+  };
+}
 
 export function botAvatarGenerationFailureReason(cause: Cause.Cause<unknown>) {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
@@ -394,6 +432,29 @@ export function createY3BotsEnvironmentAtoms<R, E>(
   const index = Atom.family((environmentId: EnvironmentId) =>
     Atom.map(recoveredIndex(environmentId), (result) =>
       AsyncResult.map(result, ({ snapshot }) => snapshot),
+    ),
+  );
+  type HomeIdentity = Pick<BotRecord, "id" | "accessScopeEpoch">;
+  // Bot-originated IDs share a prefix. Without an index, Home cannot be ruled out.
+  const homeForThread = Atom.family((environmentId: EnvironmentId) =>
+    Atom.family((threadId: ThreadId) =>
+      Atom.make((get): HomeIdentity | null | undefined => {
+        if (!isBotOriginatedThread(threadId)) return undefined;
+        const result = get(index(environmentId));
+        const snapshot = AsyncResult.isFailure(result)
+          ? Option.getOrUndefined(result.previousSuccess)?.value
+          : AsyncResult.getOrElse(result, () => null);
+        if (!snapshot) return null;
+        const bot = snapshot.bots.find(
+          (bot) =>
+            bot.hostEnvironmentId === environmentId && `y3-bot-${bot.homeChatId}` === threadId,
+        );
+        if (!bot) return undefined;
+        const previous = Option.getOrUndefined(get.self<HomeIdentity>());
+        return previous?.id === bot.id && previous.accessScopeEpoch === bot.accessScopeEpoch
+          ? previous
+          : { id: bot.id, accessScopeEpoch: bot.accessScopeEpoch };
+      }),
     ),
   );
   const deleteIndexReadiness = Atom.family((environmentId: EnvironmentId) =>
@@ -790,12 +851,26 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       result: EnvironmentRpcSuccess<NoInfer<Tag>>,
     ) => void,
   ) {
+    const changesHostAccess = tag === methods.grantHostAccess || tag === methods.revokeHostAccess;
     const rpc = createEnvironmentRpcCommand(runtime, {
       label: tag,
       tag,
       unavailable,
-      onSettled: ({ environmentId }, registry, exit) =>
+      onSettled: ({ environmentId, input }, registry, exit) =>
         Effect.sync(() => {
+          if (
+            (changesHostAccess || tag === methods.setChatInteractionMode) &&
+            Exit.isFailure(exit) &&
+            registry.get(canReadAtom(environmentId)) &&
+            "botId" in input &&
+            input.botId != null
+          ) {
+            // A failed teardown can still change the persisted access boundary.
+            registry.update(invalidation(environmentId)(input.botId), (value) => value + 1);
+            if (changesHostAccess) {
+              registry.update(invalidation(environmentId)(null), (value) => value + 1);
+            }
+          }
           if (
             (tag === methods.create ||
               tag === methods.update ||
@@ -893,6 +968,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             tag === methods.create ||
             tag === methods.confirmCreateProposal ||
             tag === methods.update ||
+            changesHostAccess ||
             tag === methods.archive ||
             tag === methods.restore ||
             tag === methods.delete
@@ -941,6 +1017,17 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     enabledAtom,
     canReadAtom,
     index,
+    homeForThread,
+    refreshHomeAuthorization: (
+      environmentId: EnvironmentId,
+      botId: BotId | undefined,
+      registry: AtomRegistry.AtomRegistry,
+    ) => {
+      if (!registry.get(canReadAtom(environmentId))) return;
+      if (botId !== undefined)
+        registry.update(invalidation(environmentId)(botId), (value) => value + 1);
+      registry.refresh(rawIndex({ environmentId, input: emptyInput }));
+    },
     deleteIndexReadiness,
     threadAuthority,
     listEligibleBotsPermissionAtom: Atom.family((id: EnvironmentId) => {
@@ -981,6 +1068,8 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     listRuns: query(methods.listRuns),
     create: command(methods.create),
     update: command(methods.update),
+    grantHostAccess: command(methods.grantHostAccess),
+    revokeHostAccess: command(methods.revokeHostAccess),
     pause: command(methods.pause),
     resume: command(methods.resume),
     archive: command(methods.archive),

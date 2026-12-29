@@ -14643,5 +14643,7 @@
   "f21066241a7f203f": "Y3 Code lit ces données pour chaque agent, sur tout le système. Choisissez les agents à autoriser.",
   "f7f2fc0f70691901": "Aucun tarif connu pour cet usage.",
   "f344f700d2f54a65": "Sans prix",
-  "62b25b8d3ff418a2": "Mettez à jour Y3 Code pour transcrire dans un environnement."
+  "62b25b8d3ff418a2": "Mettez à jour Y3 Code pour transcrire dans un environnement.",
+  "9c5454598988cd76": "Les permissions du chat principal sont en cours de synchronisation. Réessayez quand elles seront disponibles.",
+  "b1f73b51eeb5ec7a": "Les permissions ou le mode du chat principal ont changé. Vérifiez les paramètres avant de renvoyer le message."
 }

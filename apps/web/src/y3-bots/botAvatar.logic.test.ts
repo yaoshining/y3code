@@ -39,6 +39,9 @@ it("binds apply to the live Bot version and trusts only the host undo target", (
     hostEnvironmentId: EnvironmentId.make("local"),
     workspaceMode: "isolated",
     homeChatId: BotChatId.make("atlas-home"),
+    accessScope: "workspace",
+    accessScopeEpoch: 0,
+    effectiveAccessScope: "workspace",
     defaultModelSelection: {
       providerInstanceId: ProviderInstanceId.make("codex"),
       model: "example",

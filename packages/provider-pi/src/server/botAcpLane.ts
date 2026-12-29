@@ -1,6 +1,7 @@
 import {
   CodeyStrictWritableIsolation,
   CodeyStrictPermissionsIsolation,
+  CodeyStrictHostIsolation,
   type CodeyBotProtocol,
   RuntimeMode,
   McpServerName,
@@ -13,11 +14,20 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { PI_FAMILY } from "./family.ts";
 import { withoutPiMcpEnvironment } from "./mcpInjection.ts";
 
@@ -47,7 +57,56 @@ const attestsStrictPermissionsBot = Schema.is(
   })),
 );
 
+const attestsStrictHostBot = Schema.is(
+  CodeyStrictHostIsolation.mapFields((fields) => ({
+    ...fields,
+    workspace: Schema.String,
+    runtimeMode: Schema.Literal("full-access"),
+    workerNetwork: Schema.Literal("deny"),
+    httpMcp: Schema.Literal(true),
+  })),
+);
+
 const isMcpServerName = Schema.is(McpServerName);
+const decodeFencedFrame = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      method: Schema.Literals(["session/prompt", "session/new", "session/load", "session/resume"]),
+    }),
+  ),
+);
+
+const fenceAcpWrites = (
+  stdin: ChildProcessSpawner.ChildProcessHandle["stdin"],
+  authorize: NonNullable<ProviderAdapter.ProviderAdapterOpenSessionInput["authorizeBotApproval"]>,
+): ChildProcessSpawner.ChildProcessHandle["stdin"] =>
+  Sink.fromTransform((pull, scope) => {
+    const decoder = new TextDecoder();
+    let lease: Scope.Closeable | undefined;
+    const release = Effect.suspend(() =>
+      lease === undefined ? Effect.void : Scope.close(lease, Exit.void),
+    );
+    // The ACP adapter forks its prompt. Hold authority until stdin consumes the actual frame.
+    return stdin
+      .transform(
+        release.pipe(
+          Effect.andThen(pull),
+          Effect.tap((frames) =>
+            Effect.gen(function* () {
+              if (!frames.some((frame) => Option.isSome(decodeFencedFrame(decoder.decode(frame)))))
+                return;
+              lease = yield* Scope.fork(scope);
+              if (!(yield* authorize(lease)))
+                return yield* Effect.die(
+                  new Error("Bot permissions changed before the ACP request was sent."),
+                );
+            }),
+          ),
+        ),
+        scope,
+      )
+      .pipe(Effect.ensuring(release));
+  });
 
 function verifiedBotMcpServers(session: McpProviderSessionConfig, builtinMcp: boolean) {
   const endpoint = new URL(session.endpoint);
@@ -77,6 +136,20 @@ function verifiedBotMcpServers(session: McpProviderSessionConfig, builtinMcp: bo
       return { type: "http" as const, name, url: transport.url, headers };
     }),
   ];
+}
+
+function signalCodeyGroup(pgid: number, signal: NodeJS.Signals | 0) {
+  if (!Number.isSafeInteger(pgid) || pgid <= 1) throw new Error("Invalid Bot ACP PGID");
+  try {
+    process.kill(-pgid, signal);
+    return false;
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ESRCH") return true;
+    // Darwin can return EPERM while a group still contains zombies. It isn't exit proof.
+    if (code === "EPERM") return false;
+    throw cause;
+  }
 }
 
 const maxMcpServers = 16;
@@ -125,6 +198,12 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
   readonly input: ProviderAdapter.ProviderAdapterOpenSessionInput;
   readonly protocol: CodeyBotProtocol;
   readonly runtimeMode: RuntimeMode;
+  readonly permissionFence?: (scope: Scope.Scope) => Effect.Effect<boolean>;
+  readonly recordProcess?: (
+    pgid: number,
+    // Reusable after teardown: confirms child and group exit, then forgets the journal entry.
+    confirmExit: Effect.Effect<void>,
+  ) => Effect.Effect<Effect.Effect<void, Y3BotsError>, Y3BotsError>;
 }) {
   const { input, protocol, runtimeMode } = options;
   const fail = (cause: unknown) =>
@@ -136,10 +215,19 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
   const policy = input.botPolicy;
   const cwd = input.runtimePolicy.cwd;
   const writable = protocol !== 1;
+  const host = protocol === 4;
+  const requestedHost =
+    policy !== undefined &&
+    "effectiveAccessScope" in policy &&
+    policy.effectiveAccessScope === "host";
   if (
     policy === undefined ||
     (writable ? policy.ceiling !== runtimeMode : policy.ceiling !== "read-only") ||
-    (protocol !== 3 && runtimeMode !== "approval-required") ||
+    host !== requestedHost ||
+    (host
+      ? runtimeMode !== "full-access"
+      : protocol !== 3 && runtimeMode !== "approval-required") ||
+    (host && input.runtimePolicy.interactionMode === "plan") ||
     input.runtimePolicy.runtimeMode !== runtimeMode ||
     cwd === null
   ) {
@@ -172,7 +260,10 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
         throw new Error(
           `Strict Bot accepts at most ${maxMcpServers} MCP servers, including the built-in server.`,
         );
-      return verifiedBotMcpServers(session, policy.builtinMcp);
+      const servers = verifiedBotMcpServers(session, policy.builtinMcp);
+      if (host && servers.length === 0)
+        throw new Error("Strict host access requires an explicit MCP gateway route.");
+      return servers;
     },
     catch: fail,
   });
@@ -184,7 +275,8 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
           const canonical = yield* fs.realPath(path).pipe(Effect.mapError(fail));
           if (
             sha256 === undefined &&
-            ((yield* isInWritableWorkspace(workspace, canonical).pipe(Effect.mapError(fail))) ||
+            (host ||
+              (yield* isInWritableWorkspace(workspace, canonical).pipe(Effect.mapError(fail))) ||
               (canonical !== path &&
                 (yield* isInWritableWorkspace(workspace, path).pipe(Effect.mapError(fail)))))
           )
@@ -223,6 +315,133 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
       method,
       "Native history is not authorized under the active Bot policy.",
     );
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const recordProcess = options.recordProcess;
+  const pendingExits = new Set<Effect.Effect<void>>();
+  // The ACP runtime may close itself first. Its failed finalizer must not disappear at session close.
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach([...pendingExits], (confirmExit) => confirmExit, { discard: true }),
+  );
+  const makeSpawner = (
+    onSpawn: (terminate: Effect.Effect<void, AcpRuntime.AcpProcessGroupTerminationError>) => void,
+  ) => {
+    const baseSpawner = ChildProcessSpawner.make((command) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const launchError = (cause: unknown) =>
+            PlatformError.badArgument({ module: "ChildProcess", method: "spawn", cause });
+          if (command._tag !== "StandardCommand")
+            return yield* launchError("Expected a single Codey ACP command.");
+          const detached = { ...command.options, detached: true };
+          const child = yield* restore(
+            spawner.spawn(
+              recordProcess === undefined
+                ? ChildProcess.make(command.command, command.args, detached)
+                : ChildProcess.make(
+                    "/bin/sh",
+                    [
+                      // EOF on fd 3 aborts before exec if the journal was not committed.
+                      "-c",
+                      'read -r ready <&3 && [ "$ready" = ready ] || exit 125; exec "$@" 3<&-',
+                      "y3-codey-bot",
+                      command.command,
+                      ...command.args,
+                    ],
+                    {
+                      ...detached,
+                      additionalFds: { ...detached.additionalFds, fd3: { type: "input" } },
+                    },
+                  ),
+            ),
+          );
+          const pgid = Number(child.pid);
+          let forgetProcess: Effect.Effect<void, Y3BotsError> = Effect.void;
+          const failure = (cause: unknown) =>
+            new AcpRuntime.AcpProcessGroupTerminationError({
+              detail: `Could not confirm exit of Codey ACP process group ${pgid}`,
+              cause,
+            });
+          const exited = child.exitStatus.pipe(
+            Effect.andThen(
+              Effect.sync(() => signalCodeyGroup(pgid, 0)).pipe(
+                Effect.repeat({ until: (gone) => gone, schedule: Schedule.spaced("20 millis") }),
+              ),
+            ),
+            Effect.asVoid,
+            Effect.interruptible,
+          );
+          const confirm = yield* Effect.cached(
+            Effect.gen(function* () {
+              // EOF also lets Codey's managed worker reaper finish before escalation.
+              yield* Stream.run(Stream.empty, child.stdin).pipe(
+                Effect.ignore,
+                Effect.interruptible,
+                Effect.timeoutOption("100 millis"),
+              );
+              if (!(yield* Effect.sync(() => signalCodeyGroup(pgid, "SIGTERM")))) {
+                if (Option.isSome(yield* exited.pipe(Effect.timeoutOption("1 second")))) return;
+                yield* Effect.sync(() => signalCodeyGroup(pgid, "SIGKILL"));
+              }
+              yield* exited.pipe(Effect.timeout("1 second"));
+            }).pipe(
+              Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+              Effect.catchCause((cause) => Effect.fail(failure(cause))),
+            ),
+          );
+          const forget = Effect.suspend(() => forgetProcess).pipe(
+            Effect.tap(() => Effect.sync(() => pendingExits.delete(confirmExit))),
+          );
+          // A retry rechecks both exit observations without signaling a possibly reused PGID.
+          const confirmExit: Effect.Effect<void> = exited.pipe(
+            Effect.timeout("1 second"),
+            Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+            Effect.andThen(child.unref),
+            Effect.andThen(forget),
+            Effect.orDie,
+          );
+          const terminate = confirm.pipe(
+            Effect.andThen(child.unref.pipe(Effect.mapError(failure))),
+            Effect.andThen(forget.pipe(Effect.mapError(failure))),
+            Effect.uninterruptible,
+          );
+          pendingExits.add(confirmExit);
+          onSpawn(terminate);
+          yield* Effect.addFinalizer(() => terminate.pipe(Effect.orDie));
+          if (recordProcess !== undefined) {
+            forgetProcess = yield* recordProcess(pgid, confirmExit).pipe(
+              Effect.mapError(launchError),
+            );
+            yield* Stream.make(new TextEncoder().encode("ready\n")).pipe(
+              Stream.run(child.getInputFd(3)),
+            );
+          }
+          return child;
+        }),
+      ),
+    );
+    const authorize = options.permissionFence;
+    return authorize === undefined
+      ? baseSpawner
+      : ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            const processScope = yield* Effect.scope;
+            const child = yield* Effect.scoped(
+              Effect.gen(function* () {
+                if (!(yield* authorize(yield* Effect.scope)))
+                  return yield* PlatformError.badArgument({
+                    module: "ChildProcess",
+                    method: "spawn",
+                    description: "Bot permissions changed before ACP launch.",
+                  });
+                return yield* baseSpawner
+                  .spawn(command)
+                  .pipe(Effect.provideService(Scope.Scope, processScope));
+              }),
+            );
+            return { ...child, stdin: fenceAcpWrites(child.stdin, authorize) };
+          }),
+        );
+  };
   const adapter = yield* makeAcpAdapter({
     instanceId: options.instanceId,
     selfInvocation: options.selfInvocation,
@@ -277,8 +496,13 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
             }),
           } satisfies Partial<Parameters<typeof makeAcpAdapter>[0]["flavor"]>)
         : {}),
-      makeRuntime: (runtime) =>
-        AcpRuntime.make({
+      makeRuntime: (runtime) => {
+        let terminateProcessGroup: Effect.Effect<void, AcpRuntime.AcpProcessGroupTerminationError> =
+          Effect.void;
+        const fencedSpawner = makeSpawner((terminate) => {
+          terminateProcessGroup = terminate;
+        });
+        return AcpRuntime.make({
           spawn: {
             command: options.executable,
             args: writable
@@ -286,7 +510,7 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
                   "acp",
                   "--strict-bot",
                   `--strict-bot-protocol=${protocol}`,
-                  "--sandbox=workspace-write",
+                  host ? "--bot-access-scope=host" : "--sandbox=workspace-write",
                   `--bot-runtime-mode=${runtimeMode}`,
                   `--workspace=${workspace}`,
                   `--allowed-skills-file=${allowlist}`,
@@ -328,10 +552,12 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
               protocol === 1
                 ? attestsStrictBot(attestation)
                 : ((attestsStrictWritableBot(attestation) && protocol === 2) ||
-                    (attestsStrictPermissionsBot(attestation) && protocol === 3)) &&
+                    (attestsStrictPermissionsBot(attestation) && protocol === 3) ||
+                    (attestsStrictHostBot(attestation) && host)) &&
                   attestation.workspace === workspace &&
                   attestation.runtimeMode === runtimeMode &&
-                  result.agentCapabilities?.mcpCapabilities?.http === true
+                  result.agentCapabilities?.mcpCapabilities?.http === true &&
+                  (!host || result.agentCapabilities.mcpCapabilities.sse !== true)
             )
               ? Effect.void
               : AcpRuntime.rejectSessionPolicy(
@@ -340,8 +566,10 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
                 );
           },
         }).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fencedSpawner),
           Effect.map((session) => ({
             ...session,
+            terminateProcessGroup,
             loadSession: (...args: Parameters<typeof session.loadSession>) =>
               args[0] === allowedNativeId
                 ? session.loadSession(...args)
@@ -352,7 +580,8 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
                 : deniedActivation("session/resume"),
             forkSession: () => deniedActivation("session/fork"),
           })),
-        ),
+        );
+      },
     },
   });
   const runtime = yield* adapter.openSession(resumeAllowed ? input : freshInput);

@@ -25,6 +25,8 @@ const RPC_AGGREGATES = {
   [Y3_BOTS_WS_METHODS.create]: "y3Bots",
   [Y3_BOTS_WS_METHODS.getCreateReceipt]: "y3Bots",
   [Y3_BOTS_WS_METHODS.update]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.grantHostAccess]: "y3Bots",
+  [Y3_BOTS_WS_METHODS.revokeHostAccess]: "y3Bots",
   [Y3_BOTS_WS_METHODS.pause]: "y3Bots",
   [Y3_BOTS_WS_METHODS.resume]: "y3Bots",
   [Y3_BOTS_WS_METHODS.archive]: "y3Bots",

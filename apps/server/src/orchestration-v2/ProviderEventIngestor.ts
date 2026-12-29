@@ -231,6 +231,7 @@ export interface ProviderEventIngestorV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
   readonly ingestNormalized: (
     input: ProviderEventIngestInput & {
+      readonly onlyIf?: Effect.Effect<boolean>;
       readonly writeIfRunCurrent?: {
         readonly runId: RunId;
         readonly activeAttemptId: RunAttemptId;
@@ -962,6 +963,7 @@ export const layer: Layer.Layer<
             if (input.writeIfProviderThreadOwner !== undefined) {
               const ownerResult = yield* eventSink
                 .writeIfProviderThreadOwner({
+                  ...(input.onlyIf === undefined ? {} : { onlyIf: input.onlyIf }),
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                   ...input.writeIfProviderThreadOwner,
@@ -975,10 +977,13 @@ export const layer: Layer.Layer<
               return yield* eventSink
                 .write({
                   ...(compareAtCommit && { skipUnchangedNode: true }),
-                  onlyIf: eventSink.providerBindingIsCurrent(
-                    input.threadId,
-                    input.providerSessionId,
-                  ),
+                  onlyIf: eventSink
+                    .providerBindingIsCurrent(input.threadId, input.providerSessionId)
+                    .pipe(
+                      Effect.flatMap((bound) =>
+                        bound ? (input.onlyIf ?? Effect.succeed(true)) : Effect.succeed(false),
+                      ),
+                    ),
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                   ...(input.event.type === "steer.updated" &&
@@ -994,6 +999,7 @@ export const layer: Layer.Layer<
             }
             const result = yield* eventSink
               .writeIfRunCurrent({
+                ...(input.onlyIf === undefined ? {} : { onlyIf: input.onlyIf }),
                 guardPendingRequestCancellations,
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 threadId: input.threadId,

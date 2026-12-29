@@ -31,9 +31,19 @@ Ordinary Codey **Auto** sessions intentionally run without Y3 Code MCP tools. In
 
 ## Y3 Strict Bot sessions
 
-Ordinary Codey sessions run on all supported platforms. Y3 Strict Bots require the attested Codey ACP sandbox on a **macOS host with Seatbelt**. Codey v0.1.0 ships Strict Bot ACP v3 support: **Read-only** uses the v1 lane; **Approval required**, **Auto-accept edits**, **Auto**, and **Full access** can use the workspace-bound v3 lane. Older v1 binaries remain Read-only; v2 adds workspace-bound Approval required. Even Strict Bot Full access stays inside the authorized workspace and does not grant ambient network or MCP access. The host rejects unsupported modes or missing or mismatched attestation rather than opening an ordinary session or silently selecting a different mode.
+Ordinary Codey sessions run on all supported platforms. Y3 Strict Bots require the attested Codey ACP sandbox on a **macOS host with Seatbelt**. Codey v0.1.0 ships Strict Bot ACP v3 support: **Read-only** uses the v1 lane; **Approval required**, **Auto-accept edits**, **Auto**, and **Full access** can use the workspace-bound v3 lane. Older v1 binaries remain Read-only; v2 adds workspace-bound Approval required. **Execution Permission → Full access** auto-approves workspace actions. It does not grant Host Full Access. The host rejects unsupported modes or missing or mismatched attestation rather than opening an ordinary session or silently selecting a different mode.
 
 Each selected Skill's raw `SKILL.md` and its expanded body must fit within **128 KiB (131,072 bytes)** each. A pre-check identifies incompatible files by Skill name, size when available, and reason. Fix reported Skills and explicitly save their authorization before launching a Strict Bot session. Codey separately checks the expanded body when the Skill is used.
+
+### Run directly from Bot Home
+
+Home Chat can do work directly without a Job Chat or a project grant. With **Workspace** access, the Bot works in its private Home directory; use an authorized Project Job Chat for work in an external checkout.
+
+To let Home run outside that directory, open **Bot Settings → Access Scope → Grant Host Access**. Both the Bot and Home need the **Full access** execution permission, and the provider currently running Home must support **Codey strict ACP v4**. New and existing Bots start at Workspace unless an operator explicitly grants Host Full Access. Role presets and Agent proposals never grant it.
+
+The confirmation names the Bot host. After confirming, Y3 Code stops the current Home session and starts a fresh one on the next turn. The Bot can run commands as the host’s normal OS user, access host files and the network, and use local device connections such as ADB, HDC, or SSH. The MCP gateway allowlist and Skill pins still apply. Job Chats, assigned threads, Workers, and automations stay in Workspace scope.
+
+The effective scope is shown in Home Chat and Settings. **Plan (Workspace Read-Only)** suspends Host Full Access while keeping the configured grant. Use **Revoke Host Access** to remove it, even if the provider is offline or its probe fails. You still need a connection to the Bot host. If **Revoking / Teardown Pending** persists, Home stays blocked until the old session is confirmed stopped; retry revocation from Settings.
 
 ### Reference a thread from Bot Home
 

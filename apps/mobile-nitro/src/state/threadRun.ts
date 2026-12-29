@@ -5,6 +5,7 @@ import {
   resolveQueuedEditExit,
 } from "@t3tools/client-runtime/queued-run-edit";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
+import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import {
@@ -89,17 +90,23 @@ export function useThreadRunControls(ref: ThreadRef): ThreadRunControls {
   const runtime = deriveThreadStructureRuntime(projection);
   const busy = threadRuntimeIsActive(runtime);
   const activeRunId = busy ? (runtime?.activeRunId ?? null) : null;
+  const botControlled = hasBotExecutionAuthority(
+    ref.threadId,
+    projection.thread.botAssigned === true,
+  );
   return {
     busy,
     interruptibleRunId: threadRuntimeHasInterruptibleRun(runtime)
       ? (runtime?.activeRunId ?? null)
       : null,
     canSteer: canSteerRun(projection, workflow, activeRunId),
-    canResume: canResumeThread(
-      projection,
-      deriveResumableRunId(projection, runtime),
-      workflow?.isHeld === true,
-    ),
+    canResume:
+      !botControlled &&
+      canResumeThread(
+        projection,
+        deriveResumableRunId(projection, runtime),
+        workflow?.isHeld === true,
+      ),
     queuedCount,
   };
 }
@@ -149,6 +156,7 @@ export function stopThread(ref: ThreadRef, runId: RunId) {
 
 /** apps/mobile's Resume: continues a stopped or usage-limited run, else releases the held queue. */
 export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelection | null) {
+  if (isBotComposerThread(ref)) return null;
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
   if (thread === null) return null;
   const { projection } = thread;
@@ -159,12 +167,7 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     (request: W) =>
       runAtomCommand(appAtomRegistry, atom, request);
   const result = await resumeThread({
-    thread: {
-      environmentId: ref.environmentId,
-      id: ref.threadId,
-      runtimeMode: projection.thread.runtimeMode,
-      interactionMode: projection.thread.interactionMode,
-    },
+    thread: { ...projection.thread, environmentId: ref.environmentId },
     resumableRunId: deriveResumableRunId(projection, runtime),
     queueHeld: workflow?.isHeld === true,
     runtimeMode: projection.thread.runtimeMode,
@@ -177,11 +180,12 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     startTurn: command(threadEnvironment.startTurn),
     resumeQueue: command(threadEnvironment.resumeThreadQueue),
   });
-  if (result._tag === "Success") armLiveActivityForThread(ref);
+  if (result?._tag === "Success") armLiveActivityForThread(ref);
   return result;
 }
 
 export async function resumeQueue(ref: ThreadRef) {
+  if (isBotComposerThread(ref)) return null;
   const result = await runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
     environmentId: ref.environmentId,
     input: { threadId: ref.threadId },

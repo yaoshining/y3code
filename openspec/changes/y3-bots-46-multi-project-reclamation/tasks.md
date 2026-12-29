@@ -12,5 +12,8 @@
 - [x] Wire Home mode, one-time delivery grant, permanent revocation, and human verdict commands with client permission checks and Bot detail refresh.
 - [x] Localize the web and Electron Home controls, receipt history, and structured recovery actions; cover permission downgrade and stale confirmations in Chromium.
 - [x] Add strict Home routing and refusal eval cases for verified, unauthorized and unreferenced threads, and Plan mode.
+- [x] Wire privilege-gated Host Access commands and refresh detail and list after boundary changes, including failed teardown.
+- [x] Separate execution permission from access scope in Home and Settings; keep creation and non-Home destinations in Workspace, and localize across all web locales.
+- [x] Cover explicit confirmation, stale revisions, Plan, unsupported providers, offline revoke, and safe teardown status in Chromium.
 - [ ] Sample the strict Home eval cases with a real model.
 - [ ] Verify individual Job Chat Rename, Archive, Restore, impact preview, and safe permanent reclamation without affecting Home or ordinary threads.

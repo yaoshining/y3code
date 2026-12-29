@@ -120,6 +120,9 @@ it.each(["local", "peer"] as const)(
       workspaceMode: "isolated",
       backingProjectId,
       homeChatId: BotChatId.make("archive-fixture-home"),
+      accessScope: "workspace",
+      accessScopeEpoch: 0,
+      effectiveAccessScope: "workspace",
       defaultModelSelection: {
         providerInstanceId: ProviderInstanceId.make(CODEX_PROVIDER.instanceId),
         model: CODEX_PROVIDER.models[0]!.slug,
@@ -268,6 +271,9 @@ it.each(["creator", "peer", "cold"] as const)(
     const bot: BotSummary = {
       id: botId,
       homeChatId: chatId,
+      accessScope: "workspace",
+      accessScopeEpoch: 0,
+      effectiveAccessScope: "workspace",
       hostEnvironmentId: ENVIRONMENT_ID,
       name: "Isolated test Bot",
       role: "",
@@ -524,6 +530,9 @@ it("keeps legacy backing projects out of ordinary project surfaces before and af
     workspaceMode: "isolated",
     backingProjectId: currentBacking.id,
     homeChatId: BotChatId.make("tombstone-home"),
+    accessScope: "workspace",
+    accessScopeEpoch: 0,
+    effectiveAccessScope: "workspace",
     defaultModelSelection: {
       providerInstanceId: ProviderInstanceId.make("codex"),
       model: "gpt-5.4",

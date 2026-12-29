@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   type CodeyBotProtocol,
   selectCodeyBotProtocol,
+  supportsCodeyBotHostAccess,
   NodeId,
   ProviderInstanceId,
   ProviderSessionId,
@@ -11,18 +12,26 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import type { ProviderAdapterOpenSessionInput } from "@t3tools/provider-core/server/ProviderAdapter";
 import { appThread, testLayer, turnMessage } from "@t3tools/provider-testing/adapterHarness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as HttpClient from "effect/http/HttpClient";
+import { vi } from "vite-plus/test";
 import { openCodeyBotAcpSession } from "./botAcpLane.ts";
 import { makeBotAcpProbe, runBotAcpProbe } from "./botAcpProbe.ts";
+import { CodeyBotProcessJournal, CodeyDriver } from "./driver.ts";
 
 const strict = {
   protocolVersion: 1,
@@ -46,6 +55,16 @@ const strictPermissions = {
   protocolVersion: 3,
   approval: "bounded_permission_modes",
   permissionSemantics: "workspace_bound",
+} as const;
+const strictHost = {
+  protocolVersion: 4,
+  accessScope: "host",
+  permissionSemantics: "host_full_access",
+  backend: "darwin-host-managed",
+  mcpIsolation: "gateway_only",
+  skillsIsolation: "allowlist_only",
+  hostNetwork: "allow",
+  localDevices: "allow",
 } as const;
 const permissionModes = ["approval-required", "auto-accept-edits", "auto", "full-access"] as const;
 
@@ -93,7 +112,9 @@ const scenario = process.env.SCENARIO;
 const strictWritable = ${JSON.stringify(strictWritable)};
 const v2 = flags.includes('--strict-bot-protocol=2');
 const v3 = flags.includes('--strict-bot-protocol=3');
-const writable = v2 || v3;
+const v4 = flags.includes('--strict-bot-protocol=4');
+const writable = v2 || v3 || v4;
+const strictHost = ${JSON.stringify(strictHost)};
 const strictPermissions = ${JSON.stringify(strictPermissions)};
 const permissionModes = ${JSON.stringify(permissionModes)};
 const runtimeMode = flags.find((flag) => flag.startsWith('--bot-runtime-mode='))?.split('=')[1];
@@ -111,15 +132,20 @@ if (flags[1] === '--probe-bot-capabilities') {
     mcpIsolation: scenario === 'no-mcp' ? 'unsupported' : 'gateway_only',
     skillsIsolation: scenario === 'missing-isolation' ? undefined : scenario === 'no-skills' ? 'unsupported' : 'allowlist_only',
     reasons: scenario === 'no-seatbelt' ? ['sandbox_preflight_failed'] : [],
-    strictWritable: scenario === 'v2-invalid' ? { protocolVersion: 2 } : (scenario.startsWith('v2-') || scenario.startsWith('v3-')) ? {
+    strictWritable: scenario === 'v2-invalid' ? { protocolVersion: 2 } : (scenario.startsWith('v2-') || scenario.startsWith('v3-') || scenario.startsWith('v4-')) ? {
       ...strictWritable, status: scenario === 'v2-unavailable' ? 'unavailable' : 'supported',
       runtimeModes: scenario === 'v2-unavailable' ? [] : ['approval-required'],
       reasons: scenario === 'v2-unavailable' ? ['writable_sandbox_preflight_failed'] : [],
     } : undefined,
-    strictPermissions: scenario === 'v3-invalid' ? { protocolVersion: 3 } : scenario.startsWith('v3-') ? {
+    strictPermissions: scenario === 'v3-invalid' ? { protocolVersion: 3 } : (scenario.startsWith('v3-') || scenario.startsWith('v4-')) ? {
       ...strictPermissions, status: scenario === 'v3-unavailable' ? 'unavailable' : 'supported',
       runtimeModes: scenario === 'v3-unavailable' ? [] : permissionModes,
       reasons: scenario === 'v3-unavailable' ? ['writable_sandbox_preflight_failed'] : [],
+    } : undefined,
+    strictHostAccess: scenario === 'v4-invalid' ? { protocolVersion: 4 } : scenario.startsWith('v4-') ? {
+      ...strictHost, status: scenario === 'v4-unsupported' ? 'unsupported' : 'supported',
+      platform: 'darwin', runtimeModes: scenario === 'v4-unsupported' ? [] : ['full-access'],
+      reasons: scenario === 'v4-unsupported' ? ['host_managed_preflight_failed'] : [],
     } : undefined }));
 } else {
   const file = flags.find((flag) => flag.startsWith('--allowed-skills-file='))?.slice('--allowed-skills-file='.length);
@@ -141,7 +167,7 @@ if (flags[1] === '--probe-bot-capabilities') {
     const canonical = fs.realpathSync(path.resolve(path.dirname(file), entry.path));
     const relative = path.relative(effectiveWorkspace, canonical);
     const inside = relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-    if ((writable && inside && !entry.sha256) || (entry.sha256 && entry.sha256 !== createHash('sha256').update(fs.readFileSync(canonical)).digest('hex'))) {
+    if ((writable && (v4 || inside) && !entry.sha256) || (entry.sha256 && entry.sha256 !== createHash('sha256').update(fs.readFileSync(canonical)).digest('hex'))) {
       trace('bad-skill-digest');
       process.exit(4);
     }
@@ -165,6 +191,11 @@ if (flags[1] === '--probe-bot-capabilities') {
       options: index === 4 ? [...once, { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' }] : once,
     } });
   }
+  if (scenario === 'v3-eof' || scenario === 'v3-stubborn') {
+    process.on('SIGTERM', () => {});
+    if (scenario === 'v3-stubborn') setInterval(() => {}, 1000);
+    process.stdin.on('end', () => { trace('stdin-eof'); if (scenario === 'v3-eof') process.exit(0); });
+  }
   readline.createInterface({ input: process.stdin }).on('line', (line) => {
     const { id, method, params, result } = JSON.parse(line);
     if (typeof id === 'string' && id.startsWith('permission-')) {
@@ -181,16 +212,28 @@ if (flags[1] === '--probe-bot-capabilities') {
     if (method === 'initialize') {
       if (scenario === 'cwd-preflight') output({ id, error: { code: -32000, message: 'cwd preflight failed' } });
       else {
-        const attestation = v3
-          ? { ...strictPermissions, workspace: effectiveWorkspace, runtimeMode }
+        const attestation = v4
+          ? { ...strictHost, workspace: effectiveWorkspace, runtimeMode, workerNetwork: 'deny', httpMcp: true }
+          : v3 ? { ...strictPermissions, workspace: effectiveWorkspace, runtimeMode }
           : v2 && scenario !== 'v2-old-attestation'
             ? { ...strictWritable, workspace: scenario === 'v2-wrong-workspace' ? '/other' : effectiveWorkspace, runtimeMode: 'approval-required' }
             : ${JSON.stringify(strict)};
+        if (v4 && scenario.startsWith('v4-missing-')) delete attestation[scenario.slice('v4-missing-'.length)];
+        if (v4 && scenario.startsWith('v4-wrong-')) {
+          const field = scenario.slice('v4-wrong-'.length);
+          attestation[field] = { workspace: '/other', accessScope: 'workspace', backend: 'darwin-seatbelt',
+            hostNetwork: 'deny', localDevices: 'deny', workerNetwork: 'allow', httpMcp: false }[field];
+        }
         if (v3 && scenario.startsWith('v3-missing-')) delete attestation[scenario.slice('v3-missing-'.length)];
         if (v3 && scenario === 'v3-wrong-runtime') attestation.runtimeMode = 'approval-required';
         if (v3 && scenario === 'v3-wrong-workspace') attestation.workspace = '/other';
-        output({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true,
-          mcpCapabilities: { http: true }, ...((scenario === 'missing-attestation') ? {} : { _meta: { y3BotStrict: attestation } }) } } });
+        output({ id, result: { protocolVersion: 1, agentInfo: { name: 'codey', title: 'Codey', version: '4.0.0' },
+          agentCapabilities: { loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: false },
+            mcpCapabilities: { http: scenario !== 'v4-no-http', sse: scenario === 'v4-sse' },
+            ...(scenario === 'missing-attestation' ? {} : { _meta: {
+              ...(v4 ? { 'com.github.yaoshining.codey/sessionPermissions': { modes: ['full-access'] } } : {}),
+              y3BotStrict: attestation,
+            } }) }, authMethods: [] } });
       }
     } else if (method === 'session/new') output({ id, result: { sessionId: 'native-strict', models } });
     else if (method === 'session/load') {
@@ -253,6 +296,7 @@ it.live("caches one executable revision and re-probes a replacement through the 
         readOnlySandbox: "supported",
         mcpIsolation: "gateway_only",
         skillsIsolation: "allowlist_only",
+        hostAccess: "unsupported",
         reasons: [],
       });
     assert.deepEqual(yield* fake.readTrace, ["probe"]);
@@ -457,6 +501,8 @@ const prepare = Effect.fnUntraced(function* (scenario: string, serverCount = 1) 
     open: (
       input: ProviderAdapterOpenSessionInput,
       protocol: CodeyBotProtocol = input.botPolicy?.ceiling === "read-only" ? 1 : 2,
+      permissionFence?: Parameters<typeof openCodeyBotAcpSession>[0]["permissionFence"],
+      recordProcess?: Parameters<typeof openCodeyBotAcpSession>[0]["recordProcess"],
     ) =>
       openCodeyBotAcpSession({
         ...fake,
@@ -465,9 +511,186 @@ const prepare = Effect.fnUntraced(function* (scenario: string, serverCount = 1) 
         input,
         protocol,
         runtimeMode: input.runtimePolicy.runtimeMode,
+        ...(permissionFence === undefined ? {} : { permissionFence }),
+        ...(recordProcess === undefined ? {} : { recordProcess }),
       }),
   };
 });
+
+it.live.each([
+  "v4-supported",
+  "v4-unsupported",
+  "v4-invalid",
+  "v3-supported",
+  "v2-supported",
+  "supported",
+])("negotiates host access only from the complete v4 probe: %s", (scenario) =>
+  Effect.gen(function* () {
+    const fake = yield* fixture(scenario);
+    const result = yield* runBotAcpProbe(fake.executable, "darwin", fake.environment);
+    assert.equal(supportsCodeyBotHostAccess(result), scenario === "v4-supported");
+    assert.equal(result.hostAccess, scenario === "v4-supported" ? "supported" : "unsupported");
+    assert.equal(selectCodeyBotProtocol(result, "read-only"), 1);
+    if (scenario === "v4-supported" || scenario === "v4-unsupported") {
+      const supported = scenario === "v4-supported";
+      assert.deepEqual(result.strictHostAccess, {
+        ...strictHost,
+        platform: "darwin",
+        ...(supported
+          ? { status: "supported", runtimeModes: ["full-access"], reasons: [] }
+          : {
+              status: "unsupported",
+              runtimeModes: [],
+              reasons: ["host_managed_preflight_failed"],
+            }),
+      });
+    }
+  }).pipe(Effect.provide(testLayer())),
+);
+
+const hostInput = (input: Effect.Success<ReturnType<typeof prepare>>["input"]) =>
+  ({
+    ...input,
+    runtimePolicy: {
+      ...input.runtimePolicy,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    },
+    botPolicy: { ...input.botPolicy, ceiling: "full-access", effectiveAccessScope: "host" },
+    botPolicyFingerprint: "strict-v4",
+  }) as const;
+
+it.live.each([0, 1])("launches an attested v4 host ACP session with %s upstreams", (upstreams) =>
+  Effect.gen(function* () {
+    const fake = yield* prepare("v4-supported", upstreams);
+    const fs = yield* FileSystem.FileSystem;
+    const canonical = yield* fs.realPath(fake.cwd);
+    const host = hostInput(fake.input);
+    const input = { ...host, botPolicy: { ...host.botPolicy, builtinMcp: upstreams === 0 } };
+    const runtime = yield* fake.open(input, 4);
+    yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy: input.runtimePolicy });
+    const [launch, initialize, activation] = yield* fake.readTrace;
+    assert.includeMembers((launch as { flags: string[] }).flags, [
+      "acp",
+      "--strict-bot",
+      "--strict-bot-protocol=4",
+      "--bot-access-scope=host",
+      "--bot-runtime-mode=full-access",
+      `--workspace=${canonical}`,
+      "--bot-mcp-gateway=http://127.0.0.1:9771",
+    ]);
+    assert.notInclude((launch as { flags: string[] }).flags, "--sandbox=workspace-write");
+    assert.deepInclude(launch as object, {
+      ambientMcp: false,
+      allowlist: [
+        { name: "review", path: yield* fs.realPath(fake.skillPath), sha256: fake.skillSha256 },
+      ],
+    });
+    assert.deepInclude(initialize as object, { method: "initialize" });
+    assert.deepEqual(activation, {
+      method: "session/new",
+      mcpServers: [
+        {
+          type: "http",
+          name: upstreams === 0 ? "t3-code" : "review",
+          url:
+            upstreams === 0 ? "http://127.0.0.1:9771/mcp" : "http://127.0.0.1:9771/mcp/up/review",
+          headers: [{ name: "Authorization", value: "Bearer fixture-token" }],
+        },
+      ],
+    });
+  }).pipe(Effect.provide(testLayer())),
+);
+
+it.live.each(
+  [
+    "protocolVersion",
+    "accessScope",
+    "permissionSemantics",
+    "runtimeMode",
+    "workspace",
+    "mcpIsolation",
+    "skillsIsolation",
+    "backend",
+    "hostNetwork",
+    "localDevices",
+    "workerNetwork",
+    "httpMcp",
+  ]
+    .map((field) => `missing-${field}`)
+    .concat([
+      "wrong-workspace",
+      "wrong-accessScope",
+      "wrong-backend",
+      "wrong-hostNetwork",
+      "wrong-localDevices",
+      "wrong-workerNetwork",
+      "wrong-httpMcp",
+      "no-http",
+      "sse",
+    ]),
+)(
+  "rejects incomplete or mismatched ACP v4 initialize attestation (%s) without retrying",
+  (scenario) =>
+    Effect.gen(function* () {
+      const fake = yield* prepare(`v4-${scenario}`);
+      const result = yield* fake.open(hostInput(fake.input), 4).pipe(Effect.scoped, Effect.flip);
+      assert.equal(result._tag, "ProviderAdapterOpenSessionError");
+      const trace = yield* fake.readTrace;
+      assert.lengthOf(trace, 2);
+      assert.deepInclude(trace[1] as object, { method: "initialize" });
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.live("does not write a queued ACP prompt after the permission fence rejects it", () =>
+  Effect.gen(function* () {
+    const fake = yield* prepare("v4-supported");
+    const input = hostInput(fake.input);
+    const beforeWire = yield* Deferred.make<void>();
+    const current = yield* Deferred.make<boolean>();
+    let fencePrompt = false;
+    const runtime = yield* fake.open(input, 4, () =>
+      Effect.suspend(() =>
+        fencePrompt
+          ? Deferred.succeed(beforeWire, undefined).pipe(Effect.andThen(Deferred.await(current)))
+          : Effect.succeed(true),
+      ),
+    );
+    const providerThread = yield* runtime.ensureThread(input);
+    const now = yield* DateTime.now;
+    fencePrompt = true;
+    yield* runtime.startTurn({
+      ...input,
+      appThread: appThread({ threadId, modelSelection, now }),
+      providerThread,
+      message: turnMessage("Never reach the child"),
+      runId: RunId.make("stale-host-run"),
+      attemptId: RunAttemptId.make("stale-host-attempt"),
+      rootNodeId: NodeId.make("stale-host-root"),
+      runOrdinal: 1,
+      providerTurnOrdinal: 1,
+    });
+    yield* Deferred.await(beforeWire);
+    yield* Deferred.succeed(current, false);
+    const terminal = yield* runtime.events.pipe(
+      Stream.filter((event) => event.type === "turn.terminal"),
+      Stream.runHead,
+    );
+    assert.equal(terminal._tag === "Some" ? terminal.value.status : undefined, "failed");
+    assert.notInclude(yield* fake.readTrace, "session/prompt");
+  }).pipe(Effect.provide(testLayer())),
+);
+
+it.live("refuses v4 before spawn when a selected skill is missing its SHA-256", () =>
+  Effect.gen(function* () {
+    const fake = yield* prepare("v4-supported");
+    const input = hostInput(fake.input);
+    const fs = yield* FileSystem.FileSystem;
+    const policy = { ...input.botPolicy, skills: [{ name: "review", path: fake.skillPath }] };
+    yield* fake.open({ ...input, botPolicy: policy }, 4).pipe(Effect.scoped, Effect.flip);
+    assert.isFalse(yield* fs.exists(fake.traceFile));
+  }).pipe(Effect.provide(testLayer())),
+);
 
 it.live.each(["missing-attestation", "cwd-preflight", "direct-mcp"])(
   "rejects %s before session/new or a prompt",
@@ -540,6 +763,128 @@ const permissionsInput = (
   botPolicy: { ...input.botPolicy!, ceiling: mode },
   botPolicyFingerprint: `strict-v3:${mode}`,
 });
+
+it.live("closes a journaled driver session without closing the provider registry scope", () =>
+  Effect.gen(function* () {
+    const fake = yield* prepare("v3-eof", 0);
+    const parent = yield* Effect.scope;
+    const registry = yield* Scope.fork(parent);
+    const sessionScope = yield* Scope.fork(parent);
+    const input = permissionsInput(fake.input, "full-access");
+    const driver = yield* CodeyDriver.create({
+      instanceId,
+      displayName: undefined,
+      enabled: true,
+      environment: (["SCENARIO", "TRACE_FILE", "SENTINEL"] as const).map((name) => ({
+        name,
+        value: fake.environment[name],
+        sensitive: false,
+      })),
+      config: { ...CodeyDriver.defaultConfig(), binaryPath: fake.executable },
+    }).pipe(Effect.provideService(Scope.Scope, registry));
+    let pgid = 0;
+    let forgotten = false;
+    const runtime = yield* driver.orchestrationAdapter.openSession(input).pipe(
+      Effect.provideService(Scope.Scope, sessionScope),
+      Effect.provideService(CodeyBotProcessJournal, (pid) =>
+        Effect.sync(() => {
+          pgid = pid;
+          return Effect.sync(() => {
+            forgotten = true;
+          });
+        }),
+      ),
+    );
+    yield* runtime.ensureThread(input);
+    yield* Scope.close(sessionScope, Exit.void);
+    assert.isTrue(forgotten);
+    assert.throws(() => process.kill(-pgid, 0), /ESRCH/);
+    assert.include(yield* fake.readTrace, "stdin-eof");
+  }).pipe(
+    Effect.provide(Layer.provideMerge(ProviderLatestVersions.layer, testLayer())),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("Unexpected HTTP")),
+    ),
+    Effect.provideService(HostProcess.Platform, "darwin"),
+  ),
+);
+
+it.live("escalates to SIGKILL for a Codey group that ignores EOF and SIGTERM", () =>
+  Effect.gen(function* () {
+    const fake = yield* prepare("v3-stubborn", 0);
+    const scope = yield* Scope.fork(yield* Effect.scope);
+    const input = permissionsInput(fake.input, "full-access");
+    const kill = process.kill.bind(process);
+    const signals: string[] = [];
+    let pgid = 0;
+    using _probe = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
+      if (target === -pgid && typeof signal === "string") signals.push(signal);
+      return kill(target, signal);
+    });
+    yield* fake
+      .open(input, 3, undefined, (pid) =>
+        Effect.sync(() => {
+          pgid = pid;
+          return Effect.void;
+        }),
+      )
+      .pipe(Effect.provideService(Scope.Scope, scope));
+    yield* Scope.close(scope, Exit.void);
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+    assert.throws(() => kill(-pgid, 0), /ESRCH/);
+    assert.include(yield* fake.readTrace, "stdin-eof");
+  }).pipe(Effect.provide(testLayer())),
+);
+
+it.live.each(["available", "transient EPERM", "persistent EPERM"] as const)(
+  "requires positive workspace ACP exit proof (%s)",
+  (observation) =>
+    Effect.gen(function* () {
+      const fake = yield* prepare("v3-supported");
+      const fs = yield* FileSystem.FileSystem;
+      const scope = yield* Scope.fork(yield* Effect.scope);
+      const signal = process.kill.bind(process);
+      let pgid: number | undefined;
+      let retryExit = Effect.void;
+      let forgotten = false;
+      let observeExit = observation !== "persistent EPERM";
+      let probes = 0;
+      using _probe = vi.spyOn(process, "kill").mockImplementation((target, code) => {
+        if (
+          pgid !== undefined &&
+          target === -pgid &&
+          code === 0 &&
+          (!observeExit || (observation === "transient EPERM" && probes++ === 0))
+        )
+          throw Object.assign(new Error("Cannot probe exit"), { code: "EPERM" });
+        return signal(target, code);
+      });
+      const input = permissionsInput(fake.input, "auto");
+      const session = yield* fake
+        .open(input, 3, undefined, (pid, confirmExit) =>
+          Effect.gen(function* () {
+            pgid = pid;
+            retryExit = confirmExit;
+            assert.isFalse(yield* fs.exists(fake.traceFile));
+            return Effect.sync(() => {
+              forgotten = true;
+            });
+          }).pipe(Effect.orDie),
+        )
+        .pipe(Effect.provideService(Scope.Scope, scope));
+      yield* session.ensureThread(input);
+      assert.isDefined(pgid);
+      const closed = yield* Scope.close(scope, Exit.void).pipe(Effect.exit);
+      assert.equal(Exit.isSuccess(closed), observeExit);
+      assert.equal(forgotten, observeExit);
+      if (!observeExit) {
+        observeExit = true;
+        yield* retryExit;
+        assert.isTrue(forgotten);
+      }
+    }).pipe(Effect.provide(testLayer())),
+);
 
 it.live.each(permissionModes)("launches and attests v3 %s", (mode) =>
   Effect.gen(function* () {

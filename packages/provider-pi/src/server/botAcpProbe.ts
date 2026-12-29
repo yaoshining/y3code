@@ -1,5 +1,7 @@
 import {
   BotStrictPermissionsCapability,
+  BotStrictHostCapability,
+  supportsCodeyBotHostAccess,
   BotStrictWritableCapability,
   CODEY_STRICT_BOT_UPGRADE_REQUIRED,
   CODEY_STRICT_WRITABLE_INVALID,
@@ -27,8 +29,10 @@ const ProbeResponse = Schema.Struct({
   reasons: Schema.Array(Schema.String),
   strictWritable: Schema.optionalKey(Schema.Unknown),
   strictPermissions: Schema.optionalKey(Schema.Unknown),
+  strictHostAccess: Schema.optionalKey(Schema.Unknown),
 });
 const decodeWritable = Schema.decodeUnknownOption(BotStrictWritableCapability);
+const decodeHost = Schema.decodeUnknownOption(BotStrictHostCapability);
 const decodePermissions = Schema.decodeUnknownOption(BotStrictPermissionsCapability);
 const decodeProbe = Schema.decodeUnknownOption(Schema.fromJsonString(ProbeResponse));
 const decodeProbeVersion = Schema.decodeUnknownOption(
@@ -39,6 +43,7 @@ const unavailable = (reason: string): BotProviderCapabilities => ({
   readOnlySandbox: "unavailable",
   mcpIsolation: "unsupported",
   skillsIsolation: "unsupported",
+  hostAccess: "unsupported",
   reasons: [reason],
 });
 const unsupportedPlatform = unavailable("sandbox_unsupported_platform");
@@ -50,6 +55,7 @@ const unknown = (reason: string): BotProviderCapabilities => ({
   readOnlySandbox: "unknown",
   mcpIsolation: "unknown",
   skillsIsolation: "unknown",
+  hostAccess: "unsupported",
   reasons: [reason],
 });
 
@@ -79,6 +85,11 @@ export const runBotAcpProbe = Effect.fn("Codey.runBotAcpProbe")(function* (
       const { readOnlySandbox, mcpIsolation, skillsIsolation, reasons } = parsed.value;
       if (code !== 0 && readOnlySandbox !== "unavailable")
         return unknown("Codey capability probe failed.");
+      const host = decodeHost(parsed.value.strictHostAccess);
+      const strictHostAccess =
+        Option.isSome(host) && (code === 0 || host.value.status === "unsupported")
+          ? host.value
+          : undefined;
       const writable = decodeWritable(parsed.value.strictWritable);
       const writableInvalid =
         Object.hasOwn(parsed.value, "strictWritable") && Option.isNone(writable);
@@ -93,6 +104,11 @@ export const runBotAcpProbe = Effect.fn("Codey.runBotAcpProbe")(function* (
         readOnlySandbox,
         mcpIsolation,
         skillsIsolation,
+        hostAccess:
+          strictHostAccess !== undefined && supportsCodeyBotHostAccess({ strictHostAccess })
+            ? "supported"
+            : "unsupported",
+        ...(strictHostAccess === undefined ? {} : { strictHostAccess }),
         reasons: [
           ...probeReasons,
           ...(writableInvalid ? [CODEY_STRICT_WRITABLE_INVALID] : []),
@@ -135,6 +151,7 @@ export const makeBotAcpProbe = Effect.fn("Codey.makeBotAcpProbe")(function* (
         exit.value.readOnlySandbox !== "unknown" &&
         exit.value.strictWritable?.status !== "unavailable" &&
         exit.value.strictPermissions?.status !== "unavailable" &&
+        exit.value.strictHostAccess?.status !== "unsupported" &&
         !exit.value.reasons?.includes(CODEY_STRICT_PERMISSIONS_INVALID)
           ? Duration.infinity
           : "30 seconds",

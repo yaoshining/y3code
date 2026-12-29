@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { BotProviderCapabilityReason } from "./botProviderCapabilities.ts";
 import { BotAvatarAssetId, BotAvatarProposalId, BotId } from "./botIds.ts";
@@ -119,6 +120,17 @@ const BotIdentityFields = {
   enabledMcpServers: ToolIds,
 };
 
+export const BotAccessScope = Schema.Literals(["workspace", "host"]);
+export type BotAccessScope = typeof BotAccessScope.Type;
+export const BotEffectiveAccessScope = Schema.Literals([
+  "workspace",
+  "host",
+  "plan_workspace_readonly",
+  "unsupported",
+  "revoking",
+]);
+export type BotEffectiveAccessScope = typeof BotEffectiveAccessScope.Type;
+
 export const BotRecord = Schema.Struct({
   id: BotId,
   ...BotIdentityFields,
@@ -131,6 +143,15 @@ export const BotRecord = Schema.Struct({
   backingProjectId: Schema.optionalKey(ProjectId),
   homeChatId: BotChatId,
   authVersion: NonNegativeInt,
+  accessScope: BotAccessScope.pipe(Schema.withDecodingDefaultKey(Effect.succeed("workspace"))),
+  accessScopeEpoch: NonNegativeInt.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
+  accessScopeGrantedAt: Schema.optionalKey(IsoDateTime),
+  accessScopeRevokedAt: Schema.optionalKey(IsoDateTime),
+  effectiveAccessScope: BotEffectiveAccessScope.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed("workspace")),
+  ),
+  hostAccessRevoking: Schema.optionalKey(Schema.Boolean),
+  hostAccessError: Schema.optionalKey(Schema.String),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -812,6 +833,7 @@ export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError"
   avatarGenerationReason: Schema.optionalKey(BotAvatarGenerationFailureReason),
   blockingReasonCode: Schema.optionalKey(BotThreadBlockingReason),
   authorizationReason: Schema.optionalKey(Schema.Literal("project_not_authorized")),
+  homeAuthorizationChanged: Schema.optionalKey(Schema.Literal(true)),
   coordinatorReason: Schema.optionalKey(BotCoordinatorReason),
   code: Schema.Literals([
     "disabled",
@@ -846,6 +868,16 @@ export class Y3BotsError extends Schema.TaggedError<Y3BotsError>()("Y3BotsError"
 
 const EmptyInput = Schema.Struct({});
 export const BotIdInput = Schema.Struct({ botId: BotId });
+export const BotRevokeHostAccessInput = Schema.Struct({
+  ...BotIdInput.fields,
+  expectedUpdatedAt: IsoDateTime,
+});
+export type BotRevokeHostAccessInput = typeof BotRevokeHostAccessInput.Type;
+export const BotGrantHostAccessInput = Schema.Struct({
+  ...BotRevokeHostAccessInput.fields,
+  confirmed: Schema.optionalKey(Schema.Boolean),
+});
+export type BotGrantHostAccessInput = typeof BotGrantHostAccessInput.Type;
 export const BotChatIdInput = Schema.Struct({ botId: BotId, chatId: BotChatId });
 const PageFields = {
   cursor: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
@@ -1419,6 +1451,8 @@ export const Y3_BOTS_WS_METHODS = {
   create: "y3Bots.create",
   getCreateReceipt: "y3Bots.getCreateReceipt",
   update: "y3Bots.update",
+  grantHostAccess: "y3Bots.grantHostAccess",
+  revokeHostAccess: "y3Bots.revokeHostAccess",
   pause: "y3Bots.pause",
   resume: "y3Bots.resume",
   archive: "y3Bots.archive",
@@ -1511,6 +1545,8 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   ),
   botRpc(methods.getCreateReceipt, BotGetCreateReceiptInput, BotCreateReceipt),
   botRpc(methods.update, BotUpdateInput, BotUpdateResult),
+  botRpc(methods.grantHostAccess, BotGrantHostAccessInput, BotRecord),
+  botRpc(methods.revokeHostAccess, BotRevokeHostAccessInput, BotRecord),
   botRpc(methods.pause, BotIdInput, BotRecord),
   botRpc(methods.resume, BotIdInput, BotRecord),
   botRpc(methods.archive, BotIdInput, BotRecord),

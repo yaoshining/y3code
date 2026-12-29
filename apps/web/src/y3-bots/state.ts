@@ -51,6 +51,10 @@ export { y3Bots };
 
 const emptyAuthority = Atom.make(undefined);
 
+export function useBotHomeForThread(ref: ScopedThreadRef | null) {
+  return useAtomValue(ref ? y3Bots.homeForThread(ref.environmentId)(ref.threadId) : emptyAuthority);
+}
+
 export function useBotThreadAuthority(ref: ScopedThreadRef | null) {
   return useAtomValue(
     ref ? y3Bots.threadAuthority(ref.environmentId)(ref.threadId) : emptyAuthority,

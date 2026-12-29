@@ -7,6 +7,7 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2DispatchCommandError,
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
@@ -43,6 +44,7 @@ import {
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { isLostTransportCause } from "../rpc/client.ts";
+import { wasBotHomeAuthorizationChanged } from "../errors/orchestration.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
@@ -318,6 +320,14 @@ describe("V2 environment commands", () => {
           threadId,
           botAssigned,
           expectedAuthorityEpoch: botAssigned ? 1 : 2,
+          ...(index === 2
+            ? {
+                botHomeAuthorization: {
+                  expectedAccessScopeEpoch: 4,
+                  expectedInteractionMode: "plan",
+                },
+              }
+            : {}),
           message: {
             messageId: MessageId.make(`authority-${index}`),
             role: "user",
@@ -352,6 +362,14 @@ describe("V2 environment commands", () => {
         expect(command).not.toHaveProperty("freshContext");
       }
       expect(commands).toHaveLength(4);
+      expect(commands[2]).toMatchObject({
+        expectedAccessScopeEpoch: 4,
+        expectedInteractionMode: "plan",
+      });
+      for (const command of [commands[0], commands[1], commands[3]]) {
+        expect(command).not.toHaveProperty("expectedAccessScopeEpoch");
+        expect(command).not.toHaveProperty("expectedInteractionMode");
+      }
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
@@ -510,7 +528,9 @@ describe("V2 environment commands", () => {
 
       const sendFiber = yield* startThreadTurn({
         commandId: CommandId.make("command-lost-ack"),
-        threadId: v2ThreadId,
+        threadId: ThreadId.make("y3-bot-home"),
+        expectedAuthorityEpoch: 2,
+        botHomeAuthorization: { expectedAccessScopeEpoch: 4, expectedInteractionMode: "plan" },
         message: {
           messageId: MessageId.make("message-lost-ack"),
           role: "user",
@@ -531,7 +551,61 @@ describe("V2 environment commands", () => {
         ["message.dispatch", "command-lost-ack"],
         ["message.dispatch", "command-lost-ack"],
       ]);
+      expect(commands[1]).toEqual(commands[0]);
+      expect(commands[1]).toMatchObject({
+        expectedAuthorityEpoch: 2,
+        expectedAccessScopeEpoch: 4,
+        expectedInteractionMode: "plan",
+      });
       expect(Exit.isSuccess(exit)).toBe(true);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("does not retry a typed Home authorization refusal", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const session = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+      const client = {
+        ...session.client,
+        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+          Effect.suspend(() => {
+            commands.push(command);
+            return Effect.fail(
+              new OrchestrationV2DispatchCommandError({
+                commandId: command.commandId,
+                commandType: command.type,
+                message: "Home authorization changed",
+                refusal: "bot_home_authorization_changed",
+              }),
+            );
+          }),
+      } as unknown as WsRpcProtocolClient;
+      yield* SubscriptionRef.set(supervisor.session, Option.some({ ...session, client }));
+      const exit = yield* Effect.exit(
+        startThreadTurn({
+          commandId: CommandId.make("stale-home-message"),
+          threadId: ThreadId.make("y3-bot-home"),
+          expectedAuthorityEpoch: 2,
+          botHomeAuthorization: { expectedAccessScopeEpoch: 4, expectedInteractionMode: "plan" },
+          message: {
+            messageId: MessageId.make("stale-home-message"),
+            role: "user",
+            text: "Hello",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "plan",
+          dispatchMode: "queue",
+        }),
+      ).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      assert(Exit.isFailure(exit));
+      expect(wasBotHomeAuthorizationChanged(Cause.squash(exit.cause))).toBe(true);
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toMatchObject({
+        expectedAccessScopeEpoch: 4,
+        expectedInteractionMode: "plan",
+      });
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

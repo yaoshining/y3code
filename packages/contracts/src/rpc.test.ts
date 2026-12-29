@@ -9,7 +9,11 @@ import {
   AuthSettingsWriteScope,
 } from "./auth.ts";
 import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
-import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2Command,
+  OrchestrationV2DispatchCommandError,
+} from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import {
   BotAvatar,
@@ -40,8 +44,38 @@ const decodeMcpCompatibility = Schema.decodeSync(BotMcpCompatibilityReport);
 const decodeSkillCompatibility = Schema.decodeSync(BotSkillCompatibilityReport);
 const decodeBotError = Schema.decodeSync(Y3BotsError);
 const decodeBotChat = Schema.decodeUnknownExit(BotChat);
+const decodeDispatchError = Schema.decodeSync(OrchestrationV2DispatchCommandError);
 
 describe("WebSocket RPC contracts", () => {
+  it("preserves optional Bot Home authorization expectations on turn submission", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const dispatch = {
+      type: "message.dispatch",
+      commandId: "home-message",
+      threadId: "home",
+      messageId: "message",
+      text: "Proceed",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "mobile",
+      dispatchMode: { type: "queue_after_active" },
+    };
+    expect(decode(dispatch)).toEqual(dispatch);
+    const guarded = { ...dispatch, expectedAccessScopeEpoch: 0, expectedInteractionMode: "plan" };
+    expect(decode(guarded)).toEqual(guarded);
+    expect(() => decode({ ...guarded, expectedAccessScopeEpoch: -1 })).toThrow();
+    expect(() => decode({ ...guarded, expectedInteractionMode: "auto" })).toThrow();
+    expect(
+      decodeDispatchError({
+        _tag: "OrchestrationV2DispatchCommandError",
+        message: "Review Home permissions and resend.",
+        commandId: dispatch.commandId,
+        commandType: dispatch.type,
+        refusal: "bot_home_authorization_changed",
+      }).refusal,
+    ).toBe("bot_home_authorization_changed");
+  });
+
   it("accepts Codey business refusals and legacy MCP errors, but only known Bot reasons", () => {
     const check = Schema.is(BotCoordinatorToolError);
     const guidance = { reason: "grant_expired", message: "Attach again" };
@@ -234,6 +268,8 @@ describe("WebSocket RPC contracts", () => {
         methods.create,
         methods.confirmCreateProposal,
         methods.update,
+        methods.grantHostAccess,
+        methods.revokeHostAccess,
         methods.pause,
         methods.resume,
         methods.archive,
@@ -334,8 +370,21 @@ describe("WebSocket RPC contracts", () => {
       jobs: [{ chatId: "job-1", title: "Release", status: "pending_approval" }],
     };
     const decodeUpdate = Schema.decodeUnknownSync(update.successSchema);
-    expect(decodeUpdate(legacy)).toEqual(legacy);
-    expect(decodeUpdate({ ...legacy, modelSync })).toEqual({ ...legacy, modelSync });
+    const workspaceDefaults = {
+      accessScope: "workspace",
+      accessScopeEpoch: 0,
+      effectiveAccessScope: "workspace",
+    };
+    expect(decodeUpdate({ ...legacy, permissionCeiling: "full-access" })).toEqual({
+      ...legacy,
+      permissionCeiling: "full-access",
+      ...workspaceDefaults,
+    });
+    expect(decodeUpdate({ ...legacy, modelSync })).toEqual({
+      ...legacy,
+      modelSync,
+      ...workspaceDefaults,
+    });
     const request = { botId: legacy.id, defaultModelSelection: defaults };
     const decodeRequest = Schema.decodeUnknownSync(update.payloadSchema);
     expect(decodeRequest(request)).toEqual(request);

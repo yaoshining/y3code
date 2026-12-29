@@ -51,6 +51,7 @@ import { BotMcpCompatibilityNotice, useBotMcpCompatibility } from "./BotMcpCompa
 import { BotSkillCompatibilityNotice, useBotSkillCompatibility } from "./BotSkillCompatibility";
 import { botProjectIds } from "./botProjectScope";
 import { BotDeletionReportsButton } from "./BotDeletionReports";
+import { BotAccessScopeSettings } from "./BotAccessScope";
 
 const modelSyncSkipLabels = {
   busy: msg("Busy"),
@@ -195,12 +196,14 @@ const sameAllowlist = (left: readonly string[], right: readonly string[]) =>
 export function BotSettingsTab({
   environmentId,
   detail,
+  detailFresh,
   panel,
   summary,
   onDelete,
 }: {
   environmentId: EnvironmentId;
   detail: BotDetail;
+  detailFresh: boolean;
   panel: BotPanel;
   summary: ReactNode;
   onDelete: () => void;
@@ -648,6 +651,11 @@ export function BotSettingsTab({
                     </RadioGroup>
                   </div>
                 )}
+              </BotCard>
+              <BotCard className="grid gap-3 p-4">
+                <h3 className="font-semibold">
+                  <T>Execution Permission</T>
+                </h3>
                 <BotPermissionSelect
                   value={ceiling}
                   provider={providers.find(
@@ -718,6 +726,12 @@ export function BotSettingsTab({
                 </Button>
               </div>
             </form>
+            <BotAccessScopeSettings
+              key={`${environmentId}:${bot.id}`}
+              environmentId={environmentId}
+              detail={detail}
+              fresh={detailFresh}
+            />
             <BotCard className="grid gap-3 p-4">
               <h3 className="font-semibold">
                 <T>Lifecycle</T>

@@ -948,7 +948,7 @@ const make = Effect.gen(function* () {
       Effect.flatMap(dispatchCommand),
     );
     if (command.type === "message.dispatch" && BotExecutionBridge.NativeBotDispatch in command)
-      return bots.withHomeMessageDispatch(command.threadId, result).pipe(
+      return bots.withHomeMessageDispatch(command, result).pipe(
         Effect.mapError((cause) =>
           isY3BotsError(cause)
             ? new Orchestrator.OrchestratorCommandRejectedError({

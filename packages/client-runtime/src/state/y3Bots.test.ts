@@ -1,4 +1,5 @@
 import {
+  AuthEnvironmentMaintainScope,
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
@@ -55,6 +56,7 @@ import {
   applyBotIndexEvent,
   botBackingProjectIds,
   botAvatarGenerationFailureReason,
+  captureBotHomeSendAuthorization,
   botMcpIssues,
   botSkillIssues,
   createBotBackingProjectCache,
@@ -73,6 +75,9 @@ function bot(name: string): BotSummary {
     hostEnvironmentId: EnvironmentId.make("host"),
     workspaceMode: "isolated",
     homeChatId: BotChatId.make(`home-${name}`),
+    accessScope: "workspace",
+    accessScopeEpoch: 0,
+    effectiveAccessScope: "workspace",
     defaultModelSelection: {
       providerInstanceId: ProviderInstanceId.make("provider"),
       model: "model",
@@ -410,7 +415,9 @@ type TestBotRpc =
   | typeof methods.grantThreadReferenceDelivery
   | typeof methods.revokeThreadReference
   | typeof methods.recordAcceptanceVerdict
-  | typeof methods.setChatInteractionMode;
+  | typeof methods.setChatInteractionMode
+  | typeof methods.grantHostAccess
+  | typeof methods.revokeHostAccess;
 type TestBotClient = {
   [Tag in TestBotRpc]?: (
     input: EnvironmentRpcInput<Tag>,
@@ -471,8 +478,10 @@ const mountBotClient = Effect.fnUntraced(function* (
               bootstrapMethods: [],
               sessionMethods: [],
               sessionCookieName: "t3_session",
+              serverUpdateScope: AuthEnvironmentMaintainScope,
             },
             scopes,
+            permissions: scopes,
           }),
         ),
       ),
@@ -603,6 +612,146 @@ effectIt.effect("does not send avatar cancellation without settings write permis
       }),
     );
     expect(cancel).not.toHaveBeenCalled();
+  }),
+);
+
+effectIt.effect(
+  "identifies Home by its Bot index identity and captures a snapshot, not a live reference",
+  () =>
+    Effect.gen(function* () {
+      const atlas = { ...bot("Atlas"), accessScopeEpoch: 3 };
+      const environmentId = atlas.hostEnvironmentId;
+      const home = ThreadId.make(`y3-bot-${atlas.homeChatId}`);
+      const job = ThreadId.make("y3-bot-job");
+      const ordinary = ThreadId.make("ordinary");
+      const events = yield* Queue.unbounded<BotIndexEvent>();
+      const { bots, registry } = yield* mountBotClient(environmentId, {
+        [methods.subscribeIndex]: () => Stream.fromQueue(events),
+      });
+      const homeAtom = bots.homeForThread(environmentId)(home);
+      const index = bots.index(environmentId);
+      yield* AtomRegistry.mount(registry, homeAtom);
+      expect(registry.get(homeAtom)).toBeNull();
+      expect(registry.get(bots.homeForThread(environmentId)(ordinary))).toBeUndefined();
+      yield* Queue.offer(events, { type: "snapshot", revision: 0, bots: [atlas] });
+      yield* AtomRegistry.getResult(registry, index, { suspendOnWaiting: false });
+      const shell = { authorityEpoch: 4, interactionMode: "plan" as const };
+      const captured = captureBotHomeSendAuthorization(registry.get(homeAtom), shell);
+      expect(registry.get(bots.homeForThread(environmentId)(job))).toBeUndefined();
+      yield* Queue.offer(events, {
+        type: "delta",
+        revision: 1,
+        fromRevision: 0,
+        upserted: [{ ...atlas, accessScopeEpoch: 5 }],
+        removed: [],
+      });
+      yield* AtomRegistry.getResult(
+        registry,
+        Atom.map(homeAtom, (value) =>
+          value?.accessScopeEpoch === 5 ? AsyncResult.success(value) : AsyncResult.initial(true),
+        ),
+      );
+      expect(captured).toEqual({
+        botId: atlas.id,
+        expectedAuthorityEpoch: 4,
+        expectedAccessScopeEpoch: 3,
+        expectedInteractionMode: "plan",
+      });
+    }),
+);
+
+const hostAccessTarget = (record: BotSummary, environmentId = record.hostEnvironmentId) => ({
+  environmentId,
+  input: { botId: record.id, expectedUpdatedAt: record.updatedAt },
+});
+
+effectIt.effect("requires settings:write to grant or revoke Host Access", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const target = hostAccessTarget(atlas);
+    const rpc = vi.fn(() => Effect.succeed(atlas));
+    const { bots, registry } = yield* mountBotClient(
+      target.environmentId,
+      {
+        [methods.grantHostAccess]: rpc,
+        [methods.revokeHostAccess]: rpc,
+        [methods.subscribeIndex]: () => Stream.never,
+      },
+      [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+    );
+    expect(registry.get(bots.grantHostAccess.permissionAtom(target.environmentId))).toBe(false);
+    expect(registry.get(bots.revokeHostAccess.permissionAtom(target.environmentId))).toBe(false);
+    yield* Effect.flip(
+      bots.grantHostAccess.run(registry, {
+        ...target,
+        input: { ...target.input, confirmed: true },
+      }),
+    );
+    yield* Effect.flip(bots.revokeHostAccess.run(registry, target));
+    expect(rpc).not.toHaveBeenCalled();
+  }),
+);
+
+effectIt.effect("refreshes Host Access detail after a grant or failed teardown", () =>
+  Effect.gen(function* () {
+    const atlas = bot("Atlas");
+    const target = hostAccessTarget(atlas);
+    const { environmentId } = target;
+    let state = atlas;
+    const { bots, registry } = yield* mountBotClient(environmentId, {
+      [methods.subscribeIndex]: () => Stream.never,
+      [methods.get]: () =>
+        Effect.succeed({
+          bot: state,
+          chats: [],
+          items: [],
+          workers: [],
+          memoryFiles: [],
+          automations: [],
+        }),
+      [methods.list]: () => Effect.succeed({ revision: state.accessScopeEpoch, bots: [state] }),
+      [methods.grantHostAccess]: () =>
+        Effect.sync(
+          () =>
+            (state = {
+              ...atlas,
+              accessScope: "host",
+              effectiveAccessScope: "host",
+              accessScopeEpoch: 1,
+            }),
+        ),
+      [methods.revokeHostAccess]: () =>
+        Effect.sync(() => {
+          state = {
+            ...atlas,
+            effectiveAccessScope: "revoking",
+            accessScopeEpoch: 2,
+            hostAccessRevoking: true,
+          };
+        }).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new Y3BotsError({ code: "unavailable", reason: "host_access_teardown_unconfirmed" }),
+            ),
+          ),
+        ),
+    });
+    const detail = bots.get({ environmentId, input: { botId: atlas.id } });
+    const list = bots.list({ environmentId, input: {} });
+    registry.mount(detail);
+    registry.mount(list);
+    const readDetail = AtomRegistry.getResult(registry, detail, { suspendOnWaiting: true });
+    const readList = AtomRegistry.getResult(registry, list, { suspendOnWaiting: true });
+    expect((yield* readDetail).bot.effectiveAccessScope).toBe("workspace");
+    expect((yield* readList).bots[0]?.effectiveAccessScope).toBe("workspace");
+    yield* bots.grantHostAccess.run(registry, {
+      ...target,
+      input: { ...target.input, confirmed: true },
+    });
+    expect((yield* readDetail).bot.effectiveAccessScope).toBe("host");
+    expect((yield* readList).bots[0]?.effectiveAccessScope).toBe("host");
+    yield* Effect.flip(bots.revokeHostAccess.run(registry, target));
+    expect((yield* readDetail).bot.effectiveAccessScope).toBe("revoking");
   }),
 );
 
@@ -1710,6 +1859,20 @@ effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
         _tag: "EnvironmentRpcUnavailableError",
       });
     }
+    const accessTarget = hostAccessTarget(bot("Atlas"), environmentId);
+    expect(registry.get(bots.grantHostAccess.permissionAtom(environmentId))).toBe(false);
+    expect(registry.get(bots.revokeHostAccess.permissionAtom(environmentId))).toBe(false);
+    expect(
+      yield* Effect.flip(
+        bots.grantHostAccess.run(registry, {
+          ...accessTarget,
+          input: { ...accessTarget.input, confirmed: true },
+        }),
+      ),
+    ).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+    expect(yield* Effect.flip(bots.revokeHostAccess.run(registry, accessTarget))).toMatchObject({
+      _tag: "EnvironmentRpcUnavailableError",
+    });
     expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
     expect(registry.get(bots.create.permissionAtom(environmentId))).toBe(false);
     expect(registry.get(bots.getCreateReceipt.permissionAtom(environmentId))).toBe(false);

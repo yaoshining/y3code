@@ -111,6 +111,7 @@ import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2T
 import {
   compactionBlocksSteering,
   hasBotExecutionAuthority,
+  isBotOriginatedThread,
   resolveComposerDispatchMode,
   type ActiveTurnComposerAction,
 } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -142,11 +143,19 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import { botHomeOutboxFields } from "./thread-outbox-model";
+import {
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  captureBotHomeSendAuthorization,
+  type SubmittedBotHomeAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
+import { y3Bots } from "./server";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
 
+const emptyBotHome = Atom.make(undefined);
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
   Atom.withLabel("mobile-thread-queue-workflow:empty"),
 );
@@ -249,6 +258,12 @@ export function useThreadComposerState(input: {
     selectedEnvironmentRuntime,
   } = useThreadSelection();
   const resolve = useMessages();
+  const home = useAtomValue(
+    selectedThreadShell && isBotOriginatedThread(selectedThreadShell.id)
+      ? y3Bots.homeForThread(selectedThreadShell.environmentId)(selectedThreadShell.id)
+      : emptyBotHome,
+  );
+  const botHomeAuthorization = captureBotHomeSendAuthorization(home, selectedThreadShell);
   const selectedThreadProjection = useSelectedQuietThreadStructure();
   const selectedThreadVisibleTurnItems = useSelectedQuietVisibleTurnItems();
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
@@ -460,9 +475,11 @@ export function useThreadComposerState(input: {
   const resumableRunId = selectedThreadProjection
     ? deriveResumableRunId(selectedThreadProjection.projection, selectedThreadRuntime)
     : null;
-  const canResume = selectedThreadProjection
-    ? canResumeThread(selectedThreadProjection.projection, resumableRunId, queueHeld)
-    : queueHeld;
+  const canResume =
+    !botControlled &&
+    (selectedThreadProjection
+      ? canResumeThread(selectedThreadProjection.projection, resumableRunId, queueHeld)
+      : queueHeld);
 
   const runlessWorkStartedAt = selectedThreadProjection
     ? deriveRunlessWorkStartedAt(selectedThreadProjection.projection)
@@ -693,6 +710,7 @@ export function useThreadComposerState(input: {
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
     onWillEnqueue?: () => void,
+    submittedHome?: SubmittedBotHomeAuthorization,
   ) => {
     if (
       selectedThreadShell &&
@@ -926,6 +944,11 @@ export function useThreadComposerState(input: {
       return null;
     }
 
+    const homeAuthorization = submittedHome ? submittedHome.authorization : botHomeAuthorization;
+    if (homeAuthorization === null) {
+      setThreadComposerError(threadKey, resolve(BOT_HOME_AUTHORIZATION_SYNCING));
+      return null;
+    }
     if (beforeDispatch !== undefined) {
       const response = await beforeDispatch(
         text,
@@ -994,6 +1017,7 @@ export function useThreadComposerState(input: {
       text,
       attachments,
       context: draft.context,
+      ...botHomeOutboxFields(sendBotControlled, homeAuthorization),
       ...(sendBotControlled
         ? {}
         : {
@@ -1076,6 +1100,14 @@ export function useThreadComposerState(input: {
       return null;
     }
     const thread = selectedThreadShell;
+    const homeAuthorization = captureBotHomeSendAuthorization(home, thread);
+    if (homeAuthorization === null) {
+      setThreadComposerError(
+        scopedThreadKey(thread.environmentId, thread.id),
+        resolve(BOT_HOME_AUTHORIZATION_SYNCING),
+      );
+      return null;
+    }
     // Goal commands belong to the thread itself, not the model or modes picked in the draft.
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
     const modelSelection = resolveThreadModelSelection(serverConfig, thread);
@@ -1100,7 +1132,10 @@ export function useThreadComposerState(input: {
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text,
-      restoreToDraft: false,
+      ...(homeAuthorization ? {} : { restoreToDraft: false }),
+      ...(hasBotExecutionAuthority(thread.id, thread.botAssigned === true)
+        ? { botHomeAuthorization: homeAuthorization ?? null }
+        : {}),
       attachments: [],
       modelSelection,
       runtimeMode: thread.runtimeMode,
@@ -1197,6 +1232,7 @@ export function useThreadComposerState(input: {
     },
     onNativePasteText,
     onRemoveDraftImage,
+    botHomeAuthorization,
     onSendMessage,
     onSendCommand,
     sideChatUnavailableReason,

@@ -70,6 +70,10 @@ The authority boundary is separate from clearing context. [Orchestrator](../../a
 
 An assignment grants execution authority, not ownership. Project revocation or Bot deletion detaches the ordinary thread and restores its settings; only threads with positive Bot origin enter the deletion fence, even when a Worker points back to an ordinary origin. Keep workspace guards at the host boundary: private, stale, and unauthorized Bot scopes must not gain Git, scripts or worktree execution through a client shortcut or direct call. A database with assignments must keep them fail-closed with Bots off.
 
+## Home execution boundary
+
+Codey v3 `full-access` is workspace-bound. Only interactive Home can negotiate `strictHostAccess` v4 against its actual provider; Plan always starts in the strict v1 read-only lane. Grants, revocations, and mode changes fence the previous session before the next turn starts. Keep this fence across the registry, session manager, and ACP launch attestation: until teardown is confirmed, queued messages and cached or resumable provider sessions must not cross the boundary. Workspace controls and non-Home sessions do not follow an interactive Home host grant.
+
 ## Home thread references
 
 [Home reference admission](../../apps/server/src/y3-bots/BotThreadReferences.ts) binds a verified composer chip to an ordinary same-host thread and its current authorization. Keep the [provider projection](../../packages/shared/src/composerContextReferences.ts) on that path: Home's `<t3_context>` gets opaque reference guidance, not the ordinary locator or transcript. A read grant never implies a delivery grant; revocation is permanent for that reference. The target may receive the idempotent handoff, but Home receipts and verdicts remain passive. Coordinator writes require Execution in both the running turn and the current Home, independently of the Bot's permission ceiling.

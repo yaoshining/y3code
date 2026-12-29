@@ -23,6 +23,23 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import { type WindowsKillJob, windowsKillJob } from "./windowsJob.ts";
 
+export interface AgentScopeWithProcessObservation extends AgentScopeShape {
+  readonly observeDetachedAcpGroups?: (threadId: string) => {
+    readonly stop: () => void;
+    readonly confirmedExited: () => boolean;
+  };
+}
+
+export function detachedAcpGroupExited(pgid: number): boolean {
+  if (!Number.isSafeInteger(pgid) || pgid <= 1) return false;
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException | undefined)?.code === "ESRCH";
+  }
+}
+
 const AGENT_SLICE = "app-t3code-agents.slice";
 // Owns every agent slice and competes with the server's unit or scope under app.slice.
 const AGENTS_PARENT_SLICE = "app-t3code.slice";
@@ -134,19 +151,35 @@ export const make = Effect.gen(function* () {
   if (platform === "darwin") {
     const clock = yield* Clock.Clock;
     const roots = new Map<number, AgentProcess>();
+    const observers = new Map<string, Set<Set<number>>>();
     return {
       ...AgentScope.defaultValue(),
+      observeDetachedAcpGroups(threadId) {
+        const groups = new Set<number>();
+        const subscriptions = observers.get(threadId) ?? new Set<Set<number>>();
+        subscriptions.add(groups);
+        observers.set(threadId, subscriptions);
+        return {
+          stop: () => {
+            subscriptions.delete(groups);
+            if (subscriptions.size === 0) observers.delete(threadId);
+          },
+          confirmedExited: () => groups.size > 0 && [...groups].every(detachedAcpGroupExited),
+        };
+      },
       processes: {
         roots,
         register(pid, agent, threadId) {
           const entry = { agent, threadId, registeredAt: clock.currentTimeMillisUnsafe() };
           roots.set(pid, entry);
+          if (agent === "acp" && threadId !== undefined && Number.isSafeInteger(pid) && pid > 1)
+            for (const groups of observers.get(threadId) ?? []) groups.add(pid);
           return () => {
             if (roots.get(pid) === entry) roots.delete(pid);
           };
         },
       },
-    } satisfies AgentScopeShape;
+    } satisfies AgentScopeWithProcessObservation;
   }
   if (platform !== "linux") return AgentScope.defaultValue();
 

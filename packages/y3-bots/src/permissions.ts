@@ -1,6 +1,7 @@
 import {
   evaluateBotIsolation,
   evaluateCodeyBotMode,
+  supportsCodeyBotHostAccess,
   type BotPermissionCeiling,
   type BotProviderCapabilities,
   type BotProviderCapabilityReason,
@@ -20,9 +21,16 @@ export function evaluateBotProviderCapability(input: {
   readonly ceiling: BotPermissionCeiling;
   readonly requestedCeiling?: BotPermissionCeiling | undefined;
   readonly externalMcpRequested?: boolean;
+  readonly hostAccess?: boolean;
   readonly gatewayAvailable?: boolean;
 }): "supported" | BotProviderCapabilityReason {
   const { provider, capabilities, ceiling } = input;
+  if (
+    input.hostAccess &&
+    (provider?.driver !== "codey" || !supportsCodeyBotHostAccess(capabilities))
+  )
+    return "host_access_unsupported";
+  if (input.hostAccess && ceiling !== "full-access") return "full_access_required";
   if (!provider?.enabled || !provider.installed) return "provider_unavailable";
   const authState =
     capabilities?.authState !== "network_error" && provider.auth?.status === "unauthenticated"
@@ -31,10 +39,12 @@ export function evaluateBotProviderCapability(input: {
   if (authState === "unauthenticated") return "provider_unauthenticated";
   if (authState === "network_error") return "provider_network_error";
   if (provider.status === "error") return "provider_unavailable";
-  const isolation = evaluateBotIsolation(capabilities);
+  if (provider.driver === "claudeAgent" && ceiling !== "read-only")
+    return "non_readonly_unsupported";
+  const isolation = input.hostAccess ? "supported" : evaluateBotIsolation(capabilities);
   const requested = input.requestedCeiling;
   const codeyMode =
-    provider.driver === "codey"
+    provider.driver === "codey" && !input.hostAccess
       ? evaluateCodeyBotMode(
           capabilities,
           requested !== undefined &&
@@ -50,7 +60,11 @@ export function evaluateBotProviderCapability(input: {
   if (isolation !== "supported") return isolation;
   if (input.externalMcpRequested && !input.gatewayAvailable) return "bot_mcp_gateway_unavailable";
   if (codeyMode !== "supported") return codeyMode;
-  if (provider.driver === "codey" && capabilities?.strictPermissions !== undefined) {
+  if (
+    !input.hostAccess &&
+    provider.driver === "codey" &&
+    capabilities?.strictPermissions !== undefined
+  ) {
     const effectiveMode = evaluateCodeyBotMode(capabilities, ceiling);
     if (effectiveMode !== "supported") return effectiveMode;
   }
