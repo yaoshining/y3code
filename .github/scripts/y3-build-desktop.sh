@@ -15,12 +15,15 @@ tmp="$RUNNER_TEMP"
 if [[ "$PLATFORM" == win ]]; then
   tmp="$(cygpath -u "$RUNNER_TEMP")"
   export T3CODE_DESKTOP_KEEP_STAGE=true Y3CODE_WINDOWS_SKIP_PREPARED_CACHE=true
-  export PYTHON="$(command -v python.exe)"
+  export PATH="$HOME/.vite-plus/bin:$PWD/node_modules/.bin:$PATH"
+  # Python used by native Windows node-gyp must be an actual Windows path,
+  # not Git Bash's /c/... representation or a Microsoft Store alias.
+  : "${PYTHON:?Resolve native Windows Python in the preceding PowerShell step}"
   export npm_config_python="$PYTHON"
 fi
 output="$tmp/y3-desktop-package"
 dest="$tmp/y3-desktop-artifact"
-args=(--platform "$PLATFORM" --target "$PACKAGE_FORMAT" --arch "$ARCH" --version "$VERSION" --output-dir "$output")
+args=(--platform "$PLATFORM" --target "$PACKAGE_FORMAT" --arch "$ARCH" --build-version "$VERSION" --output-dir "$output")
 export T3CODE_DESKTOP_UPDATE_REPOSITORY=yaoshining/y3code
 
 umask 077
@@ -28,7 +31,7 @@ cleanup() { rm -f "$tmp/y3-notary-key.p8" "$tmp/y3-macos.provisionprofile"; }
 trap cleanup EXIT
 case "$PLATFORM" in
   mac)
-    require CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_CONTENT APPLE_API_KEY_ID APPLE_API_ISSUER T3CODE_APPLE_TEAM_ID MACOS_PROVISIONING_PROFILE
+    require CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_CONTENT APPLE_API_KEY_ID APPLE_API_ISSUER T3CODE_APPLE_TEAM_ID MACOS_PROVISIONING_PROFILE T3CODE_CLERK_PASSKEY_RP_DOMAINS
     printf '%s' "$APPLE_API_KEY_CONTENT" > "$tmp/y3-notary-key.p8"
     export APPLE_API_KEY="$tmp/y3-notary-key.p8"
     printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 -D > "$tmp/y3-macos.provisionprofile"

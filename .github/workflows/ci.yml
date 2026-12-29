@@ -28,6 +28,7 @@ jobs:
         with:
           sparse-checkout: |
             /.github/scripts/y3-*
+            /scripts/lib/update-manifest.ts
             /docs/operations/y3-release-notes.md
           sparse-checkout-cone-mode: false
           persist-credentials: false

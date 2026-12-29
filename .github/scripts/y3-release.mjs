@@ -37,12 +37,12 @@ const STABLE_TAG = new RegExp(
 );
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const RELEASE_EXT = /\.(?:dmg|zip|exe|AppImage|deb|apk|blockmap|yml)$/u;
-const REQUIRED_PLATFORM_FILES = [
-  "latest.yml",
-  "latest-mac.yml",
-  "latest-linux.yml",
-  "latest-linux-arm64.yml",
-];
+const REQUIRED_PLATFORM_FILES = {
+  "latest.yml": ["x64.exe", "arm64.exe"],
+  "latest-mac.yml": ["x64.zip", "arm64.zip"],
+  "latest-linux.yml": ["x64.AppImage"],
+  "latest-linux-arm64.yml": ["arm64.AppImage"],
+};
 
 export function releaseIdentity({ tag, revision }) {
   if (!STABLE_TAG.test(tag)) throw new Error("A stable release tag must be vMAJOR.MINOR.PATCH.");
@@ -76,6 +76,23 @@ export function androidVersionCode(version, base) {
     throw new Error("Android versionCode exceeds its monotonic or Play bounds.");
   }
   return code;
+}
+
+export function parseAndroidSigningCertificate(output) {
+  if (/certificate DN:.*CN=Android Debug/i.test(output)) {
+    throw new Error("Debug certificates may not sign formal releases.");
+  }
+  const hashes = new Set();
+  for (const line of output.split(/\r?\n/u)) {
+    const match =
+      /^(?:Signer #\d+|V[123][^:]*Signer):? certificate SHA-256 digest: ([a-fA-F0-9]{64})$/u.exec(
+        line,
+      );
+    if (match) hashes.add(match[1].toLowerCase());
+  }
+  if (hashes.size !== 1)
+    throw new Error("Expected exactly one Android signing certificate digest.");
+  return [...hashes][0];
 }
 
 async function assetFiles(dir) {
@@ -122,11 +139,32 @@ async function sha256(path) {
 
 export async function writeManifest(dir, identity, { notesMarkdown, publishedAt }) {
   const files = await assetFiles(dir);
-  for (const file of REQUIRED_PLATFORM_FILES) {
+  // Reuse the updater merge parser so the release gate validates actual file
+  // references and bytes, not just a plausible version string.
+  const { parseUpdateManifest } = await import("../../scripts/lib/update-manifest.ts");
+  for (const [file, required] of Object.entries(REQUIRED_PLATFORM_FILES)) {
     if (!files.includes(file)) throw new Error("Missing required updater feed: " + file);
-    const feed = await readFile(join(dir, file), "utf8");
-    if (!feed.split(/\r?\n/u).some((line) => line.trim() === "version: " + identity.version)) {
+    const raw = await readFile(join(dir, file), "utf8");
+    const manifest = parseUpdateManifest(raw, file, "Y3");
+    if (manifest.version !== identity.version)
       throw new Error("Incorrect updater version in " + file);
+    for (const item of manifest.files) {
+      const name = item.url;
+      if (!SAFE_NAME.test(name) || !files.includes(name))
+        throw new Error("Missing updater asset: " + name);
+      const sha = createHash("sha512");
+      for await (const data of createReadStream(join(dir, name))) sha.update(data);
+      if (
+        item.sha512 !== sha.digest("base64") ||
+        item.size !== (await stat(join(dir, name))).size
+      ) {
+        throw new Error("Updater digest or size mismatch: " + name);
+      }
+    }
+    for (const suffix of required) {
+      if (!manifest.files.some(({ url }) => url.endsWith("-" + suffix))) {
+        throw new Error("Missing updater architecture: " + suffix + " in " + file);
+      }
     }
   }
   const releaseUrl = "https://github.com/" + REPOSITORY + "/releases/tag/" + identity.tag;
@@ -177,6 +215,12 @@ async function cli() {
   const [action, ...args] = process.argv.slice(2);
   if (action === "android-version-code") {
     console.log(androidVersionCode(...args));
+    return;
+  }
+  if (action === "android-cert") {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    console.log(parseAndroidSigningCertificate(Buffer.concat(chunks).toString("utf8")));
     return;
   }
   const identity = releaseIdentity({
