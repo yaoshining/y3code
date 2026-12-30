@@ -323,6 +323,7 @@ const harness = (
   config: ServerConfig.ServerConfig["Service"],
   options?: {
     readonly dispatchCrash?: "before" | "after";
+    readonly rejectBotDispatch?: () => boolean;
     readonly beforeHomeModelDispatch?: (command: {
       readonly commandId: CommandId;
       readonly threadId: ThreadId;
@@ -573,6 +574,13 @@ const harness = (
           : threads.dispatch(command),
       sendToThread: (input) => {
         if (!input.commandId.startsWith("y3-bot-run:")) return threads.sendToThread(input);
+        if (options?.rejectBotDispatch?.())
+          return Effect.fail(
+            new Orchestrator.OrchestratorDispatchError({
+              commandId: input.commandId,
+              commandType: "message.dispatch",
+            }),
+          );
         const cut = Effect.die(`Test crash ${crash} dispatch`);
         return Effect.sync(() => dispatches.push(input.commandId)).pipe(
           Effect.andThen(crash === "before" ? cut : threads.sendToThread(input)),
@@ -4240,6 +4248,135 @@ it.effect(
           yield* sql`SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ${before.homeThreadId}`,
         ).toHaveLength(1);
       }).pipe(Effect.provide(restarted.layer), Effect.scoped);
+    }).pipe(Effect.provide(node)),
+);
+
+it.effect(
+  "reports the latest Job outcome after manual recovery and a later coordinator failure",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* makeConfig;
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      let rejectDispatch = false;
+      let jobModelAvailable = true;
+      const runtime = harness(config, {
+        adapters: [scripted(0, config.baseDir, turns), scripted(2, config.baseDir, turns)],
+        rejectBotDispatch: () => rejectDispatch,
+        providerEnabled: (id) => id !== models[2].providerInstanceId || jobModelAvailable,
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* getBots;
+        const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const server = yield* McpServer.McpServer;
+        const hostId = yield* identity.getEnvironmentId;
+        const {
+          bot,
+          chats: [home],
+        } = yield* bots.create({ ...botInput(hostId), permissionCeiling: "approval-required" });
+        const job = yield* bots.createChat({
+          botId: bot.id,
+          title: "Recover a failed Job",
+          modelSelection: models[2],
+        });
+        yield* threads.dispatch(nativeMessage(home!.threadId, "recover-job-origin"));
+        yield* worker.drain();
+        const credential = (yield* sessions.read(home!.threadId))!;
+        const invoke = coordinatorTool(server, hostId, {
+          threadId: home!.threadId,
+          providerInstanceId: models[0].providerInstanceId,
+          providerSessionId: credential.providerSessionId,
+        });
+        const jobInput = { botId: bot.id, chatId: job.id };
+        const sendJob = (key: string) =>
+          invoke("y3_bot_send_job_message", {
+            chatId: job.id,
+            text: "Check the workspace",
+            idempotencyKey: key,
+          });
+        const expectStatus = Effect.fnUntraced(function* (
+          status: "failed" | "completed" | "blocked",
+          result: "failed" | "completed",
+          summary: string,
+          blockedReason?: "model_unavailable",
+        ) {
+          const detail = (yield* bots.get({ botId: bot.id })).jobSessions?.find(
+            ({ chatId }) => chatId === job.id,
+          );
+          expect(detail).toMatchObject({ status, latestResult: { status: result, summary } });
+          expect(detail?.blockedReason).toBe(blockedReason);
+          expect(
+            (yield* invoke("y3_bot_get_job_status", { chatId: job.id })).structuredContent,
+          ).toMatchObject({
+            job: { taskStatus: status },
+            session: detail,
+            runStatus: result,
+            latestSummary: summary,
+          });
+        });
+        const recoverManually = Effect.fnUntraced(function* (key: string) {
+          yield* TestClock.adjust("1 millis");
+          yield* bots.sendChatMessage({
+            ...jobInput,
+            clientRequestId: BotClientRequestId.make(key),
+            text: "Retry the workspace check manually",
+          });
+          yield* worker.drain();
+          const started = turns.findLast(({ turn }) => turn.threadId === job.threadId)!;
+          yield* finishTurn(started, "Workspace check passed");
+          yield* waitFor(
+            job.threadId,
+            0,
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === started.turn.runId &&
+              event.payload.status === "completed",
+          );
+          yield* worker.drain();
+          yield* expectStatus("completed", "completed", "The Job Chat run completed.");
+          return started.turn.runId;
+        });
+
+        rejectDispatch = true;
+        expect((yield* sendJob("initial-coordinator-failure")).structuredContent).toMatchObject({
+          status: "failed",
+        });
+        yield* expectStatus("failed", "failed", "Unable to dispatch the Bot run.");
+        rejectDispatch = false;
+        const recoveredRunId = yield* recoverManually("first-manual-retry");
+        expect((yield* bots.listRuns(jobInput)).items).toHaveLength(1);
+
+        yield* TestClock.adjust("1 millis");
+        rejectDispatch = true;
+        expect((yield* sendJob("later-coordinator-failure")).structuredContent).toMatchObject({
+          status: "failed",
+        });
+        yield* TestClock.adjust("1 millis");
+        yield* bots.renameChat({ ...jobInput, title: "Recovered Job with a later failure" });
+        expect(yield* threads.getThreadShell(job.threadId)).toMatchObject({
+          title: "Recovered Job with a later failure",
+          latestRunId: recoveredRunId,
+          status: "completed",
+        });
+        yield* expectStatus("failed", "failed", "Unable to dispatch the Bot run.");
+
+        yield* TestClock.adjust("1 millis");
+        rejectDispatch = false;
+        jobModelAvailable = false;
+        expect((yield* sendJob("model-unavailable")).structuredContent).toMatchObject({
+          status: "failed",
+        });
+        yield* expectStatus(
+          "blocked",
+          "failed",
+          "The Job Chat model is unavailable.",
+          "model_unavailable",
+        );
+        jobModelAvailable = true;
+        yield* recoverManually("second-manual-retry");
+      }).pipe(Effect.provide(withCoordinatorTools(runtime)), Effect.scoped);
     }).pipe(Effect.provide(node)),
 );
 

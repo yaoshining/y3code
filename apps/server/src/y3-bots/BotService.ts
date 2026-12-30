@@ -4437,25 +4437,46 @@ const make = Effect.gen(function* () {
             : "workspace",
     };
   });
-  const jobSessionSummary = Effect.fn("BotService.jobSessionSummary")(function* (
+  const jobSessionState = Effect.fn("BotService.jobSessionState")(function* (
     bot: BotRecord,
     chat: BotStore.StoredBotChat,
     activity: Effect.Success<ReturnType<typeof coordinatorActivity>>,
-    includeHostReview = false,
-  ): Effect.fn.Return<BotJobSessionSummary, Y3BotsError> {
+    includeHostReview: boolean,
+  ) {
     const shell = activity.shells.find((entry) => entry.chat.id === chat.id)?.shell;
     const liveRuns = activity.runs.filter(
       (run) => run.chatId === chat.id && run.workerId === undefined,
     );
     const tracked = liveRuns.find(BotAutomations.isActiveBotRun);
-    const pendingRequestCount = activity.requests.filter(
-      (request) => request.chatId === chat.id,
-    ).length;
+    const pendingRequests = activity.requests.filter((request) => request.chatId === chat.id);
     const jobWorkers = activity.workers.filter((row) => row.chatId === chat.id);
     const {
       items: [latest],
     } = yield* runStore.pageRuns({ botId: bot.id, chatId: chat.id, limit: 1 });
-    const latestResult = yield* runStore.latestJobResult(bot.id, chat.id);
+    const botOutcomeAt = latest?.finishedAt ?? latest?.updatedAt;
+    const nativeCompletedAt = shell?.latestRunCompletedAt;
+    const nativeOutcomeAt =
+      nativeCompletedAt == null ? undefined : DateTime.formatIso(nativeCompletedAt);
+    // Thread metadata can change after a run ends, and Bot reconciliation can record an old finish late.
+    const nativeOutcome =
+      (shell?.status === "completed" || shell?.status === "failed") &&
+      shell.latestRunId !== null &&
+      shell.latestRunId !== latest?.nativeRunId &&
+      nativeOutcomeAt !== undefined &&
+      (botOutcomeAt === undefined ||
+        (nativeOutcomeAt > botOutcomeAt &&
+          (shell.latestRunRequestedAt == null ||
+            DateTime.formatIso(shell.latestRunRequestedAt) >= botOutcomeAt)))
+        ? {
+            status: shell.status,
+            at: nativeOutcomeAt,
+            summary:
+              shell.status === "completed"
+                ? "The Job Chat run completed."
+                : (shell.lastError?.slice(0, 512) ?? "The Job Chat run failed."),
+          }
+        : undefined;
+    const latestResult = nativeOutcome ?? (yield* runStore.latestJobResult(bot.id, chat.id));
     const origin =
       chat.projectId === undefined || chat.projectId.startsWith(BOT_BACKING_PROJECT_PREFIX)
         ? { workspaceMode: "bot_workspace" as const }
@@ -4480,7 +4501,8 @@ const make = Effect.gen(function* () {
         ? "workspace_unavailable"
         : bot.status !== "active" && controlState === "open"
           ? `bot_${bot.status}`
-          : shell?.activeRunId == null &&
+          : nativeOutcome === undefined &&
+              shell?.activeRunId == null &&
               liveRuns.length === 0 &&
               (latest?.waitingReason === "model_unavailable" ||
                 latest?.waitingReason === "authorization_revoked" ||
@@ -4497,7 +4519,7 @@ const make = Effect.gen(function* () {
             ? "paused"
             : blockedReason !== undefined
               ? "blocked"
-              : pendingRequestCount > 0 ||
+              : pendingRequests.length > 0 ||
                   tracked?.status === "needs_you" ||
                   jobWorkers.some(({ status }) => status === "needs_you")
                 ? "needs_you"
@@ -4509,12 +4531,13 @@ const make = Effect.gen(function* () {
                       liveRuns.some(({ status }) => status === "queued") ||
                       jobWorkers.some(({ status }) => status === "queued")
                     ? "queued"
-                    : latest?.status === "failed" || shell?.status === "failed"
-                      ? "failed"
-                      : latest?.status === "completed" || shell?.status === "completed"
-                        ? "completed"
-                        : "idle";
-    return {
+                    : (nativeOutcome?.status ??
+                      (latest?.status === "failed" || shell?.status === "failed"
+                        ? "failed"
+                        : latest?.status === "completed" || shell?.status === "completed"
+                          ? "completed"
+                          : "idle"));
+    const summary: BotJobSessionSummary = {
       ...origin,
       chatId: chat.id,
       threadId: chat.threadId,
@@ -4530,7 +4553,7 @@ const make = Effect.gen(function* () {
             latestProgress: { text: chat.latestProgressText, at: chat.latestProgressAt },
           }),
       ...(latestResult === undefined ? {} : { latestResult }),
-      pendingRequestCount,
+      pendingRequestCount: pendingRequests.length,
       activeWorkerCount: jobWorkers.filter(
         (row) => row.status === "queued" || BotAutomations.isActiveBotRun(row),
       ).length,
@@ -4549,26 +4572,41 @@ const make = Effect.gen(function* () {
           .at(-1) ?? chat.updatedAt,
       archivedAt: chat.archivedAt,
     };
+    return {
+      summary,
+      jobWorkers,
+      pendingRequests,
+      runStatus:
+        pendingRequests.length > 0
+          ? ("needs_you" as const)
+          : shell?.activeRunId != null
+            ? ("running" as const)
+            : (tracked?.status ??
+              liveRuns[0]?.status ??
+              nativeOutcome?.status ??
+              latest?.status ??
+              null),
+      latestSummary:
+        nativeOutcome?.summary ?? latest?.resultSummary ?? latest?.errorMessage ?? null,
+    };
   });
+  const jobSessionSummary = (
+    bot: BotRecord,
+    chat: BotStore.StoredBotChat,
+    activity: Effect.Success<ReturnType<typeof coordinatorActivity>>,
+    includeHostReview = false,
+  ) =>
+    jobSessionState(bot, chat, activity, includeHostReview).pipe(
+      Effect.map(({ summary }) => summary),
+    );
   const coordinatorJobStatus = Effect.fn("BotService.coordinatorJobStatus")(function* (
     bot: BotRecord,
     chat: BotStore.StoredBotChat,
     activity: Effect.Success<ReturnType<typeof coordinatorActivity>>,
   ) {
-    const { items: runs } = yield* runStore.pageRuns({
-      botId: chat.botId,
-      chatId: chat.id,
-      limit: 1,
-    });
-    const shell = activity.shells.find((entry) => entry.chat.id === chat.id)?.shell;
-    const liveRuns = activity.runs.filter(
-      (run) => run.chatId === chat.id && run.workerId === undefined,
-    );
-    const pendingRequests = activity.requests.filter((request) => request.chatId === chat.id);
-    const latestRun = runs[0];
     const { id, title, threadId, status } = chat;
-    const jobWorkers = activity.workers.filter((row) => row.chatId === id);
-    const summary = yield* jobSessionSummary(bot, chat, activity);
+    const { summary, jobWorkers, pendingRequests, runStatus, latestSummary } =
+      yield* jobSessionState(bot, chat, activity, false);
     return {
       job: {
         id,
@@ -4580,14 +4618,8 @@ const make = Effect.gen(function* () {
         ...(summary.projectId === undefined ? {} : { projectId: summary.projectId }),
       },
       session: summary,
-      runStatus:
-        pendingRequests.length > 0
-          ? ("needs_you" as const)
-          : shell?.activeRunId != null
-            ? ("running" as const)
-            : ((liveRuns.find(BotAutomations.isActiveBotRun) ?? liveRuns[0] ?? latestRun)?.status ??
-              null),
-      latestSummary: latestRun?.resultSummary ?? latestRun?.errorMessage ?? null,
+      runStatus,
+      latestSummary,
       pendingRequests,
       workers: jobWorkers.map(({ id, title, status }) => ({ id, title, status })),
     };
