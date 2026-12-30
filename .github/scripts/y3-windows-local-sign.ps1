@@ -1,5 +1,5 @@
-# Local OSS publisher signature. The private key and temporary trust anchor are
-# used only on GitHub-hosted ephemeral Windows runners, never user machines.
+# Local OSS publisher signature. The private key is held only on GitHub-hosted
+# ephemeral Windows runners. Neither runner nor user trust stores are modified.
 param(
   [Parameter(Mandatory = $true)][ValidateSet('Prepare','Sign','Verify','Cleanup')][string]$Action,
   [string]$PePath
@@ -24,7 +24,6 @@ if ($Action -eq 'Prepare') {
   $pfxBytes = [Convert]::FromBase64String($env:Y3_WINDOWS_SIGNING_PFX_BASE64)
   $password = ConvertTo-SecureString $env:Y3_WINDOWS_SIGNING_PFX_PASSWORD -AsPlainText -Force
   $pfx = Join-Path $env:RUNNER_TEMP 'y3-local-release.pfx'
-  $cer = Join-Path $env:RUNNER_TEMP 'y3-local-release.cer'
   try {
     [IO.File]::WriteAllBytes($pfx, $pfxBytes)
     $candidate = Get-PfxData -FilePath $pfx -Password $password
@@ -45,14 +44,11 @@ if ($Action -eq 'Prepare') {
     foreach ($store in @('My','Root')) {
       if (Test-Path "Cert:\CurrentUser\$store\$thumb") { throw 'Signing certificate unexpectedly already exists on runner.' }
     }
-    # Write cleanup marker before importing anything. The current-user root is
-    # used solely to verify Authenticode integrity on this disposable runner.
-    # No trust store changes or root CA installation are performed on clients.
+    # Write cleanup marker before importing the project key into My.
+    # Do not import a self-signed root into either the runner or user trust store.
     Set-Content -LiteralPath $marker -Value $thumb -NoNewline
     $cert = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
     Require-Fingerprint $cert
-    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
-    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
     "Y3_WINDOWS_SIGNER_THUMBPRINT=$thumb" >> $env:GITHUB_ENV
     $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
     $tools = Get-ChildItem -LiteralPath "$([Environment]::GetFolderPath('ProgramFilesX86'))\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
@@ -63,7 +59,7 @@ if ($Action -eq 'Prepare') {
     if (!$tool) { throw 'Windows SDK signtool.exe not found.' }
     "Y3_WINDOWS_SIGNTOOL=$($tool.FullName)" >> $env:GITHUB_ENV
   } finally {
-    Remove-Item -LiteralPath $pfx,$cer -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
   }
   return
 }
@@ -71,13 +67,8 @@ if ($Action -eq 'Cleanup') {
   if (Test-Path -LiteralPath $marker) {
     $thumb = Get-Content -LiteralPath $marker -Raw
     if ($thumb -notmatch '^[A-Fa-f0-9]{40}$') { throw 'Invalid cleanup marker.' }
-    foreach ($store in @('My','Root')) {
-      $item = "Cert:\CurrentUser\$store\$thumb"
-      if (Test-Path $item) {
-        if ($store -eq 'My') { Remove-Item -LiteralPath $item -DeleteKey -Force }
-        else { Remove-Item -LiteralPath $item -Force }
-      }
-    }
+    $item = "Cert:\CurrentUser\My\$thumb"
+    if (Test-Path $item) { Remove-Item -LiteralPath $item -DeleteKey -Force }
     Remove-Item -LiteralPath $marker -Force
   }
   return
@@ -86,13 +77,79 @@ if (-not $PePath -or -not (Test-Path -LiteralPath $PePath -PathType Leaf)) { thr
 if ($env:Y3_WINDOWS_SIGNER_THUMBPRINT -notmatch '^[a-fA-F0-9]{40}$') { throw 'Missing local signing identity.' }
 $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$env:Y3_WINDOWS_SIGNER_THUMBPRINT"
 Require-Fingerprint $certificate
-if ($Action -eq 'Sign') {
-  # Sign before electron-builder computes updater digests and blockmaps.
-  & $env:Y3_WINDOWS_SIGNTOOL sign /sha1 $certificate.Thumbprint /s My /fd SHA256 $PePath
-  if ($LASTEXITCODE -ne 0) { throw 'Local Authenticode signing failed.' }
+
+# WinVerifyTrust with WTD_UI_NONE and no online revocation requests validates
+# the actual PE digest and Authenticode signature without trusting its root.
+# For this explicitly self-signed, pinned leaf the only expected failure is
+# CERT_E_UNTRUSTEDROOT. Bad digest, missing signature, expiry, usage and other
+# policy failures are not accepted. The smoke test mutates a signed PE.
+if (-not ('Y3LocalWinTrust' -as [type])) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Y3LocalWinTrust {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  struct FileInfo {
+    public uint cbStruct;
+    [MarshalAs(UnmanagedType.LPWStr)] public string filePath;
+    public IntPtr fileHandle;
+    public IntPtr knownSubject;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct TrustData {
+    public uint cbStruct;
+    public IntPtr policyCallbackData, sipClientData;
+    public uint uiChoice, revocationChecks, unionChoice;
+    public IntPtr fileInfo;
+    public uint stateAction;
+    public IntPtr stateData, urlReference;
+    public uint provFlags, uiContext;
+    public IntPtr signatureSettings;
+  }
+  [DllImport("wintrust.dll", ExactSpelling=true)]
+  static extern uint WinVerifyTrust(IntPtr hwnd, ref Guid action, ref TrustData data);
+  public static uint Verify(string path) {
+    var file = new FileInfo { cbStruct=(uint)Marshal.SizeOf<FileInfo>(), filePath=path };
+    IntPtr memory=Marshal.AllocHGlobal(Marshal.SizeOf<FileInfo>());
+    Marshal.StructureToPtr(file,memory,false);
+    var data = new TrustData {
+      cbStruct=(uint)Marshal.SizeOf<TrustData>(), uiChoice=2, revocationChecks=0,
+      unionChoice=1, fileInfo=memory, stateAction=1, provFlags=0x1010
+    };
+    var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+    try { return WinVerifyTrust(new IntPtr(-1), ref action, ref data); }
+    finally {
+      data.stateAction=2;
+      WinVerifyTrust(new IntPtr(-1),ref action,ref data);
+      Marshal.DestroyStructure<FileInfo>(memory);
+      Marshal.FreeHGlobal(memory);
+    }
+  }
 }
-$actual = Get-AuthenticodeSignature -LiteralPath $PePath
-Require-Fingerprint $actual.SignerCertificate
-if ($actual.Status -ne 'Valid') { throw "Authenticode verification failed: $($actual.Status)" }
-& $env:Y3_WINDOWS_SIGNTOOL verify /pa /q $PePath
-if ($LASTEXITCODE -ne 0) { throw 'Authenticode signature integrity verification failed.' }
+'@
+}
+# The Windows SIP recognizes PE .dll extensions; a Node addon is a PE DLL
+# with another suffix. Sign/verify identical bytes as a temporary .dll, then
+# copy back only after successful validation.
+$working = $PePath
+$addon = [IO.Path]::GetExtension($PePath) -eq '.node'
+if ($addon) {
+  $working = Join-Path $env:RUNNER_TEMP ("y3-sign-addon-" + [Guid]::NewGuid() + ".dll")
+  Copy-Item -LiteralPath $PePath -Destination $working
+}
+try {
+  if ($Action -eq 'Sign') {
+    & $env:Y3_WINDOWS_SIGNTOOL sign /sha1 $certificate.Thumbprint /s My /fd SHA256 $working
+    if ($LASTEXITCODE -ne 0) { throw 'Local Authenticode signing failed.' }
+  }
+  $actual = Get-AuthenticodeSignature -LiteralPath $working
+  Require-Fingerprint $actual.SignerCertificate
+  $result = [Y3LocalWinTrust]::Verify($working)
+  if ($result -ne 0 -and $result -ne [uint32]2148204809) {
+    throw ('Authenticode integrity verification failed: 0x{0:X8}' -f $result)
+  }
+  if ($addon -and $Action -eq 'Sign') { Copy-Item -LiteralPath $working -Destination $PePath -Force }
+  if ($Action -eq 'Verify') { Write-Output (Fingerprint $actual.SignerCertificate) }
+} finally {
+  if ($addon) { Remove-Item -LiteralPath $working -Force -ErrorAction SilentlyContinue }
+}

@@ -198,7 +198,7 @@ jobs:
           AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ matrix.platform == 'win' && needs.plan.outputs.signing_policy == 'trusted' && secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME || '' }}
           AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ matrix.platform == 'win' && needs.plan.outputs.signing_policy == 'trusted' && secrets.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME || '' }}
         run: bash .github/scripts/y3-build-desktop.sh
-      - name: Remove temporary local Windows publisher key and verification trust
+      - name: Remove temporary local Windows publisher key
         if: always() && matrix.platform == 'win' && needs.plan.outputs.signing_policy == 'oss'
         shell: pwsh
         run: ./.github/scripts/y3-windows-local-sign.ps1 -Action Cleanup

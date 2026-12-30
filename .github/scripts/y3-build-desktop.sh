@@ -111,16 +111,16 @@ case "$PLATFORM" in
   win)
     native_installer="$(cygpath -w "${installers[0]}")"
     if [[ "$RELEASE_SIGNING_POLICY" == oss ]]; then
-      MSYS2_ARG_CONV_EXCL='*' pwsh -NoProfile -NonInteractive -File "$(cygpath -w "$PWD/.github/scripts/y3-windows-local-sign.ps1")" -Action Verify -PePath "$native_installer"
+      certificate="$(MSYS2_ARG_CONV_EXCL='*' pwsh -NoProfile -NonInteractive -File "$(cygpath -w "$PWD/.github/scripts/y3-windows-local-sign.ps1")" -Action Verify -PePath "$native_installer" | tr -d '\r')"
       signing_scheme=windows-self-signed
       trusted=false
     else
       signing_scheme=windows-trusted-signing
       trusted=true
+      # Trusted mode requires actual OS trust and configured publisher identity.
+      export Y3_VERIFY_WINDOWS_EXE="$native_installer"
+      certificate="$(pwsh -NoProfile -NonInteractive -Command '$sig=Get-AuthenticodeSignature -LiteralPath $env:Y3_VERIFY_WINDOWS_EXE; if ($sig.Status -ne "Valid") {throw "Invalid installer signature"}; if ($env:RELEASE_SIGNING_POLICY -eq "trusted" -and $sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ne $env:AZURE_TRUSTED_SIGNING_PUBLISHER_NAME) {throw "Unrecognized trusted publisher"}; $sig.SignerCertificate.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()' | tr -d '\r')"
     fi
-    # Use PowerShell's Authenticode verification of the actual final EXE.
-    export Y3_VERIFY_WINDOWS_EXE="$native_installer"
-    certificate="$(pwsh -NoProfile -NonInteractive -Command '$sig=Get-AuthenticodeSignature -LiteralPath $env:Y3_VERIFY_WINDOWS_EXE; if ($sig.Status -ne "Valid") {throw "Invalid installer signature"}; if ($env:RELEASE_SIGNING_POLICY -eq "trusted" -and $sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ne $env:AZURE_TRUSTED_SIGNING_PUBLISHER_NAME) {throw "Unrecognized trusted publisher"}; $sig.SignerCertificate.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()' | tr -d '\r')"
     [[ "$certificate" =~ ^[a-f0-9]{64}$ ]]
     if [[ "$RELEASE_SIGNING_POLICY" == oss ]]; then [[ "$certificate" == "$(tr '[:upper:]' '[:lower:]' <<<"$Y3_WINDOWS_CERT_SHA256")" ]]; fi
     notarized=false
