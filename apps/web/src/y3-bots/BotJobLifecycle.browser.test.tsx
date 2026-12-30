@@ -43,7 +43,7 @@ import { AsyncResult } from "effect/reactivity";
 import { mSource } from "gt-react";
 import { createAssignedModelMenu } from "./BotThreadAssignmentDialog";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { deadlineStore } from "@t3tools/client-runtime/clock";
+import { deadlineStore, recordServerClock } from "@t3tools/client-runtime/clock";
 import {
   BearerConnectionRegistration,
   BearerConnectionTarget,
@@ -79,7 +79,7 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
-import { act, render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Render the real app above an in-process environment.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -1370,14 +1370,33 @@ it("blocks Host confirmation and narrows the displayed permission when the live 
   stack.use(answerRpc(methods.confirmJobHostAccess, confirm));
   await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
   const session = async () =>
-    page.elementLocator((await includes("Session permission").findElement()).closest("div")!);
+    page.elementLocator(
+      (await page.getByText("Session permission", { exact: true }).first().findElement()).closest(
+        "div",
+      )!,
+    );
+  const sidebarSession = async () =>
+    page.elementLocator(
+      (
+        await page
+          .elementLocator(document.querySelector('[aria-label="Bot details"]')!)
+          .getByText("Session permission", { exact: true })
+          .findElement()
+      ).closest("div")!,
+    );
   await expect.element((await session()).getByText("Full access", { exact: true })).toBeVisible();
+  await expect
+    .element((await sidebarSession()).getByText("Full access", { exact: true }))
+    .toBeVisible();
   await expect.element(confirmJobHost()).toBeEnabled();
   await act(() => updateBot({ permissionCeiling: "read-only" }));
   await expect
     .element(includes("This task needs Full access before it can run on the host."))
     .toBeVisible();
   await expect.element((await session()).getByText("Read-only", { exact: true })).toBeVisible();
+  await expect
+    .element((await sidebarSession()).getByText("Read-only", { exact: true }))
+    .toBeVisible();
   await expect.element(confirmJobHost()).toBeDisabled();
   expect(confirm).not.toHaveBeenCalled();
 });
@@ -1446,6 +1465,49 @@ it("gates Job Host confirmation on Plan, permission, exact intent and a live exp
     requestId: grant.requestId,
     expectedJobGeneration: 2,
   });
+});
+
+it("uses the Job host clock for expiry when the client clock is skewed", async () => {
+  await using stack = new AsyncDisposableStack();
+  using _timers = fakeTimers();
+  const now = Date.parse("2026-01-01T00:10:00.000Z");
+  vi.setSystemTime(now);
+  const { router, job, updateSessions } = await setup(stack, "job", false, false, {
+    jobHostProvider: "supported",
+  });
+  const grant = jobRequest({
+    requestedAt: new Date(now - 16 * 60_000).toISOString(),
+    expiresAt: new Date(now - 60_000).toISOString(),
+  });
+  const initial = jobSession(job, { activeHostGrant: grant });
+  updateSessions([initial]);
+  const confirm = vi.fn(() => Effect.succeed(grant));
+  stack.use(answerRpc(methods.confirmJobHostAccess, confirm));
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  const clock = (serverTimeMs: number | undefined) =>
+    recordServerClock(ENVIRONMENT_ID, {
+      serverTimeMs,
+      requestedAtMs: now,
+      receivedAtMs: now,
+    });
+  try {
+    await act(() => {
+      clock(now - 5 * 60_000);
+      updateSessions([{ ...initial, updatedAt: new Date(now).toISOString() }]);
+    });
+    await expect.element(confirmJobHost()).toBeEnabled();
+    await expect.element(includes("This request has expired.")).not.toBeInTheDocument();
+    await act(() => {
+      clock(now + 5 * 60_000);
+      updateSessions([{ ...initial, updatedAt: new Date(now + 1).toISOString() }]);
+    });
+    await expect.element(confirmJobHost()).toBeDisabled();
+    await expect.element(includes("This request has expired.")).toBeVisible();
+    await expect.element(button("Deny")).toBeEnabled();
+    expect(confirm).not.toHaveBeenCalled();
+  } finally {
+    clock(undefined);
+  }
 });
 
 it("revokes without a working provider probe and retries an unconfirmed teardown without sending", async () => {

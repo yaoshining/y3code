@@ -47,7 +47,7 @@ The effective scope is shown in Home Chat and Settings. **Plan (Workspace Read-O
 
 ### Follow Jobs from Bot Home
 
-Use **Task activity** to see progress, results, and pending requests and open a Job Chat. A Job runs in either the private **Bot workspace** or its named external project. Pausing stops work; resuming requires a new instruction and does not replay prior runs. Archived Jobs stay available in the **Archived** filter, where you can reopen them.
+Use **Task activity** to see progress, results, and pending requests and open a Job Chat. A Job runs in either the private **Bot workspace** or its named external project. Pausing requests work to stop. If interruption or teardown is unconfirmed, the Job remains blocked and its previous work may still be running; wait for Job Chat to confirm teardown before assuming work has stopped. Resuming requires a new instruction and does not replay prior runs. Archived Jobs stay available in the **Archived** filter, where you can reopen them.
 
 A Job may separately request Host access for one run. Review the exact prompt, reason, and host in **Task activity** or the Job Chat before confirming. Confirmation requires an idle Job, Full access, and Codey strict ACP v4 on the Job’s saved model; it is unavailable in Plan mode. The grant does not carry over to later runs or Workers. You can revoke it even when the provider is offline, as long as you can reach the Bot host. If revocation is unconfirmed, retry it before sending another message in that Job.
 

@@ -1278,6 +1278,7 @@ const downgradeWorkerSchemaToV8 = Effect.gen(function* () {
   yield* sql`DROP INDEX y3_bot_unpublished_worker_runs`;
   yield* sql`DROP INDEX y3_bot_published_worker_runs`;
   yield* sql`DROP INDEX y3_bot_unsettled_workers`;
+  yield* sql`DROP INDEX IF EXISTS y3_bot_runs_latest_job_result`;
   yield* sql`ALTER TABLE y3_bot_runs DROP COLUMN worker_id`;
   yield* sql`ALTER TABLE y3_bot_runs DROP COLUMN native_run_id`;
   yield* sql`ALTER TABLE y3_bot_runs DROP COLUMN root_message_id`;
@@ -1285,7 +1286,7 @@ const downgradeWorkerSchemaToV8 = Effect.gen(function* () {
   yield* sql`ALTER TABLE y3_bot_workers DROP COLUMN latest_followup_run_id`;
   yield* sql`ALTER TABLE y3_bot_workers DROP COLUMN authority_revoked`;
   yield* sql`ALTER TABLE y3_bot_chats DROP COLUMN revocation_generation`;
-  yield* sql`DELETE FROM y3_bot_migrations WHERE version = 9`;
+  yield* sql`DELETE FROM y3_bot_migrations WHERE version IN (9, 23)`;
 });
 
 it.effect("keeps v8 archived chat Workers revoked after upgrading and restoring the chat", () =>
@@ -1370,7 +1371,16 @@ it.effect("upgrades live v9 chat children and preserves their cascade targets", 
       yield* BotStore.migrate();
       expect(
         yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version DESC LIMIT 1`,
-      ).toEqual([{ version: 22 }]);
+      ).toEqual([{ version: 23 }]);
+      const plan = yield* sql<{ detail: string }>`EXPLAIN QUERY PLAN
+        SELECT status, COALESCE(result_summary, error_message, status) AS summary,
+          COALESCE(finished_at, updated_at) AS at FROM y3_bot_runs
+        WHERE bot_id = 'v9' AND chat_id = 'home' AND worker_id IS NULL
+          AND status IN ('completed', 'failed', 'stopped', 'skipped')
+        ORDER BY COALESCE(finished_at, updated_at) DESC, rowid DESC LIMIT 1`;
+      expect(plan.some(({ detail }) => detail.includes("y3_bot_runs_latest_job_result"))).toBe(
+        true,
+      );
       expect(yield* readChildren).toEqual([
         before[0],
         [
@@ -1476,7 +1486,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        Array.from({ length: 22 }, (_, index) => ({ version: index + 1 })),
+        Array.from({ length: 23 }, (_, index) => ({ version: index + 1 })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual({
         ...before.bot,

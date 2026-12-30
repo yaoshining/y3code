@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type {
   BotChat,
@@ -12,6 +13,7 @@ import { useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { useDeadlinePassed } from "../hooks/useDeadline";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { useQuietThreadShell } from "../state/entities";
 import { useEnvironment } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -100,7 +102,11 @@ function JobHostAccessRequest({
   const requested = grant.state === "requested" && !grant.teardownUnconfirmed;
   const revoking = grant.state === "revoking" || grant.teardownUnconfirmed;
   const deadline = Date.parse(grant.expiresAt);
-  const expired = useDeadlinePassed(requested ? deadline : null);
+  // Translate the host-issued timestamp to the client clock; the shared
+  // second tick also picks up a new offset after a reconnect or host wake.
+  const now = useNowSecond();
+  const clientDeadline = deadline - (toServerClock(environmentId, now) - now);
+  const expired = useDeadlinePassed(requested ? clientDeadline : null);
   const canConfirm = useAtomValue(y3Bots.confirmJobHostAccess.permissionAtom(environmentId));
   const canDeny = useAtomValue(y3Bots.denyJobHostAccess.permissionAtom(environmentId));
   const canRevoke = useAtomValue(y3Bots.revokeJobHostAccess.permissionAtom(environmentId));
@@ -147,7 +153,11 @@ function JobHostAccessRequest({
 
   async function run(action: "confirm" | "deny" | "revoke") {
     if (inFlight.current) return;
-    if (action === "confirm" && (!requested || blocker !== null || Date.now() >= deadline)) return;
+    if (
+      action === "confirm" &&
+      (!requested || blocker !== null || toServerClock(environmentId, Date.now()) >= deadline)
+    )
+      return;
     if (action === "deny" && (!requested || !canDeny)) return;
     if (action === "revoke" && (requested || !canRevoke)) return;
     inFlight.current = true;

@@ -1157,8 +1157,8 @@ function BotChatView({
                     ),
                   },
                   {
-                    id: "effective-ceiling",
-                    label: <T>Effective permission ceiling</T>,
+                    id: "session-permission",
+                    label: <T>Session permission</T>,
                     value: <BotPermissionLabel mode={sessionPermission.execution} />,
                   },
                 ]}

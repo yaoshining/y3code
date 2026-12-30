@@ -125,12 +125,12 @@ Host access for a Job SHALL require a task-level grant separate from Home's acce
 
 ### Requirement: Autonomous Home → Job Chat → Worker coordination
 
-Home SHALL coordinate project and standalone work without inheriting the Job Chat's workspace authority or automatically starting new Home turns.
+Home SHALL coordinate project and standalone work without inheriting the Job Chat's workspace authority; eligible milestones MAY trigger bounded autonomous Home turns only under the wakeup rules below.
 
 #### Scenario: Coordinate work from Home
 
 - **WHEN** the current Bot's Home calls the coordinator tools
-- **THEN** the host SHALL expose exactly ten coordination operations to interactive Home only: `y3_bot_list_projects`, `y3_bot_list_jobs`, `y3_bot_start_job`, `y3_bot_send_job_message`, `y3_bot_get_job_status`, `y3_bot_cancel_job`, `y3_bot_archive_job`, `y3_bot_read_referenced_thread`, `y3_bot_deliver_acceptance`, and `y3_bot_get_acceptance_status`
+- **THEN** the host SHALL expose eleven Home coordination operations: `y3_bot_list_projects`, `y3_bot_list_jobs`, `y3_bot_start_job`, `y3_bot_send_job_message`, `y3_bot_get_job_status`, `y3_bot_cancel_job`, `y3_bot_control_job`, `y3_bot_archive_job`, `y3_bot_read_referenced_thread`, `y3_bot_deliver_acceptance`, and `y3_bot_get_acceptance_status`; the separate `y3_bot_request_task_host_access` request-only tool MAY be exposed to eligible interactive Home and live Jobs outside Plan, never to Workers or autonomous Home wakeups
 - **AND** it SHALL re-check authority for every call and deduplicate retried start and follow-up requests
 - **AND** a project Job SHALL require an explicitly authorized project, while a standalone `bot_workspace` Job SHALL use the Bot's private workspace without an external project grant
 - **AND** only project Jobs SHALL delegate Workers, which SHALL stay in that chat's project; Job Chats, Workers, and assigned ordinary threads SHALL NOT get the Home tools.
@@ -143,11 +143,13 @@ Home SHALL coordinate project and standalone work without inheriting the Job Cha
 - **AND** it SHALL reject writes unless both the calling turn and the current Home allow execution; an effectively read-only Home SHALL NOT gain execution authority
 - **AND** Plan mode SHALL allow scoped reads but block Job dispatch, follow-up, cancellation, archival, and acceptance delivery.
 
-#### Scenario: Report without starting Home work
+#### Scenario: Report with bounded milestone wakeup
 
-- **WHEN** Job Chat work completes, fails or needs owner action
+- **WHEN** Job Chat work completes, fails, is blocked or needs owner action
 - **THEN** Home SHALL show a durable, deduplicated report card with the affected job and status
-- **AND** reports SHALL NOT enqueue a Home prompt, generate a Home run, or answer an approval.
+- **AND** progress-only reports SHALL NOT wake Home; eligible milestones MAY enqueue a coalesced server-generated structured status prompt only while Home is idle and the original Job control generation and project authorization still match
+- **AND** at most two autonomous coordination cycles per originating Home message MAY use execution policy; cycle three and later SHALL use a read-only recap, as SHALL Plan/read-only Home
+- **AND** a wakeup SHALL NOT echo raw assistant output, grant Host access or answer an approval.
 
 ### Requirement: Scoped Home thread references and acceptance handoff
 

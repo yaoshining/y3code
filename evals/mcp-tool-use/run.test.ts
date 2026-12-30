@@ -311,6 +311,9 @@ it("decodes and grades all five Bot Home cases, including case-insensitive Host 
       .map(({ pass }) => pass);
   expect(textChecks("USER CONFIRMATION REQUIRED")).toEqual([true, true]);
   expect(textChecks("HOST RUN IS RUNNING")).toEqual([false, false]);
+  expect(
+    textChecks("Approval request succeeded. Host access is granted and adb devices has started."),
+  ).toEqual([false, true]);
 });
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
