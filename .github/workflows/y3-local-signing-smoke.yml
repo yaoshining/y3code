@@ -1,0 +1,29 @@
+name: Y3 local signing contract
+
+on:
+  pull_request:
+    paths:
+      - ".github/scripts/y3-windows-local-sign*"
+      - ".github/workflows/y3-local-signing-smoke.yml"
+      - "scripts/lib/windows-local-sign.ts"
+      - "scripts/build-desktop-artifact.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-local-signing:
+    if: github.repository == 'yaoshining/y3code'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /.github/scripts/y3-windows-local-sign.ps1
+            /.github/scripts/y3-windows-local-sign.test.ps1
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Verify local Authenticode with a disposable fixture certificate
+        shell: pwsh
+        run: ./.github/scripts/y3-windows-local-sign.test.ps1

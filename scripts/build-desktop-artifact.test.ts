@@ -1069,6 +1069,31 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("uses the dedicated local Authenticode hook only for native OSS Windows builds", () =>
+    Effect.gen(function* () {
+      const config = (hostPlatform: string, signed: boolean) =>
+        createBuildConfig("win", "nsis", "1.2.3", signed, false, undefined, undefined).pipe(
+          Effect.provideService(HostProcess.Platform, hostPlatform),
+        );
+      const result = yield* config("win32", false);
+      assert.isTrue(result.forceCodeSigning);
+      const win = result.win as Record<string, unknown>;
+      const options = win.signtoolOptions as Record<string, unknown>;
+      assert.notProperty(win, "azureSignOptions");
+      assert.match(options.sign as string, /scripts[\\/]lib[\\/]windows-local-sign\.ts$/);
+      assert.deepStrictEqual(options.signingHashAlgorithms, ["sha256"]);
+      assert.deepStrictEqual(options.publisherName, ["Y3 Code Open Source"]);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(config("linux", false))));
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(config("win32", true))));
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { Y3CODE_WINDOWS_LOCAL_SIGNING: "true" } }),
+        ),
+      ),
+    ),
+  );
+
   it.effect("stages the Linux CLI archive verbatim with its SHA-256 sidecar", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -4,6 +4,7 @@ set -euo pipefail
 : "${T3CODE_ANDROID_PACKAGE:?Set the already released Y3 Android application ID}"
 : "${Y3_ANDROID_VERSION_CODE_BASE:?Set a fixed baseline above existing Y3 builds}"
 [[ "$T3CODE_ANDROID_PACKAGE" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]
+[[ "$Y3_ANDROID_VERSION_CODE_BASE" == 1000000000 ]] || { echo "::error::Unexpected fixed Y3 Android versionCode baseline."; exit 1; }
 [[ "$T3CODE_ANDROID_PACKAGE" == io.github.yaoshining.y3code ]] || { echo "::error::Unexpected Y3 Android application ID."; exit 1; }
 export Y3_ANDROID_VERSION_CODE
 Y3_ANDROID_VERSION_CODE="$(node .github/scripts/y3-release.mjs android-version-code "$T3CODE_MOBILE_VERSION" "$Y3_ANDROID_VERSION_CODE_BASE")"
@@ -42,6 +43,7 @@ found="$("$build_tools/apksigner" verify --print-certs "$apk" | node .github/scr
 package="$("$build_tools/aapt" dump badging "$apk" | sed -n '/^package: /p')"
 [[ "$package" == *"name='$T3CODE_ANDROID_PACKAGE'"* && "$package" == *"versionCode='$Y3_ANDROID_VERSION_CODE'"* && "$package" == *"versionName='$T3CODE_MOBILE_VERSION'"* ]]
 cp "$apk" "$dest/"
-printf '{"target":"android","version":"%s","revision":"%s"}\n' "$T3CODE_MOBILE_VERSION" "$(git rev-parse HEAD)" > "$dest/BUILD.json"
+node -e 'const [version,revision,policy,fingerprint,code]=process.argv.slice(1); console.log(JSON.stringify({target:"android",version,revision,signingPolicy:policy,signing:{scheme:"android-release-keystore",osTrusted:false,certSha256:fingerprint,versionCode:Number(code)}}))' \
+  "$T3CODE_MOBILE_VERSION" "$(git rev-parse HEAD)" "$RELEASE_SIGNING_POLICY" "$found" "$Y3_ANDROID_VERSION_CODE" > "$dest/BUILD.json"
 
 
