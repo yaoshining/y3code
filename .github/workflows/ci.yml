@@ -198,7 +198,18 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           node apps/server/scripts/cli.ts build-exe
-          expected_version="$(node -p "require('./apps/server/package.json').version")"
+          # Unchanged manifests can carry a preview version when a formal tag
+          # declares a different version. Use the same source-version resolver
+          # as the build, and independently bind stable release runs to their tag.
+          expected_version="$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { resolveTaggedSourceVersion } from "./scripts/lib/tagged-source-version.ts";
+            const manifest = JSON.parse(readFileSync("apps/server/package.json", "utf8"));
+            console.log(resolveTaggedSourceVersion(process.cwd(), manifest.version));
+          ')"
+          if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            test "$expected_version" = "${GITHUB_REF_NAME#v}"
+          fi
           test "$(NO_COLOR=1 apps/server/dist-exe/t3 --version)" = "y3 v$expected_version"
           test "$(NO_COLOR=1 apps/server/dist-exe/t3 -v)" = "y3 v$expected_version"
 
