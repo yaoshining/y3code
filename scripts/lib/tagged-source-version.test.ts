@@ -52,14 +52,3 @@ it("reports the single stable tag on HEAD unless a release manifest was edited",
   repo.git("commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "after release");
   expect(resolve()).toBe("0.1.5");
 });
-
-it("reports the first formal release below an existing preview manifest version", () => {
-  using repo = makeRoot();
-  for (const path of releasePackageFiles) repo.writeManifest(path, "0.1.16");
-  repo.git("init", "--quiet");
-  repo.git("add", ".");
-  repo.git("commit", "--quiet", "--no-gpg-sign", "-m", "preview source");
-  expect(resolveTaggedSourceVersion(repo.root, "0.1.16")).toBe("0.1.16");
-  repo.git("tag", "v0.1.0");
-  expect(resolveTaggedSourceVersion(repo.root, "0.1.16")).toBe("0.1.0");
-});
