@@ -71,7 +71,7 @@ import {
 } from "@t3tools/provider-core/server/snapshotSettings";
 
 export const CodeyBotPermissionFence = Context.Reference<
-  ((scope: Scope.Scope) => Effect.Effect<boolean>) | undefined
+  ((scope: Scope.Scope) => Effect.Effect<boolean, Y3BotsError>) | undefined
 >("y3/CodeyBotPermissionFence", { defaultValue: () => undefined });
 
 export const CodeyBotProcessJournal = Context.Reference<

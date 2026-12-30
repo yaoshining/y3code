@@ -37,6 +37,8 @@ import {
   AuthOrchestrationOperateScope,
   AuthTerminalReadScope,
   type BotIndexEvent,
+  BotDetail,
+  BotHomeJobReport,
   type OrchestrationV2ShellStreamItem,
   BotChatId,
   BotRolePresetId,
@@ -353,6 +355,9 @@ const harness = (
     readonly processSpawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
     readonly ptyAdapter?: Parameters<typeof TerminalManager.makeWithOptions>[0]["ptyAdapter"];
     readonly beforeAvatarUuid?: Effect.Effect<void>;
+    readonly beforeProjectLookup?: (
+      projectId: ProjectId,
+    ) => Effect.Effect<void, ProjectStore.ProjectStoreV2Error>;
     readonly generateThreadTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
   },
 ) => {
@@ -509,6 +514,18 @@ const harness = (
     ),
   );
   const db = Sqlite.layerFromPath(config.dbPath).pipe(Layer.provide(node));
+  const beforeProjectLookup = options?.beforeProjectLookup;
+  const projectStore =
+    beforeProjectLookup === undefined
+      ? ProjectStore.layer
+      : Layer.effect(
+          ProjectStore.ProjectStoreV2,
+          Effect.map(ProjectStore.ProjectStoreV2, (store) => ({
+            ...store,
+            get: (id, options) =>
+              beforeProjectLookup(id).pipe(Effect.andThen(store.get(id, options))),
+          })),
+        ).pipe(Layer.provide(ProjectStore.layer));
   const stores = Layer.mergeAll(
     ProjectionStore.layer,
     ProjectStore.layer,
@@ -636,7 +653,7 @@ const harness = (
     Layer.provideMerge(Layer.merge(botService, scheduledTasks)),
     Layer.provideMerge(launch),
     Layer.provideMerge(
-      Layer.merge(BotBridge.layer, ServerSecretStore.layer).pipe(
+      Layer.merge(BotBridge.layerWithProjectStore(projectStore), ServerSecretStore.layer).pipe(
         Layer.provideMerge(ServerEnvironment.layerIdentity),
       ),
     ),
@@ -941,6 +958,7 @@ it.effect("keeps the Bot directory lazy and only registers the Bot scheduler whe
               requestId: "missing-grant",
             }),
             [rpc.revokeJobHostAccess]: client[rpc.revokeJobHostAccess](chat),
+            [rpc.retryMcpRuntime]: client[rpc.retryMcpRuntime]({ botId }),
             [rpc.grantHostAccess]: client[rpc.grantHostAccess]({
               botId,
               confirmed: true,
@@ -1352,7 +1370,7 @@ it.effect("upgrades live v9 chat children and preserves their cascade targets", 
       yield* BotStore.migrate();
       expect(
         yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version DESC LIMIT 1`,
-      ).toEqual([{ version: 21 }]);
+      ).toEqual([{ version: 22 }]);
       expect(yield* readChildren).toEqual([
         before[0],
         [
@@ -1458,7 +1476,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        Array.from({ length: 21 }, (_, index) => ({ version: index + 1 })),
+        Array.from({ length: 22 }, (_, index) => ({ version: index + 1 })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual({
         ...before.bot,
@@ -4803,7 +4821,38 @@ it.effect(
         });
         expect(
           detail.homeJobReports?.filter(({ jobChatId }) => jobChatId === blocked.id),
-        ).toMatchObject([{ eventKind: "blocked", blockedReason: "model_unavailable" }]);
+        ).toMatchObject([{ eventKind: "failed", blockedReason: "model_unavailable" }]);
+        const priorClientDetail = BotDetail.mapFields(
+          ({ mcpRuntimeStatus: _mcpRuntimeStatus, ...fields }) => ({
+            ...fields,
+            homeJobReports: Schema.optionalKey(
+              Schema.Array(
+                BotHomeJobReport.mapFields(({ blockedReason: _blockedReason, ...report }) => ({
+                  ...report,
+                  eventKind: Schema.Literals(["completed", "failed", "needs_you"]),
+                })),
+              ),
+            ),
+          }),
+        );
+        const report = detail.homeJobReports!.find(({ jobChatId }) => jobChatId === blocked.id)!;
+        expect(
+          (yield* Schema.decodeEffect(priorClientDetail)(detail)).homeJobReports,
+        ).toContainEqual(
+          expect.objectContaining({ reportId: report.reportId, eventKind: "failed" }),
+        );
+        const stored =
+          yield* sql`SELECT * FROM y3_bot_home_job_reports WHERE report_id = ${report.reportId}`;
+        expect(stored).toEqual([
+          expect.objectContaining({ event_kind: "failed", blocked_reason: "model_unavailable" }),
+        ]);
+        yield* sql`UPDATE y3_bot_home_job_reports SET event_kind = 'blocked' WHERE report_id = ${report.reportId}`;
+        expect((yield* bots.get({ botId: bot.id })).homeJobReports).toContainEqual(report);
+        yield* sql`DELETE FROM y3_bot_migrations WHERE version = 22`;
+        yield* BotStore.migrate();
+        expect(
+          yield* sql`SELECT * FROM y3_bot_home_job_reports WHERE report_id = ${report.reportId}`,
+        ).toEqual(stored);
         expect(
           yield* sql`SELECT status, event_kind FROM y3_bot_home_wakeups WHERE source_chat_id = ${blocked.id}`,
         ).toEqual([{ status: "pending", event_kind: "blocked" }]);
@@ -10229,8 +10278,7 @@ it.effect.each(["before", "after"] as const)(
         const { bot } = yield* bots.create(botInput(yield* identity.getEnvironmentId));
         const automation = yield* bots.upsertAutomation(scheduled(bot.id));
         yield* TestClock.adjust("1 minute");
-        const failure = yield* interrupted.tick.pipe(Effect.exit);
-        expect(failure._tag).toBe("Failure");
+        yield* interrupted.tick;
         const [claimed] = (yield* bots.listRuns({ botId: bot.id })).items;
         expect(claimed).toMatchObject({ automationId: automation.id, status: "running" });
         expect(Option.isSome(yield* receipts.getByCommandId(claimed!.commandId))).toBe(
@@ -12679,7 +12727,16 @@ const codeyFixture = (
   responses: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput[],
   options?: {
     readonly beforeApprovalSend?: Effect.Effect<void>;
+    readonly beforeProjectLookup?: NonNullable<
+      Parameters<typeof harness>[1]
+    >["beforeProjectLookup"];
     readonly beforeApprovalWrite?: Effect.Effect<void>;
+    readonly afterRuntimeResponse?: (
+      response: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput,
+    ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterRuntimeRequestResponseError>;
+    readonly onSessionOpen?: (
+      input: ProviderAdapter.ProviderAdapterOpenSessionInput,
+    ) => Effect.Effect<void>;
     readonly beforeHomeModelDispatch?: NonNullable<
       Parameters<typeof harness>[1]
     >["beforeHomeModelDispatch"];
@@ -12728,6 +12785,9 @@ const codeyFixture = (
       }),
   });
   return harness(config, {
+    ...(options?.beforeProjectLookup === undefined
+      ? {}
+      : { beforeProjectLookup: options.beforeProjectLookup }),
     ...(options?.processSpawner === undefined ? {} : { processSpawner: options.processSpawner }),
     ...(options?.onMcpThreadRevoked === undefined
       ? {}
@@ -12840,6 +12900,7 @@ const codeyFixture = (
             Effect.tap(() =>
               Effect.gen(function* () {
                 options?.opened?.push(input);
+                yield* options?.onSessionOpen?.(input) ?? Effect.void;
                 const process = options?.journalProcess?.(input);
                 if (process !== undefined) {
                   const record = yield* CodeyBotProcessJournal;
@@ -12886,7 +12947,18 @@ const codeyFixture = (
                     yield* options?.beforeApprovalWrite ?? Effect.void;
                   }
                   responses.push(response);
-                }).pipe(Effect.scoped),
+                }).pipe(
+                  Effect.scoped,
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
+                        driver: session.driver,
+                        requestId: response.requestId,
+                        cause,
+                      }),
+                  ),
+                  Effect.andThen(options?.afterRuntimeResponse?.(response) ?? Effect.void),
+                ),
             })),
           ),
       },
@@ -13759,7 +13831,7 @@ it.effect.each(["host", "workspace"] as const)(
     }).pipe(Effect.provide(node)),
 );
 
-it.effect.each(["completion", "offline revoke", "pause", "deadline"] as const)(
+it.effect.each(["completion", "offline revoke", "pause", "delayed pause", "deadline"] as const)(
   "binds Job Host Access to the confirmed root only and fences it on %s",
   (ending) =>
     Effect.gen(function* () {
@@ -13768,7 +13840,16 @@ it.effect.each(["completion", "offline revoke", "pause", "deadline"] as const)(
       const opened: ProviderAdapter.ProviderAdapterOpenSessionInput[] = [];
       let v4 = true;
       let probes = 0;
-      let exited = ending !== "offline revoke" && ending !== "deadline";
+      let exited =
+        ending !== "offline revoke" && ending !== "deadline" && ending !== "delayed pause";
+      let exitProbeError: "EPERM" | "ESRCH" = "EPERM";
+      const hostPgid = 926_681;
+      const kill = process.kill.bind(process);
+      using probe = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+        if (ending !== "delayed pause" || pid !== -hostPgid) return kill(pid, signal);
+        expect(signal).toBe(0);
+        throw Object.assign(new Error("Group probe failed"), { code: exitProbeError });
+      });
       let probeGate: Effect.Effect<void> | undefined;
       let deadlineThread: ThreadId | undefined;
       let unrelatedThread: ThreadId | undefined;
@@ -13801,10 +13882,12 @@ it.effect.each(["completion", "offline revoke", "pause", "deadline"] as const)(
           botPolicy.effectiveAccessScope !== "host"
             ? undefined
             : {
-                pgid: 926_681,
-                exitProof: Effect.suspend(() =>
-                  exited ? Effect.void : Effect.die("No exit proof"),
-                ),
+                pgid: hostPgid,
+                exitProof: Effect.suspend(() => {
+                  const groupExited =
+                    ending !== "delayed pause" || detachedAcpGroupExited(hostPgid);
+                  return exited && groupExited ? Effect.void : Effect.die("No exit proof");
+                }),
               },
       });
       yield* Effect.gen(function* () {
@@ -14172,7 +14255,7 @@ it.effect.each(["completion", "offline revoke", "pause", "deadline"] as const)(
           );
           yield* runtime.tick;
           expect((yield* getJob()).activeHostGrant).toBeNull();
-        } else if (ending === "pause") {
+        } else if (ending === "pause" || ending === "delayed pause") {
           const paused = yield* Effect.forkScoped(bots.pauseJob(target));
           yield* waitFor(
             job.threadId,
@@ -14183,10 +14266,37 @@ it.effect.each(["completion", "offline revoke", "pause", "deadline"] as const)(
               event.payload.completedAt !== null,
           );
           yield* worker.drain();
-          expect(yield* Fiber.join(paused)).toMatchObject({
-            controlState: "paused",
-            activeHostGrant: null,
-          });
+          const pausedJob = yield* Fiber.join(paused);
+          if (ending === "delayed pause") {
+            const pending = {
+              controlState: "paused",
+              drainPending: true,
+              activeHostGrant: {
+                state: "revoking",
+                closeReason: "cancelled",
+                teardownUnconfirmed: true,
+              },
+            };
+            expect(pausedJob).toMatchObject(pending);
+            yield* runtime.tick;
+            expect(probe).toHaveBeenCalledWith(-hostPgid, 0);
+            expect(yield* getJob()).toMatchObject(pending);
+            exitProbeError = "ESRCH";
+            yield* runtime.tick;
+            expect(yield* getJob()).toMatchObject(pending);
+            exited = true;
+            yield* runtime.tick;
+            expect(yield* getJob()).toMatchObject({
+              controlState: "paused",
+              drainPending: false,
+              activeHostGrant: null,
+            });
+            expect(
+              yield* sql`SELECT state, close_reason FROM y3_bot_job_host_grants WHERE request_id = ${grant.requestId}`,
+            ).toEqual([{ state: "closed", close_reason: "cancelled" }]);
+          } else {
+            expect(pausedJob).toMatchObject({ controlState: "paused", activeHostGrant: null });
+          }
           return;
         } else {
           v4 = false;
@@ -15700,6 +15810,368 @@ it.effect.each([1, 2, 3] as const)(
         ]);
       }).pipe(Effect.provide(BotStore.layer.pipe(Layer.provideMerge(runtime.layer))));
     }).pipe(Effect.provide(node)),
+);
+
+it.effect.each([
+  "response authority",
+  "Codey approval admission",
+  "after decision consumption",
+] as const)("settles Job approval delivery correctly when a failure occurs at %s", (stage) =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+    const delivered: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput[] = [];
+    let beforeApproval: Effect.Effect<void, never> = Effect.void;
+    const runtime = codeyFixture(config, turns, delivered, {
+      beforeApprovalSend: Effect.suspend(() => beforeApproval),
+      ...(stage !== "after decision consumption"
+        ? {}
+        : {
+            afterRuntimeResponse: ({ requestId }) =>
+              Effect.fail(
+                new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
+                  driver: codeyDriver,
+                  requestId,
+                  deliveryUncertain: true,
+                  cause: "Transport closed after the decision was consumed.",
+                }),
+              ),
+          }),
+    });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const sql = yield* SqlClient.SqlClient;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const host = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity).getEnvironmentId;
+      const { bot } = yield* bots.create({
+        ...botInput(host),
+        defaultModelSelection: codeyModel,
+        permissionCeiling: "approval-required",
+      });
+      const { threadId } = yield* bots.createChat({ botId: bot.id, title: "SQLite recovery" });
+      yield* threads.dispatch(nativeMessage(threadId, "approval-after-sqlite-recovers"));
+      yield* worker.drain();
+      const providerSessionId = turns[0]!.turn.providerThread.providerSessionId!;
+      const requestId = yield* emitRequest(turns[0]!, "command", providerSessionId);
+      yield* waitFor(
+        threadId,
+        0,
+        (event) => event.type === "runtime-request.updated" && event.payload.id === requestId,
+      );
+      const commandId = CommandId.make("respond-after-sqlite-recovers");
+      yield* threads.dispatch(
+        ThreadManagementService.withCreationProvenance(
+          {
+            type: "runtime-request.respond",
+            threadId,
+            commandId,
+            requestId,
+            decision: "accept",
+          },
+          { createdBy: "user", creationSource: "web" },
+        ),
+      );
+      const removeAuthorityTable =
+        sql`ALTER TABLE y3_bot_permission_epochs RENAME TO temporarily_unavailable_epochs`.pipe(
+          Effect.asVoid,
+          Effect.orDie,
+        );
+      if (stage === "response authority") yield* removeAuthorityTable;
+      else if (stage === "Codey approval admission") beforeApproval = removeAuthorityTable;
+      yield* worker.drain();
+      if (stage === "after decision consumption") {
+        yield* TestClock.adjust("30 seconds");
+        yield* worker.drain();
+        expect(delivered).toEqual([{ requestId, decision: "accept" }]);
+        expect(yield* outbox.listByCommandId(commandId)).toMatchObject([
+          {
+            attemptCount: 1,
+            status: "failed",
+            lastError: expect.stringContaining("Could not confirm delivery"),
+          },
+        ]);
+        yield* waitFor(
+          threadId,
+          0,
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.title === "Answer delivery not confirmed",
+        );
+        return;
+      }
+      expect(delivered).toEqual([]);
+      expect(yield* outbox.listByCommandId(commandId)).toMatchObject([
+        {
+          attemptCount: 1,
+          status: "pending",
+          lastError: expect.stringContaining("Failed to respond"),
+        },
+      ]);
+      beforeApproval = Effect.void;
+      yield* sql`ALTER TABLE temporarily_unavailable_epochs RENAME TO y3_bot_permission_epochs`;
+      yield* TestClock.adjust("100 millis");
+      yield* worker.drain();
+      expect(delivered).toEqual([{ requestId, decision: "accept" }]);
+      expect(yield* outbox.listByCommandId(commandId)).toMatchObject([
+        { attemptCount: 2, status: "succeeded" },
+      ]);
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect.each([
+  "turn-start admission",
+  "session open",
+  "approval recheck",
+  "approval policy evaluation",
+] as const)("retries %s after a strict MCP project lookup fails", (stage) =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+    const delivered: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput[] = [];
+    let failLookup = false;
+    let failures = 0;
+    const failureSpan =
+      stage === "turn-start admission" || stage === "approval policy evaluation"
+        ? "BotPermissions.resolve"
+        : "BotMcpCompatibility.resolve";
+    const runtime = codeyFixture(config, turns, delivered, {
+      settings: { mcpServers: { logs: fixtureMcpHttp } },
+      beforeProjectLookup: () =>
+        Effect.gen(function* () {
+          const span = yield* Effect.currentSpan.pipe(Effect.option);
+          if (!failLookup || Option.getOrUndefined(span)?.name !== failureSpan) return;
+          failLookup = false;
+          failures++;
+          return yield* new ProjectStore.ProjectStoreV2Error({
+            operation: "get",
+            cause: "Transient SQLite project read failure",
+          });
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const host = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity).getEnvironmentId;
+      const project =
+        stage === "turn-start admission" || stage === "approval policy evaluation"
+          ? yield* initGitProject("strict-mcp-lookup")
+          : undefined;
+      const { bot } = yield* bots.create({
+        ...botInput(host),
+        defaultModelSelection: codeyModel,
+        permissionCeiling: "approval-required",
+        enabledMcpServers: ["logs"],
+        ...(project === undefined ? {} : { authorizedProjectIds: [project.id] }),
+      });
+      const chat = yield* bots.createChat({
+        botId: bot.id,
+        title: "MCP lookup retry",
+        ...(project === undefined ? {} : { projectId: project.id }),
+      });
+      const message = nativeMessage(chat.threadId, "strict-mcp-lookup-retry");
+      yield* threads.dispatch(message);
+      if (stage === "turn-start admission" || stage === "session open") {
+        failLookup = true;
+        yield* worker.drain().pipe(Effect.withTracerEnabled(true));
+        expect(failures).toBe(1);
+        expect(turns).toHaveLength(0);
+        const startEffect = outbox
+          .listByCommandId(message.commandId)
+          .pipe(
+            Effect.map((effects) =>
+              effects.find(({ request }) => request.type === "provider-turn.start"),
+            ),
+          );
+        expect(yield* startEffect).toMatchObject({ status: "pending", attemptCount: 1 });
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const records = orchestrator.getThreadRecords(chat.threadId, ["runs", "turnItems"]);
+        expect((yield* records).runs).toMatchObject([{ status: "starting" }]);
+        yield* TestClock.adjust("100 millis");
+        yield* worker.drain();
+        expect(yield* startEffect).toMatchObject({ status: "succeeded", attemptCount: 2 });
+        expect(turns).toHaveLength(1);
+        expect((yield* records).turnItems).not.toContainEqual(
+          expect.objectContaining({ title: "Bot turn refused" }),
+        );
+        return;
+      }
+
+      yield* worker.drain();
+      const providerSessionId = turns[0]!.turn.providerThread.providerSessionId!;
+      const requestId = yield* emitRequest(turns[0]!, "command", providerSessionId);
+      yield* waitFor(
+        chat.threadId,
+        0,
+        (event) => event.type === "runtime-request.updated" && event.payload.id === requestId,
+      );
+      const commandId = CommandId.make("approval-after-strict-mcp-lookup");
+      yield* threads.dispatch(
+        ThreadManagementService.withCreationProvenance(
+          {
+            type: "runtime-request.respond",
+            threadId: chat.threadId,
+            commandId,
+            requestId,
+            decision: "accept",
+          },
+          { createdBy: "user", creationSource: "web" },
+        ),
+      );
+      failLookup = true;
+      yield* worker.drain().pipe(Effect.withTracerEnabled(true));
+      expect(failures).toBe(1);
+      expect(delivered).toEqual([]);
+      expect(yield* outbox.listByCommandId(commandId)).toMatchObject([
+        { attemptCount: 1, status: "pending" },
+      ]);
+      yield* TestClock.adjust("100 millis");
+      yield* worker.drain();
+      expect(delivered).toEqual([{ requestId, decision: "accept" }]);
+      expect(yield* outbox.listByCommandId(commandId)).toMatchObject([
+        { attemptCount: 2, status: "succeeded" },
+      ]);
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect("isolates failed grant and Bot reconciliation without removing a Job Host fence", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const runtime = harness(config);
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const bridge = yield* BotBridge.BotExecutionBridge;
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* BotStore.BotStore;
+      const host = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity).getEnvironmentId;
+      const { bot: broken } = yield* bots.create(botInput(host, "Broken"));
+      const badDrain = yield* bots.createChat({ botId: broken.id, title: "Broken drain" });
+      yield* TestClock.adjust("1 millis");
+      const { bot: healthy } = yield* bots.create(botInput(host, "Healthy"));
+      const stuck = yield* bots.createChat({ botId: healthy.id, title: "Fenced grant" });
+      const expires = yield* bots.createChat({ botId: healthy.id, title: "Expiring grant" });
+      const goodDrain = yield* bots.createChat({ botId: healthy.id, title: "Healthy drain" });
+      yield* store.advancePermissionEpoch(stuck.threadId, true);
+      yield* sql`UPDATE y3_bot_chats SET job_control = 'paused', job_drain_pending = 1
+        WHERE id IN (${badDrain.id}, ${goodDrain.id})`;
+      yield* sql`UPDATE y3_bot_chats SET frozen_model_selection = 'invalid JSON' WHERE id = ${badDrain.id}`;
+      yield* sql`INSERT INTO y3_bot_job_host_grants
+        (request_id, bot_id, chat_id, reason, task_prompt, idempotency_key, expected_job_generation,
+         scope_epoch, state, close_reason, server_boot_id, requested_at, expires_at, teardown_unconfirmed)
+        VALUES
+          ('a-stuck', ${healthy.id}, ${stuck.id}, '', '', 'stuck', 0, 1, 'revoking', 'revoked',
+           ${bridge.jobHostBootId}, '2025-01-01T00:00:00Z', '2025-01-02T00:00:00Z', 1),
+          ('b-expires', ${healthy.id}, ${expires.id}, '', '', 'expires', 0, 0, 'requested', NULL,
+           ${bridge.jobHostBootId}, '2025-01-01T00:00:00Z', '2025-01-02T00:00:00Z', 0)`;
+      yield* sql`CREATE TRIGGER fail_job_host_close BEFORE UPDATE OF state ON y3_bot_job_host_grants
+        WHEN OLD.request_id = 'a-stuck' AND NEW.state = 'closed'
+        BEGIN SELECT RAISE(ABORT, 'test storage failure'); END`;
+      yield* TestClock.setTime(Date.parse("2026-08-03T00:00:00Z"));
+
+      yield* runtime.tick;
+      expect(yield* store.permissionTeardownPending(stuck.threadId)).toBe(true);
+      expect(
+        yield* sql`SELECT request_id, state, close_reason, teardown_unconfirmed
+          FROM y3_bot_job_host_grants ORDER BY request_id`,
+      ).toEqual([
+        {
+          request_id: "a-stuck",
+          state: "revoking",
+          close_reason: "revoked",
+          teardown_unconfirmed: 1,
+        },
+        {
+          request_id: "b-expires",
+          state: "closed",
+          close_reason: "expired",
+          teardown_unconfirmed: 0,
+        },
+      ]);
+      expect(
+        yield* sql`SELECT job_drain_pending FROM y3_bot_chats WHERE id = ${goodDrain.id}`,
+      ).toEqual([{ job_drain_pending: 0 }]);
+
+      yield* sql`DROP TRIGGER fail_job_host_close`;
+      yield* runtime.tick;
+      expect(yield* store.permissionTeardownPending(stuck.threadId)).toBe(false);
+    }).pipe(Effect.provide(BotStore.layer.pipe(Layer.provideMerge(runtime.layer))));
+  }).pipe(Effect.provide(node)),
+);
+
+it.effect("retries degraded MCP on the next Job turn without changing the saved allowlist", () =>
+  Effect.gen(function* () {
+    const config = yield* makeConfig;
+    const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+    const opened: ProviderAdapter.ProviderAdapterOpenSessionInput[] = [];
+    const closed: ThreadId[] = [];
+    let recovered = false;
+    const runtime = codeyFixture(config, turns, [], {
+      opened,
+      onSessionClose: (threadId) =>
+        Effect.sync(() => {
+          closed.push(threadId);
+        }),
+      onSessionOpen: (input) =>
+        input.reportBotMcpRuntimeStatus?.(
+          recovered
+            ? { serverName: "logs", isBuiltinGateway: false, status: "available", retryable: false }
+            : {
+                serverName: "logs",
+                isBuiltinGateway: false,
+                status: "unavailable",
+                reason: "http_error",
+                httpStatus: 503,
+                retryable: true,
+              },
+        ) ?? Effect.void,
+    });
+    yield* Effect.gen(function* () {
+      const bots = yield* getBots;
+      const client = yield* RpcTest.makeClient(Y3BotsRpcGroup);
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const host = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity).getEnvironmentId;
+      const { bot } = yield* bots.create({
+        ...botInput(host),
+        defaultModelSelection: codeyModel,
+        permissionCeiling: "approval-required",
+      });
+      const chat = yield* bots.createChat({ botId: bot.id, title: "MCP recovery" });
+      const retryInput = { botId: bot.id, chatId: chat.id, serverName: "logs" };
+      yield* threads.dispatch(nativeMessage(chat.threadId, "mcp-before-retry"));
+      yield* worker.drain();
+      expect((yield* bots.get({ botId: bot.id })).mcpRuntimeStatus).toMatchObject([
+        { serverName: "logs", status: "unavailable", reason: "http_error", httpStatus: 503 },
+      ]);
+      yield* expectCode(client[rpc.retryMcpRuntime](retryInput), "invalid_transition");
+      const first = turns[0]!;
+      yield* finishTurn(first, "Done without logs");
+      yield* waitFor(
+        chat.threadId,
+        0,
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === first.turn.runId &&
+          event.payload.completedAt !== null,
+      );
+      yield* worker.drain();
+      recovered = true;
+      yield* client[rpc.retryMcpRuntime](retryInput);
+      expect(closed).toContain(chat.threadId);
+      expect((yield* bots.get({ botId: bot.id })).mcpRuntimeStatus).toBeUndefined();
+      yield* threads.dispatch(nativeMessage(chat.threadId, "mcp-after-retry"));
+      yield* worker.drain();
+      const detail = yield* bots.get({ botId: bot.id });
+      expect(opened.filter(({ threadId }) => threadId === chat.threadId)).toHaveLength(2);
+      expect(detail.bot.enabledMcpServers).toEqual(bot.enabledMcpServers);
+      expect(detail.mcpRuntimeStatus).toMatchObject([{ serverName: "logs", status: "available" }]);
+    }).pipe(Effect.provide(runtime.layer));
+  }).pipe(Effect.provide(node)),
 );
 
 it.effect.each(["pause", "delete", "tool", "gateway", "gateway during write"] as const)(

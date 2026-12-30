@@ -283,6 +283,7 @@ export function JobChatActions({
   modelControls,
   job,
   fresh = true,
+  sendBlock,
 }: {
   environmentId: EnvironmentId;
   chat: BotChat;
@@ -290,6 +291,7 @@ export function JobChatActions({
   modelControls?: ChatModelControls;
   job?: BotJobSessionSummary | undefined;
   fresh?: boolean;
+  sendBlock?: string | undefined;
   onDialog: (target: JobChatDialogTarget) => void;
   onArchived: (chat: BotChat) => void;
 }) {
@@ -300,6 +302,7 @@ export function JobChatActions({
     job,
     fresh,
     botActive,
+    sendBlock,
     onArchived,
   });
   const canRename = useAtomValue(y3Bots.renameChat.permissionAtom(environmentId));

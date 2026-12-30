@@ -40,6 +40,8 @@ import {
   type BotWorkerIdInput,
   type BotListTasksInput,
   type BotMigrateChatRuntimeInput,
+  type BotMcpRuntimeServerStatus,
+  type BotRetryMcpRuntimeInput,
   type BotModelSelection,
   type BotModelSyncReport,
   type BotPendingTask,
@@ -100,6 +102,7 @@ import * as Context from "effect/Context";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Cache from "effect/Cache";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -1162,6 +1165,30 @@ const make = Effect.gen(function* () {
                 BotAutomations.isActiveBotRun(run),
             ),
           );
+    const statuses = new Map<string, BotMcpRuntimeServerStatus>();
+    if (bot.status === "active") {
+      for (const { threadId } of chats.filter(
+        (chat) => chat.status === "active" && chat.detachedAt === undefined,
+      )) {
+        for (const status of yield* bridge.mcpRuntimeStatus(threadId)) {
+          const last = statuses.get(status.serverName);
+          if (
+            last === undefined ||
+            (last.status === status.status && last.checkedAt < status.checkedAt) ||
+            (last.status === "available" && status.status === "unavailable")
+          ) {
+            statuses.set(status.serverName, status);
+          }
+        }
+      }
+    }
+    const mcpRuntimeStatus = [...statuses.values()]
+      .sort(
+        (a, b) =>
+          Number(b.status === "unavailable") - Number(a.status === "unavailable") ||
+          b.checkedAt.localeCompare(a.checkedAt),
+      )
+      .slice(0, 64);
     const record = yield* publicBot(bot);
     const reason = yield* bridge.capability(publicCapabilityInput(record));
     return {
@@ -1174,6 +1201,7 @@ const make = Effect.gen(function* () {
       memoryFiles: files,
       automations,
       homeJobReports: yield* jobs.listReports(botId),
+      ...(mcpRuntimeStatus.length === 0 ? {} : { mcpRuntimeStatus }),
       jobSessions,
       ...(homePermissions === undefined ? {} : { homePermissions }),
       ...(yield* references.detail(bot)),
@@ -3698,6 +3726,76 @@ const make = Effect.gen(function* () {
     });
   }, serialized);
 
+  const retryMcpRuntime = Effect.fn("BotService.retryMcpRuntime")(function* ({
+    botId,
+    chatId,
+    serverName,
+  }: BotRetryMcpRuntimeInput) {
+    const bot = yield* needBot(botId);
+    const denied = () =>
+      new Y3BotsError({
+        code: "invalid_transition",
+        botId,
+        detail: "Wait for an active Bot chat to become idle before retrying MCP.",
+      });
+    if (bot.status !== "active" || bot.hostAccessRevoking === true) return yield* denied();
+    const candidates =
+      chatId === undefined ? yield* store.listChats(botId) : [yield* needChat({ botId, chatId })];
+    const affected = [];
+    for (const chat of candidates) {
+      if (
+        chat.status !== "active" ||
+        chat.detachedAt !== undefined ||
+        BotStore.jobExecutionClosed(chat)
+      ) {
+        if (chatId === undefined) continue;
+        return yield* denied();
+      }
+      const marked = (yield* bridge.mcpRuntimeStatus(chat.threadId)).some(
+        (status) =>
+          status.status === "unavailable" &&
+          (serverName === undefined || serverName === status.serverName),
+      );
+      if (!marked && (chatId === undefined || serverName !== undefined)) continue;
+      yield* bridge.assertChatScope(bot, chat);
+      yield* bridge.permissionEpoch(chat.threadId);
+      const shell = yield* threads.getThreadShell(chat.threadId).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("Could not read Bot chat before retrying MCP", { cause }),
+        ),
+        Effect.mapError(() => new Y3BotsError({ code: "internal", botId })),
+      );
+      if (
+        shell === null ||
+        shell.activityRunStatus != null ||
+        shell.status === "queued" ||
+        (yield* hostGrants.active(chat.id)) !== undefined
+      )
+        return yield* denied();
+      const current = yield* bridge.tools(chat.threadId, shell.runtimeMode, true);
+      if (current?.botId !== botId) return yield* new Y3BotsError({ code: "forbidden", botId });
+      affected.push(chat);
+    }
+    for (const chat of affected) {
+      yield* providerSessions
+        .recreateBotSession(chat.threadId, { retry: true, requireIdle: true })
+        .pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not recreate Bot session for MCP retry", { cause }),
+          ),
+          Effect.mapError(
+            () =>
+              new Y3BotsError({
+                code: "unavailable",
+                botId,
+                detail: "Could not confirm that the Bot session was idle and stopped.",
+              }),
+          ),
+        );
+      yield* bridge.clearMcpRuntimeStatus(chat.threadId, serverName);
+    }
+  }, serialized);
+
   const migrateChatRuntime = Effect.fn("BotService.migrateChatRuntime")(function* (
     input: BotMigrateChatRuntimeInput,
   ) {
@@ -4289,12 +4387,8 @@ const make = Effect.gen(function* () {
     chat: BotStore.StoredBotChat,
     grant: NonNullable<Effect.Success<ReturnType<typeof hostGrants.active>>>,
     at: string,
-    retry: boolean,
   ): Effect.fn.Return<BotJobHostGrants.JobHostCloseReason | undefined, Y3BotsError> {
-    if (grant.state === "revoking")
-      return retry || grant.close_reason === "expired"
-        ? (grant.close_reason ?? "restarted")
-        : undefined;
+    if (grant.state === "revoking") return grant.close_reason ?? "restarted";
     if (grant.server_boot_id !== bridge.jobHostBootId) return "restarted";
     if (grant.expires_at <= at) return "expired";
     if (
@@ -4313,7 +4407,10 @@ const make = Effect.gen(function* () {
       shell.archivedAt !== null ||
       !(yield* bridge.assertChatScope(bot, chat).pipe(
         Effect.as(true),
-        Effect.orElseSucceed(() => false),
+        Effect.catchIf(
+          (error) => error.code !== "internal",
+          () => Effect.succeed(false),
+        ),
       ))
     )
       return "revoked";
@@ -4335,11 +4432,7 @@ const make = Effect.gen(function* () {
       if (run.status === "completed") return "completed";
       return run.status === "interrupted" || run.status === "cancelled" ? "cancelled" : "failed";
     }
-    if (
-      (yield* store.permissionEpoch(chat.threadId).pipe(Effect.orElseSucceed(() => -1))) !==
-      grant.scope_epoch
-    )
-      return "downgraded";
+    if ((yield* store.permissionEpoch(chat.threadId)) !== grant.scope_epoch) return "downgraded";
     const policy = yield* bridge.permissions({
       bot,
       projectId: chat.projectId,
@@ -4355,16 +4448,28 @@ const make = Effect.gen(function* () {
     let changed = false;
     const at = yield* now;
     for (const grant of yield* hostGrants.listActive(bot.id)) {
-      const chat = yield* store.findChat(bot.id, grant.chat_id);
-      if (chat === undefined) continue;
-      const reason = yield* jobHostCloseReason(bot, chat, grant, at, retry);
-      if (reason === undefined) continue;
-      const updated = yield* closeJobHostGrant(
-        chat,
-        reason,
-        retry || reason === "restarted" || grant.state === "revoking",
+      yield* Effect.gen(function* () {
+        const chat = yield* store.findChat(bot.id, grant.chat_id);
+        if (chat === undefined) return;
+        const reason = yield* jobHostCloseReason(bot, chat, grant, at);
+        if (reason === undefined) return;
+        const updated = yield* closeJobHostGrant(
+          chat,
+          reason,
+          retry || reason === "restarted" || grant.state === "revoking",
+        );
+        changed ||= updated?.state !== grant.state;
+      }).pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("Could not reconcile Job Host grant", {
+              botId: bot.id,
+              requestId: grant.request_id,
+              cause,
+            }),
+        ),
       );
-      changed ||= updated?.state !== grant.state;
     }
     return changed;
   });
@@ -5629,6 +5734,24 @@ const make = Effect.gen(function* () {
     ),
   );
   yield* forkParked(
+    bridge.mcpRuntimeChanges.pipe(
+      Stream.runForEach((threadId) =>
+        serialized(
+          Effect.gen(function* () {
+            const chat = yield* store.findChatByThread(threadId);
+            if (chat === undefined) return;
+            const bot = yield* store.find(chat.botId);
+            if (bot?.status === "active") yield* publish(bot, true);
+          }),
+        ).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not publish Bot MCP runtime status", { cause }),
+          ),
+        ),
+      ),
+    ),
+  );
+  yield* forkParked(
     Stream.merge(
       providers.streamChanges.pipe(Stream.map(() => undefined)),
       bridge.authStateChanges,
@@ -5695,13 +5818,24 @@ const make = Effect.gen(function* () {
       yield* serializedWithMcpCleanup(
         Effect.gen(function* () {
           for (const bot of yield* store.list(true)) {
-            const jobHostChanged = yield* reconcileJobHostGrants(bot);
-            const drained = yield* reconcileJobDrains(bot);
-            const workersChanged = yield* workers.tick(bot);
-            const automationsChanged = yield* automation.tick(bot);
-            const homeChanged = yield* retryPendingHomeModel(bot);
-            if (jobHostChanged || drained || automationsChanged || workersChanged || homeChanged)
-              yield* publish(bot);
+            yield* Effect.gen(function* () {
+              const jobHostChanged = yield* reconcileJobHostGrants(bot);
+              const drained = yield* reconcileJobDrains(bot);
+              const workersChanged = yield* workers.tick(bot);
+              const automationsChanged = yield* automation.tick(bot);
+              const homeChanged = yield* retryPendingHomeModel(bot);
+              if (jobHostChanged || drained || automationsChanged || workersChanged || homeChanged)
+                yield* publish(bot);
+            }).pipe(
+              Effect.catchCauseIf(
+                (cause) => !Cause.hasInterruptsOnly(cause),
+                (cause) =>
+                  Effect.logWarning("Could not reconcile Bot on runtime tick", {
+                    botId: bot.id,
+                    cause,
+                  }),
+              ),
+            );
           }
         }),
       );
@@ -5723,6 +5857,7 @@ const make = Effect.gen(function* () {
     transferThread: (input: import("@t3tools/contracts").BotTransferThreadInput) =>
       changeThreadAuthority(input),
     migrateChatRuntime,
+    retryMcpRuntime,
     grantHostAccess,
     revokeHostAccess,
     requestJobHostAccess,

@@ -5,6 +5,7 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import { ProviderAdapterRuntimeRequestResponseError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,6 +28,7 @@ export class RuntimeRequestResponseExecutionError extends Schema.TaggedError<Run
       "request-not-resumable",
       "provider-session-not-active",
       "unexpected-failure",
+      "delivery-uncertain",
     ]),
     threadId: ThreadId,
     providerSessionId: ProviderSessionId,
@@ -44,6 +46,8 @@ export class RuntimeRequestResponseExecutionError extends Schema.TaggedError<Run
         return `Runtime request ${this.requestId} on thread ${this.threadId} is not resumable on provider session ${this.providerSessionId}.`;
       case "provider-session-not-active":
         return `Provider session ${this.providerSessionId} is not active for runtime request ${this.requestId} on thread ${this.threadId}.`;
+      case "delivery-uncertain":
+        return `Could not confirm delivery of runtime request ${this.requestId} on thread ${this.threadId} after the provider consumed the decision.`;
       case "unexpected-failure":
         return `Failed to respond to runtime request ${this.requestId} on thread ${this.threadId} via provider session ${this.providerSessionId}.`;
     }
@@ -51,6 +55,10 @@ export class RuntimeRequestResponseExecutionError extends Schema.TaggedError<Run
 }
 
 const isRuntimeRequestResponseExecutionError = Schema.is(RuntimeRequestResponseExecutionError);
+const isProviderResponseError = Schema.is(ProviderAdapterRuntimeRequestResponseError);
+
+export const isRuntimeResponseDeliveryUncertain = (cause: unknown) =>
+  isRuntimeRequestResponseExecutionError(cause) && cause.reason === "delivery-uncertain";
 
 export interface RuntimeRequestServiceV2Shape {
   readonly respond: (input: {
@@ -114,22 +122,23 @@ export const layer: Layer.Layer<
               requestId: input.requestId,
             });
           }
-          const currentAuthority = bots
-            .runtimeResponseAuthority(input.threadId)
-            .pipe(Effect.result);
-          const authorized = currentAuthority.pipe(
-            Effect.map((current) => {
-              if (current._tag === "Failure") return false;
-              const live = current.success;
+          const authority = bots.runtimeResponseAuthority(input.threadId).pipe(
+            Effect.map((live) => {
               const bound = input.botAuthority;
-              return live === undefined || bound === undefined
-                ? live === bound
-                : live.chatId === bound.chatId &&
+              const matches =
+                live === undefined || bound === undefined
+                  ? live === bound
+                  : live.chatId === bound.chatId &&
                     live.generation === bound.generation &&
                     live.permissionEpoch === bound.permissionEpoch;
+              return matches ? ("current" as const) : ("revoked" as const);
             }),
+            Effect.catchIf(
+              (error) => error.code !== "internal",
+              () => Effect.succeed("revoked" as const),
+            ),
           );
-          if (!(yield* authorized)) return;
+          if ((yield* authority) === "revoked") return;
           const session = yield* sessions.get(input.providerSessionId);
           if (Option.isNone(session)) {
             return yield* new RuntimeRequestResponseExecutionError({
@@ -149,10 +158,12 @@ export const layer: Layer.Layer<
             yield* deliver;
           } else if (session.value.driver === "codey" && input.decision?.startsWith("accept")) {
             // Codey's ACP approval write takes this permit and rechecks the session's epoch itself.
-            if (yield* bots.withAuthorizationCommit(authorized)) yield* deliver;
+            if ((yield* bots.withAuthorizationCommit(authority)) === "current") yield* deliver;
           } else {
             yield* bots.withAuthorizationCommit(
-              authorized.pipe(Effect.flatMap((current) => (current ? deliver : Effect.void))),
+              authority.pipe(
+                Effect.flatMap((current) => (current === "current" ? deliver : Effect.void)),
+              ),
             );
           }
         },
@@ -162,7 +173,10 @@ export const layer: Layer.Layer<
               isRuntimeRequestResponseExecutionError(cause)
                 ? cause
                 : new RuntimeRequestResponseExecutionError({
-                    reason: "unexpected-failure",
+                    reason:
+                      isProviderResponseError(cause) && cause.deliveryUncertain === true
+                        ? "delivery-uncertain"
+                        : "unexpected-failure",
                     threadId: input.threadId,
                     providerSessionId: input.providerSessionId,
                     requestId: input.requestId,

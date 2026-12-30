@@ -6799,6 +6799,7 @@
   "6201064c845571c1": "Połącz się ponownie ze środowiskiem i spróbuj ponownie.",
   "973ddef4f49f2163": "Urządzenie",
   "c86900332fbef5c9": "Sprawdzanie stanu zadania…",
+  "4741fe0205cc57d2": "Wbudowana brama MCP bota jest niedostępna.",
   "8d7d4c2cb1e435e6": ["Ponawianie dostawcy (", ["progress"], ")"],
   "bbcaa620cee86923": [
     [
@@ -7333,6 +7334,8 @@
   "5fe8a6634a3529f6": "Wysyłanie opinii",
   "67a503b54c93e830": "Wczytywanie wiadomości",
   "1d71de619ed453a1": "Przygotowywanie worktree",
+  "bc835a02beb27202": "Nie udało się sprawdzić dostępu do tego czatu bota. Spróbuj ponownie.",
+  "1938f0b9b6005f53": "Ten czat bota nie istnieje lub nie masz do niego dostępu.",
   "0e13584ffe4a546c": [
     "Przypisano do: ",
     {
@@ -11539,6 +11542,17 @@
   "6db1a671fe0d556c": "Obciążenie maszyny",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Niedostępne",
+  "cd29b240eb0ef3d1": [
+    "Serwer MCP ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " jest niedostępny."
+  ],
+  "f836bba10057ce4c": "Sprawdź ustawienia bramy na hoście i spróbuj ponownie, aby kontynuować czat.",
+  "279c4aac98cba0be": "Możesz dalej rozmawiać bez narzędzi tego serwera.",
+  "c547f6eef7e7dfd0": "Nie udało się ponowić próby połączenia MCP. Spróbuj ponownie, gdy czaty bota będą bezczynne.",
   "cfab4492c4e1d9a2": "Synchronizacja nie powiodła się",
   "9086c514bf648d6b": [
     [
@@ -18516,6 +18530,8 @@
   "ad4991dac2e87cd2": "Sprawdź ponownie zgodność MCP",
   "a4270b6aa8e36f6d": "Wybrany zestaw serwerów MCP nie jest zgodny.",
   "500e15b8857c50f2": "Host odrzucił wybrany zestaw serwerów MCP.",
+  "1f75c07b9e0c1719": "Błąd HTTP",
+  "7b384170e6e23f88": ["HTTP ", ["status"]],
   "0b94a344e96fcd76": "Już dostępne lokalnie",
   "6f07262f55e55748": "Połączono",
   "d0ff3301635f91ab": "Pokaż błąd",
@@ -20579,6 +20595,7 @@
   "93efe2d31392f93f": "Wstrzymano",
   "ed00a374a0d7056a": "Host offline",
   "52b74ea02d15e9bf": "Bezczynne",
+  "b7c363f3adfeb1ad": "Zablokowane",
   "68489868121bc602": "Oczekuje w kolejce",
   "c0cf0b4d2fb92535": "Oczekiwanie na bieżące wykonanie Bota",
   "bad47646651d591b": "Oczekiwanie na zakończenie bieżącej tury czatu",
@@ -20611,6 +20628,7 @@
     "."
   ],
   "91778bf3b53184e9": "Otwórz ustawienia bramy",
+  "53beed0f549fc9e1": "Ponawianie próby…",
   "87463471eef8d5c0": "Sprawdź połączenie",
   "a045cf0856cdb4f3": "Otwórz ustawienia logowania do dostawcy",
   "2bba8490579e4c32": "Wybierz model",
@@ -22235,6 +22253,9 @@
   "c27287920a7628e6": ["Połączono · ", ["ms"], " ms"],
   "a93110dedc086b1c": ["Odrzucono · HTTP ", ["status"]],
   "1471c1a627424816": "Przekroczono limit czasu",
+  "c4955b010c0c6a0a": "Połączenie przerwane",
+  "ba444b27d2c4c256": "Błąd protokołu",
+  "510dce20d8b7e244": "Nie udało się zweryfikować narzędzi",
   "ae8232a856c7a755": "Eksport OpenTelemetry",
   "56658a30ce5e5c0a": "Wybierz jedno środowisko, aby skonfigurować jego eksporty telemetrii.",
   "94c6908fba9b107a": "Zapisano. Uruchom serwer ponownie, aby zastosować.",

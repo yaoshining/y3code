@@ -10,7 +10,9 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  Y3BotsError,
 } from "@t3tools/contracts";
+import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import type { ProviderAdapterOpenSessionInput } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -233,8 +235,25 @@ if (flags[1] === '--probe-bot-capabilities') {
             ...(scenario === 'missing-attestation' ? {} : { _meta: {
               ...(v4 ? { 'com.github.yaoshining.codey/sessionPermissions': { modes: ['full-access'] } } : {}),
               y3BotStrict: attestation,
-            } }) }, authMethods: [] } });
+            } }) }, authMethods: scenario.endsWith('-mcp') ? [{ id: 'oauth', name: 'Private login' }] : [] } });
       }
+    } else if (
+      (method === 'session/new' || method === 'session/load') &&
+      ['v4-downstream-mcp', 'v4-indexed-downstream-mcp', 'v4-builtin-mcp', 'v4-invalid-index-mcp'].includes(scenario) &&
+      params.mcpServers.some(server => server.name === (scenario === 'v4-builtin-mcp' ? 't3-code' : 'review'))
+    ) {
+      const builtin = scenario === 'v4-builtin-mcp';
+      const indexed = scenario !== 'v4-downstream-mcp';
+      const serverIndex = scenario === 'v4-invalid-index-mcp' ? params.mcpServers.length
+        : params.mcpServers.findIndex(server => server.name === (builtin ? 't3-code' : 'review'));
+      output({ id, error: {
+        code: -32010, message: 'private: https://mcp.private.test/foo?token=leak',
+        data: { kind: 'mcp_startup_failed',
+          ...(indexed ? { serverIndex } : {}),
+          serverName: builtin ? 'review' : scenario === 'v4-indexed-downstream-mcp' ? 't3-code' : 'review',
+          isBuiltinGateway: scenario === 'v4-indexed-downstream-mcp',
+          stage: 'initialize', reason: 'http_error', httpStatus: 503, retryable: true },
+      } });
     } else if (method === 'session/new') output({ id, result: { sessionId: 'native-strict', models } });
     else if (method === 'session/load') {
       output({ method: 'session/update', params: { sessionId: params.sessionId, update: {
@@ -599,6 +618,143 @@ it.live.each([0, 1])("launches an attested v4 host ACP session with %s upstreams
         },
       ],
     });
+  }).pipe(Effect.provide(testLayer())),
+);
+
+it.live.each([
+  { count: 2, builtin: true, indexed: true, remaining: ["t3-code", "extra-1"] },
+  { count: 1, builtin: false, indexed: false, remaining: ["t3-code"] },
+])(
+  "degrades only the failed external MCP for strict v4 (routes=$count, builtin=$builtin)",
+  ({ count, builtin, indexed, remaining }) =>
+    Effect.gen(function* () {
+      const fake = yield* prepare(
+        indexed ? "v4-indexed-downstream-mcp" : "v4-downstream-mcp",
+        count,
+      );
+      const base = hostInput(fake.input);
+      const observed: Array<
+        Parameters<NonNullable<ProviderAdapterOpenSessionInput["reportBotMcpRuntimeStatus"]>>[0]
+      > = [];
+      const input = {
+        ...base,
+        botPolicy: { ...base.botPolicy, builtinMcp: builtin },
+        reportBotMcpRuntimeStatus: (status: (typeof observed)[number]) =>
+          Effect.sync(() => {
+            observed.push(status);
+          }),
+      };
+      const { initial, nativeId } = yield* Effect.gen(function* () {
+        const runtime = yield* fake.open(input, 4);
+        const thread = yield* runtime.ensureThread(input);
+        const nativeId = thread.nativeThreadRef?.nativeId;
+        if (nativeId == null) throw new Error("Expected a native session ID.");
+        return { initial: runtime.providerSession, nativeId };
+      }).pipe(Effect.scoped);
+      const firstTrace = yield* fake.readTrace;
+      const [, , first, retried, ...later] = firstTrace;
+      assert.deepInclude(first as object, { method: "session/new" });
+      assert.deepEqual(
+        (retried as { method: string; mcpServers: Array<{ name: string }> }).mcpServers.map(
+          ({ name }) => name,
+        ),
+        remaining,
+      );
+      assert.deepInclude(retried as object, { method: "session/new" });
+      assert.notInclude(later, "authenticate");
+      assert.deepInclude(observed, {
+        serverName: "review",
+        isBuiltinGateway: false,
+        status: "unavailable",
+        reason: "http_error",
+        retryable: true,
+        httpStatus: 503,
+      });
+      assert.sameMembers(
+        observed.filter(({ status }) => status === "available").map(({ serverName }) => serverName),
+        remaining,
+      );
+      const restored = yield* fake.open(
+        {
+          ...input,
+          initialNativeThreadId: nativeId,
+          resumeFromSession: initial,
+        },
+        4,
+      );
+      assert.equal((yield* restored.ensureThread(input)).nativeThreadRef?.nativeId, nativeId);
+      const resumeTrace = (yield* fake.readTrace).slice(firstTrace.length);
+      assert.deepEqual(
+        resumeTrace.slice(2, 4),
+        [first, retried].map((entry) => ({ ...(entry as object), method: "session/load" })),
+      );
+      assert.notInclude(resumeTrace, "authenticate");
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.live("blocks strict startup when the built-in MCP gateway fails, without authenticating", () =>
+  Effect.gen(function* () {
+    const fake = yield* prepare("v4-builtin-mcp");
+    const base = hostInput(fake.input);
+    const observed: Array<
+      Parameters<NonNullable<ProviderAdapterOpenSessionInput["reportBotMcpRuntimeStatus"]>>[0]
+    > = [];
+    const failure = yield* fake
+      .open(
+        {
+          ...base,
+          botPolicy: { ...base.botPolicy, builtinMcp: true },
+          reportBotMcpRuntimeStatus: (status) =>
+            Effect.sync(() => {
+              observed.push(status);
+            }),
+        },
+        4,
+      )
+      .pipe(Effect.scoped, Effect.flip);
+    assert.deepEqual(observed, [
+      {
+        serverName: "t3-code",
+        isBuiltinGateway: true,
+        status: "unavailable",
+        reason: "http_error",
+        retryable: true,
+        httpStatus: 503,
+      },
+    ]);
+    assert.deepInclude(failure.cause as object, {
+      code: -32010,
+      data: {
+        kind: "bot_mcp_gateway_unavailable",
+        serverIndex: 0,
+        serverName: "t3-code",
+        isBuiltinGateway: true,
+        stage: "initialize",
+        reason: "http_error",
+        retryable: true,
+        httpStatus: 503,
+      },
+    });
+    assert.equal(
+      knownProviderFailureMessage(failure),
+      "The built-in MCP gateway is unavailable (HTTP 503). Check host gateway settings, then retry.",
+    );
+    const trace = yield* fake.readTrace;
+    assert.lengthOf(trace, 3);
+    assert.deepInclude(trace[2] as object, { method: "session/new" });
+  }).pipe(Effect.provide(testLayer())),
+);
+
+it.live("does not fall back to an echoed name when the MCP server index is out of range", () =>
+  Effect.gen(function* () {
+    const fake = yield* prepare("v4-invalid-index-mcp");
+    const failure = yield* fake.open(hostInput(fake.input), 4).pipe(Effect.scoped, Effect.flip);
+    assert.notProperty(failure.cause as object, "data");
+    assert.equal(
+      knownProviderFailureMessage(failure),
+      "An MCP server could not connect. Check MCP settings, then retry.",
+    );
+    assert.lengthOf(yield* fake.readTrace, 3);
   }).pipe(Effect.provide(testLayer())),
 );
 
@@ -1034,14 +1190,19 @@ it.live(
       const workspace = yield* fs.realPath(fake.cwd);
       const base = writableInput(fake.input);
       let approved = false;
+      let transient = true;
       const input = {
         ...base,
         runtimePolicy: { ...base.runtimePolicy, cwd: alias },
         authorizeBotApproval: () =>
-          Effect.sync(() => {
-            if (approved) return false;
+          Effect.suspend(() => {
+            if (transient) {
+              transient = false;
+              return Effect.fail(new Y3BotsError({ code: "internal" }));
+            }
+            if (approved) return Effect.succeed(false);
             approved = true;
-            return true;
+            return Effect.succeed(true);
           }),
       };
       const decisions = ["accept", "decline", "accept", "acceptForSession"] as const;
@@ -1095,7 +1256,16 @@ it.live(
                 const decision = decisions[prompts.length];
                 assert.isDefined(decision);
                 prompts.push(prompt);
-                yield* runtime.respondToRuntimeRequest({ requestId, decision });
+                const response = runtime.respondToRuntimeRequest({ requestId, decision });
+                if (transient) {
+                  const failure = yield* response.pipe(Effect.flip);
+                  assert.deepInclude(failure, {
+                    _tag: "ProviderAdapterRuntimeRequestResponseError",
+                  });
+                  assert.notProperty(failure, "deliveryUncertain");
+                  assert.deepInclude((failure as { cause: object }).cause, { code: "internal" });
+                }
+                yield* response;
               }
               return true;
             }),

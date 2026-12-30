@@ -6131,6 +6131,7 @@
   "6201064c845571c1": "Verbinde dich erneut mit der Umgebung und versuche es noch einmal.",
   "973ddef4f49f2163": "Gerät",
   "c86900332fbef5c9": "Jobstatus wird geprüft…",
+  "4741fe0205cc57d2": "Das integrierte Bot-MCP-Gateway ist nicht verfügbar.",
   "8d7d4c2cb1e435e6": ["Anbieter wird erneut versucht (", ["progress"], ")"],
   "bbcaa620cee86923": [
     [
@@ -6663,6 +6664,8 @@
   "5fe8a6634a3529f6": "Feedback wird gesendet",
   "67a503b54c93e830": "Nachrichten werden geladen",
   "1d71de619ed453a1": "Worktree wird vorbereitet",
+  "bc835a02beb27202": "Der Zugriff auf diesen Bot-Chat konnte nicht geprüft werden. Versuche es erneut.",
+  "1938f0b9b6005f53": "Dieser Bot-Chat existiert nicht oder du hast keinen Zugriff.",
   "0e13584ffe4a546c": [
     "Zugewiesen an ",
     {
@@ -10565,6 +10568,17 @@
   "6db1a671fe0d556c": "Rechnerauslastung",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Nicht verfügbar",
+  "cd29b240eb0ef3d1": [
+    "Der MCP-Server ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ist nicht verfügbar."
+  ],
+  "f836bba10057ce4c": "Prüfe die Gateway-Einstellungen des Hosts und versuche es erneut, um weiterzuchatten.",
+  "279c4aac98cba0be": "Du kannst ohne die Werkzeuge dieses Servers weiterchatten.",
+  "c547f6eef7e7dfd0": "MCP konnte nicht erneut gestartet werden. Versuche es erneut, wenn die Bot-Chats inaktiv sind.",
   "cfab4492c4e1d9a2": "Synchronisierung fehlgeschlagen",
   "9086c514bf648d6b": [
     [
@@ -16731,6 +16745,8 @@
   "ad4991dac2e87cd2": "MCP-Prüfung wiederholen",
   "a4270b6aa8e36f6d": "Die MCP-Auswahl ist nicht kompatibel.",
   "500e15b8857c50f2": "Der Host hat diese MCP-Auswahl abgelehnt.",
+  "1f75c07b9e0c1719": "HTTP-Fehler",
+  "7b384170e6e23f88": ["HTTP ", ["status"]],
   "0b94a344e96fcd76": "Lokal bereits verfügbar",
   "6f07262f55e55748": "Verbunden",
   "d0ff3301635f91ab": "Fehler anzeigen",
@@ -20197,6 +20213,9 @@
   "c27287920a7628e6": ["Verbunden · ", ["ms"], " ms"],
   "a93110dedc086b1c": ["Abgelehnt · HTTP ", ["status"]],
   "1471c1a627424816": "Zeitüberschreitung",
+  "c4955b010c0c6a0a": "Verbindung getrennt",
+  "ba444b27d2c4c256": "Protokollfehler",
+  "510dce20d8b7e244": "Werkzeugprüfung fehlgeschlagen",
   "ae8232a856c7a755": "OpenTelemetry-Export",
   "56658a30ce5e5c0a": "Wähle eine Umgebung, um ihre Telemetrie-Exporte zu konfigurieren.",
   "94c6908fba9b107a": "Gespeichert. Starte den Server neu, um es anzuwenden.",
@@ -25436,6 +25455,7 @@
   "23e991c347f3ee68": "Zeitplan-Aktionen",
   "ed00a374a0d7056a": "Host offline",
   "52b74ea02d15e9bf": "Inaktiv",
+  "b7c363f3adfeb1ad": "Blockiert",
   "68489868121bc602": "Wartet in der Warteschlange",
   "c0cf0b4d2fb92535": "Wartet auf den aktuellen Lauf des Bots",
   "bad47646651d591b": "Wartet auf das Ende der aktuellen Chatrunde",
@@ -25468,6 +25488,7 @@
     "."
   ],
   "91778bf3b53184e9": "Gateway-Einstellungen öffnen",
+  "53beed0f549fc9e1": "Erneuter Versuch …",
   "87463471eef8d5c0": "Verbindung prüfen",
   "a045cf0856cdb4f3": "Anmeldeeinstellungen des Anbieters öffnen",
   "2bba8490579e4c32": "Modell auswählen",

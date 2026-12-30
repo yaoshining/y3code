@@ -21,6 +21,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { McpServerName } from "./agentTools.ts";
 import { ComposerContextId } from "./composerContext.ts";
 import { ProjectIconColor } from "./project.ts";
 import { ProviderOptionSelections } from "./model.ts";
@@ -595,7 +596,7 @@ export const BotHomeJobReport = Schema.Struct({
   jobTitle: BotTitle,
   projectId: Schema.optionalKey(ProjectId),
   runId: BotRunId,
-  eventKind: Schema.Literals(["completed", "failed", "blocked", "needs_you"]),
+  eventKind: Schema.Literals(["completed", "failed", "needs_you"]),
   blockedReason: Schema.optionalKey(Schema.String),
   summary: Schema.String,
   pendingRequestId: Schema.optionalKey(RuntimeRequestId),
@@ -717,6 +718,28 @@ export const BotCoordinatorToolError = Schema.Union([
   Schema.Struct({ isError: Schema.Literal(true), ...BotCoordinatorToolErrorFields }),
 ]);
 
+export const BotMcpRuntimeServerName = Schema.Union([McpServerName, Schema.Literal("t3-code")]);
+export const BotMcpRuntimeFailureReason = Schema.Literals([
+  "http_error",
+  "timeout",
+  "disconnected",
+  "protocol_error",
+  "tool_validation_failed",
+]);
+export const BotMcpRuntimeHttpStatus = Schema.Int.check(
+  Schema.isBetween({ minimum: 100, maximum: 599 }),
+);
+export const BotMcpRuntimeServerStatus = Schema.Struct({
+  serverName: BotMcpRuntimeServerName,
+  status: Schema.Literals(["available", "unavailable"]),
+  reason: Schema.optionalKey(BotMcpRuntimeFailureReason),
+  httpStatus: Schema.optionalKey(BotMcpRuntimeHttpStatus),
+  retryable: Schema.Boolean,
+  isBuiltinGateway: Schema.Boolean,
+  checkedAt: IsoDateTime,
+});
+export type BotMcpRuntimeServerStatus = typeof BotMcpRuntimeServerStatus.Type;
+
 export const BotDetail = Schema.Struct({
   ...BotAvailabilityFields,
   ...BotProjectAuthorizationFields,
@@ -725,6 +748,9 @@ export const BotDetail = Schema.Struct({
   workers: Schema.Array(BotWorker),
   items: Schema.Array(BotTaskItem),
   homeJobReports: Schema.optionalKey(Schema.Array(BotHomeJobReport)),
+  mcpRuntimeStatus: Schema.optionalKey(
+    Schema.Array(BotMcpRuntimeServerStatus).check(Schema.isMaxLength(64)),
+  ),
   homePermissions: Schema.optionalKey(BotEffectivePermissions),
   jobSessions: Schema.optionalKey(Schema.Array(BotJobSessionSummary)),
   threadReferences: Schema.optionalKey(Schema.Array(BotThreadReferenceGrant)),
@@ -1310,6 +1336,13 @@ export const BotDelegateWorkerInput = Schema.Struct({
 });
 export const BotWorkerIdInput = Schema.Struct({ ...BotIdInput.fields, workerId: BotWorkerId });
 
+export const BotRetryMcpRuntimeInput = Schema.Struct({
+  ...BotIdInput.fields,
+  chatId: Schema.optionalKey(BotChatId),
+  serverName: Schema.optionalKey(BotMcpRuntimeServerName),
+});
+export type BotRetryMcpRuntimeInput = typeof BotRetryMcpRuntimeInput.Type;
+
 export type BotIdInput = typeof BotIdInput.Type;
 export type BotChatIdInput = typeof BotChatIdInput.Type;
 export type BotListResult = typeof BotListResult.Type;
@@ -1584,6 +1617,7 @@ export const Y3_BOTS_WS_METHODS = {
   list: "y3Bots.list",
   get: "y3Bots.get",
   checkMcpCompatibility: "y3Bots.checkMcpCompatibility",
+  retryMcpRuntime: "y3Bots.retryMcpRuntime",
   checkSkillCompatibility: "y3Bots.checkSkillCompatibility",
   create: "y3Bots.create",
   getCreateReceipt: "y3Bots.getCreateReceipt",
@@ -1733,6 +1767,7 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.restoreChat, BotChatIdInput, BotChat),
   botRpc(methods.markChatRead, BotMarkChatReadInput, Schema.Void),
   botRpc(methods.migrateChatRuntime, BotMigrateChatRuntimeInput, BotChat),
+  botRpc(methods.retryMcpRuntime, BotRetryMcpRuntimeInput, Schema.Void),
   botRpc(methods.sendChatMessage, BotSendChatMessageInput, BotRunSummary),
   botRpc(methods.grantThreadReferenceDelivery, BotThreadReferenceInput, BotThreadReferenceGrant),
   botRpc(methods.revokeThreadReference, BotThreadReferenceInput, BotThreadReferenceGrant),

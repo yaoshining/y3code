@@ -5971,6 +5971,7 @@
   "6201064c845571c1": "Reconnect to the environment and try again.",
   "973ddef4f49f2163": "Device",
   "c86900332fbef5c9": "Checking Job status…",
+  "4741fe0205cc57d2": "The built-in Bot MCP gateway is unavailable.",
   "8d7d4c2cb1e435e6": ["Retrying provider (", ["progress"], ")"],
   "bbcaa620cee86923": [
     [
@@ -6471,6 +6472,8 @@
   "5fe8a6634a3529f6": "Sending feedback",
   "67a503b54c93e830": "Messages loading",
   "1d71de619ed453a1": "Preparing worktree",
+  "bc835a02beb27202": "Could not verify access to this Bot chat. Retry to check again.",
+  "1938f0b9b6005f53": "This Bot chat does not exist or you don’t have access.",
   "0e13584ffe4a546c": [
     "Assigned to ",
     {
@@ -10312,6 +10315,17 @@
   "6db1a671fe0d556c": "Machine load",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Unavailable",
+  "cd29b240eb0ef3d1": [
+    "MCP server ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is unavailable."
+  ],
+  "f836bba10057ce4c": "Check the host gateway settings, then retry to continue chatting.",
+  "279c4aac98cba0be": "You can keep chatting without this server’s tools.",
+  "c547f6eef7e7dfd0": "Could not retry MCP. Try again when the Bot’s chats are idle.",
   "cfab4492c4e1d9a2": "Sync failed",
   "9086c514bf648d6b": [
     [
@@ -16479,6 +16493,8 @@
   "ad4991dac2e87cd2": "Retry MCP check",
   "a4270b6aa8e36f6d": "The MCP selection is not compatible.",
   "500e15b8857c50f2": "The host rejected this MCP selection.",
+  "1f75c07b9e0c1719": "HTTP error",
+  "7b384170e6e23f88": ["HTTP ", ["status"]],
   "0b94a344e96fcd76": "Already available locally",
   "6f07262f55e55748": "Connected",
   "d0ff3301635f91ab": "Show error",
@@ -19923,6 +19939,9 @@
   "c27287920a7628e6": ["Connected · ", ["ms"], " ms"],
   "a93110dedc086b1c": ["Rejected · HTTP ", ["status"]],
   "1471c1a627424816": "Timed out",
+  "c4955b010c0c6a0a": "Disconnected",
+  "ba444b27d2c4c256": "Protocol error",
+  "510dce20d8b7e244": "Tool validation failed",
   "ae8232a856c7a755": "OpenTelemetry export",
   "56658a30ce5e5c0a": "Choose one environment to configure its telemetry exports.",
   "94c6908fba9b107a": "Saved. Restart the server to apply.",
@@ -25080,6 +25099,7 @@
   "23e991c347f3ee68": "Schedule actions",
   "ed00a374a0d7056a": "Host offline",
   "52b74ea02d15e9bf": "Idle",
+  "b7c363f3adfeb1ad": "Blocked",
   "68489868121bc602": "Waiting in the queue",
   "c0cf0b4d2fb92535": "Waiting for the Bot’s current run",
   "bad47646651d591b": "Waiting for this chat’s current turn",
@@ -25112,6 +25132,7 @@
     "."
   ],
   "91778bf3b53184e9": "Open gateway settings",
+  "53beed0f549fc9e1": "Retrying…",
   "87463471eef8d5c0": "Check connection",
   "a045cf0856cdb4f3": "Open provider sign-in settings",
   "2bba8490579e4c32": "Choose model",

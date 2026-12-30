@@ -69,6 +69,7 @@ import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/e
 import { useManagedPolicy } from "../state/managedPolicy";
 import { useEnvironmentQuery } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
+import { BotMcpRuntimeAlerts, botMcpGatewaySendBlock } from "./BotMcpRuntimeAlert";
 import { BotAutomationsTab, BotCadence } from "./BotAutomationsTab";
 import {
   ChatHistoryDialog,
@@ -467,6 +468,7 @@ function BotHome({
                 chat={chat}
                 botActive={active}
                 modelControls={modelControls}
+                sendBlock={botMcpGatewaySendBlock(detail, m)}
                 job={detail.jobSessions?.find(({ chatId }) => chatId === chat.id)}
                 fresh={detailFresh && connected}
                 onDialog={onJobDialog}
@@ -1093,34 +1095,38 @@ function BotChatView({
           ({ instanceId }) => instanceId === bot.defaultModelSelection.providerInstanceId,
         )
       : provider;
+  const gatewaySendBlock = botMcpGatewaySendBlock(detail, resolve);
   const delegateReady =
+    !gatewaySendBlock &&
     !homeRevoking &&
     !jobBlock &&
     canDelegate &&
     botWorkspace?.kind === "project" &&
     runningParent &&
     ceiling !== "read-only";
-  const sendBlock = jobBlock
-    ? resolve(jobBlock)
-    : homeRevoking
-      ? botCapabilityMessage(resolve, "host_access_teardown_unconfirmed")
-      : bot.status === "archived"
-        ? gt`Restore the Bot to continue chatting.`
-        : bot.status === "paused"
-          ? gt`Resume the Bot to continue chatting.`
-          : chat.status === "archived"
-            ? gt`Restore this job chat from history to continue.`
-            : chat.kind === "job" && modelControls.syncing
-              ? gt`Syncing chat model…`
-              : chatProjectId && botWorkspace?.kind === "blocked"
-                ? botWorkspace.reason
-                : homeScope === "unsupported"
-                  ? botCapabilityMessage(resolve, "host_access_unsupported")
-                  : homeScope === "unverified"
-                    ? resolve(BOT_HOME_AUTHORIZATION_SYNCING)
-                    : connected && capability !== "supported"
-                      ? botCapabilityMessage(resolve, capability, provider?.driver)
-                      : undefined;
+  const sendBlock =
+    gatewaySendBlock ??
+    (jobBlock
+      ? resolve(jobBlock)
+      : homeRevoking
+        ? botCapabilityMessage(resolve, "host_access_teardown_unconfirmed")
+        : bot.status === "archived"
+          ? gt`Restore the Bot to continue chatting.`
+          : bot.status === "paused"
+            ? gt`Resume the Bot to continue chatting.`
+            : chat.status === "archived"
+              ? gt`Restore this job chat from history to continue.`
+              : chat.kind === "job" && modelControls.syncing
+                ? gt`Syncing chat model…`
+                : chatProjectId && botWorkspace?.kind === "blocked"
+                  ? botWorkspace.reason
+                  : homeScope === "unsupported"
+                    ? botCapabilityMessage(resolve, "host_access_unsupported")
+                    : homeScope === "unverified"
+                      ? resolve(BOT_HOME_AUTHORIZATION_SYNCING)
+                      : connected && capability !== "supported"
+                        ? botCapabilityMessage(resolve, capability, provider?.driver)
+                        : undefined);
   const isActiveWorker = (worker: BotWorker) =>
     worker.status === "running" || worker.status === "needs_you";
   const selectedWorkers = workers
@@ -1234,6 +1240,7 @@ function BotChatView({
                         job={job}
                         fresh={detailFresh && connected}
                         botActive={bot.status === "active"}
+                        sendBlock={gatewaySendBlock}
                         only={job.controlState === "paused" ? "resume" : "reopen"}
                       />
                     )}
@@ -1311,6 +1318,7 @@ function BotChatView({
               />
             )}
             {chat.kind === "home" && chat.homeModelSyncPending && <BotHomeModelSyncNotice />}
+            <BotMcpRuntimeAlerts environmentId={environmentId} detail={detail} />
             {connected && recovery !== "supported" && bot.status !== "archived" && (
               <BotCapabilityAlert
                 environmentId={environmentId}
@@ -1604,7 +1612,8 @@ function WorkerView({
     worker,
   );
   const sendBlock =
-    detail.bot.status === "archived"
+    botMcpGatewaySendBlock(detail, resolve) ??
+    (detail.bot.status === "archived"
       ? gt`Restore the Bot to continue chatting.`
       : detail.bot.status === "paused"
         ? gt`Resume the Bot to continue chatting.`
@@ -1612,7 +1621,7 @@ function WorkerView({
           ? gt`Restore this job chat from history to continue.`
           : capability !== "supported"
             ? botCapabilityMessage(resolve, capability, provider?.driver)
-            : undefined;
+            : undefined);
   const modelSelection =
     shell?.modelSelection?.instanceId === worker.providerInstanceId &&
     shell.modelSelection.model === worker.model
@@ -1705,6 +1714,7 @@ function WorkerView({
               <div ref={setDetailsTriggerContainer} />
             </div>
           </div>
+          <BotMcpRuntimeAlerts environmentId={environmentId} detail={detail} />
           {ref ? (
             <ThreadRouteView
               target={{ kind: "server", threadRef: ref }}

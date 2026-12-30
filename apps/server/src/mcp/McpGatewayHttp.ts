@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import {
   FetchHttpClient,
@@ -32,6 +33,7 @@ import * as McpSignInNotices from "./McpSignInNotices.ts";
 /** JSON-RPC requests are small; a body past this is not one an MCP client sends. */
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const SESSION_HEADER = "mcp-session-id";
+const UPSTREAM_STARTUP_TIMEOUT = "10 seconds";
 
 const isForwardedRequestHeader = (name: string) =>
   name === "accept" ||
@@ -234,6 +236,8 @@ const makeHandler = Effect.gen(function* () {
         ([header]) => header.toLowerCase() !== "authorization",
       ),
     );
+    // Startup failures live in Settings. Only a failed call mid-turn needs a chat prompt.
+    const handshake = body === undefined || isHandshake(body);
     // Scoped to this request, so an agent that hangs up cancels the upstream call too.
     const http = HttpClient.withScope(client);
     const send = (token: string | undefined) => {
@@ -255,17 +259,15 @@ const makeHandler = Effect.gen(function* () {
           request.headers["content-type"] ?? "application/json",
         );
       }
-      return http.execute(outgoing).pipe(
+      const execute = http.execute(outgoing).pipe(
         // A redirect would carry the token to an address nobody configured.
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
         Effect.provideService(HttpClient.TracerPropagationEnabled, false),
         // Span attributes would record the upstream URL.
         Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
       );
+      return handshake ? execute.pipe(Effect.timeout(UPSTREAM_STARTUP_TIMEOUT)) : execute;
     };
-
-    // Startup failures live in Settings. Only a failed call mid-turn needs a chat prompt.
-    const handshake = body === undefined || isHandshake(body);
     const signInRequired = Effect.sync(() => route.setSignInRequired(true)).pipe(
       Effect.andThen(handshake ? Effect.void : notices.announce(scope.thread.threadId, name)),
       Effect.as(
@@ -298,7 +300,9 @@ const makeHandler = Effect.gen(function* () {
       );
 
     const canSendWithoutOAuth = route.gatewayOnly && httpUpstream.transport.oauth === undefined;
-    const token = yield* whileRouted(oauth.accessToken(httpUpstream));
+    const token = yield* whileRouted(
+      oauth.accessToken(httpUpstream).pipe(Effect.timeout(UPSTREAM_STARTUP_TIMEOUT)),
+    );
     if (token === undefined) return revokedResponse;
     if (token.value === undefined && !canSendWithoutOAuth) return yield* signInRequired;
     if (!(yield* authorized)) return revokedResponse;
@@ -307,7 +311,9 @@ const makeHandler = Effect.gen(function* () {
     let response = sent.value;
     if (response.status === 401 && token.value !== undefined) {
       // The upstream may have revoked it early: refresh once, then ask for a new sign-in.
-      const next = yield* whileRouted(oauth.accessToken(httpUpstream, token.value));
+      const next = yield* whileRouted(
+        oauth.accessToken(httpUpstream, token.value).pipe(Effect.timeout(UPSTREAM_STARTUP_TIMEOUT)),
+      );
       if (next === undefined) return revokedResponse;
       if (next.value === undefined || next.value === token.value) return yield* signInRequired;
       // Anything may have changed while the refresh waited.
@@ -325,6 +331,18 @@ const makeHandler = Effect.gen(function* () {
       });
       return refuse(502, "mcp_upstream_redirect", `${name} answered with a redirect.`);
     }
+    let stream = response.stream;
+    if (handshake && body !== undefined && response.status === 200) {
+      // A streaming initialize must produce data, not just response headers, within the deadline.
+      const first = yield* whileRouted(
+        Stream.peel(stream, Sink.take<Uint8Array>(1)).pipe(
+          Effect.timeout(UPSTREAM_STARTUP_TIMEOUT),
+        ),
+      );
+      if (first === undefined) return revokedResponse;
+      const [head, rest] = first.value;
+      stream = Stream.concat(Stream.fromArray(head), rest);
+    }
     const issued = response.headers[SESSION_HEADER];
     if (issued !== undefined && response.status < 300) route.claimSession(issued);
     if (response.status < 300) route.setSignInRequired(false);
@@ -340,7 +358,7 @@ const makeHandler = Effect.gen(function* () {
     }
     return HttpServerResponse.stream(
       // Revoking the credential or changing settings ends a stream already open.
-      response.stream.pipe(Stream.interruptWhen(route.ended)),
+      stream.pipe(Stream.interruptWhen(route.ended)),
       {
         status: response.status,
         headers,
@@ -348,6 +366,12 @@ const makeHandler = Effect.gen(function* () {
       },
     );
   }).pipe(
+    Effect.catchTags({
+      TimeoutError: () =>
+        Effect.succeed(
+          refuse(504, "mcp_upstream_timeout", "The MCP server did not respond in time."),
+        ),
+    }),
     Effect.catch((cause) =>
       Effect.logWarning("mcp-gateway.upstream-failed", {
         cause:

@@ -6110,6 +6110,7 @@
   "6201064c845571c1": "Reconnectez-vous à l’environnement et réessayez.",
   "973ddef4f49f2163": "Appareil",
   "c86900332fbef5c9": "Vérification de l’état de la tâche…",
+  "4741fe0205cc57d2": "La passerelle MCP intégrée du bot est indisponible.",
   "8d7d4c2cb1e435e6": ["Nouvelle tentative auprès du fournisseur (", ["progress"], ")"],
   "bbcaa620cee86923": [
     [
@@ -6644,6 +6645,8 @@
   "5fe8a6634a3529f6": "Envoi des commentaires",
   "67a503b54c93e830": "Chargement des messages",
   "1d71de619ed453a1": "Préparation du worktree",
+  "bc835a02beb27202": "Impossible de vérifier l’accès à cette conversation du bot. Réessayez.",
+  "1938f0b9b6005f53": "Cette conversation du bot n’existe pas ou vous n’y avez pas accès.",
   "0e13584ffe4a546c": [
     "Attribué à ",
     {
@@ -10542,6 +10545,17 @@
   "6db1a671fe0d556c": "Charge de la machine",
   "a249c54a2e2de3b4": "Processeur",
   "15166c1be00d83be": "Indisponible",
+  "cd29b240eb0ef3d1": [
+    "Le serveur MCP ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " est indisponible."
+  ],
+  "f836bba10057ce4c": "Vérifiez les paramètres de la passerelle sur l’hôte, puis réessayez pour reprendre la conversation.",
+  "279c4aac98cba0be": "Vous pouvez continuer à discuter sans les outils de ce serveur.",
+  "c547f6eef7e7dfd0": "Impossible de relancer MCP. Réessayez quand les conversations du bot sont inactives.",
   "cfab4492c4e1d9a2": "Échec de la synchronisation",
   "9086c514bf648d6b": [
     [
@@ -16750,6 +16764,8 @@
   "ad4991dac2e87cd2": "Relancer la vérification MCP",
   "a4270b6aa8e36f6d": "La sélection de serveurs MCP est incompatible.",
   "500e15b8857c50f2": "L’hôte a refusé cette sélection de serveurs MCP.",
+  "1f75c07b9e0c1719": "Erreur HTTP",
+  "7b384170e6e23f88": ["HTTP ", ["status"]],
   "0b94a344e96fcd76": "Déjà disponible localement",
   "6f07262f55e55748": "Connecté",
   "d0ff3301635f91ab": "Afficher l’erreur",
@@ -20239,6 +20255,9 @@
   "c27287920a7628e6": ["Connecté · ", ["ms"], " ms"],
   "a93110dedc086b1c": ["Refusé · HTTP ", ["status"]],
   "1471c1a627424816": "Délai dépassé",
+  "c4955b010c0c6a0a": "Connexion interrompue",
+  "ba444b27d2c4c256": "Erreur de protocole",
+  "510dce20d8b7e244": "Échec de la validation des outils",
   "ae8232a856c7a755": "Export OpenTelemetry",
   "56658a30ce5e5c0a": "Choisissez un environnement pour configurer ses exports de télémétrie.",
   "94c6908fba9b107a": "Enregistré. Redémarrez le serveur pour appliquer.",
@@ -25482,6 +25501,7 @@
   "23e991c347f3ee68": "Actions de planification",
   "ed00a374a0d7056a": "Hôte hors ligne",
   "52b74ea02d15e9bf": "Inactif",
+  "b7c363f3adfeb1ad": "Bloqué",
   "68489868121bc602": "En attente dans la file",
   "c0cf0b4d2fb92535": "En attente de l’exécution en cours du Bot",
   "bad47646651d591b": "En attente du tour en cours dans cette conversation",
@@ -25514,6 +25534,7 @@
     "."
   ],
   "91778bf3b53184e9": "Ouvrir les paramètres de la passerelle",
+  "53beed0f549fc9e1": "Nouvelle tentative…",
   "87463471eef8d5c0": "Vérifier la connexion",
   "a045cf0856cdb4f3": "Ouvrir les paramètres de connexion au fournisseur",
   "2bba8490579e4c32": "Choisir un modèle",

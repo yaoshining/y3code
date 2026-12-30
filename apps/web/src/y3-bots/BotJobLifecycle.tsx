@@ -32,6 +32,7 @@ export function useBotJobLifecycle({
   job,
   fresh,
   botActive,
+  sendBlock,
   onArchived,
 }: {
   environmentId: EnvironmentId;
@@ -39,6 +40,7 @@ export function useBotJobLifecycle({
   job?: BotJobSessionSummary | undefined;
   fresh: boolean;
   botActive: boolean;
+  sendBlock?: string | undefined;
   onArchived?: ((chat: BotChat) => void) | undefined;
 }) {
   const m = useMessages();
@@ -107,7 +109,7 @@ export function useBotJobLifecycle({
       inFlight.current ||
       (action === "resume" &&
         (resumeDraft
-          ? !matchesResumeTarget(resumeDraft, router.latestLocation)
+          ? !!sendBlock || !matchesResumeTarget(resumeDraft, router.latestLocation)
           : router.latestLocation !== location)) ||
       actions.find((entry) => entry.action === action)?.disabled !== false
     )
@@ -186,7 +188,13 @@ export function useBotJobLifecycle({
             <Button
               type="submit"
               disabled={
-                !fresh || !canResume || !botActive || !!draining || pending || !draft.text.trim()
+                !fresh ||
+                !canResume ||
+                !botActive ||
+                !!draining ||
+                pending ||
+                !!sendBlock ||
+                !draft.text.trim()
               }
             >
               <T>Resume Job</T>
@@ -207,6 +215,11 @@ export function useBotJobLifecycle({
               }
             />
           </BotField>
+          {sendBlock && (
+            <p role="status" className="text-sm text-destructive">
+              {sendBlock}
+            </p>
+          )}
           {failed && (
             <p role="alert" className="text-sm text-destructive">
               <T>Could not update this Job. Check its current state and try again.</T>

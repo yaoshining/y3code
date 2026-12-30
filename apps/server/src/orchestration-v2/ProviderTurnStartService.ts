@@ -1025,7 +1025,12 @@ export const layer: Layer.Layer<
       const authorizationFailure =
         acceptanceFailure ?? (admission._tag === "Failure" ? admission.failure : undefined);
       if (authorizationFailure !== undefined) {
-        if (rootNode === undefined || attempt === undefined) return yield* authorizationFailure;
+        if (
+          authorizationFailure.code === "internal" ||
+          rootNode === undefined ||
+          attempt === undefined
+        )
+          return yield* authorizationFailure;
         yield* writeBeforeStart({
           run,
           rootNode,

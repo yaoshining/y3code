@@ -46,7 +46,7 @@ export type HomeWakeupSourceAuthority = {
 type WakeupRow = HomeWakeupSourceAuthority & {
   readonly id: string;
   readonly originatingHomeMessageId: MessageId | null;
-  readonly eventKind: BotHomeJobReport["eventKind"];
+  readonly eventKind: BotHomeJobReport["eventKind"] | "blocked";
   readonly sourceChatId: BotChatId;
   readonly cycleIndex: number;
   readonly commandId: CommandId | null;
@@ -98,13 +98,14 @@ export const make = Effect.gen(function* () {
       created_at: row.createdAt,
     })} ON CONFLICT(dedupe_key) DO NOTHING RETURNING report_id`;
     if (inserted.length === 0 || wakeup === undefined) return;
+    const eventKind = row.blockedReason === undefined ? row.eventKind : "blocked";
     yield* sql`INSERT INTO y3_bot_home_wakeups (
       id, bot_id, home_chat_id, originating_home_message_id, source_chat_id, source_run_id,
       source_job_generation, source_project_authorized_at, event_kind, dedupe_key, summary,
       status, eligible_at, cycle_index, created_at, updated_at
     ) SELECT ${row.reportId}, ${row.botId}, ${wakeup.homeChatId}, ${wakeup.origin.messageId},
       chat.id, ${row.runId}, chat.job_control_generation, auth.authorized_at,
-      ${row.eventKind}, ${row.reportId}, ${row.eventKind}, 'pending', ${wakeup.eligibleAt},
+      ${eventKind}, ${row.reportId}, ${eventKind}, 'pending', ${wakeup.eligibleAt},
       ${wakeup.origin.cycleIndex + 1}, ${row.createdAt}, ${row.createdAt}
       FROM y3_bot_chats chat JOIN y3_bot_bots bot ON bot.id = chat.bot_id
       LEFT JOIN y3_bot_project_authorizations auth ON auth.bot_id = bot.id
@@ -125,7 +126,8 @@ export const make = Effect.gen(function* () {
   }, Effect.mapError(internal));
   const listReports = Effect.fn("BotJobStore.listReports")(function* (botId: BotId) {
     const rows = yield* sql`SELECT report_id AS reportId, bot_id AS botId, job_chat_id AS jobChatId,
-      job_title AS jobTitle, project_id AS projectId, run_id AS runId, event_kind AS eventKind,
+      job_title AS jobTitle, project_id AS projectId, run_id AS runId,
+      CASE WHEN event_kind = 'blocked' THEN 'failed' ELSE event_kind END AS eventKind,
       summary, pending_request_id AS pendingRequestId, blocked_reason AS blockedReason, created_at AS createdAt
       FROM y3_bot_home_job_reports WHERE bot_id = ${botId} ORDER BY created_at DESC, rowid DESC LIMIT 50`;
     return yield* decodeReports(

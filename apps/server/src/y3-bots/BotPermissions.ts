@@ -90,13 +90,13 @@ export const makePermissionResolver = Effect.gen(function* () {
     const project =
       isolated || projectId == null
         ? Option.none()
-        : yield* projects
-            .get(projectId)
-            .pipe(
-              Effect.option,
-              Effect.map(Option.flatten),
-              Effect.map(Option.filter((project) => project.archivedAt === null)),
-            );
+        : yield* projects.get(projectId).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("Could not read Bot permission project", { projectId, cause }),
+            ),
+            Effect.mapError(() => new Y3BotsError({ code: "internal" })),
+            Effect.map(Option.filter((project) => project.archivedAt === null)),
+          );
     const requestedMcpServers = bot.enabledMcpServers.filter((name) => {
       const server = name.split("/", 1)[0]!;
       const switches = threadOverrides?.mcpServers;

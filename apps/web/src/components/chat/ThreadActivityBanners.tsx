@@ -130,6 +130,7 @@ export function goalNowItem(
     readonly driver: ProviderDriverKind | null;
     readonly isWorking: boolean;
     readonly onSendCommand: (text: string, failureMessage: string) => Promise<void>;
+    readonly sendBlock?: string | undefined;
   },
   resolve: MessageResolver = mSource,
 ): ThreadNowItem {
@@ -165,6 +166,8 @@ export function goalNowItem(
         {controls.canResume ? (
           <>
             <InlineButton
+              disabled={!!input.sendBlock}
+              title={input.sendBlock}
               onClick={() =>
                 void onSendCommand("/goal resume", resolve(msg("Failed to resume goal.")))
               }
@@ -176,6 +179,8 @@ export function goalNowItem(
         ) : null}
         <InlineButton
           tone="muted"
+          disabled={!!input.sendBlock}
+          title={input.sendBlock}
           onClick={() => void onSendCommand("/goal clear", resolve(msg("Failed to clear goal.")))}
         >
           <T context="verb, clears the goal">Clear</T>

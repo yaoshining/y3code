@@ -60,7 +60,12 @@ const statusStyles = {
 export function BotStatusBadge({ status, job = false }: { status: Status; job?: boolean }) {
   const m = useMessages();
   const item = statusStyles[status];
-  const label = job && status === "idle" ? msg({ context: "Job status" })`Idle` : item.label;
+  const label =
+    job && status === "idle"
+      ? msg({ context: "Job status" })`Idle`
+      : job && status === "blocked"
+        ? msg({ context: "Job status" })`Blocked`
+        : item.label;
   const Icon = "icon" in item ? item.icon : null;
   return (
     <Badge size="sm" variant={item.variant}>

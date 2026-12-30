@@ -139,6 +139,7 @@ import {
   useBotBackingProjectKeys,
   useBotsIndex,
   useBotWritableHosts,
+  useCanExposeDirectBotRoute,
   useNonBotProjects,
 } from "../y3-bots/state";
 import { threadEnvironment } from "../state/threads";
@@ -595,8 +596,16 @@ function OpenCommandPaletteDialog(props: {
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
-  const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
-    useHandleNewThread();
+  const {
+    activeDraftThread: routeDraft,
+    activeThread: routeThread,
+    routeThreadRef,
+    defaultProjectRef,
+    handleNewThread,
+  } = useHandleNewThread();
+  const exposeRoute = useCanExposeDirectBotRoute(routeThreadRef, routeThread?.projectId);
+  const activeThread = exposeRoute ? routeThread : null;
+  const activeDraftThread = exposeRoute ? routeDraft : null;
   const paletteRouteTarget = useThreadRouteTarget();
   const projects = useNonBotProjects();
   const backingProjects = useBotBackingProjectKeys();
@@ -1762,11 +1771,12 @@ function OpenCommandPaletteDialog(props: {
 
   if (portForwardItem) actionItems.push(portForwardItem);
 
-  const promptLinkTarget = paletteRouteTarget
-    ? paletteRouteTarget.kind === "server"
-      ? paletteRouteTarget.threadRef
-      : paletteRouteTarget.draftId
-    : null;
+  const promptLinkTarget =
+    exposeRoute && paletteRouteTarget
+      ? paletteRouteTarget.kind === "server"
+        ? paletteRouteTarget.threadRef
+        : paletteRouteTarget.draftId
+      : null;
   const promptLinkProjectRef = activeThread ?? activeDraftThread;
   const promptLinkInput =
     promptLinkTarget === null

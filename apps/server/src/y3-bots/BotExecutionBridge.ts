@@ -18,6 +18,7 @@ import {
   type BotChat,
   type BotChatId,
   type BotModelSelection,
+  type BotMcpRuntimeServerStatus,
   type BotProviderCapabilities,
   type CodeyBotProtocol,
   selectCodeyBotProtocol,
@@ -215,11 +216,19 @@ type McpCompatibilityInput = Omit<
   readonly model?: Pick<ModelSelection, "instanceId" | "model">;
   readonly ceiling: BotPermissionCeiling;
   readonly hostAccess?: boolean;
-  readonly passive?: boolean;
 };
 const disabledMcpCompatibility = () => Effect.fail(disabledError);
 interface ExecutionBridge {
   readonly jobHostBootId: string;
+  readonly mcpRuntimeChanges: Stream.Stream<ThreadId>;
+  readonly mcpRuntimeStatus: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<BotMcpRuntimeServerStatus>>;
+  readonly reportMcpRuntimeStatus: (
+    threadId: ThreadId,
+    status: Omit<BotMcpRuntimeServerStatus, "checkedAt">,
+  ) => Effect.Effect<void>;
+  readonly clearMcpRuntimeStatus: (threadId: ThreadId, serverName?: string) => Effect.Effect<void>;
   readonly registerHomeMessageDispatch: (
     wrap: HomeMessageDispatchWrapper,
   ) => Effect.Effect<void, never, Scope.Scope>;
@@ -228,10 +237,10 @@ interface ExecutionBridge {
   readonly withAuthorizationCommit: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E, R>;
-  readonly authorizeApprovalSend: (
+  readonly authorizeApprovalSend: <A, E>(
     scope: Scope.Scope,
-    check: Effect.Effect<boolean>,
-  ) => Effect.Effect<boolean>;
+    check: Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E>;
   readonly skillPins: BotStore.BotStore["Service"]["skillPins"];
   readonly ownsThread: (threadId: ThreadId) => Check<boolean>;
   readonly allowsAutomaticTitle: (threadId: ThreadId) => Check<boolean>;
@@ -289,7 +298,7 @@ interface ExecutionBridge {
   }) => Effect.Effect<"supported" | BotProviderCapabilityReason>;
   readonly resolveMcpCompatibility: (input: McpCompatibilityInput) => Check<
     Effect.Success<ReturnType<McpCompatibilityResolver>> & {
-      readonly isCurrent: Effect.Effect<boolean>;
+      readonly isCurrent: Check<boolean>;
     }
   >;
   readonly bindMcpRoute: (input: {
@@ -480,7 +489,11 @@ const disabled: ExecutionBridge = {
   withHomeMessageDispatch: (_command, dispatch) => dispatch,
   checkHomeMessageIntake: rejectHomeExpectations,
   withAuthorizationCommit: (effect) => effect,
-  authorizeApprovalSend: () => Effect.succeed(false),
+  authorizeApprovalSend: (_scope, check) => check,
+  mcpRuntimeChanges: Stream.empty,
+  mcpRuntimeStatus: () => Effect.succeed([]),
+  reportMcpRuntimeStatus: () => Effect.void,
+  clearMcpRuntimeStatus: () => Effect.void,
   skillPins: () => Effect.succeed([]),
   ownsThread: () => Effect.succeed(false),
   allowsAutomaticTitle: () => Effect.succeed(true),
@@ -639,6 +652,10 @@ const make = Effect.gen(function* () {
     Option.isSome(gateway) && Option.getOrUndefined(mcpRegistry)?.botGatewayEndpoint !== undefined;
   const resolveMcp = yield* makeBotMcpCompatibility;
   const mcpSettings = settings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+  const readMcpSettings = settings.getSettings.pipe(
+    Effect.tapError((cause) => Effect.logWarning("Could not read Bot MCP settings", { cause })),
+    Effect.mapError(() => new Y3BotsError({ code: "internal" })),
+  );
   const sameMcpSettings = (
     before: ServerSettingsValue | undefined,
     after: ServerSettingsValue | undefined,
@@ -721,6 +738,8 @@ const make = Effect.gen(function* () {
     ) ?? Effect.void
   );
   const authChanges = yield* PubSub.sliding<ProviderInstanceId>(64);
+  const mcpRuntimeChanges = yield* PubSub.sliding<ThreadId>(64);
+  const mcpRuntimeByThread = new Map<ThreadId, ReadonlyArray<BotMcpRuntimeServerStatus>>();
   const lastAuth = new Map<ProviderInstanceId, BotProviderAuthState>();
   const observedCapabilities = new Map<ProviderInstanceId, BotProviderCapabilities>();
   const beforeThreadMutation = Effect.fn("BotExecutionBridge.beforeThreadMutation")(function* (
@@ -937,7 +956,10 @@ const make = Effect.gen(function* () {
           FROM y3_bot_owned_worktrees WHERE worktree_path = ${shell.worktreePath}
             AND thread_id = ${threadId} AND chat_id = ${owned.chat.id}
             AND bot_id = ${owned.bot.id} AND project_id = ${parent.projectId}`.pipe(
-          Effect.mapError(() => workspaceDenied("Bot worker checkout could not be verified.")),
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not read Bot worker checkout", { cause }),
+          ),
+          Effect.mapError(() => new Y3BotsError({ code: "internal" })),
         );
         if (
           checkout === undefined ||
@@ -1215,10 +1237,7 @@ const make = Effect.gen(function* () {
       gatewayAvailable:
         (externalMcpRequested || (provider?.driver === "codey" && ceiling !== "read-only")) &&
         Option.isSome(gateway) &&
-        (yield* settings.getSettings.pipe(
-          Effect.map(({ mcpGatewayEnabled }) => mcpGatewayEnabled),
-          Effect.orElseSucceed(() => false),
-        )),
+        (yield* readMcpSettings).mcpGatewayEnabled,
     });
     const protocol =
       reason === "supported" && provider?.driver === "codey"
@@ -1229,10 +1248,13 @@ const make = Effect.gen(function* () {
     return { reason, protocol };
   });
   const capability = (input: Parameters<ExecutionBridge["capability"]>[0]) =>
-    negotiateCapability(input).pipe(Effect.map(({ reason }) => reason));
+    negotiateCapability(input).pipe(
+      Effect.map(({ reason }) => reason),
+      Effect.orElseSucceed(() => "bot_mcp_gateway_unavailable" as const),
+    );
   const resolveMcpCompatibility = Effect.fn("BotExecutionBridge.resolveMcpCompatibility")(
     function* (input: McpCompatibilityInput) {
-      const current = yield* mcpSettings;
+      const current = yield* readMcpSettings;
       const provider =
         input.model === undefined
           ? undefined
@@ -1267,7 +1289,7 @@ const make = Effect.gen(function* () {
         codey: provider?.driver === "codey",
       });
       const isCurrent = Effect.gen(function* () {
-        if (!sameMcpSettings(current, yield* mcpSettings, input.projectIds)) return false;
+        if (!sameMcpSettings(current, yield* readMcpSettings, input.projectIds)) return false;
         if (provider?.enabled && provider.installed) {
           const live = yield* (
             adapters.botCapabilityProbe?.(provider.instanceId) ?? Effect.undefined
@@ -1869,7 +1891,8 @@ const make = Effect.gen(function* () {
         SELECT directory_identity AS identity FROM y3_bot_owned_worktrees
         WHERE thread_id = ${threadId} AND chat_id = ${chat.id} AND bot_id = ${bot.id}
           AND project_id = ${thread.projectId} AND worktree_path = ${thread.worktreePath}`.pipe(
-        Effect.mapError(() => workspaceDenied("Bot MCP checkout could not be verified.")),
+        Effect.tapError((cause) => Effect.logWarning("Could not read Bot MCP checkout", { cause })),
+        Effect.mapError(() => new Y3BotsError({ code: "internal" })),
       );
       if (checkout?.identity !== directory)
         return yield* workspaceDenied("Bot MCP checkout could not be verified.");
@@ -2015,7 +2038,7 @@ const make = Effect.gen(function* () {
         function* (target, action) {
           const snapshot = yield* mcpSettings;
           if (!snapshot?.mcpGatewayEnabled || !gatewayAvailable) return undefined;
-          const { launchServers, projectRootsCurrent } = yield* resolveMcp({
+          const compatibility = yield* resolveMcp({
             settings: snapshot,
             gatewayAvailable,
             providerSupported: true,
@@ -2023,7 +2046,9 @@ const make = Effect.gen(function* () {
             selectedServers: [target.name],
             projectIds: [projectId],
             checkout: { projectId, cwd },
-          });
+          }).pipe(Effect.option);
+          if (Option.isNone(compatibility)) return undefined;
+          const { launchServers, projectRootsCurrent } = compatibility.value;
           if (!NodeUtil.isDeepStrictEqual(launchServers[0]?.transport, target.transport))
             return undefined;
           return yield* withAuthorizationCommit(
@@ -2081,13 +2106,14 @@ const make = Effect.gen(function* () {
           ),
       };
     }),
-    authorizeApprovalSend: Effect.fn("BotExecutionBridge.authorizeApprovalSend")((scope, check) =>
-      Effect.uninterruptibleMask((restore) =>
-        restore(authorization.take(1)).pipe(
-          Effect.andThen(Scope.addFinalizer(scope, authorization.release(1))),
-          Effect.andThen(restore(check)),
+    authorizeApprovalSend: Effect.fn("BotExecutionBridge.authorizeApprovalSend")(
+      <A, E>(scope: Scope.Scope, check: Effect.Effect<A, E>) =>
+        Effect.uninterruptibleMask((restore) =>
+          restore(authorization.take(1)).pipe(
+            Effect.andThen(Scope.addFinalizer(scope, authorization.release(1))),
+            Effect.andThen(restore(check)),
+          ),
         ),
-      ),
     ),
     skillPins: store.skillPins,
     assertWorkspaceActionAllowed,
@@ -2286,6 +2312,43 @@ const make = Effect.gen(function* () {
       }
     }),
     authStateChanges: Stream.fromPubSub(authChanges),
+    mcpRuntimeChanges: Stream.fromPubSub(mcpRuntimeChanges),
+    mcpRuntimeStatus: (threadId) => Effect.sync(() => mcpRuntimeByThread.get(threadId) ?? []),
+    reportMcpRuntimeStatus: Effect.fn("BotExecutionBridge.reportMcpRuntimeStatus")(
+      function* (threadId, status) {
+        const checkedAt = DateTime.formatIso(yield* DateTime.now);
+        const previous = mcpRuntimeByThread.get(threadId) ?? [];
+        const last = previous.find(({ serverName }) => serverName === status.serverName);
+        if (
+          last !== undefined &&
+          NodeUtil.isDeepStrictEqual(last, { ...status, checkedAt: last.checkedAt })
+        )
+          return;
+        mcpRuntimeByThread.delete(threadId);
+        mcpRuntimeByThread.set(threadId, [
+          { ...status, checkedAt },
+          ...previous.filter(({ serverName }) => serverName !== status.serverName).slice(0, 15),
+        ]);
+        if (mcpRuntimeByThread.size > 1024) {
+          const oldest = mcpRuntimeByThread.keys().next().value;
+          if (oldest !== undefined) mcpRuntimeByThread.delete(oldest);
+        }
+        yield* PubSub.publish(mcpRuntimeChanges, threadId);
+      },
+    ),
+    clearMcpRuntimeStatus: Effect.fn("BotExecutionBridge.clearMcpRuntimeStatus")(
+      function* (threadId, name) {
+        const previous = mcpRuntimeByThread.get(threadId);
+        if (previous === undefined) return;
+        const next = previous.filter(
+          ({ serverName, status }) =>
+            status !== "unavailable" || (name !== undefined && serverName !== name),
+        );
+        if (next.length === 0) mcpRuntimeByThread.delete(threadId);
+        else mcpRuntimeByThread.set(threadId, next);
+        if (previous.length !== next.length) yield* PubSub.publish(mcpRuntimeChanges, threadId);
+      },
+    ),
     capability,
     requireCapability,
     supportsHostAccess,
@@ -2969,16 +3032,19 @@ const makeDisabled = Effect.gen(function* () {
   } satisfies ExecutionBridge;
 });
 
-export const layer = Layer.unwrap(
-  Effect.map(ServerConfig.ServerConfig, ({ botsEnabled }) =>
-    botsEnabled
-      ? Layer.effect(BotExecutionBridge, make).pipe(
-          Layer.provide(BotMemory.layer),
-          Layer.provide(EffectOutbox.layer),
-          Layer.provide(BotStore.layer),
-          Layer.provide(ProjectionStore.layer),
-          Layer.provide(ProjectStore.layer),
-        )
-      : Layer.effect(BotExecutionBridge, makeDisabled),
-  ),
-);
+export const layerWithProjectStore = (projectStore: typeof ProjectStore.layer) =>
+  Layer.unwrap(
+    Effect.map(ServerConfig.ServerConfig, ({ botsEnabled }) =>
+      botsEnabled
+        ? Layer.effect(BotExecutionBridge, make).pipe(
+            Layer.provide(BotMemory.layer),
+            Layer.provide(EffectOutbox.layer),
+            Layer.provide(BotStore.layer),
+            Layer.provide(ProjectionStore.layer),
+            Layer.provide(projectStore),
+          )
+        : Layer.effect(BotExecutionBridge, makeDisabled),
+    ),
+  );
+
+export const layer = layerWithProjectStore(ProjectStore.layer);

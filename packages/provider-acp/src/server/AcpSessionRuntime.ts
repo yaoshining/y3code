@@ -28,6 +28,10 @@ import * as EffectAcpClient from "effect-acp/client";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpProtocol from "effect-acp/protocol";
+import {
+  markVerifiedBuiltinMcpFailure,
+  readAcpMcpStartupFailure,
+} from "@t3tools/provider-core/server/failure";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   trackAgentProcess,
@@ -128,7 +132,43 @@ const spawnExtendsEnv = (spawn: AcpSpawnInput): boolean =>
   spawn.extendEnv ?? spawn.env === undefined;
 
 export const rejectSessionPolicy = (method: string, errorMessage: string) =>
-  Effect.fail(new EffectAcpErrors.AcpRequestError({ code: -32000, method, errorMessage }));
+  Effect.fail(
+    new EffectAcpErrors.AcpRequestError({
+      code: -32011,
+      method,
+      errorMessage,
+      data: { kind: "local_session_policy" },
+    }),
+  );
+
+export const failBuiltinMcp = (
+  failure: NonNullable<ReturnType<typeof readAcpMcpStartupFailure>> & {
+    readonly serverName: string;
+  },
+) =>
+  Effect.fail(
+    markVerifiedBuiltinMcpFailure(
+      new EffectAcpErrors.AcpRequestError({
+        code: -32010,
+        errorMessage: "The built-in MCP gateway is unavailable.",
+        data: { ...failure, kind: "bot_mcp_gateway_unavailable", isBuiltinGateway: true },
+      }),
+    ),
+  );
+
+const normalizeMcpStartupError = (error: EffectAcpErrors.AcpError) =>
+  error._tag === "AcpRequestError" &&
+  error.code === -32010 &&
+  (error.method === "session/new" ||
+    error.method === "session/load" ||
+    error.method === "session/resume")
+    ? new EffectAcpErrors.AcpRequestError({
+        method: error.method,
+        code: -32010,
+        errorMessage: "ACP MCP startup failed",
+        data: readAcpMcpStartupFailure(error),
+      })
+    : error;
 
 export interface AcpSessionRuntimeOptions {
   readonly spawn: AcpSpawnInput;
@@ -189,6 +229,19 @@ export interface AcpSessionRuntimeOptions {
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */
   readonly acceptsUnadvertisedHttpMcp?: boolean;
+  readonly filterSessionMcpServers?: (
+    servers: ReadonlyArray<EffectAcpSchema.McpServer>,
+  ) => ReadonlyArray<EffectAcpSchema.McpServer>;
+  readonly recoverSessionMcp?: (
+    failure: NonNullable<ReturnType<typeof readAcpMcpStartupFailure>>,
+    servers: ReadonlyArray<EffectAcpSchema.McpServer>,
+  ) => Effect.Effect<
+    ReadonlyArray<EffectAcpSchema.McpServer> | undefined,
+    EffectAcpErrors.AcpError
+  >;
+  readonly onSessionMcpReady?: (
+    servers: ReadonlyArray<EffectAcpSchema.McpServer>,
+  ) => Effect.Effect<void>;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
   readonly protocolLogging?: {
     readonly logIncoming?: boolean;
@@ -1365,6 +1418,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           Effect.catch((error) =>
             enrichProcessExitWithStderr(error).pipe(Effect.flatMap(Effect.fail)),
           ),
+          Effect.mapError(normalizeMcpStartupError),
           Effect.tap((result) =>
             logRequest({
               method,
@@ -2123,7 +2177,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           // still bounds it and the runtime scope cancels it on shutdown.
           const responseFiber = yield* acp.agent
             .loadSession(loadPayload)
-            .pipe(Effect.timeoutOption(sessionLoadTimeout), Effect.forkIn(runtimeScope));
+            .pipe(
+              Effect.mapError(normalizeMcpStartupError),
+              Effect.timeoutOption(sessionLoadTimeout),
+              Effect.forkIn(runtimeScope),
+            );
           const awaitResponse = Fiber.join(responseFiber).pipe(
             Effect.map(Option.map((response) => ({ response, provisional: false }))),
           );
@@ -2329,6 +2387,35 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       : selected.filter((server) => !("type" in server) || server.type !== "http");
   };
 
+  const openWithMcp = Effect.fnUntraced(function* <A>(
+    initialServers: ReadonlyArray<EffectAcpSchema.McpServer>,
+    open: (
+      servers: ReadonlyArray<EffectAcpSchema.McpServer>,
+    ) => Effect.Effect<A, EffectAcpErrors.AcpError>,
+  ) {
+    if (options.recoverSessionMcp === undefined) return yield* open(initialServers);
+    let servers = options.filterSessionMcpServers?.(initialServers) ?? initialServers;
+    for (let remaining = servers.length; ; remaining--) {
+      const result = yield* Effect.result(open(servers));
+      if (result._tag === "Success") {
+        yield* options.onSessionMcpReady?.(servers) ?? Effect.void;
+        return result.success;
+      }
+      const error = result.failure;
+      if (error._tag !== "AcpRequestError" || error.code !== -32010) return yield* error;
+      const failure = readAcpMcpStartupFailure(error);
+      const next =
+        failure === undefined ? undefined : yield* options.recoverSessionMcp(failure, servers);
+      if (next === undefined || remaining === 0)
+        return yield* new EffectAcpErrors.AcpRequestError({
+          code: -32010,
+          ...(error.method === undefined ? {} : { method: error.method }),
+          errorMessage: "ACP MCP startup failed",
+        });
+      servers = next;
+    }
+  });
+
   const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {
     const meta = options.sessionMeta?.(initializeResult);
     const additionalDirectories = [
@@ -2415,7 +2502,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...additionalDirectories,
             mcpServers: sessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.LoadSessionRequest;
-          sessionSetupResult = yield* runLoadSessionWithReplayIdle(loadPayload, initializeResult);
+          sessionSetupResult = yield* openWithMcp(loadPayload.mcpServers, (mcpServers) =>
+            runLoadSessionWithReplayIdle({ ...loadPayload, mcpServers }, initializeResult),
+          );
         } else if (initializeResult.agentCapabilities?.sessionCapabilities?.resume != null) {
           const resumePayload = {
             sessionId,
@@ -2423,11 +2512,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...additionalDirectories,
             mcpServers: sessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.ResumeSessionRequest;
-          sessionSetupResult = yield* runLoggedRequest(
-            "session/resume",
-            resumePayload,
-            withStartupTimeout("session/resume", acp.agent.resumeSession(resumePayload)),
-          );
+          sessionSetupResult = yield* openWithMcp(resumePayload.mcpServers, (mcpServers) => {
+            const payload = { ...resumePayload, mcpServers };
+            return runLoggedRequest(
+              "session/resume",
+              payload,
+              withStartupTimeout("session/resume", acp.agent.resumeSession(payload)),
+            );
+          });
         } else {
           return yield* new EffectAcpErrors.AcpRequestError({
             code: -32601,
@@ -2441,11 +2533,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           mcpServers: sessionMcpServers(initializeResult),
           ...additionalDirectories,
         } satisfies EffectAcpSchema.NewSessionRequest;
-        const created = yield* runLoggedRequest(
-          "session/new",
-          createPayload,
-          withStartupTimeout("session/new", acp.agent.createSession(createPayload)),
-        );
+        const created = yield* openWithMcp(createPayload.mcpServers, (mcpServers) => {
+          const payload = { ...createPayload, mcpServers };
+          return runLoggedRequest(
+            "session/new",
+            payload,
+            withStartupTimeout("session/new", acp.agent.createSession(payload)),
+          );
+        });
         sessionId = created.sessionId;
         sessionSetupResult = created;
       }
@@ -2668,11 +2763,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.NewSessionRequest;
-          return runLoggedRequest(
-            "session/new",
-            requestPayload,
-            acp.agent.createSession(requestPayload),
-          );
+          return openWithMcp(requestPayload.mcpServers, (mcpServers) => {
+            const payload = { ...requestPayload, mcpServers };
+            return runLoggedRequest(
+              "session/new",
+              payload,
+              withStartupTimeout("session/new", acp.agent.createSession(payload)),
+            );
+          });
         }),
         Effect.flatMap((response) => adoptSession(response.sessionId, response)),
       ),
@@ -2685,7 +2783,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.LoadSessionRequest;
-          return runLoadSessionWithReplayIdle(requestPayload, started.initializeResult);
+          return openWithMcp(requestPayload.mcpServers, (mcpServers) =>
+            runLoadSessionWithReplayIdle(
+              { ...requestPayload, mcpServers },
+              started.initializeResult,
+            ),
+          );
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
         Effect.tap((started) => followLateSessionLoad(started)),
@@ -2700,11 +2803,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.ResumeSessionRequest;
-          return runLoggedRequest(
-            "session/resume",
-            requestPayload,
-            acp.agent.resumeSession(requestPayload),
-          );
+          return openWithMcp(requestPayload.mcpServers, (mcpServers) => {
+            const payload = { ...requestPayload, mcpServers };
+            return runLoggedRequest(
+              "session/resume",
+              payload,
+              withStartupTimeout("session/resume", acp.agent.resumeSession(payload)),
+            );
+          });
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
       ),

@@ -426,7 +426,8 @@ type TestBotRpc =
   | typeof methods.reopenJob
   | typeof methods.confirmJobHostAccess
   | typeof methods.denyJobHostAccess
-  | typeof methods.revokeJobHostAccess;
+  | typeof methods.revokeJobHostAccess
+  | typeof methods.retryMcpRuntime;
 type TestBotClient = {
   [Tag in TestBotRpc]?: (
     input: EnvironmentRpcInput<Tag>,
@@ -1952,6 +1953,116 @@ effectIt.effect.each(["success", "teardown failure"] as const)(
         expect(getBeacon).not.toHaveBeenCalled();
       }
     }),
+);
+
+effectIt.effect(
+  "guards MCP retries and refreshes only the target Bot detail on either outcome",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("mcp-runtime-retry");
+        const atlas = bot("Atlas");
+        const beacon = bot("Beacon");
+        let attempt = 0;
+        const failure = new Y3BotsError({ code: "unavailable" });
+        const retryStarted = yield* Deferred.make<void>();
+        const finishRetry = yield* Deferred.make<void>();
+        const retry = vi.fn(() =>
+          Effect.suspend(() =>
+            ++attempt === 1
+              ? Effect.fail(failure)
+              : Deferred.succeed(retryStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(finishRetry)),
+                ),
+          ),
+        );
+        const indexRpc = vi.fn(() =>
+          Stream.make({ type: "snapshot", revision: 0, bots: [atlas, beacon] } as const).pipe(
+            Stream.concat(Stream.never),
+          ),
+        );
+        const detailRpc = vi.fn(({ botId }: { botId: BotId }) =>
+          Effect.succeed({
+            bot: botId === atlas.id ? atlas : beacon,
+            chats: [],
+            items: [],
+            workers: [],
+            memoryFiles: [],
+            automations: [],
+            mcpRuntimeStatus: [
+              {
+                serverName: "t3-code" as const,
+                isBuiltinGateway: true,
+                status: attempt < 2 ? ("unavailable" as const) : ("available" as const),
+                ...(attempt < 2
+                  ? { reason: attempt === 0 ? ("timeout" as const) : ("disconnected" as const) }
+                  : {}),
+                retryable: true,
+                checkedAt: atlas.updatedAt,
+              },
+            ],
+          }),
+        );
+        const client = {
+          [methods.subscribeIndex]: indexRpc,
+          [methods.get]: detailRpc,
+          [methods.retryMcpRuntime]: retry,
+        };
+        const target = {
+          environmentId,
+          input: { botId: atlas.id, serverName: "t3-code" as const },
+        };
+        const readOnly = yield* mountBotClient(environmentId, client, [AuthOrchestrationReadScope]);
+        expect(
+          readOnly.registry.get(readOnly.bots.retryMcpRuntime.permissionAtom(environmentId)),
+        ).toBe(false);
+        yield* Effect.flip(readOnly.bots.retryMcpRuntime.run(readOnly.registry, target));
+        expect(retry).not.toHaveBeenCalled();
+
+        const { bots, registry, config } = yield* mountBotClient(environmentId, client);
+        const index = bots.index(environmentId);
+        const detail = bots.get({ environmentId, input: { botId: atlas.id } });
+        const unrelated = bots.get({ environmentId, input: { botId: beacon.id } });
+        registry.mount(index);
+        registry.mount(detail);
+        registry.mount(unrelated);
+        const readDetail = AtomRegistry.getResult(registry, detail, { suspendOnWaiting: true });
+        const readUnrelated = AtomRegistry.getResult(registry, unrelated, {
+          suspendOnWaiting: true,
+        });
+        yield* AtomRegistry.getResult(registry, index);
+        yield* readUnrelated;
+        expect((yield* readDetail).mcpRuntimeStatus?.[0]?.reason).toBe("timeout");
+        detailRpc.mockClear();
+        expect(registry.get(bots.retryMcpRuntime.permissionAtom(environmentId))).toBe(true);
+        expect(yield* Effect.flip(bots.retryMcpRuntime.run(registry, target))).toBe(failure);
+        expect((yield* readDetail).mcpRuntimeStatus?.[0]?.reason).toBe("disconnected");
+        const first = yield* Effect.forkChild(bots.retryMcpRuntime.run(registry, target));
+        yield* Deferred.await(retryStarted);
+        const second = yield* Effect.forkChild(
+          bots.retryMcpRuntime.run(registry, {
+            environmentId,
+            input: { serverName: target.input.serverName, botId: atlas.id },
+          }),
+          { startImmediately: true },
+        );
+        yield* Deferred.succeed(finishRetry, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        expect((yield* readDetail).mcpRuntimeStatus?.[0]?.status).toBe("available");
+        yield* readUnrelated;
+        expect(detailRpc.mock.calls).toEqual([[{ botId: atlas.id }], [{ botId: atlas.id }]]);
+        expect(indexRpc).toHaveBeenCalledTimes(1);
+        expect(retry.mock.calls).toEqual([[target.input], [target.input]]);
+
+        registry.set(config, { ...registry.get(config), botsEnabled: false });
+        expect(registry.get(bots.retryMcpRuntime.permissionAtom(environmentId))).toBe(false);
+        yield* Effect.flip(bots.retryMcpRuntime.run(registry, target));
+        expect(retry).toHaveBeenCalledTimes(2);
+        expect(detailRpc).toHaveBeenCalledTimes(2);
+        expect(indexRpc).toHaveBeenCalledTimes(1);
+      }),
+    ),
 );
 
 effectIt.effect(

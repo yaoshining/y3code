@@ -96,7 +96,7 @@ const fenceAcpWrites = (
               if (!frames.some((frame) => Option.isSome(decodeFencedFrame(decoder.decode(frame)))))
                 return;
               lease = yield* Scope.fork(scope);
-              if (!(yield* authorize(lease)))
+              if (!(yield* authorize(lease).pipe(Effect.orDie)))
                 return yield* Effect.die(
                   new Error("Bot permissions changed before the ACP request was sent."),
                 );
@@ -198,7 +198,7 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
   readonly input: ProviderAdapter.ProviderAdapterOpenSessionInput;
   readonly protocol: CodeyBotProtocol;
   readonly runtimeMode: RuntimeMode;
-  readonly permissionFence?: (scope: Scope.Scope) => Effect.Effect<boolean>;
+  readonly permissionFence?: (scope: Scope.Scope) => Effect.Effect<boolean, Y3BotsError>;
   readonly recordProcess?: (
     pgid: number,
     // Reusable after teardown: confirms child and group exit, then forgets the journal entry.
@@ -267,6 +267,14 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
     },
     catch: fail,
   });
+  const gatewayServer = {
+    type: "http" as const,
+    name: "t3-code",
+    url: session.endpoint,
+    headers: [{ name: "Authorization", value: session.authorizationHeader }],
+  };
+  const unavailableServers = new Set<string>();
+  const reportMcpStatus = input.reportBotMcpRuntimeStatus ?? (() => Effect.void);
   if (policy.skills.length > maxSkills)
     return yield* fail(`Strict Bot accepts at most ${maxSkills} skills.`);
   const entries = writable
@@ -427,7 +435,17 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
             const processScope = yield* Effect.scope;
             const child = yield* Effect.scoped(
               Effect.gen(function* () {
-                if (!(yield* authorize(yield* Effect.scope)))
+                if (
+                  !(yield* authorize(yield* Effect.scope).pipe(
+                    Effect.mapError(() =>
+                      PlatformError.badArgument({
+                        module: "ChildProcess",
+                        method: "spawn",
+                        description: "Could not verify Bot permissions before ACP launch.",
+                      }),
+                    ),
+                  ))
+                )
                   return yield* PlatformError.badArgument({
                     module: "ChildProcess",
                     method: "spawn",
@@ -546,6 +564,56 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
           acceptsUnadvertisedHttpMcp: true,
           mcpServers: servers,
           httpMcpServers: servers,
+          filterSessionMcpServers: (current) => {
+            const remaining = current.filter(
+              ({ name }) => typeof name !== "string" || !unavailableServers.has(name),
+            );
+            return host && remaining.length === 0 ? [gatewayServer] : remaining;
+          },
+          recoverSessionMcp: Effect.fnUntraced(function* (failure, sentMcpServers) {
+            const matches =
+              failure.serverIndex === undefined
+                ? sentMcpServers.filter(({ name }) => name === failure.serverName)
+                : [sentMcpServers[failure.serverIndex]];
+            const [failed] = matches;
+            if (
+              matches.length !== 1 ||
+              failed === undefined ||
+              typeof failed.name !== "string" ||
+              !("url" in failed) ||
+              typeof failed.url !== "string"
+            )
+              return undefined;
+            const serverName = failed.name;
+            const isBuiltinGateway = failed.url === session.endpoint;
+            yield* reportMcpStatus({
+              serverName,
+              isBuiltinGateway,
+              reason: failure.reason,
+              ...(failure.httpStatus === undefined ? {} : { httpStatus: failure.httpStatus }),
+              retryable: failure.retryable,
+              status: "unavailable",
+            });
+            if (isBuiltinGateway)
+              return yield* AcpRuntime.failBuiltinMcp({ ...failure, serverName });
+            unavailableServers.add(serverName);
+            const remaining = sentMcpServers.filter((server) => server !== failed);
+            return host && remaining.length === 0 ? [gatewayServer] : remaining;
+          }),
+          onSessionMcpReady: (current) =>
+            Effect.forEach(
+              current,
+              ({ name }) =>
+                typeof name !== "string"
+                  ? Effect.void
+                  : reportMcpStatus({
+                      serverName: name,
+                      isBuiltinGateway: name === gatewayServer.name,
+                      status: "available",
+                      retryable: false,
+                    }),
+              { discard: true },
+            ),
           onInitialized: (result) => {
             const attestation = result.agentCapabilities?._meta?.y3BotStrict;
             return (

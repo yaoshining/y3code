@@ -431,7 +431,8 @@ import { botJobSendBlock } from "../y3-bots/botJobSendBlock";
 import {
   useBotHomeForThread,
   useBotThreadAuthority,
-  useDirectBotJob,
+  retryDirectBotRoute,
+  useDirectBotRoute,
   y3Bots,
 } from "../y3-bots/state";
 import {
@@ -441,6 +442,8 @@ import {
 } from "@t3tools/client-runtime/state/y3Bots";
 import type { BotRecord } from "@t3tools/contracts";
 import { BotAccessScopeBadge } from "../y3-bots/BotAccessScopeBadge";
+import { BotMcpRuntimeAlerts, botMcpGatewaySendBlock } from "../y3-bots/BotMcpRuntimeAlert";
+import { Button } from "./ui/button";
 import { MarkBotChatRead } from "../y3-bots/MarkBotChatRead";
 import { botChatModelSyncing } from "../y3-bots/BotChatDialogs";
 import {
@@ -651,10 +654,69 @@ function createPromptHistoryReader(input: {
 }
 
 const selectShellTitle = (shell: EnvironmentThreadShell | null) => shell?.title ?? null;
+const selectShellProjectId = (shell: EnvironmentThreadShell | null) => shell?.projectId;
 const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
   shell?.worktreePath ?? null;
 
+type ReadyDirectBot = Extract<ReturnType<typeof useDirectBotRoute>, { status: "ready" }>;
+
 export default function ChatView(props: ChatViewProps) {
+  const ref =
+    props.routeKind === "server" && props.workspace === undefined
+      ? scopeThreadRef(props.environmentId, props.threadId)
+      : null;
+  const shellProjectId = useQuietThreadShellSelector(ref, selectShellProjectId);
+  const hasDraft = useComposerDraftStore(
+    (store) => ref !== null && store.getDraftSessionByRef(ref) !== null,
+  );
+  const unlisted = useQuietThreadProjection(shellProjectId === undefined && !hasDraft ? ref : null);
+  const projectId = shellProjectId ?? unlisted?.projection.thread.projectId;
+  const route = useDirectBotRoute(ref, projectId);
+  if (route.status === "ordinary") return <ChatViewContent {...props} />;
+  if (route.status === "ready") return <ChatViewContent {...props} directBot={route} />;
+  return (
+    <DirectBotRoutePlaceholder
+      status={route.status}
+      onRetry={
+        ref !== null && projectId !== undefined
+          ? () => retryDirectBotRoute(ref, projectId)
+          : undefined
+      }
+    />
+  );
+}
+
+function DirectBotRoutePlaceholder({
+  status,
+  onRetry,
+}: {
+  status: "checking" | "error" | "notFoundOrDenied";
+  onRetry?: (() => void) | undefined;
+}) {
+  const gt = useGT();
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 scrollbar-gutter-both">
+      <div className="grid max-w-sm justify-items-center gap-3 text-center text-sm text-muted-foreground">
+        <p role={status === "error" ? "alert" : "status"}>
+          {status === "checking" ? (
+            gt`Checking Job status…`
+          ) : status === "error" ? (
+            <T>Could not verify access to this Bot chat. Retry to check again.</T>
+          ) : (
+            <T>This Bot chat does not exist or you don’t have access.</T>
+          )}
+        </p>
+        {status === "error" && onRetry && (
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+            <T>Retry</T>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ChatViewContent(props: ChatViewProps & { directBot?: ReadyDirectBot }) {
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -666,6 +728,7 @@ export default function ChatView(props: ChatViewProps) {
     forceExpandedMobileComposer = false,
     embedded: parentPanel,
     workspace,
+    directBot,
   } = props;
   const hideHeader = workspace?.hideHeader === true;
   const embedded = parentPanel !== undefined;
@@ -753,16 +816,6 @@ export default function ChatView(props: ChatViewProps) {
           updatedAt: fallbackUpdatedAt,
           lastVisitedAt: fallbackLastVisitedAt,
         });
-  const directJob = useDirectBotJob(
-    routeKind === "server" && !workspace && botsEnabled && indexedBotHome === undefined
-      ? routeThreadRef
-      : null,
-    serverThread?.projectId,
-  );
-  const directJobBlock = botJobSendBlock(directJob?.job);
-  const sendBlock =
-    workspace?.sendBlock ??
-    (directJob === null ? gt`Checking Job status…` : directJobBlock && messages(directJobBlock));
   const execution = resolveThreadExecutionAuthority(
     serverThread?.source ?? null,
     botAuthority,
@@ -776,6 +829,12 @@ export default function ChatView(props: ChatViewProps) {
   );
   const assignment = execution.assignment;
   const assignedModel = useAssignedThreadModelTarget(assignment ?? null);
+  const botMcpDetail = directBot?.detail ?? assignedModel.detail;
+  const directJobBlock = botJobSendBlock(directBot?.job);
+  const sendBlock =
+    workspace?.sendBlock ??
+    botMcpGatewaySendBlock(botMcpDetail, messages) ??
+    (directJobBlock && messages(directJobBlock));
   const botModelSyncing =
     workspace?.modelSyncing === true ||
     (assignedModel.chat !== undefined &&
@@ -783,7 +842,7 @@ export default function ChatView(props: ChatViewProps) {
   const botOwned =
     routeKind === "server" &&
     (execution.syncing || hasBotExecutionAuthority(threadId, execution.botAssigned));
-  const directPrivateJob = directJob?.job.workspaceMode === "bot_workspace" ? directJob : null;
+  const directPrivateJob = directBot?.job?.workspaceMode === "bot_workspace" ? directBot : null;
   const threadBotWorkspace = useBotWorkspaceContext({
     environmentId,
     thread: serverThread,
@@ -3191,6 +3250,7 @@ export default function ChatView(props: ChatViewProps) {
     shortcuts: threadLifecycleShortcuts,
   } = useThreadLifecycle({
     environmentId,
+    sendBlock,
     routeThreadKey,
     currentRouteThreadKeyRef,
     canOperateThread,
@@ -4517,6 +4577,9 @@ export default function ChatView(props: ChatViewProps) {
               setThreadError={setThreadError}
               setThreadErrorBannerDismissTick={setThreadErrorBannerDismissTick}
             />
+            {botMcpDetail && (
+              <BotMcpRuntimeAlerts environmentId={environmentId} detail={botMcpDetail} />
+            )}
             <div
               {...conversationArea}
               className="relative flex min-h-0 flex-1 flex-col bg-background stock-dark:bg-transparent"

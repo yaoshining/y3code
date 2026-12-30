@@ -3,10 +3,12 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
+  EnvironmentAuthorizationError,
   isBotBackingProjectId,
   type BotChat,
   type BotDetail,
   type BotId,
+  type BotJobSessionSummary,
   type BotSummary,
   type ContextMenuItem,
   type EnvironmentId,
@@ -20,14 +22,16 @@ import {
   canRegenerateBotChatTitle,
   createBotBackingProjectCache,
   isOrdinaryProject,
+  isBotRouteAccessDenied,
 } from "@t3tools/client-runtime/state/y3Bots";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, type M } from "gt-react";
-import { environmentThreadShells } from "../state/threads";
+import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
 import { environmentSession, sessionHasScope } from "../state/session";
 import { unassignFirstLabel } from "../lib/chatThreadActions";
 
@@ -54,74 +58,206 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../state/server
 export { y3Bots };
 
 const emptyAuthority = Atom.make(undefined);
-const directJobCandidates = Atom.family((environmentId: EnvironmentId) =>
+const ordinaryRoute = { status: "ordinary" } as const;
+const checkingRoute = { status: "checking" } as const;
+const errorRoute = { status: "error" } as const;
+const deniedRoute = { status: "notFoundOrDenied" } as const;
+export type DirectBotRouteState =
+  | typeof ordinaryRoute
+  | typeof checkingRoute
+  | typeof errorRoute
+  | typeof deniedRoute
+  | { status: "ready"; chat: BotChat; job: BotJobSessionSummary | undefined; detail: BotDetail };
+const ordinaryRouteAtom = Atom.make<DirectBotRouteState>(ordinaryRoute);
+const isThreadAuthorizationError = Schema.is(EnvironmentAuthorizationError);
+
+const directBotCandidates = Atom.family((environmentId: EnvironmentId) =>
   Atom.family((projectId: ProjectId) =>
     Atom.make((get) => {
-      const index = AsyncResult.getOrElse(get(y3Bots.index(environmentId)), () => null);
-      if (!index) return null;
-      const ids = index.bots
+      const index = get(y3Bots.directRouteIndex(environmentId));
+      switch (index.status) {
+        case "checking":
+          return checkingRoute;
+        case "error":
+          return errorRoute;
+        case "notFoundOrDenied":
+          return deniedRoute;
+      }
+      const candidates = index.snapshot.bots
         .filter(
           (bot) =>
             bot.hostEnvironmentId === environmentId &&
-            (isBotBackingProjectId(projectId)
-              ? bot.backingProjectId === projectId
-              : (bot.authorizedProjectIds?.includes(projectId) ??
-                bot.projectAuthorizations?.some(
-                  (grant) => grant.projectId === projectId && grant.revokedAt === undefined,
-                ) ??
-                bot.projectId === projectId)),
+            (bot.backingProjectId === projectId ||
+              (!isBotBackingProjectId(projectId) &&
+                (bot.authorizedProjectIds?.includes(projectId) ??
+                  bot.projectAuthorizations?.some(
+                    (grant) => grant.projectId === projectId && grant.revokedAt === undefined,
+                  ) ??
+                  bot.projectId === projectId))),
         )
-        .map(({ id }) => id)
-        .sort();
-      const previous = Option.getOrUndefined(get.self<readonly BotId[] | null>());
-      return previous?.length === ids.length && ids.every((id, i) => id === previous[i])
+        .map(({ id, authVersion, accessScopeEpoch }) => ({ id, authVersion, accessScopeEpoch }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      const ready = { status: "ready", session: index.session, candidates } as const;
+      const previous = Option.getOrUndefined(
+        get.self<typeof ready | typeof checkingRoute | typeof errorRoute | typeof deniedRoute>(),
+      );
+      return previous?.status === "ready" &&
+        previous.session === ready.session &&
+        previous.candidates.length === candidates.length &&
+        candidates.every((bot, i) => {
+          const prior = previous.candidates[i];
+          return (
+            prior?.id === bot.id &&
+            prior.authVersion === bot.authVersion &&
+            prior.accessScopeEpoch === bot.accessScopeEpoch
+          );
+        })
         ? previous
-        : ids;
+        : ready;
     }),
   ),
 );
 
-const directJobSession = Atom.family((environmentId: EnvironmentId) =>
-  Atom.family((projectId: ProjectId) =>
-    Atom.family((threadId: ThreadId) => {
-      const detail = (botId: BotId) => y3Bots.get({ environmentId, input: { botId } });
-      const ownsJob = (bot: BotDetail) =>
-        bot.chats.some((chat) => chat.kind === "job" && chat.threadId === threadId);
-      // A project can be shared by several Bots. Probe its candidates once, then watch only the owner.
-      const owner = Atom.make((get) => {
-        const candidates = get(directJobCandidates(environmentId)(projectId));
-        const registry = get.registry;
-        return Effect.gen(function* () {
-          for (const botId of candidates ?? []) {
-            const result = yield* Effect.option(awaitAtomResult(registry, detail(botId)));
-            if (Option.isSome(result) && ownsJob(result.value)) return botId;
-          }
-          return null;
-        });
-      });
-      return Atom.make((get) => {
-        const botId = AsyncResult.getOrElse(get(owner), () => null);
-        if (!botId) return null;
-        const result = get(detail(botId));
-        if (!AsyncResult.isSuccess(result) || !ownsJob(result.value)) return null;
-        const job = result.value.jobSessions?.find((job) => job.threadId === threadId);
-        return job && { job, detail: result.value };
-      });
-    }),
-  ),
-);
+type DirectRouteProbe = {
+  version: number;
+  outcome: BotId | typeof errorRoute | typeof deniedRoute;
+};
 
-export function useDirectBotJob(ref: ScopedThreadRef | null, projectId: ProjectId | undefined) {
-  const isJobCandidate =
-    ref !== null &&
-    isBotOriginatedThread(ref.threadId) &&
-    !ref.threadId.startsWith("y3-bot-worker-");
-  const result = useAtomValue(
-    isJobCandidate && projectId !== undefined
-      ? directJobSession(ref.environmentId)(projectId)(ref.threadId)
-      : emptyAuthority,
+const directBotRouteFamily = Atom.family((key: string) => {
+  const [environmentId, projectId, threadId] = JSON.parse(key) as [
+    EnvironmentId,
+    ProjectId,
+    ThreadId,
+  ];
+  const refresh = Atom.make(0);
+  const candidatesAtom = directBotCandidates(environmentId)(projectId);
+  const detail = (botId: BotId) => y3Bots.get({ environmentId, input: { botId } });
+  const matchingChat = (bot: BotDetail, botId: BotId) => {
+    if (bot.bot.id !== botId || bot.bot.hostEnvironmentId !== environmentId) return undefined;
+    const worker = bot.workers.find((worker) => worker.workerThreadId === threadId);
+    return bot.chats.find(
+      (chat) =>
+        chat.botId === botId &&
+        (chat.threadId === threadId || chat.id === worker?.chatId) &&
+        chat.detachedAt === undefined &&
+        (chat.projectId ?? bot.bot.backingProjectId) === projectId,
+    );
+  };
+  // Probe only this project's candidates and watch only the confirmed owner after the probe.
+  const owner = Atom.make((get) => {
+    const candidates = get(candidatesAtom);
+    const version = get(refresh);
+    const previous = Option.flatMap(
+      get.self<AsyncResult.AsyncResult<DirectRouteProbe>>(),
+      AsyncResult.value,
+    );
+    const preferred = Option.getOrUndefined(previous)?.outcome;
+    const forceRefresh = version !== (Option.getOrUndefined(previous)?.version ?? 0);
+    const registry = get.registry;
+    return Effect.gen(function* (): Effect.fn.Return<DirectRouteProbe> {
+      if (candidates.status !== "ready") return { version, outcome: deniedRoute };
+      // Mount and refresh candidate atoms outside the owner atom's build.
+      yield* Effect.promise(() => Promise.resolve());
+      const ids = candidates.candidates.map(({ id }) => id);
+      if (typeof preferred === "string" && ids.includes(preferred)) {
+        ids.splice(ids.indexOf(preferred), 1);
+        ids.unshift(preferred);
+      }
+      let failed = false;
+      for (const botId of ids) {
+        const result = yield* awaitAtomResult(registry, detail(botId), {
+          refresh: forceRefresh,
+        }).pipe(Effect.exit);
+        if (result._tag === "Failure") failed ||= !isBotRouteAccessDenied(result.cause);
+        else if (matchingChat(result.value, botId)) return { version, outcome: botId };
+      }
+      return { version, outcome: failed ? errorRoute : deniedRoute };
+    });
+  });
+  return Atom.writable(
+    (get): DirectBotRouteState => {
+      get(refresh);
+      const candidates = get(candidatesAtom);
+      if (candidates.status !== "ready") return candidates;
+      const lookup = get(owner);
+      if (AsyncResult.isFailure(lookup)) return errorRoute;
+      if (!AsyncResult.isSuccess(lookup) || lookup.waiting) return checkingRoute;
+      const { outcome } = lookup.value;
+      if (typeof outcome !== "string") return outcome;
+      const result = get(detail(outcome));
+      if (AsyncResult.isFailure(result))
+        return isBotRouteAccessDenied(result.cause) ? deniedRoute : errorRoute;
+      if (!AsyncResult.isSuccess(result)) return checkingRoute;
+      const chat = matchingChat(result.value, outcome);
+      if (!chat) return deniedRoute;
+      const job = result.value.jobSessions?.find(
+        (job) => job.threadId === chat.threadId && job.chatId === chat.id,
+      );
+      if (chat.kind === "job" && result.value.jobSessions !== undefined && !job) return deniedRoute;
+      return { status: "ready", chat, job, detail: result.value };
+    },
+    (ctx, _retry: void) => ctx.set(refresh, ctx.get(refresh) + 1),
   );
-  return isJobCandidate && projectId === undefined ? null : result;
+});
+
+function directBotRoute({ environmentId, threadId }: ScopedThreadRef, projectId: ProjectId) {
+  return directBotRouteFamily(JSON.stringify([environmentId, projectId, threadId]));
+}
+
+const directBotRouteAccessFamily = Atom.family((key: string) => {
+  const [environmentId, threadId, projectId] = JSON.parse(key) as [
+    EnvironmentId,
+    ThreadId,
+    ProjectId | null,
+  ];
+  const ref = { environmentId, threadId };
+  return Atom.make((get): DirectBotRouteState => {
+    if (
+      get(environmentThreadShells.quietThreadShellAtom(ref))?.deletedAt != null ||
+      get(environmentThreadDetails.statusAtom(ref)) === "deleted" ||
+      isThreadAuthorizationError(get(environmentThreadDetails.errorAtom(ref))?.cause)
+    )
+      return deniedRoute;
+    return projectId === null ? checkingRoute : get(directBotRoute(ref, projectId));
+  });
+});
+
+export function directBotRouteAccessAtom(
+  ref: ScopedThreadRef | null,
+  projectId: ProjectId | undefined,
+) {
+  return ref !== null &&
+    (isBotOriginatedThread(ref.threadId) ||
+      (projectId !== undefined && isBotBackingProjectId(projectId)))
+    ? directBotRouteAccessFamily(
+        JSON.stringify([ref.environmentId, ref.threadId, projectId ?? null]),
+      )
+    : ordinaryRouteAtom;
+}
+
+export function useDirectBotRoute(
+  ref: ScopedThreadRef | null,
+  projectId: ProjectId | undefined,
+): DirectBotRouteState {
+  return useAtomValue(directBotRouteAccessAtom(ref, projectId));
+}
+
+export function canExposeDirectBotRoute(route: DirectBotRouteState): boolean {
+  return route.status === "ready" || route.status === "ordinary";
+}
+
+export function useCanExposeDirectBotRoute(
+  ref: ScopedThreadRef | null,
+  projectId: ProjectId | undefined,
+): boolean {
+  return useAtomValue(directBotRouteAccessAtom(ref, projectId), canExposeDirectBotRoute);
+}
+
+export function retryDirectBotRoute(ref: ScopedThreadRef, projectId: ProjectId) {
+  if (appAtomRegistry.get(y3Bots.directRouteIndex(ref.environmentId)).status === "error") {
+    y3Bots.retryIndex(ref.environmentId, appAtomRegistry);
+  }
+  appAtomRegistry.set(directBotRoute(ref, projectId), undefined);
 }
 
 export function useBotHomeForThread(ref: ScopedThreadRef | null) {

@@ -6083,6 +6083,7 @@
   "6201064c845571c1": "Reconecte-se ao ambiente e tente novamente.",
   "973ddef4f49f2163": "Dispositivo",
   "c86900332fbef5c9": "Verificando o status da tarefa…",
+  "4741fe0205cc57d2": "O gateway MCP integrado do bot está indisponível.",
   "8d7d4c2cb1e435e6": ["Tentando o provedor novamente (", ["progress"], ")"],
   "bbcaa620cee86923": [
     [
@@ -6603,6 +6604,8 @@
   "5fe8a6634a3529f6": "Enviando feedback",
   "67a503b54c93e830": "Carregando mensagens",
   "1d71de619ed453a1": "Preparando o worktree",
+  "bc835a02beb27202": "Não foi possível verificar o acesso a este chat do bot. Tente novamente.",
+  "1938f0b9b6005f53": "Este chat do bot não existe ou você não tem acesso.",
   "0e13584ffe4a546c": [
     "Atribuído a ",
     {
@@ -10554,6 +10557,17 @@
   "6db1a671fe0d556c": "Carga da máquina",
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Indisponível",
+  "cd29b240eb0ef3d1": [
+    "O servidor MCP ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " está indisponível."
+  ],
+  "f836bba10057ce4c": "Confira as configurações do gateway no host e tente novamente para continuar o chat.",
+  "279c4aac98cba0be": "Você pode continuar conversando sem as ferramentas desse servidor.",
+  "c547f6eef7e7dfd0": "Não foi possível tentar novamente a conexão MCP. Tente de novo quando os chats do bot estiverem ociosos.",
   "cfab4492c4e1d9a2": "Falha na sincronização",
   "9086c514bf648d6b": [
     [
@@ -17137,6 +17151,8 @@
   "ad4991dac2e87cd2": "Verificar MCP novamente",
   "a4270b6aa8e36f6d": "A seleção de servidores MCP não é compatível.",
   "500e15b8857c50f2": "O host rejeitou esta seleção de servidores MCP.",
+  "1f75c07b9e0c1719": "Erro HTTP",
+  "7b384170e6e23f88": ["HTTP ", ["status"]],
   "0b94a344e96fcd76": "Já disponível localmente",
   "6f07262f55e55748": "Conectado",
   "d0ff3301635f91ab": "Mostrar erro",
@@ -19139,6 +19155,7 @@
   "93efe2d31392f93f": "Pausada",
   "ed00a374a0d7056a": "Host offline",
   "52b74ea02d15e9bf": "Ocioso",
+  "b7c363f3adfeb1ad": "Bloqueado",
   "68489868121bc602": "Aguardando na fila",
   "c0cf0b4d2fb92535": "Aguardando a execução atual do Bot",
   "bad47646651d591b": "Aguardando o turno atual deste chat",
@@ -19171,6 +19188,7 @@
     "."
   ],
   "91778bf3b53184e9": "Abrir configurações do gateway",
+  "53beed0f549fc9e1": "Tentando novamente…",
   "87463471eef8d5c0": "Verificar conexão",
   "a045cf0856cdb4f3": "Abrir configurações de login do provedor",
   "2bba8490579e4c32": "Escolher modelo",
@@ -20756,6 +20774,9 @@
   "c27287920a7628e6": ["Conectado · ", ["ms"], " ms"],
   "a93110dedc086b1c": ["Rejeitado · HTTP ", ["status"]],
   "1471c1a627424816": "Tempo esgotado",
+  "c4955b010c0c6a0a": "Conexão interrompida",
+  "ba444b27d2c4c256": "Erro de protocolo",
+  "510dce20d8b7e244": "Falha na validação das ferramentas",
   "ae8232a856c7a755": "Exportação OpenTelemetry",
   "56658a30ce5e5c0a": "Escolha um ambiente para configurar as exportações de telemetria dele.",
   "94c6908fba9b107a": "Salvo. Reinicie o servidor para aplicar.",

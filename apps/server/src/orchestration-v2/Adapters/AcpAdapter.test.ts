@@ -337,6 +337,8 @@ interface OpenAcpOptions {
   readonly testHooks?: AcpAdapterOptions["testHooks"];
   readonly continuation?: boolean;
   readonly ensureThread?: boolean;
+  readonly suppressNativeResponseAcknowledgements?: boolean;
+  readonly onRuntimeClose?: Effect.Effect<void>;
   readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly runtime?:
     | FakeAcpRuntimeOptions
@@ -384,9 +386,16 @@ const openAcpHarness = Effect.fn("openAcpHarness")(function* (options: OpenAcpOp
           yield* Effect.addFinalizer(() =>
             Effect.sync(() => {
               closedRuntimes += 1;
-            }).pipe(Effect.andThen(fake.controller.close())),
+            }).pipe(
+              Effect.andThen(fake.controller.close()),
+              Effect.andThen(options.onRuntimeClose ?? Effect.void),
+            ),
           );
-          return fake.attach(runtimeInput);
+          return fake.attach(
+            options.suppressNativeResponseAcknowledgements
+              ? { ...runtimeInput, onOutgoingResponse: () => Effect.void }
+              : runtimeInput,
+          );
         }),
     },
   });
@@ -3770,6 +3779,58 @@ describe("AcpAdapter", () => {
       yield* t1.interrupt();
       yield* Deferred.await(responseClosed);
       assert.equal((yield* t1.awaitTerminal()).status, "interrupted");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("classifies a teardown defect after consuming an approval as uncertain delivery", () =>
+    Effect.gen(function* () {
+      const timerStarted = yield* Deferred.make<void>();
+      const promptStarted = yield* Deferred.make<void>();
+      const teardownDefect = "Test ACP process group teardown defect";
+      const acp = yield* openAcpHarness({
+        runtimeMode: "approval-required",
+        flavor: {
+          explicitPermissionDecisionsOnly: true,
+          permissionDisposition: () => "ask",
+          approvalOptions: () => [{ decision: "decline", label: "Reject once" }],
+        },
+        suppressNativeResponseAcknowledgements: true,
+        onRuntimeClose: Effect.die(teardownDefect),
+        testHooks: {
+          onNativeResponseLifecycle: ({ type }) =>
+            type === "timer_started"
+              ? Deferred.succeed(timerStarted, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+        runtime: {
+          onPrompt: () =>
+            Deferred.succeed(promptStarted, undefined).pipe(Effect.andThen(Effect.never)),
+        },
+      });
+      const turn = yield* acp.thread.startTurn("Request approval");
+      yield* Deferred.await(promptStarted);
+      const permission = yield* acp
+        .controller()
+        .requestPermission({
+          sessionId: SESSION_ID,
+          toolCall: { toolCallId: "approval-defect", title: "Run command", kind: "execute" },
+          options: [{ optionId: "reject-once", name: "Reject once", kind: "reject_once" }],
+        })
+        .pipe(Effect.forkScoped);
+      const request = yield* turn.awaitRequest();
+      const response = yield* turn
+        .respond({ requestId: request.id, decision: "decline" })
+        .pipe(Effect.result, Effect.forkScoped);
+      yield* Deferred.await(timerStarted);
+      assert.deepEqual(yield* Fiber.join(permission), {
+        outcome: { outcome: "selected", optionId: "reject-once" },
+      });
+      yield* TestClock.adjust("2 seconds");
+      const result = yield* Fiber.join(response);
+      if (result._tag !== "Failure") return assert.fail("expected uncertain delivery");
+      assert.include(result.failure, { deliveryUncertain: true, requestId: request.id });
+      assert.include(Cause.pretty(result.failure.cause as Cause.Cause<unknown>), teardownDefect);
+      assert.equal(acp.closedRuntimes(), 1);
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -336,6 +336,7 @@ describe("WebSocket RPC contracts", () => {
         methods.authorizeProject,
         methods.revokeProjectAuthorization,
         methods.migrateChatRuntime,
+        methods.retryMcpRuntime,
         methods.upsertAutomation,
         methods.deleteAutomation,
         methods.setAutomationEnabled,

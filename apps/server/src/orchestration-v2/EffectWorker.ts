@@ -567,7 +567,10 @@ export const layerExecutor: Layer.Layer<
               })
               .pipe(
                 Effect.tapCause((cause) =>
-                  willRetry || Cause.hasInterruptsOnly(cause)
+                  (willRetry &&
+                    Option.getOrUndefined(Cause.findErrorOption(cause))?.reason !==
+                      "delivery-uncertain") ||
+                  Cause.hasInterruptsOnly(cause)
                     ? Effect.void
                     : threads
                         .dispatch({
@@ -1069,12 +1072,17 @@ export const layerWithOptions = (
               willRetry: effect.attemptCount < maxAttempts,
             });
           }
+          const executionFailure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+          const responseFailure = executionFailure?.cause;
+          const deliveryUncertain =
+            RuntimeRequestService.isRuntimeResponseDeliveryUncertain(responseFailure);
           const updated = nonRetryable
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
                 .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
-            : effect.attemptCount >= maxAttempts &&
-                (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause))
+            : deliveryUncertain ||
+                (effect.attemptCount >= maxAttempts &&
+                  (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)))
               ? yield* outbox
                   .fail({ effectId: effect.id, workerId, error })
                   .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))

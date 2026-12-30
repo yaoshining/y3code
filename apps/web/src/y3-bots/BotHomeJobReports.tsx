@@ -30,7 +30,14 @@ export function botHomeJobReportItems(
             <article className="grid gap-2 p-3 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1">
-                  <BotStatusBadge status={report.eventKind} />
+                  <BotStatusBadge
+                    job
+                    status={
+                      report.eventKind === "failed" && report.blockedReason != null
+                        ? "blocked"
+                        : report.eventKind
+                    }
+                  />
                   {!job ? (
                     <Badge size="sm" variant="secondary">
                       <T>Job Chat deleted</T>

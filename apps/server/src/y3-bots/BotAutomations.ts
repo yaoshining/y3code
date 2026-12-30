@@ -583,7 +583,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
       row.waitingReason === "budget_exhausted"
         ? row.waitingReason
         : undefined;
-    const eventKind: BotHomeJobReport["eventKind"] | undefined =
+    const eventKind: BotHomeJobReport["eventKind"] | "blocked" | undefined =
       blockedReason !== undefined
         ? "blocked"
         : status === "completed" || status === "failed" || status === "needs_you"
@@ -623,7 +623,7 @@ export const make = Effect.fn("BotAutomations.make")(function* (
                 ...(requestId === undefined ? {} : { pendingRequestId: requestId }),
                 ...(blockedReason === undefined ? {} : { blockedReason }),
                 runId: row.id,
-                eventKind,
+                eventKind: eventKind === "blocked" ? "failed" : eventKind,
                 createdAt: row.updatedAt,
                 summary:
                   eventKind === "needs_you"

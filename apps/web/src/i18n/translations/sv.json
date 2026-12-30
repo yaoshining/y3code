@@ -6040,6 +6040,7 @@
   "6201064c845571c1": "Återanslut till miljön och försök igen.",
   "973ddef4f49f2163": "Enhet",
   "c86900332fbef5c9": "Kontrollerar jobbstatus…",
+  "4741fe0205cc57d2": "Botens inbyggda MCP-gateway är inte tillgänglig.",
   "8d7d4c2cb1e435e6": ["Försöker igen med leverantören (", ["progress"], ")"],
   "bbcaa620cee86923": [
     [
@@ -6540,6 +6541,8 @@
   "5fe8a6634a3529f6": "Skickar feedback",
   "67a503b54c93e830": "Meddelanden läses in",
   "1d71de619ed453a1": "Förbereder worktree",
+  "bc835a02beb27202": "Det gick inte att kontrollera åtkomsten till den här botchatten. Försök igen.",
+  "1938f0b9b6005f53": "Den här botchatten finns inte eller så saknar du åtkomst.",
   "0e13584ffe4a546c": [
     "Tilldelad till ",
     {
@@ -10479,6 +10482,17 @@
   "6db1a671fe0d556c": "Datorns belastning",
   "a249c54a2e2de3b4": "Processor",
   "15166c1be00d83be": "Inte tillgänglig",
+  "cd29b240eb0ef3d1": [
+    "MCP-servern ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " är inte tillgänglig."
+  ],
+  "f836bba10057ce4c": "Kontrollera gatewayinställningarna på värden och försök igen för att fortsätta chatta.",
+  "279c4aac98cba0be": "Du kan fortsätta chatta utan den här serverns verktyg.",
+  "c547f6eef7e7dfd0": "Det gick inte att försöka ansluta till MCP igen. Försök igen när botens chattar är inaktiva.",
   "cfab4492c4e1d9a2": "Synkroniseringen misslyckades",
   "9086c514bf648d6b": [
     [
@@ -17025,6 +17039,8 @@
   "ad4991dac2e87cd2": "Kontrollera MCP igen",
   "a4270b6aa8e36f6d": "Valet av MCP-servrar är inte kompatibelt.",
   "500e15b8857c50f2": "Värden avvisade det här valet av MCP-servrar.",
+  "1f75c07b9e0c1719": "HTTP-fel",
+  "7b384170e6e23f88": ["HTTP ", ["status"]],
   "0b94a344e96fcd76": "Redan tillgänglig lokalt",
   "6f07262f55e55748": "Ansluten",
   "d0ff3301635f91ab": "Visa fel",
@@ -19019,6 +19035,7 @@
   "93efe2d31392f93f": "Pausad",
   "ed00a374a0d7056a": "Värden är offline",
   "52b74ea02d15e9bf": "Inaktiv",
+  "b7c363f3adfeb1ad": "Blockerat",
   "68489868121bc602": "Väntar i kön",
   "c0cf0b4d2fb92535": "Väntar på Botens pågående körning",
   "bad47646651d591b": "Väntar på chattens pågående tur",
@@ -19051,6 +19068,7 @@
     "."
   ],
   "91778bf3b53184e9": "Öppna gatewayinställningar",
+  "53beed0f549fc9e1": "Försöker igen …",
   "87463471eef8d5c0": "Kontrollera anslutningen",
   "a045cf0856cdb4f3": "Öppna leverantörens inloggningsinställningar",
   "2bba8490579e4c32": "Välj modell",
@@ -20636,6 +20654,9 @@
   "c27287920a7628e6": ["Ansluten · ", ["ms"], " ms"],
   "a93110dedc086b1c": ["Avvisad · HTTP ", ["status"]],
   "1471c1a627424816": "Tidsgränsen överskreds",
+  "c4955b010c0c6a0a": "Anslutningen bröts",
+  "ba444b27d2c4c256": "Protokollfel",
+  "510dce20d8b7e244": "Verktygsvalideringen misslyckades",
   "ae8232a856c7a755": "OpenTelemetry-export",
   "56658a30ce5e5c0a": "Välj en miljö för att konfigurera dess telemetriexport.",
   "94c6908fba9b107a": "Sparat. Starta om servern för att tillämpa.",

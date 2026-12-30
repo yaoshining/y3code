@@ -1,5 +1,5 @@
 import type { BotChat, BotDetail, EnvironmentId } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../components/ui/button";
@@ -8,6 +8,7 @@ import { useBotProjectScope } from "./BotChatScope";
 import { BotCard } from "./BotControls";
 import { BotJobHostAccessCard } from "./BotJobHostAccessCard";
 import { BotJobLifecycle } from "./BotJobLifecycle";
+import { botMcpGatewaySendBlock } from "./BotMcpRuntimeAlert";
 import { BotStatusBadge } from "./BotStatusAlerts";
 
 export function BotHomeTasksPanel({
@@ -24,6 +25,7 @@ export function BotHomeTasksPanel({
   compact?: boolean;
 }) {
   const gt = useGT();
+  const sendBlock = botMcpGatewaySendBlock(detail, useMessages());
   const { jobLabel } = useBotProjectScope(environmentId, detail);
   const [filter, setFilter] = useState<"active" | "archived">("active");
   if (detail.jobSessions === undefined) return null;
@@ -97,6 +99,7 @@ export function BotHomeTasksPanel({
                     job={job}
                     fresh={fresh}
                     botActive={detail.bot.status === "active"}
+                    sendBlock={sendBlock}
                   />
                 </div>
                 <BotJobHostAccessCard

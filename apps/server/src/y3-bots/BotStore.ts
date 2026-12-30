@@ -48,6 +48,7 @@ import homeThreadReferencesMigration from "./migrations/017_HomeThreadReferences
 import permissionEpochMigration from "./migrations/019_BotPermissionEpoch.ts";
 import codeyProcessesMigration from "./migrations/020_BotCodeyProcesses.ts";
 import botJobCoordinationMigration from "./migrations/021_BotJobCoordination.ts";
+import normalizeBlockedHomeReportsMigration from "./migrations/022_NormalizeBlockedHomeReports.ts";
 import { BotJobControlState } from "@t3tools/contracts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
@@ -303,6 +304,7 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [19, permissionEpochMigration],
         [20, codeyProcessesMigration],
         [21, botJobCoordinationMigration],
+        [22, normalizeBlockedHomeReportsMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;

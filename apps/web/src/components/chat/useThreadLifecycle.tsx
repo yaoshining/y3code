@@ -108,6 +108,7 @@ type LocalDispatchState = ReturnType<typeof useLocalDispatchState>;
 interface ThreadLifecycleInput {
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
+  readonly sendBlock: string | undefined;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly canOperateThread: boolean;
   readonly clientSettingsHydrated: boolean;
@@ -165,6 +166,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const {
     environmentId,
     routeThreadKey,
+    sendBlock,
     currentRouteThreadKeyRef,
     canOperateThread,
     clientSettingsHydrated,
@@ -561,8 +563,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     messages,
   );
 
+  const readSendBlock = useStableCallback(() => sendBlock);
   const sendStandaloneCommand = async (text: string, failureMessage: string) => {
-    if (!activeThread || !clientSettingsHydrated || sendInFlightRef.current) return;
+    if (!activeThread || !clientSettingsHydrated || sendInFlightRef.current || readSendBlock())
+      return;
     const context = composerRef.current?.getSendContext();
     if (!context?.providerAvailable) return;
 
@@ -593,27 +597,32 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       runtimeMode,
       interactionMode: DEFAULT_INTERACTION_MODE,
     });
+    const sameRoute = currentRouteThreadKeyRef.current === routeThreadKey;
+    const blocked = sameRoute ? readSendBlock() : undefined;
     const result =
-      settingsResult._tag === "Failure"
-        ? settingsResult
-        : await startThreadTurn({
-            environmentId,
-            input: {
-              threadId,
-              message: { messageId, role: "user", text, attachments: [] },
-              modelSelection: context.selectedModelSelection,
-              runtimeMode,
-              interactionMode: DEFAULT_INTERACTION_MODE,
-              createdAt,
-            },
-          });
-    if (result._tag === "Failure") {
+      !sameRoute || blocked
+        ? null
+        : settingsResult._tag === "Failure"
+          ? settingsResult
+          : await startThreadTurn({
+              environmentId,
+              input: {
+                threadId,
+                message: { messageId, role: "user", text, attachments: [] },
+                modelSelection: context.selectedModelSelection,
+                runtimeMode,
+                interactionMode: DEFAULT_INTERACTION_MODE,
+                createdAt,
+              },
+            });
+    if (result === null || result._tag === "Failure") {
       setOptimisticUserMessages((messages) =>
         messages.filter((message) => message.id !== messageId),
       );
       // ChatView stays mounted across threads, so this state may now be another thread's send.
       if (currentRouteThreadKeyRef.current === routeThreadKey) resetLocalDispatch();
-      if (!isAtomCommandInterrupted(result)) {
+      if (blocked) setThreadError(threadId, blocked);
+      else if (result !== null && !isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         setThreadError(threadId, thrownErrorMessage(error, messages) ?? failureMessage);
       }
@@ -633,6 +642,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
             driver: threadDriver,
             isWorking,
             onSendCommand: sendStandaloneCommandStable,
+            sendBlock,
           },
           messages,
         )

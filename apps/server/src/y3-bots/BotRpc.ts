@@ -65,6 +65,7 @@ const layerHandlers = (
         [methods.restoreChat]: service?.restoreChat ?? unavailable,
         [methods.markChatRead]: service?.markChatRead ?? unavailable,
         [methods.migrateChatRuntime]: service?.migrateChatRuntime ?? unavailable,
+        [methods.retryMcpRuntime]: service?.retryMcpRuntime ?? unavailable,
         [methods.sendChatMessage]: service?.sendChatMessage ?? unavailable,
         [methods.grantThreadReferenceDelivery]:
           service?.grantThreadReferenceDelivery ?? unavailable,

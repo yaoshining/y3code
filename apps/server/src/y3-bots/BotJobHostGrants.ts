@@ -84,9 +84,8 @@ export const make = Effect.gen(function* () {
       ),
     ),
     listActive: Effect.fn("BotJobHostGrants.listActive")((botId: BotId) =>
-      sql<GrantRow>`SELECT * FROM y3_bot_job_host_grants WHERE bot_id = ${botId} AND state <> 'closed'`.pipe(
-        mapError,
-      ),
+      sql<GrantRow>`SELECT * FROM y3_bot_job_host_grants WHERE bot_id = ${botId} AND state <> 'closed'
+        ORDER BY requested_at, request_id`.pipe(mapError),
     ),
     byKey: Effect.fn("BotJobHostGrants.byKey")((chatId: BotChatId, key: string) =>
       sql<GrantRow>`SELECT * FROM y3_bot_job_host_grants WHERE chat_id = ${chatId} AND idempotency_key = ${key}`.pipe(

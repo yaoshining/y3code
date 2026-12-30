@@ -7,6 +7,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { createBrowserHistory, createHashHistory } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
+import { Atom } from "effect/reactivity";
 import { getMessages, msg, onLocaleChange } from "gt-react";
 
 import { applyAppearanceContrast } from "./appearanceContrast";
@@ -67,6 +68,7 @@ import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard";
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadRoutes";
+import { canExposeDirectBotRoute, directBotRouteAccessAtom } from "./y3-bots/state";
 
 /** Writes appearance settings onto the document, touching only the groups that changed. */
 function startClientAppearance(): void {
@@ -150,18 +152,29 @@ function startDocumentTitle(router: AppRouter): void {
   const readOnGuestPage = () => router.state.matches.some((match) => match.routeId === "/guest");
   let openThreadRef = readOpenThreadRef(router);
   let onGuestPage = readOnGuestPage();
+  const visibleShell = (ref: ScopedThreadRef | null) =>
+    Atom.make((get) => {
+      if (ref === null) return null;
+      const shell = get(environmentThreadShells.quietThreadShellAtom(ref));
+      return shell !== null &&
+        canExposeDirectBotRoute(get(directBotRouteAccessAtom(ref, shell.projectId)))
+        ? shell
+        : null;
+    });
+  let openThreadShell = visibleShell(openThreadRef);
   const write = async () => {
     if (!isClientSettingsHydrated() || getClientSettings().broadcastMode) {
       if (document.title !== APP_DISPLAY_NAME) document.title = APP_DISPLAY_NAME;
       return;
     }
-    const m = await getMessages();
     // GuestPage titles the tab after the shared thread.
+    if (onGuestPage) return;
+    if (openThreadRef !== null && appAtomRegistry.get(openThreadShell) === null) {
+      if (document.title !== APP_DISPLAY_NAME) document.title = APP_DISPLAY_NAME;
+    }
+    const m = await getMessages();
     if (onGuestPage || getClientSettings().broadcastMode) return;
-    const thread =
-      openThreadRef === null
-        ? null
-        : appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(openThreadRef));
+    const thread = appAtomRegistry.get(openThreadShell);
     const project =
       thread === null
         ? null
@@ -194,13 +207,8 @@ function startDocumentTitle(router: AppRouter): void {
   let unsubscribeOpenThread = () => {};
   const watchOpenThread = () => {
     unsubscribeOpenThread();
-    unsubscribeOpenThread =
-      openThreadRef === null
-        ? () => {}
-        : appAtomRegistry.subscribe(
-            environmentThreadShells.quietThreadShellAtom(openThreadRef),
-            write,
-          );
+    openThreadShell = visibleShell(openThreadRef);
+    unsubscribeOpenThread = appAtomRegistry.subscribe(openThreadShell, write);
   };
   // The draft store changes on every keystroke; only a new open thread matters here.
   const updateOpenThread = () => {
