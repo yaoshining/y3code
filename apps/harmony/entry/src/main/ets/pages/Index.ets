@@ -407,7 +407,7 @@ struct Index {
             .fontSize(20)
             .fontColor(MUTED)
           Row({ space: 14 }) {
-            TextInput({ text: this.hostInput, placeholder: 'http://192.168.3.199:3773' })
+            TextInput({ text: this.hostInput, placeholder: 'http://your-host:3773' })
               .layoutWeight(1)
               .height(64)
               .borderRadius(14)
