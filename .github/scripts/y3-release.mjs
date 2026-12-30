@@ -66,6 +66,60 @@ export function releaseNotes(changelog, version) {
   return notes + "\n";
 }
 
+export function releaseSigningPolicy(config, version) {
+  const policy = config?.[version];
+  if (policy !== "oss" && policy !== "trusted") {
+    throw new Error("Declare oss or trusted signing policy for each exact release version.");
+  }
+  return policy;
+}
+
+export function signingEvidence(target, policy, evidence) {
+  if (!["oss", "trusted"].includes(policy) || !evidence || typeof evidence !== "object") {
+    throw new Error("Missing verified signing evidence for " + target);
+  }
+  const scheme = target.startsWith("mac-")
+    ? policy === "oss"
+      ? "macos-ad-hoc"
+      : "macos-developer-id"
+    : target.startsWith("windows-")
+      ? policy === "oss"
+        ? "windows-self-signed"
+        : "windows-trusted-signing"
+      : target.startsWith("linux-")
+        ? "linux-no-platform-signature"
+        : target === "android"
+          ? "android-release-keystore"
+          : undefined;
+  if (!scheme || evidence.scheme !== scheme)
+    throw new Error("Unexpected signing scheme for " + target);
+  const trusted = scheme === "macos-developer-id" || scheme === "windows-trusted-signing";
+  if (evidence.osTrusted !== trusted) throw new Error("Incorrect OS trust claim for " + target);
+  if (target.startsWith("mac-") && evidence.notarized !== trusted) {
+    throw new Error("Incorrect notarization claim for " + target);
+  }
+  if (target.startsWith("windows-") || target === "android") {
+    if (!/^[a-f0-9]{64}$/u.test(evidence.certSha256)) {
+      throw new Error("Missing verified certificate fingerprint for " + target);
+    }
+  }
+  if (
+    target === "android" &&
+    (!Number.isSafeInteger(evidence.versionCode) ||
+      evidence.versionCode < 1 ||
+      evidence.versionCode > 2_100_000_000)
+  ) {
+    throw new Error("Invalid Android install version code.");
+  }
+  return {
+    scheme,
+    osTrusted: trusted,
+    ...(target.startsWith("mac-") ? { notarized: trusted } : {}),
+    ...(evidence.certSha256 ? { certSha256: evidence.certSha256 } : {}),
+    ...(target === "android" ? { versionCode: evidence.versionCode } : {}),
+  };
+}
+
 export function androidVersionCode(version, base) {
   if (!STABLE_TAG.test("v" + version) || !/^[1-9]\d{0,9}$/u.test(base)) {
     throw new Error("A stable version and positive Android versionCode base are required.");
@@ -106,6 +160,7 @@ async function assetFiles(dir) {
 export async function collectAssets(input, output, identity) {
   const expected = [...TARGETS, { id: "android", extension: "apk" }];
   const seen = new Set();
+  const signing = {};
   await NodeFSP.mkdir(output);
   for (const { id, extension } of expected) {
     const dir = NodePath.join(input, "y3-release-" + id);
@@ -113,13 +168,33 @@ export async function collectAssets(input, output, identity) {
     if (
       metadata.target !== id ||
       metadata.version !== identity.version ||
-      metadata.revision !== identity.revision
+      metadata.revision !== identity.revision ||
+      metadata.signingPolicy !== identity.signingPolicy
     ) {
       throw new Error("Unexpected build provenance for " + id);
     }
+    signing[id] = signingEvidence(id, identity.signingPolicy, metadata.signing);
+    if (
+      id === "android" &&
+      signing[id].versionCode !== androidVersionCode(identity.version, "1000000000")
+    ) {
+      throw new Error(
+        "Android signing evidence must include the exact fixed-baseline versionCode.",
+      );
+    }
     const files = (await assetFiles(dir)).filter((file) => file !== "BUILD.json");
-    if (files.filter((file) => file.endsWith("." + extension)).length !== 1) {
-      throw new Error("Expected one installer for " + id);
+    // Published AppImages deliberately have no version in their filename so
+    // electron-updater can replace the existing file in place. Their version
+    // and source remain bound by BUILD.json, versioned release URL and feed.
+    const canonical =
+      "Y3-Code-" +
+      (extension === "AppImage" ? "" : identity.version + "-") +
+      (id === "android" ? id : id.split("-")[1]) +
+      "." +
+      extension;
+    const installers = files.filter((file) => file.endsWith("." + extension));
+    if (installers.length !== 1 || installers[0] !== canonical) {
+      throw new Error("Expected one canonical installer for " + id);
     }
     for (const file of files) {
       if (
@@ -133,6 +208,14 @@ export async function collectAssets(input, output, identity) {
       await NodeFSP.copyFile(NodePath.join(dir, file), NodePath.join(output, file));
     }
   }
+  if (
+    identity.signingPolicy === "oss" &&
+    signing["windows-x64"].certSha256 !== signing["windows-arm64"].certSha256
+  ) {
+    throw new Error("Windows architectures must use the same Y3 publisher certificate.");
+  }
+  // Keep provenance outside the asset directory until the release manifest is written.
+  await NodeFSP.writeFile(output + ".signing.json", JSON.stringify(signing));
 }
 
 async function sha256(path) {
@@ -195,8 +278,20 @@ export async function writeManifest(dir, identity, { notesMarkdown, publishedAt 
   ) {
     throw new Error("Incomplete installer matrix.");
   }
+  const signingRaw = JSON.parse(await NodeFSP.readFile(dir + ".signing.json", "utf8"));
+  const signing = Object.fromEntries(
+    [...TARGETS.map(({ id }) => id), "android"].map((id) => [
+      id,
+      signingEvidence(id, identity.signingPolicy, signingRaw[id]),
+    ]),
+  );
+  if (signing.android.versionCode !== androidVersionCode(identity.version, "1000000000")) {
+    throw new Error("Unexpected Android versionCode in release manifest.");
+  }
   const metadata = {
     schemaVersion: 1,
+    signingPolicy: identity.signingPolicy,
+    signing,
     ...identity,
     publishedAt,
     releaseUrl,
@@ -234,6 +329,10 @@ async function cli() {
     tag: process.env.RELEASE_TAG,
     revision: process.env.RELEASE_REVISION,
   });
+  identity.signingPolicy = releaseSigningPolicy(
+    JSON.parse(await NodeFSP.readFile("docs/operations/y3-release-signing.json", "utf8")),
+    identity.version,
+  );
   if (action === "collect") {
     await collectAssets(args[0], args[1], identity);
     return;
@@ -246,6 +345,7 @@ async function cli() {
     console.log("version=" + identity.version);
     console.log("revision=" + identity.revision);
     console.log("matrix=" + JSON.stringify({ include: TARGETS }));
+    console.log("signing_policy=" + identity.signingPolicy);
     return;
   }
   if (action === "manifest") {

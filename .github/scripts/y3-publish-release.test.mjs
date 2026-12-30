@@ -183,7 +183,8 @@ NodeTest.test(
         RELEASE_REVISION: "b".repeat(40),
         T3CODE_ANDROID_PACKAGE: "io.github.yaoshining.y3code",
         T3CODE_MOBILE_VERSION: "0.1.0",
-        Y3_ANDROID_VERSION_CODE_BASE: "100",
+        Y3_ANDROID_VERSION_CODE_BASE: "1000000000",
+        RELEASE_SIGNING_POLICY: "oss",
         Y3_ANDROID_CERT_SHA256: cert,
         Y3_ANDROID_KEYSTORE_BASE64: Buffer.from("fixture only").toString("base64"),
         Y3_ANDROID_KEYSTORE_PASSWORD: "fixture only",
@@ -207,6 +208,13 @@ NodeTest.test(
         target: "android",
         version: "0.1.0",
         revision: "b".repeat(40),
+        signingPolicy: "oss",
+        signing: {
+          scheme: "android-release-keystore",
+          osTrusted: false,
+          certSha256: cert,
+          versionCode: 1000001000,
+        },
       },
     );
   },

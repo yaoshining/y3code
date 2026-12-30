@@ -5,7 +5,7 @@ set -euo pipefail
 remote="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq '.sha')"
 [[ "$remote" == "$RELEASE_REVISION" ]] || { echo "::error::Release tag moved during the build."; exit 1; }
 (cd release-assets && sha256sum --strict --check SHA256SUMS)
-expected="$(find release-assets -maxdepth 1 -type f -printf '%f\n' | sort)"
+expected="$(find release-assets -maxdepth 1 -type f -exec basename {} \; | sort)"
 
 verify_release_assets() {
   local require_draft="$1" metadata_dir="$2" api_url release_json actual name source local_digest remote_digest

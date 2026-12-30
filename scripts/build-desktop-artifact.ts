@@ -3198,7 +3198,27 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       // Resource editing sets product icons even when code signing is disabled.
       signAndEditExecutable: true,
     };
-    if (signed && (yield* HostProcess.Platform) === "win32") {
+    const localSigning = yield* Config.Boolean("Y3CODE_WINDOWS_LOCAL_SIGNING").pipe(
+      Config.withDefault(false),
+    );
+    if (localSigning) {
+      if (signed || (yield* HostProcess.Platform) !== "win32") {
+        return yield* Effect.die(
+          new Error(
+            "Local OSS Windows signing requires a native Windows runner and must not be combined with trusted signing.",
+          ),
+        );
+      }
+      const path = yield* Path.Path;
+      buildConfig.forceCodeSigning = true;
+      winConfig.signtoolOptions = {
+        sign: yield* path.fromFileUrl(new URL("./lib/windows-local-sign.ts", import.meta.url)),
+        signingHashAlgorithms: ["sha256"],
+        // Keep electron-updater's Authenticode verification enabled. An
+        // untrusted OSS publisher may require a manual official download.
+        publisherName: ["Y3 Code Open Source"],
+      };
+    } else if (signed && (yield* HostProcess.Platform) === "win32") {
       winConfig.azureSignOptions = yield* AzureTrustedSigningOptionsConfig;
     } else if (signed) {
       const path = yield* Path.Path;

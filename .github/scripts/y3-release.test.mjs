@@ -14,11 +14,80 @@ import {
   parseAndroidSigningCertificate,
   releaseIdentity,
   releaseNotes,
+  releaseSigningPolicy,
+  signingEvidence,
   TARGETS,
   writeManifest,
 } from "./y3-release.mjs";
 
-const identity = releaseIdentity({ tag: "v0.1.0", revision: "a".repeat(40) });
+const identity = {
+  ...releaseIdentity({ tag: "v0.1.0", revision: "a".repeat(40) }),
+  signingPolicy: "oss",
+};
+const fingerprint = "c".repeat(64);
+function fixtureSigning(target) {
+  if (target.startsWith("mac-"))
+    return { scheme: "macos-ad-hoc", osTrusted: false, notarized: false };
+  if (target.startsWith("windows-"))
+    return { scheme: "windows-self-signed", osTrusted: false, certSha256: fingerprint };
+  if (target.startsWith("linux-"))
+    return { scheme: "linux-no-platform-signature", osTrusted: false };
+  return {
+    scheme: "android-release-keystore",
+    osTrusted: false,
+    certSha256: fingerprint,
+    versionCode: 1000001000,
+  };
+}
+
+NodeTest.test(
+  "requires an explicit version-specific policy and rejects false signature claims",
+  () => {
+    NodeAssert.equal(releaseSigningPolicy({ "0.1.0": "oss" }, "0.1.0"), "oss");
+    NodeAssert.equal(releaseSigningPolicy({ "0.2.0": "trusted" }, "0.2.0"), "trusted");
+    for (const config of [{}, { "0.1.0": "unsigned" }, { "0.1.0": true }]) {
+      NodeAssert.throws(() => releaseSigningPolicy(config, "0.1.0"));
+    }
+    NodeAssert.deepEqual(
+      signingEvidence("mac-x64", "oss", fixtureSigning("mac-x64")),
+      fixtureSigning("mac-x64"),
+    );
+    NodeAssert.throws(
+      () => signingEvidence("mac-x64", "oss", { ...fixtureSigning("mac-x64"), notarized: true }),
+      /notarization/,
+    );
+    NodeAssert.throws(
+      () =>
+        signingEvidence("windows-x64", "oss", {
+          ...fixtureSigning("windows-x64"),
+          osTrusted: true,
+        }),
+      /trust claim/,
+    );
+    NodeAssert.throws(
+      () =>
+        signingEvidence("windows-x64", "oss", {
+          scheme: "windows-trusted-signing",
+          osTrusted: true,
+        }),
+      /scheme/,
+    );
+    NodeAssert.throws(
+      () =>
+        signingEvidence("windows-x64", "oss", { ...fixtureSigning("windows-x64"), certSha256: "" }),
+      /fingerprint/,
+    );
+    NodeAssert.throws(
+      () => signingEvidence("android", "oss", { ...fixtureSigning("android"), versionCode: 0 }),
+      /version code/,
+    );
+    NodeAssert.throws(
+      () => signingEvidence("mac-x64", "trusted", fixtureSigning("mac-x64")),
+      /scheme/,
+    );
+    NodeAssert.equal(androidVersionCode("0.1.0", "1000000000"), 1000001000);
+  },
+);
 
 NodeTest.test("requires stable exact tags, valid source SHA and notes for that version", () => {
   NodeAssert.equal(identity.version, "0.1.0");
@@ -106,9 +175,10 @@ NodeTest.test(
       await NodeFSP.mkdir(dir);
       await NodeFSP.writeFile(
         NodePath.join(dir, "BUILD.json"),
-        JSON.stringify({ ...identity, target: id }),
+        JSON.stringify({ ...identity, target: id, signing: fixtureSigning(id) }),
       );
-      await NodeFSP.writeFile(NodePath.join(dir, "Y3-Code-0.1.0-" + arch + "." + extension), id);
+      const prefix = extension === "AppImage" ? "Y3-Code-" : "Y3-Code-0.1.0-";
+      await NodeFSP.writeFile(NodePath.join(dir, prefix + arch + "." + extension), id);
     }
     await collectAssets(tmp, output, identity);
     for (const arch of ["arm64", "x64"]) {
@@ -117,7 +187,7 @@ NodeTest.test(
     async function feed(name, suffixes) {
       const records = [];
       for (const suffix of suffixes) {
-        const file = "Y3-Code-0.1.0-" + suffix;
+        const file = (suffix.endsWith(".AppImage") ? "Y3-Code-" : "Y3-Code-0.1.0-") + suffix;
         const data = await NodeFSP.readFile(NodePath.join(output, file));
         records.push({
           url: file,
@@ -158,6 +228,10 @@ NodeTest.test(
     });
     NodeAssert.equal(manifest.version, "0.1.0");
     NodeAssert.equal(manifest.assets.length, 13);
+    NodeAssert.equal(manifest.signingPolicy, "oss");
+    NodeAssert.equal(Object.keys(manifest.signing).length, 7);
+    NodeAssert.deepEqual(manifest.signing["windows-x64"], fixtureSigning("windows-x64"));
+    NodeAssert.equal(manifest.signing.android.versionCode, 1000001000);
     NodeAssert.deepEqual(
       manifest.assets.flatMap((asset) => (asset.target ? [asset.target] : [])).sort(),
       TARGETS.map(({ id }) => id).sort(),
@@ -171,6 +245,50 @@ NodeTest.test(
     NodeAssert.match(
       await NodeFSP.readFile(NodePath.join(output, "SHA256SUMS"), "utf8"),
       / {2}version\.json\n$/u,
+    );
+    for (const arch of ["x64", "arm64"]) {
+      NodeAssert.ok(
+        manifest.assets.some(
+          ({ name, target, url }) =>
+            name === "Y3-Code-" + arch + ".AppImage" &&
+            target === "linux-" + arch &&
+            url.endsWith("/v0.1.0/Y3-Code-" + arch + ".AppImage"),
+        ),
+      );
+    }
+    const linuxDir = NodePath.join(tmp, "y3-release-linux-arm64");
+    await NodeFSP.rename(
+      NodePath.join(linuxDir, "Y3-Code-arm64.AppImage"),
+      NodePath.join(linuxDir, "Y3-Code-0.1.0-arm64.AppImage"),
+    );
+    await NodeAssert.rejects(
+      collectAssets(tmp, NodePath.join(tmp, "out-versioned-appimage"), identity),
+      /canonical installer for linux-arm64/,
+    );
+    await NodeFSP.rename(
+      NodePath.join(linuxDir, "Y3-Code-0.1.0-arm64.AppImage"),
+      NodePath.join(linuxDir, "Y3-Code-arm64.AppImage"),
+    );
+    const winMeta = NodePath.join(tmp, "y3-release-windows-x64", "BUILD.json");
+    await NodeFSP.writeFile(
+      winMeta,
+      JSON.stringify({
+        ...identity,
+        target: "windows-x64",
+        signing: { ...fixtureSigning("windows-x64"), certSha256: "d".repeat(64) },
+      }),
+    );
+    await NodeAssert.rejects(
+      collectAssets(tmp, NodePath.join(tmp, "out-mismatch"), identity),
+      /same Y3 publisher certificate/,
+    );
+    await NodeFSP.writeFile(
+      winMeta,
+      JSON.stringify({
+        ...identity,
+        target: "windows-x64",
+        signing: fixtureSigning("windows-x64"),
+      }),
     );
     await NodeFSP.writeFile(
       NodePath.join(tmp, "y3-release-mac-x64", "BUILD.json"),
