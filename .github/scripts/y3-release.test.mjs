@@ -178,7 +178,8 @@ NodeTest.test(
         JSON.stringify({ ...identity, target: id, signing: fixtureSigning(id) }),
       );
       const prefix = extension === "AppImage" ? "Y3-Code-" : "Y3-Code-0.1.0-";
-      await NodeFSP.writeFile(NodePath.join(dir, prefix + arch + "." + extension), id);
+      const artifactArch = extension === "AppImage" && arch === "x64" ? "x86_64" : arch;
+      await NodeFSP.writeFile(NodePath.join(dir, prefix + artifactArch + "." + extension), id);
     }
     await collectAssets(tmp, output, identity);
     for (const arch of ["arm64", "x64"]) {
@@ -212,7 +213,7 @@ NodeTest.test(
     }
     await feed("latest.yml", ["x64.exe", "arm64.exe"]);
     await feed("latest-mac.yml", ["x64.zip", "arm64.zip"]);
-    await feed("latest-linux.yml", ["x64.AppImage"]);
+    await feed("latest-linux.yml", ["x86_64.AppImage"]);
     await feed("latest-linux-arm64.yml", ["arm64.AppImage"]);
     const winExe = NodePath.join(output, "Y3-Code-0.1.0-x64.exe");
     const winBytes = await NodeFSP.readFile(winExe);
@@ -246,13 +247,16 @@ NodeTest.test(
       await NodeFSP.readFile(NodePath.join(output, "SHA256SUMS"), "utf8"),
       / {2}version\.json\n$/u,
     );
-    for (const arch of ["x64", "arm64"]) {
+    for (const [arch, artifactArch] of [
+      ["x64", "x86_64"],
+      ["arm64", "arm64"],
+    ]) {
       NodeAssert.ok(
         manifest.assets.some(
           ({ name, target, url }) =>
-            name === "Y3-Code-" + arch + ".AppImage" &&
+            name === "Y3-Code-" + artifactArch + ".AppImage" &&
             target === "linux-" + arch &&
-            url.endsWith("/v0.1.0/Y3-Code-" + arch + ".AppImage"),
+            url.endsWith("/v0.1.0/Y3-Code-" + artifactArch + ".AppImage"),
         ),
       );
     }

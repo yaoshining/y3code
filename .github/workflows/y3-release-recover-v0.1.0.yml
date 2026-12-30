@@ -1,0 +1,87 @@
+name: Recover verified Y3 v0.1.0 artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Publish the seven verified artifacts from failed run 52672597842 (exact v0.1.0 only)"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: y3-release-formal
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    if: github.repository == 'yaoshining/y3code' && github.ref == 'refs/heads/main' && inputs.confirm == 'publish-verified-v0.1.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+    env:
+      RELEASE_TAG: v0.1.0
+      RELEASE_REVISION: e2693474d6dc069b04e14585329af7768449f9e2
+    steps:
+      - name: Check out the original tagged source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: e2693474d6dc069b04e14585329af7768449f9e2
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check out only the reviewed recovery tooling
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: recovery-tool
+          sparse-checkout: |
+            /.github/scripts/y3-release.mjs
+            /scripts/y3-recover-v0.1.0.ts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+      - name: Verify and recover only the seven immutable CI artifact archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp recovery-tool/scripts/y3-recover-v0.1.0.ts scripts/y3-recover-v0.1.0.ts
+          node scripts/y3-recover-v0.1.0.ts
+      - name: Stage original artifacts using the reviewed corrected collector
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp recovery-tool/.github/scripts/y3-release.mjs .github/scripts/y3-release.mjs
+          [[ "$(git diff --name-only)" == .github/scripts/y3-release.mjs ]]
+          node .github/scripts/y3-release.mjs collect release-input release-assets
+          vp exec node scripts/merge-release-update-manifests.ts release-assets
+          node .github/scripts/y3-release.mjs manifest release-assets
+          (cd release-assets && sha256sum --strict --check SHA256SUMS)
+      - name: Publish verified release using original tagged publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/y3-publish-release.sh
+
+  sync_website:
+    if: github.repository == 'yaoshining/y3code' && github.ref == 'refs/heads/main' && inputs.confirm == 'publish-verified-v0.1.0'
+    needs: recover
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Request website sync for the published 0.1.0 release
+        env:
+          GH_TOKEN: ${{ secrets.Y3_WEBSITE_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Configure Y3_WEBSITE_SYNC_TOKEN.}"
+          gh api repos/yaoshining/y3code-website/dispatches             -f event_type=y3-release-published -f 'client_payload[tag]=v0.1.0'

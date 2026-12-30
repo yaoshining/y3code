@@ -50,6 +50,8 @@
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",
+        // The one-time formal release recovery copies this entrypoint into the tagged workspace.
+        "y3-recover-v0.1.0.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.
       "ignore": ["npm-launcher/**"],
