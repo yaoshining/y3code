@@ -304,14 +304,23 @@ const config: ExpoConfig = {
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    ...(repoEnv.T3CODE_APPLE_TEAM_ID ? { appleTeamId: repoEnv.T3CODE_APPLE_TEAM_ID } : {}),
-    associatedDomains: [
-      ...passkeyDomains.flatMap((domain) => [`applinks:${domain}`, `webcredentials:${domain}`]),
-      ...(hostedAppHost ? [`applinks:${hostedAppHost}`] : []),
-    ],
-    entitlements: {
-      "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
-    },
+    ...(!isIosPersonalTeamBuild && repoEnv.T3CODE_APPLE_TEAM_ID
+      ? { appleTeamId: repoEnv.T3CODE_APPLE_TEAM_ID }
+      : {}),
+    ...(isIosPersonalTeamBuild
+      ? {}
+      : {
+          associatedDomains: [
+            ...passkeyDomains.flatMap((domain) => [
+              `applinks:${domain}`,
+              `webcredentials:${domain}`,
+            ]),
+            ...(hostedAppHost ? [`applinks:${hostedAppHost}`] : []),
+          ],
+          entitlements: {
+            "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
+          },
+        }),
     infoPlist: {
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",
@@ -433,6 +442,7 @@ const config: ExpoConfig = {
         icon: variant.assets.androidNotificationIcon,
         color: variant.assets.androidNotificationColor,
         mode: APP_VARIANT === "development" ? "development" : "production",
+        enableRemoteNotifications: !isIosPersonalTeamBuild,
       },
     ],
     // Gate Clerk here: withoutIosPersonalTeamCapabilities runs too early to strip its entitlement.

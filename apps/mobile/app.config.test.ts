@@ -67,3 +67,34 @@ it("discards former upstream endpoints but accepts an independent hosted app", a
     { scheme: "https", host: "code.example.com", pathPrefix: "/threads/" },
   ]);
 });
+
+it("keeps Personal Team builds independent of upstream signing and restricted capabilities", async () => {
+  const config = await loadConfig({
+    APP_VARIANT: "production",
+    T3CODE_IOS_PERSONAL_TEAM: "1",
+    T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: "com.example.y3code.dev",
+    T3CODE_APPLE_TEAM_ID: "OTHERTEAM1",
+    T3CODE_HOSTED_APP_URL: "https://code.example.com",
+    T3CODE_CLERK_PASSKEY_RP_DOMAINS: "code.example.com",
+  });
+  expect(config.ios?.bundleIdentifier).toBe("com.example.y3code.dev");
+  expect(config.ios?.appleTeamId).toBeUndefined();
+  expect(config.ios?.associatedDomains).toBeUndefined();
+  expect(config.ios?.entitlements).toBeUndefined();
+  expect(config.plugins).toContainEqual([
+    "expo-notifications",
+    expect.objectContaining({ enableRemoteNotifications: false }),
+  ]);
+  expect(config.extra?.iosPersonalTeamBuild).toBe(true);
+});
+
+it("preserves remote notifications and signing entitlements for non-Personal Team builds", async () => {
+  const config = await loadConfig({ APP_VARIANT: "production" });
+  expect(config.ios?.entitlements).toMatchObject({
+    "keychain-access-groups": ["$(AppIdentifierPrefix)com.t3tools.t3code"],
+  });
+  expect(config.plugins).toContainEqual([
+    "expo-notifications",
+    expect.objectContaining({ enableRemoteNotifications: true }),
+  ]);
+});

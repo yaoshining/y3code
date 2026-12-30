@@ -93,29 +93,61 @@ After changing a native dependency patch, rerun CocoaPods before rebuilding an e
 project. pnpm gives each patch hash a new package path; Pods can otherwise keep compiling the
 previous directory.
 
-If your Xcode account only has a Personal Team, use a bundle identifier you control and opt into the
-reduced-capability local build. Personal Team builds omit the widget and share extensions, push
-entitlement, and native Sign in with Apple entitlement; builds without this opt-in are unchanged.
-
-```bash
-T3CODE_IOS_PERSONAL_TEAM=1 \
-T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.t3code.dev \
-vp run ios:dev
-```
-
-Build and install a self-contained Release app that does not need Metro:
+For a project with its own configured signing identity and bundle identifier, build and install a
+self-contained Release app without Metro:
 
 ```bash
 vp run ios:release
 ```
 
-The Personal Team equivalent also needs a unique bundle identifier:
+### Personal Team (local signing, no App Store account)
+
+Personal Team builds use a unique reverse-DNS bundle identifier you control. They omit widget and
+share extensions, push notifications, native Sign in with Apple, associated domains, and explicit
+upstream Keychain access groups. Select your own Personal Team inside Xcode; do not reuse the T3
+Code application identifier, development team or provisioning profile.
+
+For a self-contained Release build (does not require Metro), install the pinned workspace dependencies
+and generate the native project from a clean checkout, then sign and run it in Xcode. From
+`apps/mobile`:
 
 ```bash
-T3CODE_IOS_PERSONAL_TEAM=1 \
-T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.t3code \
-vp run ios:release
+EXPO_NO_DOTENV=1 EXPO_NO_GIT_STATUS=1 \
+  APP_VARIANT=production \
+  T3CODE_IOS_PERSONAL_TEAM=1 \
+  T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.custom.y3code \
+  T3CODE_MOBILE_UPDATES_ENABLED=0 \
+  pnpm exec expo prebuild --clean --platform ios
+open ios/Y3Code.xcworkspace
 ```
+
+Replace the example identifier with a unique identifier you control. The generated native project
+in `ios/` must be yours (the `--clean` option regenerates it). In Xcode, select the `Y3Code` target’s
+Signing & Capabilities settings, enable automatic signing with your own Personal Team, select a
+paired iPhone or iPad, and build/run the Release configuration. Enable
+[Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device/)
+on the device when requested. The personal provisioning profile must match the bundle ID,
+certificate, capabilities and target device. LAN/Tailscale pairing remains available without an
+upstream hosted account. Apple's
+[Personal Team limits](https://developer.apple.com/help/account/basics/about-your-developer-account/)
+include provisioning profiles expiring after seven days; rebuild and reinstall when required.
+
+A device-architecture developer build can be compiled without signing to inspect its binary or
+prepare it for later developer signing:
+
+```bash
+cd ios
+xcodebuild -workspace Y3Code.xcworkspace -scheme Y3Code -configuration Release \
+  -sdk iphoneos -destination 'generic/platform=iOS' \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+  DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build
+```
+
+An unsigned `.app` or `.ipa` is **not directly installable**. Every required executable and nested
+framework must be signed for the identifier and device using the developer's own provisioning
+profile. The source/Xcode signing path above is recommended over arbitrary IPA re-signing. This
+does not constitute App Store or TestFlight distribution, and real-device validation is still
+required. The build tested with Xcode 27.3 targets iOS 18.0 or later.
 
 Build and run the local iOS preview app:
 
