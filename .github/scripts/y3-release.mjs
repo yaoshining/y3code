@@ -243,13 +243,35 @@ export async function writeManifest(dir, identity, { notesMarkdown, publishedAt 
       const name = item.url;
       if (!SAFE_NAME.test(name) || !files.includes(name))
         throw new Error("Missing updater asset: " + name);
+      const assetPath = NodePath.join(dir, name);
       const sha = NodeCrypto.createHash("sha512");
-      for await (const data of NodeFS.createReadStream(NodePath.join(dir, name))) sha.update(data);
+      for await (const data of NodeFS.createReadStream(assetPath)) sha.update(data);
       if (
         item.sha512 !== sha.digest("base64") ||
-        item.size !== (await NodeFSP.stat(NodePath.join(dir, name))).size
+        item.size !== (await NodeFSP.stat(assetPath)).size
       ) {
         throw new Error("Updater digest or size mismatch: " + name);
+      }
+      if (name.endsWith(".AppImage") && item.blockMapSize !== undefined) {
+        // electron-builder embeds the block map before a 4-byte big-endian length footer.
+        if (!Number.isSafeInteger(item.size) || item.blockMapSize > item.size - 4) {
+          throw new Error("Updater AppImage block map size exceeds available bytes: " + name);
+        }
+        const handle = await NodeFSP.open(assetPath, "r");
+        try {
+          const footer = Buffer.alloc(4);
+          const { bytesRead } = await handle.read(
+            footer,
+            0,
+            footer.length,
+            item.size - footer.length,
+          );
+          if (bytesRead !== footer.length || footer.readUInt32BE(0) !== item.blockMapSize) {
+            throw new Error("Updater AppImage block map footer mismatch: " + name);
+          }
+        } finally {
+          await handle.close();
+        }
       }
     }
     for (const suffix of required) {

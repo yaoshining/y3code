@@ -46,6 +46,7 @@ jobs:
           sparse-checkout: |
             /.github/scripts/y3-release.mjs
             /scripts/y3-recover-v0.1.0.ts
+            /scripts/lib/update-manifest.ts
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup-ci-deps
@@ -62,7 +63,8 @@ jobs:
         run: |
           set -euo pipefail
           cp recovery-tool/.github/scripts/y3-release.mjs .github/scripts/y3-release.mjs
-          [[ "$(git diff --name-only)" == .github/scripts/y3-release.mjs ]]
+          cp recovery-tool/scripts/lib/update-manifest.ts scripts/lib/update-manifest.ts
+          [[ "$(git diff --name-only)" == $'.github/scripts/y3-release.mjs\nscripts/lib/update-manifest.ts' ]]
           node .github/scripts/y3-release.mjs collect release-input release-assets
           vp exec node scripts/merge-release-update-manifests.ts release-assets
           node .github/scripts/y3-release.mjs manifest release-assets

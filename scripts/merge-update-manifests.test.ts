@@ -18,6 +18,7 @@ files:
   - url: T3-Code-0.0.4-arm64.dmg
     sha512: arm64dmg
     size: 131754935
+    blockMapSize: 283709
 path: T3-Code-0.0.4-arm64.zip
 sha512: arm64zip
 releaseDate: '2026-03-07T10:32:14.587Z'
@@ -59,6 +60,36 @@ releaseDate: '2026-03-07T10:36:07.540Z'
     const serialized = serializePlatformUpdateManifest("mac", merged);
     assert.ok(!serialized.includes("path:"));
     assert.equal((serialized.match(/- url:/g) ?? []).length, 4);
+    assert.include(serialized, "    blockMapSize: 283709");
+    assert.deepStrictEqual(parsePlatformUpdateManifest("mac", serialized, "merged.yml"), merged);
+    assert.deepStrictEqual(mergePlatformUpdateManifests("mac", arm64, arm64), arm64);
+    for (const value of ["0", "131754936", "9007199254740992", "-1", "1.5"] as const) {
+      assert.throws(() =>
+        parsePlatformUpdateManifest(
+          "mac",
+          serialized.replace("blockMapSize: 283709", `blockMapSize: ${value}`),
+          "invalid.yml",
+        ),
+      );
+    }
+    assert.throws(() =>
+      parsePlatformUpdateManifest(
+        "mac",
+        serialized.replace("blockMapSize: 283709", "unexpectedField: 283709"),
+        "invalid.yml",
+      ),
+    );
+    for (const field of ["blockMapSize: 283710", ""] as const) {
+      const conflicting = parsePlatformUpdateManifest(
+        "mac",
+        serialized.replace("    blockMapSize: 283709", `    ${field}`),
+        "conflict.yml",
+      );
+      assert.throws(
+        () => mergePlatformUpdateManifests("mac", merged, conflicting),
+        /conflicting file entry/,
+      );
+    }
   });
 
   it("rejects mismatched manifest versions", () => {

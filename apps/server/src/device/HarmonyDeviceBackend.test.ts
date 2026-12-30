@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { DeviceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
@@ -279,13 +280,19 @@ describe("HarmonyOS device discovery", () => {
         let state = "Connected";
         let postRestartAttempts: number | undefined;
         let listUnavailable = false;
+        const sawUnavailableList = yield* Deferred.make<void>();
+        const sawFirstReconnectUnknown = yield* Deferred.make<void>();
         const changes: string[] = [];
         const options = {
           rememberedTvsPath: path.join(dir, "tvs.json"),
           hdc: () => {
             if (listUnavailable) {
               listUnavailable = false;
+              Deferred.doneUnsafe(sawUnavailableList, Effect.void);
               return "[Fail] HDC server is starting";
+            }
+            if (postRestartAttempts === 1 && state === "Unknown") {
+              Deferred.doneUnsafe(sawFirstReconnectUnknown, Effect.void);
             }
             return state === "" ? "" : `${serial} TCP ${state} localhost hdc`;
           },
@@ -319,7 +326,12 @@ describe("HarmonyOS device discovery", () => {
         const restart = yield* backend
           .act({ type: "restart-hdc" })
           .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* TestClock.adjust("2 seconds");
+        // Tool discovery uses real filesystem IO. Advance virtual time only after the mock
+        // observes each state that starts a retry delay.
+        yield* Deferred.await(sawUnavailableList);
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(sawFirstReconnectUnknown);
+        yield* TestClock.adjust("1 second");
         expect(yield* Fiber.join(restart)).toEqual({ type: "restart-hdc", reconnected: true });
         expect(changes).toEqual([
           `tconn ${serial} -remove`,
