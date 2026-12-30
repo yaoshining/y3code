@@ -179,13 +179,17 @@ NodeTest.test(
       );
       const prefix = extension === "AppImage" ? "Y3-Code-" : "Y3-Code-0.1.0-";
       const artifactArch = extension === "AppImage" && arch === "x64" ? "x86_64" : arch;
-      await NodeFSP.writeFile(NodePath.join(dir, prefix + artifactArch + "." + extension), id);
+      const footer = Buffer.alloc(4);
+      footer.writeUInt32BE(3);
+      const bytes =
+        extension === "AppImage" ? Buffer.concat([Buffer.from(id + "map"), footer]) : id;
+      await NodeFSP.writeFile(NodePath.join(dir, prefix + artifactArch + "." + extension), bytes);
     }
     await collectAssets(tmp, output, identity);
     for (const arch of ["arm64", "x64"]) {
       await NodeFSP.writeFile(NodePath.join(output, "Y3-Code-0.1.0-" + arch + ".zip"), arch);
     }
-    async function feed(name, suffixes) {
+    async function feed(name, suffixes, appImageBlockMapSize = 3) {
       const records = [];
       for (const suffix of suffixes) {
         const file = (suffix.endsWith(".AppImage") ? "Y3-Code-" : "Y3-Code-0.1.0-") + suffix;
@@ -194,6 +198,7 @@ NodeTest.test(
           url: file,
           sha512: NodeCrypto.createHash("sha512").update(data).digest("base64"),
           size: data.length,
+          ...(suffix.endsWith(".AppImage") ? { blockMapSize: appImageBlockMapSize } : {}),
         });
       }
       const manifest = (files) => ({
@@ -223,6 +228,19 @@ NodeTest.test(
       /Updater digest or size mismatch/u,
     );
     await NodeFSP.writeFile(winExe, winBytes);
+    await feed("latest-linux.yml", ["x86_64.AppImage"], 4);
+    await NodeAssert.rejects(
+      writeManifest(output, identity, {}),
+      /Updater AppImage block map footer mismatch/u,
+    );
+    const appImageSize = (await NodeFSP.stat(NodePath.join(output, "Y3-Code-x86_64.AppImage")))
+      .size;
+    await feed("latest-linux.yml", ["x86_64.AppImage"], appImageSize - 3);
+    await NodeAssert.rejects(
+      writeManifest(output, identity, {}),
+      /Updater AppImage block map size exceeds available bytes/u,
+    );
+    await feed("latest-linux.yml", ["x86_64.AppImage"]);
     const manifest = await writeManifest(output, identity, {
       notesMarkdown: "Notes",
       publishedAt: "2026-12-29T03:00:00.000Z",
