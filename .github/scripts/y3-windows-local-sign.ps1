@@ -33,7 +33,12 @@ if ($Action -eq 'Prepare') {
     $candidateCert = $certs[0]
     Require-Fingerprint $candidateCert
     if ($candidateCert.Subject -ne 'CN=Y3 Code Open Source' -or $candidateCert.Subject -ne $candidateCert.Issuer) { throw 'Expected the explicitly self-signed OSS publisher certificate.' }
-    if (@($candidateCert.EnhancedKeyUsageList | Where-Object {$_.ObjectId.Value -eq '1.3.6.1.5.5.7.3.3'}).Count -ne 1) {
+    # Get-PfxData returns X509Certificate2, not a certificate-provider item
+    # with PowerShell's EnhancedKeyUsageList adapter. Decode the actual EKU extension.
+    $extensions = @($candidateCert.Extensions | Where-Object {$_.Oid.Value -eq '2.5.29.37'})
+    if ($extensions.Count -ne 1) { throw 'Expected one certificate EKU extension.' }
+    $eku = [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($extensions[0], $extensions[0].Critical)
+    if (@($eku.EnhancedKeyUsages | Where-Object {$_.Value -eq '1.3.6.1.5.5.7.3.3'}).Count -ne 1) {
       throw 'Expected Code Signing extended key usage.'
     }
     $thumb = $candidateCert.Thumbprint
