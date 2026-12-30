@@ -46,6 +46,7 @@ import {
 } from "@t3tools/contracts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
+import * as BotDeletionPaths from "../y3-bots/BotDeletionPaths.ts";
 import {
   defaultCheckoutWorkers,
   isNonRepositoryGitStderr,
@@ -7757,6 +7758,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(cwd, ["worktree", "add", "--detach", "--", missing]);
           yield* git(cwd, ["worktree", "lock", "--reason", "keep", detached]);
           yield* fs.remove(missing, { recursive: true });
+          const offline = path.join(root, "offline");
+          yield* git(cwd, ["worktree", "add", "--detach", "--", offline]);
+          const offlineAdmin = yield* git(offline, ["rev-parse", "--absolute-git-dir"]);
+          yield* fs.remove(offline, { recursive: true });
+          yield* fs.remove(path.join(offlineAdmin, "gitdir"));
           const registrations = (yield* driver.listWorktreeRegistrations(cwd))!;
           assert.deepInclude(registrations.entries[0]!, {
             path: yield* fs.realPath(cwd),
@@ -7804,7 +7810,16 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             assert.isFalse(yield* fs.exists(sentinel));
             assert.equal(yield* fs.readFileString(tracked), "tracked local change\n");
             yield* fs.writeFileString(tracked, original);
+            const admin = yield* git(target, ["rev-parse", "--absolute-git-dir"]);
+            const missingAdmin = path.join(registrations.commonDir, "worktrees", "missing");
+            const missingBacklink = yield* fs.readFileString(path.join(missingAdmin, "gitdir"));
             assert.equal(yield* driver.removeWorktreeStrict({ cwd, path: target }), "removed");
+            assert.isFalse(yield* fs.exists(admin));
+            assert.isTrue(yield* fs.exists(offlineAdmin));
+            assert.equal(
+              yield* fs.readFileString(path.join(missingAdmin, "gitdir")),
+              missingBacklink,
+            );
             assert.isFalse(yield* fs.exists(sentinel));
             assert.isFalse(yield* fs.exists(target));
             const after = (yield* driver.listWorktreeRegistrations(cwd))!;
@@ -7818,37 +7833,78 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           }
         }),
     );
-    it.effect("preserves ignored files written during the strict removal directory walk", () =>
+    it.effect("leaves a partially unlinked checkout in quarantine", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
-        yield* writeTextFile(cwd, ".gitignore", "node_modules/\n");
         yield* initRepoWithCommit(cwd);
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        if (!(yield* driver.supportsStrictWorktreeRemoval(cwd))) return;
         const root = yield* fs.realPath(yield* makeTmpDir());
         const target = path.join(root, "linked");
         yield* git(cwd, ["worktree", "add", "--detach", "--", target]);
-        const ignored = path.join(target, "node_modules");
-        const local = path.join(ignored, "local");
-        yield* fs.makeDirectory(ignored);
-        const driver = yield* makeGitVcsDriverCore().pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            readDirectory: (directory, options) =>
-              fs
-                .readDirectory(directory, options)
-                .pipe(
-                  Effect.tap(() =>
-                    directory === ignored ? fs.writeFileString(local, "keep\n") : Effect.void,
-                  ),
-                ),
-          }),
-        );
-        if (!(yield* driver.supportsStrictWorktreeRemoval(cwd))) return;
+        using remove = vi.spyOn(BotDeletionPaths, "removeBotPath").mockImplementation((input) => {
+          if (input.kind !== "quarantinedWorktree") throw new Error("Unexpected removal");
+          NodeFS.unlinkSync(path.join(input.path, "README.md"));
+          throw new Error("Simulated unlink failure");
+        });
         const refused = yield* Effect.flip(driver.removeWorktreeStrict({ cwd, path: target }));
-        assert.include(refused.detail, "contains files");
-        assert.equal(yield* fs.readFileString(local), "keep\n");
+        assert.include(refused.detail, "Could not remove the quarantined worktree");
+        assert.equal(remove.mock.calls.length, 1);
+        const input = remove.mock.calls[0]![0];
+        if (input.kind !== "quarantinedWorktree") return assert.fail("Unexpected removal");
+        assert.isFalse(yield* fs.exists(target));
+        assert.isFalse(yield* fs.exists(path.join(input.path, "README.md")));
+        assert.isTrue(yield* fs.exists(path.join(input.path, ".git")));
+        assert.isTrue(
+          (yield* driver.listWorktreeRegistrations(cwd))?.entries.some(
+            (entry) => entry.path === input.path && !entry.prunable,
+          ),
+        );
       }),
+    );
+    it.effect.each(["walk", "quarantine"] as const)(
+      "preserves ignored files written during strict removal (%s)",
+      (stage) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* writeTextFile(cwd, ".gitignore", "node_modules/\n");
+          yield* initRepoWithCommit(cwd);
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.realPath(yield* makeTmpDir());
+          const target = path.join(root, "linked");
+          yield* git(cwd, ["worktree", "add", "--detach", "--", target]);
+          const ignored = path.join(target, "node_modules");
+          const local = path.join(ignored, "local");
+          yield* fs.makeDirectory(ignored);
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              readDirectory: (directory, options) =>
+                fs
+                  .readDirectory(directory, options)
+                  .pipe(
+                    Effect.tap(() =>
+                      path.basename(directory) === "node_modules" &&
+                      (stage === "walk" ? directory === ignored : directory !== ignored)
+                        ? fs.writeFileString(path.join(directory, "local"), "keep\n")
+                        : Effect.void,
+                    ),
+                  ),
+            }),
+          );
+          if (!(yield* driver.supportsStrictWorktreeRemoval(cwd))) return;
+          const refused = yield* Effect.flip(driver.removeWorktreeStrict({ cwd, path: target }));
+          assert.include(refused.detail, "contains files");
+          assert.equal(yield* fs.readFileString(local), "keep\n");
+          assert.isTrue(
+            (yield* driver.listWorktreeRegistrations(cwd))?.entries.some(
+              (entry) => entry.path === target && !entry.prunable,
+            ),
+          );
+        }),
     );
     it.effect.each(["main", "linked"] as const)(
       "removes its worktree and branch when cancelled before the claim (%s)",

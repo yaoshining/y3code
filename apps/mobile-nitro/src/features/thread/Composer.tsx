@@ -145,7 +145,18 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { sendMessage } from "../../state/threads.ts";
+import {
+  captureComposerHomeAuthorization,
+  isBotComposerThread,
+  sendMessage,
+  useBotHomeForComposer,
+} from "../../state/threads.ts";
+import {
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  type SubmittedBotHomeAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
+import { resolveComposerHomeAuthorization } from "../../state/composerThreadPolicy.ts";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -482,6 +493,7 @@ function ModelChip(props: { readonly threadRef: ScopedThreadRef; readonly compac
   const summary = useModelSummary(props.threadRef);
   return (
     <Pressable
+      disabled={summary.botControlled}
       onPress={() => openModelPicker(props.threadRef)}
       layout={{
         flexDirection: "row",
@@ -508,7 +520,7 @@ function ModelChip(props: { readonly threadRef: ScopedThreadRef; readonly compac
           {summary.effortLabel ? `${summary.label} · ${summary.effortLabel}` : summary.label}
         </Text>
       )}
-      <Icon name="chevron.down" size={10} color={theme.secondary} />
+      {!summary.botControlled && <Icon name="chevron.down" size={10} color={theme.secondary} />}
     </Pressable>
   );
 }
@@ -814,7 +826,9 @@ export const Composer = memo(function Composer(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const operateDenied = connected && !canOperate;
   const modelUnavailable =
-    connected && isModelSelectionUnavailable(picks.config, picks.selection, picks.projectId);
+    !picks.botControlled &&
+    connected &&
+    isModelSelectionUnavailable(picks.config, picks.selection, picks.projectId);
   const attachments = useDraftAttachments(draftKey);
   const [loadingPaste, setLoadingPaste] = useState(false);
   const loadingPasteRef = useRef(false);
@@ -833,7 +847,7 @@ export const Composer = memo(function Composer(props: {
   const keptAttachments = queuedEdit?.existingAttachments ?? [];
   const maxAudioBytes = picks.config?.environment.capabilities.fileAttachments?.maxUploadBytes;
   const audioModel =
-    queuedEdit && !queuedEdit.followsThreadSelection
+    !picks.botControlled && queuedEdit && !queuedEdit.followsThreadSelection
       ? findModelOption(
           picks.config,
           buildModelOptions(picks.config, queuedEdit.modelSelection, picks.projectId),
@@ -1037,7 +1051,7 @@ export const Composer = memo(function Composer(props: {
     {
       editingQueuedMessage: queuedEdit !== null,
       running: controls?.busy === true && !draftRunsLocally,
-      canSteer: controls?.canSteer === true,
+      canSteer: !picks.botControlled && controls?.canSteer === true,
       followUpBehavior: redirectsApproval ? "steer" : followUpBehavior,
       deliveryDeferred: !draftRunsLocally && (!connected || (controls?.queuedCount ?? 0) > 0),
     },
@@ -1050,6 +1064,7 @@ export const Composer = memo(function Composer(props: {
     empty && !showStop && !workspaceBlocked && queuedEdit === null && controls?.canResume === true;
   const compaction = useCompactBeforeSend(props.threadRef, composerKey, {
     enabled:
+      !picks.botControlled &&
       props.run !== undefined &&
       props.onSend === undefined &&
       connected &&
@@ -1060,10 +1075,15 @@ export const Composer = memo(function Composer(props: {
     config: picks.config,
     idle: controls?.busy !== true && (controls?.queuedCount ?? 0) === 0,
   });
-  const failureText = (cause: Cause.Cause<unknown>) => Cause.pretty(cause).split("\n")[0] ?? null;
+  const failureText = (cause: Cause.Cause<unknown>) =>
+    thrownErrorMessage(Cause.squash(cause), m) ?? Cause.pretty(cause).split("\n")[0] ?? null;
+  const home = useBotHomeForComposer(props.onSend === undefined ? props.threadRef : null);
 
   // Attachments upload with their progress in the strip, then leave the draft with the text.
-  const send = async (followUp?: ActiveTurnComposerAction) => {
+  const send = async (
+    followUp?: ActiveTurnComposerAction,
+    submittedHome?: SubmittedBotHomeAuthorization,
+  ) => {
     if (!canSend || !attachmentsCurrent()) return;
     setError(null);
     const sending = attachments;
@@ -1136,6 +1156,7 @@ export const Composer = memo(function Composer(props: {
     if (
       threadCommand &&
       local.offersFreshSession &&
+      !isBotComposerThread(props.threadRef) &&
       sending.length === 0 &&
       records.length === 0 &&
       isClearComposerCommand(text)
@@ -1160,6 +1181,16 @@ export const Composer = memo(function Composer(props: {
         reason: feedbackCommand,
         clearDraft,
       });
+      return;
+    }
+    const homeAuthorization =
+      props.onSend || queuedEdit !== null || sideChat
+        ? undefined
+        : resolveComposerHomeAuthorization(submittedHome, () =>
+            captureComposerHomeAuthorization(props.threadRef, home),
+          );
+    if (homeAuthorization === null) {
+      setError(m(BOT_HOME_AUTHORIZATION_SYNCING));
       return;
     }
     let references: ReadonlyArray<ChatAttachment> = [];
@@ -1277,6 +1308,7 @@ export const Composer = memo(function Composer(props: {
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
     const result = await sendMessage({
       ...props.threadRef,
+      submittedHome: { authorization: homeAuthorization },
       text: reviewComments.text,
       attachments: references,
       ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
@@ -1284,7 +1316,7 @@ export const Composer = memo(function Composer(props: {
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
-      modelSelection: picks.selection,
+      ...(picks.botControlled ? {} : { modelSelection: picks.selection }),
     });
     const failure =
       result === null
@@ -1306,15 +1338,25 @@ export const Composer = memo(function Composer(props: {
     settle(failure);
   };
 
-  const queuedFollowUp = useRef<ActiveTurnComposerAction | undefined>(undefined);
+  const queuedDictationSend = useRef<{
+    readonly followUp: ActiveTurnComposerAction | undefined;
+    readonly submittedHome: SubmittedBotHomeAuthorization;
+  } | null>(null);
   const sendDictation = (followUp?: ActiveTurnComposerAction) => {
-    if (canSendDictation && attachmentsCurrent() && dictation.queueSend()) {
-      queuedFollowUp.current = followUp;
+    if (!canSendDictation || !attachmentsCurrent()) return;
+    const authorization =
+      props.onSend || queuedEdit !== null
+        ? undefined
+        : captureComposerHomeAuthorization(props.threadRef, home);
+    if (dictation.queueSend()) {
+      queuedDictationSend.current = { followUp, submittedHome: { authorization } };
     }
   };
   const sendAfterDictation = useEffectEvent(() => {
     if (!attachmentsCurrent() || !dictation.takeQueuedSend()) return;
-    void send(queuedFollowUp.current);
+    const queued = queuedDictationSend.current;
+    queuedDictationSend.current = null;
+    if (queued) void send(queued.followUp, queued.submittedHome);
   });
   // Wait until the render includes both the voice result and any late imports.
   useEffect(() => {

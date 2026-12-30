@@ -20,6 +20,7 @@ function deferred<T>() {
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
+  canRegenerateTitle: true,
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
   completed: deferred<void>(),
   show: vi.fn<
@@ -53,6 +54,28 @@ vi.mock("react", () => ({
   useMemo: (factory: () => unknown) => factory(),
 }));
 vi.mock("../threadPopoutActions", () => ({ popOutThread: vi.fn() }));
+vi.mock("../y3-bots/BotThreadAssignmentDialog", () => ({
+  botThreadMenuItems: () => [],
+  createAssignedModelMenu: () => ({
+    choose: (show: () => Promise<unknown>) => show(),
+    subscribe: () => () => {},
+  }),
+  openBotThreadAssignment: vi.fn(),
+}));
+vi.mock("../y3-bots/state", () => ({
+  applyGenericThreadDeletePolicy: (items: unknown) => items,
+  subscribeGenericThreadDeleteBlock: () => () => {},
+  readBotControlledThread: () => false,
+  readGenericThreadDeleteBlock: () => null,
+  readBotThreadAuthority: () => undefined,
+  readCanRegenerateThreadTitle: () => state.canRegenerateTitle,
+}));
+vi.mock("../components/useThreadTitleRegeneration", () => ({
+  useThreadTitleRegeneration: () => ({
+    isPending: false,
+    regenerate: async () => recordEffect("regenerate-title"),
+  }),
+}));
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),
 }));
@@ -188,12 +211,25 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
+  state.canRegenerateTitle = true;
   state.latestRun = null;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
 });
 
 describe("thread menu permissions", () => {
+  it("rechecks title regeneration access when an open menu action is selected", async () => {
+    state.granted.add("secondary");
+    const menu = createMenu().readMenu()!;
+    expect(menu.items).toContainEqual(expect.objectContaining({ id: "regenerate-title" }));
+    state.canRegenerateTitle = false;
+    await menu.run("regenerate-title");
+    expect(state.effects).toEqual([]);
+
+    state.canRegenerateTitle = true;
+    await menu.run("regenerate-title");
+    expect(state.effects).toEqual(["regenerate-title"]);
+  });
   it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
     state.granted.add("secondary");
     const choice = deferred<ThreadActionMenuId | null>();

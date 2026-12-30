@@ -7573,6 +7573,7 @@
   ],
   "5906e2d9c2a37c35": ["'", ["name"], "' supera el límite de adjuntos de ", ["size"], "."],
   "b4761d662bed1fc9": "No se puede bifurcar desde la última respuesta.",
+  "bb9e9c8119cbcf8e": "Sincronizando la asignación del Bot…",
   "7a852a806bf97a90": "No se pudo llegar a ese entorno a través de T3 Connect con esta cuenta.",
   "2cab5cc58b8bf952": "No se han comprobado las versiones de las herramientas del dispositivo.",
   "faf9a54c3da0cfa0": "Centro de dispositivos",
@@ -14593,5 +14594,7 @@
   "f21066241a7f203f": "Y3 Code lee esto de cada agente en todo el sistema. Elige qué agentes permitir.",
   "f7f2fc0f70691901": "No se conocen tarifas para este uso.",
   "f344f700d2f54a65": "Sin precio",
-  "62b25b8d3ff418a2": "Actualiza Y3 Code para transcribir en un entorno."
+  "62b25b8d3ff418a2": "Actualiza Y3 Code para transcribir en un entorno.",
+  "9c5454598988cd76": "Los permisos del chat principal aún se están sincronizando. Vuelve a intentarlo cuando estén disponibles.",
+  "b1f73b51eeb5ec7a": "Cambiaron los permisos o el modo del chat principal. Revisa los ajustes antes de volver a enviar el mensaje."
 }

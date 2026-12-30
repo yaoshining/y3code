@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import { type M, mSource, msg, plural, part } from "gt-react";
+import type { ReactNode } from "react";
 import {
   selectRetainedTurnFoldAssistantIds,
   turnItemFoldReplyEntry,
@@ -567,10 +568,26 @@ type AgentDisclosure = {
 
 const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
 
+export interface ExtraTimelineItem {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly content: ReactNode;
+}
+
 export type MessagesTimelineRow = MessagesTimelineRowContent & {
   readonly continuesWorkLog?: boolean;
   readonly historyEndOrdinal?: number | undefined;
 };
+
+export function timelineHistoryLeadingItemId(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+): string | null {
+  const firstRow = rows.find((row) => row.kind !== "extra");
+  if (!firstRow) return null;
+  return firstRow.kind === "work" || firstRow.kind === "work-live"
+    ? (firstRow.groupedEntries[0]?.id ?? firstRow.id)
+    : firstRow.id;
+}
 
 export function timelineRowHistoryEndOrdinal(row: MessagesTimelineRow): number | undefined {
   switch (row.kind) {
@@ -596,6 +613,7 @@ function timelineEntryHistoryOrdinal(entry: TimelineEntry | undefined): number |
 }
 
 type MessagesTimelineRowContent =
+  | (ExtraTimelineItem & { kind: "extra" })
   | {
       kind: "worktree-setup";
       id: string;
@@ -1946,6 +1964,7 @@ export function deriveMessagesTimelineRows(
   input: {
     locale?: string;
     timelineEntries: ReadonlyArray<TimelineEntry>;
+    extraTimelineItems?: ReadonlyArray<ExtraTimelineItem>;
     pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>;
     latestRun?: TimelineLatestRun | null;
     runningRunId?: RunId | null;
@@ -2938,9 +2957,12 @@ export function deriveMessagesTimelineRows(
     }
   }
 
-  const result = attachTrailingToolGroupsToAssistant(
+  const nativeRows = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
+  const result = input.extraTimelineItems?.length
+    ? mergeExtraTimelineRows(nativeRows, input.extraTimelineItems)
+    : nativeRows;
   return result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
@@ -2954,6 +2976,46 @@ export function deriveMessagesTimelineRows(
     if (!groupedWithNext && !groupedWithPrevious) return row;
     return { ...row, groupedWithNext, groupedWithPrevious, continuesSteer };
   });
+}
+
+function mergeExtraTimelineRows(
+  nativeRows: ReadonlyArray<MessagesTimelineRow>,
+  extras: ReadonlyArray<ExtraTimelineItem>,
+): MessagesTimelineRow[] {
+  const sorted = extras
+    .map((item) => ({
+      row: { ...item, kind: "extra" as const },
+      stamp: Date.parse(item.createdAt),
+    }))
+    .sort((a, b) => a.stamp - b.stamp || (a.row.id < b.row.id ? -1 : Number(a.row.id > b.row.id)));
+  const result: MessagesTimelineRow[] = [];
+  // A trailing live indicator and its expanded detail do not represent another historical event.
+  let tailStart = nativeRows.length;
+  for (let index = tailStart - 1; index >= 0; index--) {
+    const row = nativeRows[index]!;
+    if (
+      row.kind === "working" ||
+      row.kind === "thinking" ||
+      (row.kind === "context-compaction" && row.active) ||
+      (row.kind === "work-live" && row.active)
+    ) {
+      tailStart = index;
+    } else if (row.kind !== "viewed-images" && !(row.kind === "work" && row.isExpandedToolGroup)) {
+      break;
+    }
+  }
+  let cursor = 0;
+  for (let index = 0; index < tailStart; index++) {
+    const row = nativeRows[index]!;
+    if (row.createdAt !== null) {
+      const stamp = Date.parse(row.createdAt);
+      while (sorted[cursor] && sorted[cursor]!.stamp < stamp) result.push(sorted[cursor++]!.row);
+    }
+    result.push(row);
+  }
+  while (sorted[cursor]) result.push(sorted[cursor++]!.row);
+  for (let index = tailStart; index < nativeRows.length; index++) result.push(nativeRows[index]!);
+  return result;
 }
 
 function timelineRowIsOwnUserMessage(
@@ -3294,6 +3356,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
   if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
 
   switch (a.kind) {
+    case "extra":
+      return a.createdAt === (b as typeof a).createdAt && a.content === (b as typeof a).content;
     case "working":
       return (
         a.createdAt === (b as typeof a).createdAt &&

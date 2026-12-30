@@ -1,19 +1,28 @@
 import {
   AuthOrchestrationOperateScope,
+  BotId,
   CommandId,
   EnvironmentId,
   MessageId,
+  OrchestrationV2DispatchCommandError,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import { captureBotHomeSendAuthorization } from "@t3tools/client-runtime/state/y3Bots";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
+import {
+  botHomeOutboxFields,
+  decodeQueuedThreadMessage,
+  encodeQueuedThreadMessage,
+  threadOutboxRetryDelayMs,
+  type QueuedThreadMessage,
+} from "./thread-outbox-model";
 
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
@@ -45,6 +54,7 @@ const state = vi.hoisted(() => ({
         ),
       ),
   }),
+  refreshHomeAuthorization: vi.fn(),
   modelUnavailable: vi.fn(() => false),
   familyMount: vi.fn(() => () => {}),
   threadShells: null as unknown as Atom.Writable<ReadonlyArray<unknown>>,
@@ -99,6 +109,7 @@ vi.mock("./server", async () => {
   return {
     serverEnvironment: { configValueAtom: Atom.family((_id: string) => Atom.make(state.config)) },
     environmentServerConfigsAtom: Atom.make(new Map([["secondary", state.config]])),
+    y3Bots: { refreshHomeAuthorization: state.refreshHomeAuthorization },
   };
 });
 vi.mock("./threads", async () => {
@@ -176,7 +187,7 @@ vi.mock("./use-composer-drafts", async () => {
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
     updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
@@ -265,6 +276,7 @@ beforeEach(() => {
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
   state.config.shellThreadFamilies = false;
+  state.refreshHomeAuthorization.mockClear();
   state.modelUnavailable.mockReset().mockReturnValue(false);
   state.familyMount.mockReset().mockReturnValue(() => {});
   appAtomRegistry.set(state.threadShells, [state.thread]);
@@ -412,6 +424,80 @@ describe("queued task operation access", () => {
     await runDrain();
     expect(state.start).toHaveBeenCalledOnce();
     expect(remaining()).toEqual([]);
+  });
+
+  it("delivers an assigned Bot thread's draft without its obsolete model or modes", async () => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, [{ ...state.thread, botAssigned: true }]);
+    state.modelUnavailable.mockReturnValue(true);
+    const queued = message({
+      modelSelection: { instanceId: ProviderInstanceId.make("old-provider"), model: "old-model" },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      compactBeforeSend: true,
+    });
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    const sent = state.start.mock.lastCall?.[0].input;
+    expect(sent).toMatchObject({
+      botAssigned: true,
+      dispatchMode: "queue",
+      message: { messageId: queued.messageId, text: queued.text },
+    });
+    expect(sent).not.toHaveProperty("modelSelection");
+    expect(sent).not.toHaveProperty("botHomeAuthorization");
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(state.interaction).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+  });
+
+  it("delivers an MCP App Home outbox entry with its submit-time authorization and restores it on refusal", async () => {
+    setOperateGrant("secondary", true);
+    const homeThread = {
+      ...state.thread,
+      id: ThreadId.make("y3-bot-home"),
+      interactionMode: "default",
+    };
+    appAtomRegistry.set(state.threadShells, [homeThread]);
+    const snapshot = captureBotHomeSendAuthorization(
+      { id: BotId.make("atlas"), accessScopeEpoch: 7 },
+      { authorityEpoch: 2, interactionMode: "plan" },
+    );
+    if (!snapshot) throw new Error("Missing Home authorization");
+    const queued = message({
+      threadId: homeThread.id,
+      dispatchMode: "queue",
+      ...botHomeOutboxFields(true, snapshot),
+    });
+    await state.manager.enqueue(decodeQueuedThreadMessage(encodeQueuedThreadMessage(queued)));
+    state.start.mockResolvedValue(
+      AsyncResult.failure(
+        Cause.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: queued.commandId,
+            commandType: "message.dispatch",
+            message: "Connection closed", // A typed refusal is terminal even with transport-like text.
+            refusal: "bot_home_authorization_changed",
+          }),
+        ),
+      ),
+    );
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.lastCall?.[0].input).toMatchObject({
+      botHomeAuthorization: snapshot,
+      expectedAuthorityEpoch: 2,
+      interactionMode: "plan",
+    });
+    expect(state.interaction).not.toHaveBeenCalled();
+    expect(state.refreshHomeAuthorization).toHaveBeenCalledExactlyOnceWith(
+      queued.environmentId,
+      snapshot.botId,
+      appAtomRegistry,
+    );
+    expect(remaining()).toEqual([]);
+    expect(state.draftText).toContain(queued.text);
   });
 
   it("starts one delivery when mounting a thread family changes the rows mid-pass", async () => {

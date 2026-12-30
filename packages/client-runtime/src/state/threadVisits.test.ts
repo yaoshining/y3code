@@ -2,6 +2,7 @@ import { it as effectIt } from "@effect/vitest";
 import {
   EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2DispatchCommandError,
   OrchestrationV2ShellStreamItem,
   ThreadId,
   type OrchestrationV2Command,
@@ -36,6 +37,7 @@ import {
 } from "./threadVisits.ts";
 
 const environmentId = EnvironmentId.make("env-visits");
+const encodeDispatchError = Schema.encodeEffect(OrchestrationV2DispatchCommandError);
 
 interface Shell {
   readonly environmentId: EnvironmentId;
@@ -222,7 +224,7 @@ it("retries rejected opens only once per connection generation", async () => {
 const encodeShellStreamItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellStreamItem));
 
 effectIt.effect(
-  "tracks a thread as a service through real runtime, respecting viewing gate and session retry",
+  "tracks only viewed threads, retries transient failures and stops on a typed deleted refusal",
   () => {
     const box = Story.Host.define("env-visits-service", {
       label: "Visits Box",
@@ -230,7 +232,7 @@ effectIt.effect(
     });
     const threadId = ThreadId.make("thread-service");
     const thread = { ...v2ThreadShell, id: threadId };
-    let rejectNextVisit = false;
+    let nextRefusal: "transient" | "deleted" | undefined;
 
     return Story.make({ name: "thread-visits-service", hosts: [box] })(
       Story.Client.registerBearer(box),
@@ -251,9 +253,22 @@ effectIt.effect(
               Effect.gen(function* () {
                 const command = request.payload as OrchestrationV2Command;
                 yield* Queue.offer(commands, command);
-                if (rejectNextVisit) {
-                  rejectNextVisit = false;
+                const refusal = nextRefusal;
+                nextRefusal = undefined;
+                if (refusal === "transient") {
                   socket.sendExitDie(request.id, "rejected");
+                } else if (refusal === "deleted") {
+                  socket.sendExitFail(
+                    request.id,
+                    yield* encodeDispatchError(
+                      new OrchestrationV2DispatchCommandError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        message: "Thread is read-only",
+                        refusal,
+                      }),
+                    ).pipe(Effect.orDie),
+                  );
                 } else {
                   socket.sendExitSuccess(request.id, { sequence: 2 });
                 }
@@ -327,7 +342,7 @@ effectIt.effect(
             expect(yield* Queue.size(commands)).toBe(0);
 
             // 2. Becoming visible sends only the current watermark (never the earlier hidden at(10)).
-            rejectNextVisit = true;
+            nextRefusal = "transient";
             yield* SubscriptionRef.set(viewing, true);
             expect(yield* Queue.take(commands)).toMatchObject({
               type: "thread.visit",
@@ -362,12 +377,17 @@ effectIt.effect(
             expect(yield* Queue.size(commands)).toBe(0);
 
             // 4. Reconnecting starts generation 2 and retries now that the throttle has already elapsed.
+            nextRefusal = "deleted";
             yield* Story.Client.reconnect(box, { minGeneration: 2 }).run(state);
             expect(yield* Queue.take(commands)).toMatchObject({
               type: "thread.visit",
               threadId,
               opened: true,
             });
+
+            yield* Story.Client.reconnect(box, { minGeneration: 3 }).run(state);
+            yield* TestClock.adjust(`${VISIT_DISPATCH_THROTTLE_MS} millis`);
+            expect(yield* Queue.size(commands)).toBe(0);
           }),
       ),
     );

@@ -60,7 +60,8 @@ import {
   type ComposerSettings,
   composerSettingsAtom,
   environmentProjects,
-  environmentThreadShells,
+  composerThreadSourceAtom,
+  isBotComposerThread,
   selectThreadModel,
   setComposerRuntimeMode,
 } from "../../state/threads.ts";
@@ -117,27 +118,30 @@ const railAtom = Atom.make<Rail | null>(null).pipe(Atom.keepAlive);
 
 /** The thread's model and permissions as the next message uses them: the composer's picks first. */
 export function useThreadPicks(ref: ThreadRef | null) {
-  const shell = useAtomValue(ref ? environmentThreadShells.threadShellAtom(ref) : NO_SHELL);
+  const { shell, thread, botControlled } = useAtomValue(
+    ref ? composerThreadSourceAtom(ref) : NO_THREAD_SOURCE,
+  );
   const settings = useAtomValue(ref ? composerSettingsAtom(ref) : NO_SETTINGS);
   const config = useAtomValue(serverEnvironment.configValueAtom(ref?.environmentId ?? null));
   // A new-thread draft has no shell yet: its project and defaults stand in.
   const draft = useAtomValue(newChatDraftAtom);
   const draftProjectId =
-    shell === null && draft !== null && draft.threadId === ref?.threadId ? draft.projectId : null;
-  const projectId = shell?.projectId ?? draftProjectId;
+    thread === null && draft !== null && draft.threadId === ref?.threadId ? draft.projectId : null;
+  const projectId = thread?.projectId ?? draftProjectId;
   const project = useAtomValue(
     ref && projectId
       ? environmentProjects.projectAtom({ environmentId: ref.environmentId, projectId })
       : NO_PROJECT,
   );
-  const selection: ModelSelection | null =
-    settings.modelSelection ??
-    (shell
-      ? resolveUnstartedThreadModelSelection(shell, config?.providers ?? [], () =>
-          defaultNewThreadModel(config, project),
-        )
-      : null) ??
-    (draftProjectId ? defaultNewThreadModel(config, project) : null);
+  const selection: ModelSelection | null = botControlled
+    ? (thread?.modelSelection ?? null)
+    : (settings.modelSelection ??
+      (shell
+        ? resolveUnstartedThreadModelSelection(shell, config?.providers ?? [], () =>
+            defaultNewThreadModel(config, project),
+          )
+        : thread?.modelSelection) ??
+      (draftProjectId ? defaultNewThreadModel(config, project) : null));
   const options = buildModelOptions(config, selection, projectId);
   const current = findModelOption(config, options, selection);
   return {
@@ -146,22 +150,24 @@ export function useThreadPicks(ref: ThreadRef | null) {
     options,
     selection,
     current,
+    botControlled,
     runtimeMode:
-      settings.runtimeMode ??
-      shell?.runtimeMode ??
+      (botControlled ? undefined : settings.runtimeMode) ??
+      thread?.runtimeMode ??
       (draftProjectId ? defaultNewThreadRuntimeMode(config, project) : "full-access"),
   };
 }
-const NO_SHELL = Atom.make(null);
+const NO_THREAD_SOURCE = Atom.make({ shell: null, thread: null, botControlled: false });
 const NO_PROJECT = Atom.make(null);
 const NO_SETTINGS = Atom.make<ComposerSettings>({});
 
 /** What the composer chip shows: the model's short name and its reasoning effort. */
 export function useModelSummary(ref: ThreadRef) {
   const m = useMessages();
-  const { current, selection } = useThreadPicks(ref);
+  const { current, selection, botControlled } = useThreadPicks(ref);
   const effort = optionDescriptors(current, selection).find(isReasoningSelect);
   return {
+    botControlled,
     driver: current?.driver ?? null,
     label: current?.shortName ?? selection?.model ?? m(msg("Model")),
     effortLabel: getProviderOptionCurrentLabel(effort, selection),
@@ -761,7 +767,7 @@ function ModelPickerContent() {
           target.onUpdateRuntimeMode(mode);
           return;
         }
-        setComposerRuntimeMode(target, mode);
+        if (!isBotComposerThread(target)) setComposerRuntimeMode(target, mode);
       },
     };
   });
@@ -928,7 +934,7 @@ function ModelPickerContent() {
     mainDataSource.replaceData(mainItems);
   }, [mainDataSource, mainItems]);
 
-  if (target === null) return null;
+  if (target === null || threadPicks.botControlled) return null;
 
   const dividerColor = themeColorWithAlpha(
     theme.foreground,
@@ -1067,7 +1073,7 @@ function presentModelSheet(target: PickerTarget): void {
 
 /** Opens the native model sheet for `ref`. Its React root is created once and reused. */
 export function openModelPicker(ref: ThreadRef): void {
-  presentModelSheet(ref);
+  if (!isBotComposerThread(ref)) presentModelSheet(ref);
 }
 
 /** Opens the native model sheet for an external draft (e.g. a scheduled task). */

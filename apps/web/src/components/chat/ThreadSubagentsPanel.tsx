@@ -72,6 +72,7 @@ import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { DelegatedWorkerFollowup } from "~/y3-bots/BotWorkerFollowup";
 
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { useOpenThreadFamily } from "../ThreadRouteView";
@@ -709,6 +710,11 @@ function SubagentRowItem(props: {
                 childThread={childShell ?? undefined}
                 parentProject={ctx.currentProject}
                 childProject={childProject}
+              />
+              <DelegatedWorkerFollowup
+                environmentId={ctx.threadRef.environmentId}
+                parentThreadId={subagent.threadId}
+                taskId={subagent.id}
               />
             </ThreadHoverCardPopup>
           ) : (

@@ -125,7 +125,13 @@ it("uses the same decision options as the timeline without submitting the compos
   const base = makeThreadProjectionFixture();
   const threadId = base.thread.id;
   const nodeId = NodeId.make("command-node");
-  function Requests({ pending }: { pending: boolean }) {
+  function Requests({
+    pending,
+    stage = "options",
+  }: {
+    pending: boolean;
+    stage?: "request" | "details" | "options";
+  }) {
     const promptRef = useRef("");
     const composerRef = useRef(null);
     const state = usePendingThreadRequests({
@@ -145,35 +151,39 @@ it("uses the same decision options as the timeline without submitting the compos
                 responseCapability: {
                   type: "live",
                   providerSessionId: ProviderSessionId.make("session"),
+                  requiresApprovalOptions: true,
                 },
                 createdAt: base.updatedAt,
                 resolvedAt: null,
               },
             ]
           : [],
-        turnItems: [
-          {
-            id: TurnItemId.make("command-item"),
-            threadId,
-            nodeId,
-            runId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 0,
-            status: "waiting",
-            title: null,
-            startedAt: base.updatedAt,
-            completedAt: null,
-            updatedAt: base.updatedAt,
-            type: "approval_request",
-            requestKind: "command",
-            requestId: command.requestId,
-            prompt: command.detail,
-            options: command.options,
-          },
-        ],
+        turnItems:
+          stage === "request"
+            ? []
+            : [
+                {
+                  id: TurnItemId.make("command-item"),
+                  threadId,
+                  nodeId,
+                  runId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 0,
+                  status: "waiting",
+                  title: null,
+                  startedAt: base.updatedAt,
+                  completedAt: null,
+                  updatedAt: base.updatedAt,
+                  type: "approval_request",
+                  requestKind: "command",
+                  requestId: command.requestId,
+                  prompt: command.detail,
+                  ...(stage === "options" ? { options: command.options } : {}),
+                },
+              ],
       },
       supportsQuestionAttachments: false,
       composerDraftTarget: { environmentId, threadId },
@@ -192,23 +202,38 @@ it("uses the same decision options as the timeline without submitting the compos
           canOperateThread
           onRespondToApproval={state.onRespondToApproval}
         />
-        <div role="group" aria-label="Timeline approval">
-          <ComposerPendingApprovalActions
-            environmentId={environmentId}
-            requestId={command.requestId}
-            isResponding={state.respondingRequestIds.includes(command.requestId)}
-            canRespond={pending}
-            options={command.options}
-            onRespondToApproval={state.onRespondToApproval}
-          />
-        </div>
+        {state.pendingApprovals.map((approval) => (
+          <div key={approval.requestId} role="group" aria-label="Timeline approval">
+            <ComposerPendingApprovalActions
+              environmentId={environmentId}
+              requestId={approval.requestId}
+              isResponding={state.respondingRequestIds.includes(approval.requestId)}
+              canRespond={approval.responseCapability === "live"}
+              options={approval.options}
+              onRespondToApproval={state.onRespondToApproval}
+            />
+          </div>
+        ))}
       </form>
     );
   }
-  await using screen = await render(<Requests pending />);
+  await using screen = await render(<Requests pending stage="request" />);
   const actions = screen.getByRole("group", { name: "Command approval" });
-  await expect.element(actions.getByRole("button", { name: "Deny command" })).toBeEnabled();
   const timeline = screen.getByRole("group", { name: "Timeline approval" });
+  for (const stage of ["request", "details"] as const) {
+    await screen.rerender(<Requests pending stage={stage} />);
+    await expect.element(actions).not.toBeInTheDocument();
+    await expect.element(timeline).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "More approval options" }))
+      .not.toBeInTheDocument();
+  }
+  await screen.rerender(<Requests pending />);
+  await expect.element(actions.getByRole("button", { name: "Deny command" })).toBeEnabled();
+  await expect
+    .element(screen.getByRole("button", { name: "More approval options" }))
+    .not.toBeInTheDocument();
+  await expect.element(screen.getByText("Always allow this session")).not.toBeInTheDocument();
   await act(() => {
     (actions.getByRole("button", { name: "Allow once" }).element() as HTMLElement).click();
     (timeline.getByRole("button", { name: "Deny command" }).element() as HTMLElement).click();

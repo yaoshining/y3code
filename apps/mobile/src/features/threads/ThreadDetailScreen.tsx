@@ -108,6 +108,10 @@ import {
   type ComponentProps,
 } from "react";
 import { useGT, useLocale, useMessages, plural, part } from "gt-react-native";
+import type {
+  BotHomeSendAuthorization,
+  SubmittedBotHomeAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
 
 import {
   AppState,
@@ -221,6 +225,7 @@ import {
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
+import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
@@ -360,6 +365,7 @@ export interface ThreadDetailScreenProps {
   readonly onResumeQueue: (() => Promise<void>) | null;
   readonly missingWorkspace?: ReturnType<typeof useMissingWorkspace>;
   readonly offersSideChat: boolean;
+  readonly botHomeAuthorization?: BotHomeSendAuthorization | null | undefined;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     beforeDispatch?: (
@@ -367,6 +373,7 @@ export interface ThreadDetailScreenProps {
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
     onWillEnqueue?: () => void,
+    submittedHome?: SubmittedBotHomeAuthorization,
   ) => Promise<MessageId | null>;
   /** Queues a standalone text command, such as `/goal clear`, without touching the draft. */
   readonly onSendCommand: (text: string) => Promise<MessageId | null>;
@@ -1168,7 +1175,12 @@ function ThreadDetailBody(
     if (!target) Dialog.alert(messages(FORK_UNAVAILABLE));
     else if (consumeCommand()) fork(target);
   };
+  const botControlled = hasBotExecutionAuthority(
+    props.selectedThread.id,
+    props.selectedThread.botAssigned === true,
+  );
   const freshSessionAvailable =
+    !botControlled &&
     canRunThreadCommand &&
     props.selectedThread.latestRun != null &&
     props.serverConfig?.environment.capabilities.freshContext === true;
@@ -1552,6 +1564,7 @@ function ThreadDetailBody(
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
+    submittedHome?: SubmittedBotHomeAuthorization,
   ) => {
     const scope = threadScope.current.signal;
     const targetThreadKey = selectedThreadKey;
@@ -1604,18 +1617,23 @@ function ThreadDetailBody(
           }
         : undefined;
     let dismissingKeyboard = false;
-    const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
-      if (
-        scope.aborted ||
-        Platform.OS !== "ios" ||
-        !hasUserMessage ||
-        !isAtEnd ||
-        !KeyboardController.isVisible()
-      )
-        return;
-      setSendingWithKeyboard(true);
-      dismissingKeyboard = true;
-    });
+    const messageId = await props.onSendMessage(
+      followUp,
+      declineBeforeDispatch,
+      () => {
+        if (
+          scope.aborted ||
+          Platform.OS !== "ios" ||
+          !hasUserMessage ||
+          !isAtEnd ||
+          !KeyboardController.isVisible()
+        )
+          return;
+        setSendingWithKeyboard(true);
+        dismissingKeyboard = true;
+      },
+      submittedHome,
+    );
     if (messageId === null || scope.aborted) {
       return messageId;
     }
@@ -2368,6 +2386,7 @@ function ThreadDetailBody(
                         onRemoveDraftImage={props.onRemoveDraftImage}
                         onStopThread={props.onStopThread}
                         onResumeQueue={props.onResumeQueue}
+                        botHomeAuthorization={props.botHomeAuthorization}
                         onSendMessage={handleSendMessage}
                         onShowUsageLimits={showUsageLimits}
                         canSwitchProvider={props.canSwitchThreadProvider}

@@ -144,7 +144,10 @@ function claudeSettingsPaths(
   environment: NodeJS.ProcessEnv,
   repositoryRoot?: string,
 ): ReadonlyArray<string> {
-  const root = repositoryRoot !== undefined && repositoryRoot !== cwd ? repositoryRoot : undefined;
+  const root =
+    repositoryRoot !== undefined && (cwd === undefined || path.relative(repositoryRoot, cwd) !== "")
+      ? repositoryRoot
+      : undefined;
   return [
     path.join(configDirPath, "settings.json"),
     ...(cwd
@@ -158,13 +161,30 @@ function claudeSettingsPaths(
   ];
 }
 
-// Untraced: skill discovery resolves every distinct plugin project path, too often for spans.
+// A workspace or registry entry may name a directory that has not been created yet.
+const canonicalizeProjectPath = Effect.fnUntraced(function* (candidate: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const resolved = path.resolve(candidate);
+  let current = resolved;
+  while (true) {
+    const physical = yield* fileSystem
+      .realPath(current)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (physical !== undefined) return path.resolve(physical, path.relative(current, resolved));
+    const parent = path.dirname(current);
+    if (parent === current) return resolved;
+    current = parent;
+  }
+});
+
+// Callers start at a canonical path so traversal follows the physical repository ancestry.
 const findRepositoryRoot = Effect.fnUntraced(function* (
   cwd: string,
 ): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  let current = path.resolve(cwd);
+  let current = cwd;
   while (true) {
     const isRoot = yield* fileSystem
       .exists(path.join(current, ".git"))
@@ -190,7 +210,10 @@ const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
     .pipe(Effect.orElseSucceed(() => ""));
   const gitFileTarget = parseGitfileTarget(gitFile);
   if (gitFileTarget === undefined) return root;
-  const gitDirectory = path.resolve(root, gitFileTarget);
+  const gitDirectory = yield* fileSystem
+    .realPath(path.resolve(root, gitFileTarget))
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (gitDirectory === undefined) return root;
   const commonFile = yield* fileSystem
     .readFileString(path.join(gitDirectory, "commondir"))
     .pipe(Effect.orElseSucceed(() => ""));
@@ -199,6 +222,7 @@ const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
     .pipe(Effect.orElseSucceed(() => ""));
   if (!commonFile.trim() || !worktreeFile.trim()) return root;
   const commonDirectory = path.resolve(gitDirectory, commonFile.trim());
+  const physicalCommonDirectory = yield* canonicalizeProjectPath(commonDirectory);
   const backlinkPath = yield* fileSystem
     .realPath(path.resolve(gitDirectory, worktreeFile.trim()))
     .pipe(Effect.orElseSucceed(() => undefined));
@@ -206,16 +230,21 @@ const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
     .realPath(path.join(root, ".git"))
     .pipe(Effect.orElseSucceed(() => undefined));
   if (
-    path.dirname(gitDirectory) !== path.join(commonDirectory, "worktrees") ||
+    path.relative(path.dirname(gitDirectory), path.join(physicalCommonDirectory, "worktrees")) !==
+      "" ||
     backlinkPath === undefined ||
-    backlinkPath !== worktreeGitPath
+    worktreeGitPath === undefined ||
+    path.relative(backlinkPath, worktreeGitPath) !== ""
   ) {
     return root;
   }
   // Claude shares plugin install records across linked worktrees, using their common repository.
-  return path.basename(commonDirectory) === ".git"
-    ? path.dirname(commonDirectory)
-    : commonDirectory;
+  if (path.basename(commonDirectory) === ".git") {
+    return yield* canonicalizeProjectPath(path.dirname(commonDirectory));
+  }
+  return path.basename(physicalCommonDirectory) === ".git"
+    ? path.dirname(physicalCommonDirectory)
+    : physicalCommonDirectory;
 });
 
 /**
@@ -579,6 +608,7 @@ const discoverInlinePluginSkillRoots = Effect.fn("discoverInlinePluginSkillRoots
 const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function* (
   configDirPath: string,
   cwd: string | undefined,
+  workspace: string | undefined,
   enabledPlugins: ReadonlyMap<string, boolean>,
   inlinePluginNames: ReadonlySet<string>,
   syncedBucket: string | undefined,
@@ -600,13 +630,8 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
   const roots: Array<ClaudeSkillRoot> = [];
   // An enabled inline plugin replaces installed and synced plugins of the same name.
   const claimedPluginNames = new Set(inlinePluginNames);
-  // The CLI's process.cwd() resolves symlinks; registry projectPath values remain lexical.
-  const workspace =
-    cwd === undefined
-      ? undefined
-      : yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
   // Install records repeat project paths, often hundreds of times per discovery.
-  const projectRepositoryRoots = new Map<string, string | undefined>();
+  const projectMatches = new Map<string, boolean>();
   const repositoryRoot =
     workspace === undefined ? undefined : yield* findPluginRepositoryRoot(workspace);
   const knownMarketplaces = yield* fileSystem
@@ -675,12 +700,17 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
           if (record.scope === "user" || record.scope === "managed") return true;
           if (record.projectPath === undefined || workspace === undefined) return false;
           const projectPath = path.resolve(record.projectPath);
-          if (projectPath === workspace) return true;
-          if (repositoryRoot === undefined) return false;
-          if (!projectRepositoryRoots.has(projectPath)) {
-            projectRepositoryRoots.set(projectPath, yield* findPluginRepositoryRoot(projectPath));
+          const cached = projectMatches.get(projectPath);
+          if (cached !== undefined) return cached;
+          const canonicalProjectPath = yield* canonicalizeProjectPath(projectPath);
+          let matches = path.relative(workspace, canonicalProjectPath) === "";
+          if (!matches && repositoryRoot !== undefined) {
+            const projectRoot = yield* findPluginRepositoryRoot(canonicalProjectPath);
+            matches =
+              projectRoot !== undefined && path.relative(repositoryRoot, projectRoot) === "";
           }
-          return projectRepositoryRoots.get(projectPath) === repositoryRoot;
+          projectMatches.set(projectPath, matches);
+          return matches;
         }),
     );
     // The native loader keeps registry order, preferring the first install that exists.
@@ -916,13 +946,14 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   const path = yield* Path.Path;
   const env = environment ?? process.env;
   const configDirPath = yield* resolveClaudeConfigDirPath(config, env, cwd);
+  const workspace = cwd ? yield* canonicalizeProjectPath(cwd) : undefined;
   const {
     skillOverrides,
     enabledPlugins,
     managedPluginNames,
     syncedPluginsHidden,
     syncedSkillsHidden,
-  } = yield* readSkillSettings(configDirPath, cwd, env);
+  } = yield* readSkillSettings(configDirPath, workspace, env);
   const managedDirectory = claudeManagedDirectory(path, yield* HostProcess.Platform, env);
   // Most installs have no synced folder; skip reading `.claude.json` for them.
   const hasSyncedPlugins =
@@ -963,6 +994,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     ...(yield* discoverPluginSkillRoots(
       configDirPath,
       cwd,
+      workspace,
       enabledPlugins,
       inlinePlugins.names,
       syncedBucket,

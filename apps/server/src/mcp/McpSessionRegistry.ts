@@ -17,6 +17,7 @@ import { routineSpan } from "@t3tools/shared/observability";
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
+  readonly authorityEpoch?: number;
   /** False omits the preview capability wherever the token is honored. Defaults to full access. */
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
@@ -29,6 +30,7 @@ export interface McpIssuedCredential {
 }
 
 export interface McpSessionRegistryShape {
+  readonly botGatewayEndpoint?: string;
   readonly issue: (request: McpCredentialRequest) => Effect.Effect<McpIssuedCredential>;
   readonly resolve: (
     rawToken: string,
@@ -115,6 +117,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     ? `http://${getHttpMcpEndpointHost(httpServer.address.address)}:${httpServer.address.port}/mcp`
     : "http://127.0.0.1/mcp";
 
+  const botGatewayEndpoint =
+    NetAddress.isInetAddress(httpServer.address) &&
+    /^(?:127\.0\.0\.1|\[::1\])$/u.test(getHttpMcpEndpointHost(httpServer.address.address))
+      ? endpoint
+      : undefined;
   const hashToken = (token: string) =>
     digest
       .digest(Digest.sha256, new TextEncoder().encode(token))
@@ -133,6 +140,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         thread: {
           threadId: ThreadId.make(request.threadId),
           providerSessionId,
+          ...(request.authorityEpoch === undefined
+            ? {}
+            : { authorityEpoch: request.authorityEpoch }),
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: request.subagent === true,
           ...(request.localStdioEligible && !request.subagent ? { localStdioEligible: true } : {}),
@@ -220,6 +230,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     }).pipe(Effect.uninterruptible);
 
   return McpSessionRegistry.of({
+    ...(botGatewayEndpoint === undefined ? {} : { botGatewayEndpoint }),
     issue,
     resolve,
     touch,

@@ -659,6 +659,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly backgroundCompaction?: Effect.Effect<boolean>;
     readonly attachmentsDir?: string;
     readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
+    readonly botPolicy?: ProviderAdapter.BotAdapterSessionPolicy;
     readonly ensureThread?: boolean;
   } = {},
 ) {
@@ -715,6 +716,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     providerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, ...options.runtimePolicy },
+    ...(options.botPolicy === undefined ? {} : { botPolicy: options.botPolicy }),
     promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
   });
@@ -744,6 +746,23 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
 });
 
 describe("CodexAdapter session lifecycle & initialize", () => {
+  it.effect("applies a read-only Bot sandbox before the first turn starts", () =>
+    Effect.gen(function* () {
+      const { controller } = yield* openCodexHarness({
+        botPolicy: { ceiling: "read-only", skills: [], builtinMcp: false },
+        runtimePolicy: { sandboxPolicy: { type: "readOnly" } },
+      });
+      assert.include(
+        controller.requests().find(({ method }) => method === "thread/start")?.params,
+        {
+          sandbox: "read-only",
+          approvalPolicy: "never",
+        },
+      );
+      assert.isFalse(controller.requests().some(({ method }) => method === "turn/start"));
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
     Effect.gen(function* () {
       const workers = yield* Ref.make<ReadonlyArray<string>>([]);

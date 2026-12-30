@@ -52,6 +52,8 @@ const isObject = (value: unknown): value is JsonObject =>
 
 // Exhaustive against OrchestrationV2ThreadShell.Encoded; matches ProjectionStore.shellFromState defaults.
 export const THREAD_SHELL_WIRE_POLICY = {
+  authorityEpoch: "keep",
+  botAssigned: "keep",
   createdBy: { default: "user" },
   creationSource: { default: "web" },
   id: "keep",

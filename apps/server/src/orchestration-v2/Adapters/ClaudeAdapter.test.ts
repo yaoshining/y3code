@@ -81,6 +81,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
 
 import { attachmentRelativePath } from "../../attachmentStore.ts";
+import { StrictBotMcp } from "../../mcp/AgentMcpServers.ts";
 import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
 import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
@@ -102,6 +103,10 @@ import { resolveProviderCatalog } from "../../provider/ModelManifest.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
+import {
+  ClaudeBotIsolationError,
+  strictClaudeBotOptions,
+} from "../../y3-bots/ClaudeBotIsolation.ts";
 import * as ClaudeAdapter from "./ClaudeAdapter.ts";
 import {
   ClaudeSdkFrames,
@@ -194,6 +199,7 @@ interface ClaudeHarnessOptions {
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly promptSuggestions?: boolean;
   readonly backgroundCompaction?: boolean;
+  readonly botPolicy?: ProviderAdapter.BotAdapterSessionPolicy;
 }
 
 interface ClaudeTurnOptions {
@@ -281,14 +287,24 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
     ...options.runtimePolicy,
   });
 
-  const harness = yield* AdapterHarness.open(adapter, {
-    threadId,
-    providerSessionId: ProviderSessionId.make("provider-session-claude-test"),
-    modelSelection: baseModelSelection,
-    runtimePolicy: baseRuntimePolicy,
-    promptSuggestions: Effect.succeed(options.promptSuggestions === true),
-    backgroundCompaction: Effect.succeed(options.backgroundCompaction === true),
-  });
+  const botPolicy = options.botPolicy;
+  const harness = yield* AdapterHarness.open(
+    botPolicy === undefined
+      ? adapter
+      : {
+          ...adapter,
+          openSession: (input) =>
+            adapter.openSession({ ...input, botPolicy, botPolicyFingerprint: "test-policy" }),
+        },
+    {
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-claude-test"),
+      modelSelection: baseModelSelection,
+      runtimePolicy: baseRuntimePolicy,
+      promptSuggestions: Effect.succeed(options.promptSuggestions === true),
+      backgroundCompaction: Effect.succeed(options.backgroundCompaction === true),
+    },
+  );
   const thread = yield* harness.ensureThread({
     threadId,
     title: options.title ?? "Claude test thread",
@@ -1189,96 +1205,250 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("sends MCP servers over stdin and title via initialize, not argv or env", () =>
-    Effect.gen(function* () {
-      const spawns: Array<SpawnOptions> = [];
-      const controlRequests: Array<object> = [];
-      const spawn = (options: SpawnOptions): SpawnedProcess => {
-        spawns.push(options);
-        const stdin = new NodeStream.PassThrough();
-        const stdout = new NodeStream.PassThrough();
-        const child = Object.assign(new NodeEvents.EventEmitter(), {
-          stdin,
-          stdout,
-          killed: false,
-          exitCode: null as number | null,
-          kill: () => {
+  it.effect.each([false, true])(
+    "starts a read-only Bot without ambient discovery (with an allowlisted skill: %s)",
+    (withSkill) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const skills = NodePath.join(cwd, ".claude", "skills");
+        yield* fs.makeDirectory(NodePath.join(skills, "ambient"), { recursive: true });
+        yield* fs.writeFileString(
+          NodePath.join(skills, "ambient", "SKILL.md"),
+          "---\nname: ambient\ndescription: Unapproved\n---\nDo not expand.",
+        );
+        const selected = NodePath.join(skills, "selected");
+        yield* fs.makeDirectory(selected);
+        yield* fs.writeFileString(
+          NodePath.join(selected, "SKILL.md"),
+          "---\nname: selected\ndescription: Approved\n---\nFixture.",
+        );
+        const discoveries: string[] = [];
+        const h = yield* makeClaudeHarness({
+          runtimePolicy: { cwd },
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs: "--dangerously-skip-permissions --append-system-prompt-file missing.md",
+          },
+          botPolicy: {
+            ceiling: "read-only",
+            skills: withSkill ? [{ name: "selected", path: selected }] : [],
+            builtinMcp: false,
+          },
+          fileSystem: FileSystem.FileSystem.of({
+            ...fs,
+            readDirectory: (dir, opts) =>
+              Effect.sync(() => {
+                if (dir === skills) discoveries.push(dir);
+              }).pipe(Effect.andThen(fs.readDirectory(dir, opts))),
+          }),
+        });
+        const tools = {
+          servers: [],
+          disabledSkills: [],
+          fingerprint: "strict-bot",
+          [StrictBotMcp]: false,
+        };
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(h.threadId, { tools }),
+        );
+        const stale = {
+          ...h.providerThread,
+          nativeThreadRef: {
+            driver: ClaudeAdapter.CLAUDE_PROVIDER,
+            nativeId: "looser-native-session",
+            strength: "strong" as const,
+          },
+        };
+        yield* h.startTurn("Use $ambient as plain text", {
+          providerThread: stale,
+          nativeThreadHasTurns: true,
+        });
+        const options = h.claude.latestOptions()!;
+        assert.isUndefined(options.resume);
+        assert.notEqual(options.sessionId, "looser-native-session");
+        assert.deepEqual(options.tools, ["Read", "Glob", "Grep", ...(withSkill ? ["Skill"] : [])]);
+        assert.deepEqual(options.settingSources, []);
+        if (withSkill) {
+          assert.deepEqual(options.skills, ["y3-bot-skills:selected"]);
+          assert.lengthOf(options.plugins ?? [], 1);
+          const plugin = options.plugins![0]!;
+          assert.isTrue(plugin.skipMcpDiscovery);
+          assert.deepEqual(yield* fs.readDirectory(NodePath.join(plugin.path, "skills")), [
+            "selected",
+          ]);
+        } else {
+          assert.deepEqual(options.plugins, []);
+          assert.deepEqual(options.skills, []);
+          assert.deepEqual(options.extraArgs, {
+            "disable-slash-commands": null,
+            "no-chrome": null,
+          });
+        }
+        assert.include(options.settings, {
+          disableBundledSkills: true,
+          disableClaudeAiConnectors: true,
+        });
+        assert.include(options.sandbox, {
+          enabled: true,
+          failIfUnavailable: true,
+          allowUnsandboxedCommands: false,
+          autoAllowBashIfSandboxed: false,
+        });
+        assert.includeMembers(options.disallowedTools ?? [], [
+          "Bash",
+          "Write",
+          "Edit",
+          "NotebookEdit",
+          "Agent",
+          "Task",
+          "EnterPlanMode",
+          "ExitPlanMode",
+        ]);
+        assert.isUndefined(options.allowDangerouslySkipPermissions);
+        assert.deepEqual(discoveries, []);
+        assert.include(encodeJsonString(h.claude.offers()), "Use $ambient as plain text");
+        const permission = yield* Effect.promise(() =>
+          options.canUseTool!(
+            "Unexpected",
+            {},
+            {
+              signal: new AbortController().signal,
+              toolUseID: "bot-tool",
+              requestId: "bot-request",
+            },
+          ),
+        );
+        assert.equal(permission?.behavior, "deny");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([false, true])(
+    "uses stdio control for MCP registration (strict Bot rejection: %s)",
+    (strict) =>
+      Effect.gen(function* () {
+        const spawns: Array<SpawnOptions> = [];
+        const controlRequests: Array<object> = [];
+        const userPrompts: unknown[] = [];
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const strictOptions = strictClaudeBotOptions(
+          { plugins: [], skills: [] },
+          { servers: ["t3-code"], builtinServer: "t3-code", builtinAllowedTools: [] },
+        );
+        const spawn = (options: SpawnOptions): SpawnedProcess => {
+          spawns.push(options);
+          const stdin = new NodeStream.PassThrough();
+          const stdout = new NodeStream.PassThrough();
+          const child = Object.assign(new NodeEvents.EventEmitter(), {
+            stdin,
+            stdout,
+            killed: false,
+            exitCode: null as number | null,
+            kill: () => {
+              stdout.end();
+              child.emit("exit", null, "SIGTERM");
+              return true;
+            },
+          });
+          let pending = "";
+          stdin.on("data", (chunk: Buffer) => {
+            pending += chunk.toString("utf8");
+            for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
+              const frame = JSON.parse(pending.slice(0, end));
+              pending = pending.slice(end + 1);
+              if (frame.type === "user") userPrompts.push(frame);
+              if (frame.type !== "control_request") continue;
+              controlRequests.push(frame.request);
+              const response =
+                frame.request.subtype === "mcp_set_servers"
+                  ? {
+                      added: [],
+                      removed: [],
+                      errors: strict ? { "t3-code": "injected failure" } : {},
+                    }
+                  : frame.request.subtype === "initialize" && strict
+                    ? { commands: [], hooks_applied: true, hook_on_failure_supported: true }
+                    : frame.request.subtype === "get_settings"
+                      ? {
+                          effective: { ...strictOptions.settings, sandbox: strictOptions.sandbox },
+                          sources: [{ source: "flagSettings" }],
+                        }
+                      : frame.request.subtype === "mcp_status"
+                        ? { mcpServers: [] }
+                        : {};
+              stdout.write(
+                `${JSON.stringify({
+                  type: "control_response",
+                  response: {
+                    subtype: "success",
+                    request_id: frame.request_id,
+                    response,
+                  },
+                })}\n`,
+              );
+            }
+          });
+          stdin.on("end", () => {
             stdout.end();
-            child.emit("exit", null, "SIGTERM");
-            return true;
+            child.emit("exit", 0, null);
+          });
+          return child;
+        };
+        const t3McpServer = {
+          type: "http" as const,
+          url: "http://127.0.0.1:43123/mcp",
+          headers: { Authorization: "Bearer dummy-mcp-credential" },
+        };
+        const runner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner;
+        const open = runner.open({
+          threadId: ThreadId.make("thread-claude-mcp-channel"),
+          providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
+          options: {
+            ...ClaudeAdapter.makeClaudeQueryOptions({
+              modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+              nativeThreadId: "native-thread-claude-mcp-channel",
+              title: "Existing T3 title",
+              resume: false,
+              cwd: null,
+              environment: { PATH: "/usr/bin", HOME: home, CLAUDE_CONFIG_DIR: home },
+              mcpServers: { "t3-code": t3McpServer },
+              ...(strict ? { botIsolation: strictOptions } : {}),
+            }),
+            pathToClaudeCodeExecutable: "/opt/claude/cli.js",
+            spawnClaudeCodeProcess: spawn,
           },
         });
-        let pending = "";
-        stdin.on("data", (chunk: Buffer) => {
-          pending += chunk.toString("utf8");
-          for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
-            const frame = JSON.parse(pending.slice(0, end));
-            pending = pending.slice(end + 1);
-            if (frame.type !== "control_request") continue;
-            controlRequests.push(frame.request);
-            const setServers = frame.request.subtype === "mcp_set_servers";
-            stdout.write(
-              `${JSON.stringify({
-                type: "control_response",
-                response: {
-                  subtype: "success",
-                  request_id: frame.request_id,
-                  response: setServers ? { added: [], removed: [], errors: {} } : {},
-                },
-              })}\n`,
-            );
-          }
+        if (strict) {
+          const error = yield* Effect.flip(open);
+          assert.instanceOf(error.cause, ClaudeBotIsolationError);
+          assert.propertyVal(error.cause, "reason", "bot_mcp_isolation_unsupported");
+          assert.lengthOf(spawns, 1);
+          assert.deepEqual(userPrompts, []);
+        } else {
+          const session = yield* open;
+          yield* session.close;
+        }
+        assert.deepInclude(controlRequests, {
+          subtype: "mcp_set_servers",
+          servers: { "t3-code": t3McpServer },
         });
-        stdin.on("end", () => {
-          stdout.end();
-          child.emit("exit", 0, null);
-        });
-        return child;
-      };
-      const t3McpServer = {
-        type: "http" as const,
-        url: "http://127.0.0.1:43123/mcp",
-        headers: { Authorization: "Bearer dummy-mcp-credential" },
-      };
-      const runner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner;
-      const session = yield* runner.open({
-        threadId: ThreadId.make("thread-claude-mcp-channel"),
-        providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
-        options: {
-          ...ClaudeAdapter.makeClaudeQueryOptions({
-            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-            nativeThreadId: "native-thread-claude-mcp-channel",
-            title: "Existing T3 title",
-            resume: false,
-            cwd: null,
-            environment: { PATH: "/usr/bin" },
-            mcpServers: { "t3-code": t3McpServer },
-          }),
-          pathToClaudeCodeExecutable: "/opt/claude/cli.js",
-          spawnClaudeCodeProcess: spawn,
-        },
-      });
-      yield* session.close;
-      assert.deepInclude(controlRequests, {
-        subtype: "mcp_set_servers",
-        servers: { "t3-code": t3McpServer },
-      });
-      assert.deepInclude(
-        controlRequests.find((r) => Reflect.get(r, "subtype") === "initialize"),
-        { title: "Existing T3 title" },
-      );
-      const spawned = encodeJsonString(spawns);
-      assert.notInclude(spawned, "--title");
-      assert.notInclude(spawned, "--mcp-config");
-      assert.notInclude(spawned, "dummy-mcp-credential");
-    }).pipe(
-      Effect.provide(ClaudeAdapter.layerQueryRunner.pipe(Layer.provide(PortScanner.layerTest))),
-      Effect.provideService(
-        ProviderEventLoggers.ProviderEventLoggers,
-        ProviderEventLoggers.NoOpProviderEventLoggers,
+        assert.deepInclude(
+          controlRequests.find((r) => Reflect.get(r, "subtype") === "initialize"),
+          { title: "Existing T3 title" },
+        );
+        const spawned = encodeJsonString(spawns);
+        assert.notInclude(spawned, "--title");
+        assert.notInclude(spawned, "--mcp-config");
+        assert.notInclude(spawned, "dummy-mcp-credential");
+      }).pipe(
+        Effect.provide(ClaudeAdapter.layerQueryRunner.pipe(Layer.provide(PortScanner.layerTest))),
+        Effect.provideService(
+          ProviderEventLoggers.ProviderEventLoggers,
+          ProviderEventLoggers.NoOpProviderEventLoggers,
+        ),
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    ),
   );
 
   it.effect.each([

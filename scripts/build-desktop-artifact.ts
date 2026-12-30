@@ -1061,6 +1061,7 @@ export const WINDOWS_SERVER_ASAR_RESOURCE = "server.asar";
 export const WINDOWS_NATIVE_ASAR_UNPACK_GLOB =
   "{**/*.node,**/*.dll,**/*.exe,**/*.so,**/*.so.*,**/*.dylib}";
 export const WINDOWS_SERVER_ASAR_UNPACK_GLOBS = [
+  "**/node_modules/@img/sharp-*/**/*.node",
   "**/*.dll",
   "**/*.exe",
   "**/*.so",
@@ -2996,7 +2997,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ? { asar: { smartUnpack: false }, asarUnpack: [WINDOWS_NATIVE_ASAR_UNPACK_GLOB] }
       : platform === "mac"
         ? { asar: { smartUnpack: false }, asarUnpack: ["**/*.{node,dylib,so,so.*}"] }
-        : { asarUnpack: ["**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}"] }),
+        : {
+            asarUnpack: [
+              "**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}",
+              "**/node_modules/@img/sharp-*/**/*.{node,so,so.*}",
+            ],
+          }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES.filter(
         ({ to }) => platform !== "mac" || to !== "node_modules/@cursor",

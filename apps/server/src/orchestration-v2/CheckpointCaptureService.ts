@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { isBotTombstoneRefusal } from "./BotTombstoneRefusal.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -286,131 +287,133 @@ export const layer: Layer.Layer<
           // Omit delegatedCompletion to preserve cohort writes made after capture loaded the run.
           const { delegatedCompletion: _delegatedCompletion, ...runWithoutDelegatedCompletion } =
             currentRun;
-          yield* eventSink.commitCommand({
-            commandId,
-            threadId: input.threadId,
-            commandType: "checkpoint.capture",
-            acceptedAt: capturedAt,
-            effects: [],
-            events: [
-              // Root records come last: a client that takes the latest ordinal-0 baseline gets the thread's.
-              ...repositoryEvents.flat(),
-              ...(threadStartCheckpoint === null
-                ? []
-                : [
-                    {
-                      id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
-                      type: "checkpoint.captured" as const,
-                      threadId: input.threadId,
-                      nodeId: threadStartCheckpoint.nodeId,
-                      driver: providerThread.driver,
-                      providerInstanceId: run.providerInstanceId,
-                      occurredAt: capturedAt,
-                      payload: threadStartCheckpoint,
-                    },
-                  ]),
-              ...(baselineCheckpoint === null
-                ? []
-                : [
-                    {
-                      id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
-                      type: "checkpoint.captured" as const,
-                      threadId: input.threadId,
-                      nodeId: baselineCheckpoint.nodeId,
-                      driver: providerThread.driver,
-                      providerInstanceId: run.providerInstanceId,
-                      occurredAt: capturedAt,
-                      payload: baselineCheckpoint,
-                    },
-                  ]),
-              {
-                id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
-                type: "checkpoint.captured",
-                threadId: input.threadId,
-                runId: run.id,
-                nodeId: rootNode.id,
-                driver: providerThread.driver,
-                providerInstanceId: run.providerInstanceId,
-                occurredAt: capturedAt,
-                payload: checkpoint,
-              },
-              {
-                id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
-                type: "turn-item.updated",
-                threadId: input.threadId,
-                runId: run.id,
-                nodeId: rootNode.id,
-                driver: providerThread.driver,
-                providerInstanceId: run.providerInstanceId,
-                occurredAt: capturedAt,
-                payload: makeCheckpointTurnItem({
-                  idAllocator: ids,
-                  run,
-                  rootNode,
-                  providerThread,
-                  checkpoint,
-                  completedAt: capturedAt,
-                }),
-              },
-              ...(stopRequest?.type !== "run_interrupt_request"
-                ? []
-                : [
-                    {
-                      id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
-                      type: "turn-item.updated" as const,
-                      threadId: input.threadId,
-                      runId: run.id,
-                      nodeId: rootNode.id,
-                      providerInstanceId: run.providerInstanceId,
-                      occurredAt: capturedAt,
-                      payload: makeInterruptResultTurnItem({
-                        idAllocator: ids,
-                        run,
-                        rootNode,
-                        providerThread,
-                        reason: stopRequest.message,
-                        completedAt: capturedAt,
-                      }),
-                    },
-                  ]),
-              {
-                id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
-                type: "run.updated",
-                threadId: input.threadId,
-                runId: run.id,
-                nodeId: rootNode.id,
-                providerInstanceId: run.providerInstanceId,
-                occurredAt: capturedAt,
-                payload: settlesRun
-                  ? {
-                      ...runWithoutDelegatedCompletion,
-                      status: settledStatus,
-                      completedAt: capturedAt,
-                      checkpointId: checkpoint.id,
-                    }
-                  : { ...runWithoutDelegatedCompletion, checkpointId: checkpoint.id },
-              },
-              ...(!settlesRun
-                ? []
-                : [
-                    {
-                      id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
-                      type: "node.updated" as const,
-                      threadId: input.threadId,
-                      runId: run.id,
-                      nodeId: rootNode.id,
-                      providerInstanceId: run.providerInstanceId,
-                      occurredAt: capturedAt,
-                      payload: {
-                        ...rootNode,
+          yield* eventSink
+            .commitCommand({
+              commandId,
+              threadId: input.threadId,
+              commandType: "checkpoint.capture",
+              acceptedAt: capturedAt,
+              effects: [],
+              events: [
+                // Root records come last: a client that takes the latest ordinal-0 baseline gets the thread's.
+                ...repositoryEvents.flat(),
+                ...(threadStartCheckpoint === null
+                  ? []
+                  : [
+                      {
+                        id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                        type: "checkpoint.captured" as const,
+                        threadId: input.threadId,
+                        nodeId: threadStartCheckpoint.nodeId,
+                        driver: providerThread.driver,
+                        providerInstanceId: run.providerInstanceId,
+                        occurredAt: capturedAt,
+                        payload: threadStartCheckpoint,
+                      },
+                    ]),
+                ...(baselineCheckpoint === null
+                  ? []
+                  : [
+                      {
+                        id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                        type: "checkpoint.captured" as const,
+                        threadId: input.threadId,
+                        nodeId: baselineCheckpoint.nodeId,
+                        driver: providerThread.driver,
+                        providerInstanceId: run.providerInstanceId,
+                        occurredAt: capturedAt,
+                        payload: baselineCheckpoint,
+                      },
+                    ]),
+                {
+                  id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                  type: "checkpoint.captured",
+                  threadId: input.threadId,
+                  runId: run.id,
+                  nodeId: rootNode.id,
+                  driver: providerThread.driver,
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: capturedAt,
+                  payload: checkpoint,
+                },
+                {
+                  id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                  type: "turn-item.updated",
+                  threadId: input.threadId,
+                  runId: run.id,
+                  nodeId: rootNode.id,
+                  driver: providerThread.driver,
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: capturedAt,
+                  payload: makeCheckpointTurnItem({
+                    idAllocator: ids,
+                    run,
+                    rootNode,
+                    providerThread,
+                    checkpoint,
+                    completedAt: capturedAt,
+                  }),
+                },
+                ...(stopRequest?.type !== "run_interrupt_request"
+                  ? []
+                  : [
+                      {
+                        id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                        type: "turn-item.updated" as const,
+                        threadId: input.threadId,
+                        runId: run.id,
+                        nodeId: rootNode.id,
+                        providerInstanceId: run.providerInstanceId,
+                        occurredAt: capturedAt,
+                        payload: makeInterruptResultTurnItem({
+                          idAllocator: ids,
+                          run,
+                          rootNode,
+                          providerThread,
+                          reason: stopRequest.message,
+                          completedAt: capturedAt,
+                        }),
+                      },
+                    ]),
+                {
+                  id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                  type: "run.updated",
+                  threadId: input.threadId,
+                  runId: run.id,
+                  nodeId: rootNode.id,
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: capturedAt,
+                  payload: settlesRun
+                    ? {
+                        ...runWithoutDelegatedCompletion,
                         status: settledStatus,
                         completedAt: capturedAt,
-                        checkpointScopeId: scope.id,
+                        checkpointId: checkpoint.id,
+                      }
+                    : { ...runWithoutDelegatedCompletion, checkpointId: checkpoint.id },
+                },
+                ...(!settlesRun
+                  ? []
+                  : [
+                      {
+                        id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                        type: "node.updated" as const,
+                        threadId: input.threadId,
+                        runId: run.id,
+                        nodeId: rootNode.id,
+                        providerInstanceId: run.providerInstanceId,
+                        occurredAt: capturedAt,
+                        payload: {
+                          ...rootNode,
+                          status: settledStatus,
+                          completedAt: capturedAt,
+                          checkpointScopeId: scope.id,
+                        },
                       },
-                    },
-                  ]),
-            ],
-          });
+                    ]),
+              ],
+            })
+            .pipe(Effect.catchIf(isBotTombstoneRefusal, () => Effect.void));
         }),
       );
     });

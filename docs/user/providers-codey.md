@@ -1,24 +1,57 @@
 # Codey
 
-Use [Codey](https://github.com/yaoshining/codey) as a separate provider from Pi. T3 Code starts Codey on the server where your project lives, including when you connect from another device.
+Use [Codey](https://github.com/yaoshining/codey) as a separate provider from Pi. Y3 Code starts Codey on the server where your project lives, including when you connect from another device.
 
-1. Install Codey on that server. Use the `codey` executable; the `codey-t3` compatibility wrapper isn't needed.
-2. On the server, run `codey auth login <provider>` (or `codey auth login <provider> --api-key`). Sign in with the same agent configuration directory you plan to use in T3 Code.
-3. In web or desktop **Settings → Providers**, enable **Codey** and refresh its status. Select **Codey** and a model when starting a thread, including from the mobile app.
+## Install and pin a release
 
-Set **Binary path** if `codey` isn't on the server's `PATH`. **Agent configuration directory** defaults to Codey's `~/.codey/agent`; **Session directory** follows Codey's configuration unless you override it. Both paths refer to the server. An instance can also set environment variables, launch arguments, and custom model IDs in `provider/model` format. When configuring a separate account, use a separate agent configuration directory. T3 Code does not copy Pi credentials or sessions into Codey.
+Install **Node.js 22.19 or newer** on the Y3 Code server. Official prebuilt packages support macOS and Linux (arm64 and x64) and Windows (x64). Use Node.js built for the host's architecture.
 
-Use the directory fields instead of `--agent-dir` or `--session-dir` in launch arguments. T3 Code manages the RPC mode and session selection; the standalone Codey sandbox is not supported by this integration. Choose **Codey default** to let Codey use its configured model.
+1. Open the [latest official GitHub Release](https://github.com/yaoshining/codey/releases/latest) or the exact tag you want, such as [`codey-v0.1.0`](https://github.com/yaoshining/codey/releases/tag/codey-v0.1.0).
+2. Download the installer for your server from that release. Run `bash ./install-release.sh 0.1.0` on macOS or Linux, or `./Install-Codey.ps1 -Version 0.1.0` in PowerShell on Windows. Supply the version from the tag without the `codey-v` prefix. Both installers verify the matching `.tar.gz` against `SHA256SUMS` before extracting it. They install a prebuilt bundle; Git, npm, and a source build are not required. The Windows installer also restores the bundle's junctions.
+3. On the server, run `codey auth login <provider>` (or `codey auth login <provider> --api-key`) with the agent configuration directory you plan to use.
+4. In web or desktop **Settings → Providers**, enable **Codey** and refresh its status. Select **Codey** and a model when starting a thread, including from the mobile app. Use the `codey` launcher rather than the `codey-t3` compatibility alias.
+
+To upgrade or roll back, choose the exact `codey-vX.Y.Z` tag and rerun its installer with `X.Y.Z`. A missing tag or host package is an error; the installer does not substitute another release or install from source. To keep versions side by side, set `CODEY_INSTALL_DIR` and `CODEY_BIN_DIR` to separate absolute paths before running each installer. Point **Settings → Providers → Codey → Binary path** at the desired `codey` launcher (`codey.cmd` on Windows), then refresh. This also works when the launcher isn't on the server's `PATH`.
+
+`codey --version` shows the Codey product version. `codey --pi-version` shows the bundled Pi runtime version, which Y3 Code uses for Pi compatibility checks. If provider update checks are enabled, Y3 Code compares the product version with the official GitHub release for the server. An unavailable advisory does not affect sessions. Installation, upgrades, and rollbacks remain manual.
+
+## Ordinary sessions
+
+**Agent configuration directory** defaults to Codey's `~/.codey/agent`; **Session directory** follows Codey's configuration unless you override it. Both paths refer to the server. Use these fields instead of `--agent-dir` or `--session-dir` in launch arguments. An instance can also set environment variables, launch arguments, and custom model IDs in `provider/model` format. Use a separate agent configuration directory for a separate account. Y3 Code does not copy Pi credentials or sessions into Codey.
+
+Y3 Code manages RPC mode and session selection; it does not run the standalone `codey sandbox` command. Choose **Codey default** to let Codey use its configured model.
 
 To use LiteLLM or another custom backend, configure it with `/provider` in Codey, then refresh the Codey instance in **Settings → Providers** and select the model in a new thread. Automatic discovery of saved `/provider` models requires a Codey build that includes [the offline catalog command](https://github.com/yaoshining/codey/pull/57) and uses Codey's default agent directory. Refreshing the catalog makes no requests to the backend. The live thread uses the backend configured in Codey.
 
-With an alternate agent directory, T3 Code still discovers models exposed by Codey's ordinary RPC inventory, including models configured in that directory's `models.json`. Background discovery skips extensions and MCP. You can enter a model registered by another extension as a custom model for live threads.
-
-For updates, rerun Codey's installer with the release or revision you want, then refresh the provider status. T3 Code checks the bundled Pi runtime through `codey --pi-version` and displays the Codey release version.
+With an alternate agent directory, Y3 Code still discovers models exposed by Codey's ordinary RPC inventory, including models configured in that directory's `models.json`. Background discovery skips extensions and MCP. You can enter a model registered by another extension as a custom model for live threads.
 
 If Codey returns unrelated results when searching again for `link_pull_request` or `watch_pull_request`, update to a revision that includes [Codey's already-loaded tool search fix](https://github.com/yaoshining/codey/pull/53). Older versions can leave a tool out of search results even while it is still callable.
 
-Codey **Auto** sessions intentionally run without T3 MCP tools. In modes with T3 MCP, a delegated child can link a PR, but watching must be started from a top-level thread.
+Ordinary Codey **Auto** sessions intentionally run without Y3 Code MCP tools. In modes with Y3 Code MCP, a delegated child can link a PR, but watching must be started from a top-level thread.
+
+## Y3 Strict Bot sessions
+
+Ordinary Codey sessions run on all supported platforms. Y3 Strict Bots require the attested Codey ACP sandbox on a **macOS host with Seatbelt**. Codey v0.1.0 ships Strict Bot ACP v3 support: **Read-only** uses the v1 lane; **Approval required**, **Auto-accept edits**, **Auto**, and **Full access** can use the workspace-bound v3 lane. Older v1 binaries remain Read-only; v2 adds workspace-bound Approval required. **Execution Permission → Full access** auto-approves workspace actions. It does not grant Host Full Access. The host rejects unsupported modes or missing or mismatched attestation rather than opening an ordinary session or silently selecting a different mode.
+
+Each selected Skill's raw `SKILL.md` and its expanded body must fit within **128 KiB (131,072 bytes)** each. A pre-check identifies incompatible files by Skill name, size when available, and reason. Fix reported Skills and explicitly save their authorization before launching a Strict Bot session. Codey separately checks the expanded body when the Skill is used.
+
+### Run directly from Bot Home
+
+Home Chat can do work directly without a Job Chat or a project grant. With **Workspace** access, the Bot works in its private Home directory; use an authorized Project Job Chat for work in an external checkout.
+
+To let Home run outside that directory, open **Bot Settings → Access Scope → Grant Host Access**. Both the Bot and Home need the **Full access** execution permission, and the provider currently running Home must support **Codey strict ACP v4**. New and existing Bots start at Workspace unless an operator explicitly grants Host Full Access. Role presets and Agent proposals never grant it.
+
+The confirmation names the Bot host. After confirming, Y3 Code stops the current Home session and starts a fresh one on the next turn. The Bot can run commands as the host’s normal OS user, access host files and the network, and use local device connections such as ADB, HDC, or SSH. The MCP gateway allowlist and Skill pins still apply. Job Chats, assigned threads, Workers, and automations stay in Workspace scope.
+
+The effective scope is shown in Home Chat and Settings. **Plan (Workspace Read-Only)** suspends Host Full Access while keeping the configured grant. Use **Revoke Host Access** to remove it, even if the provider is offline or its probe fails. You still need a connection to the Bot host. If **Revoking / Teardown Pending** persists, Home stays blocked until the old session is confirmed stopped; retry revocation from Settings.
+
+### Reference a thread from Bot Home
+
+Attach an ordinary thread in the Home composer to let the Bot read it. The thread must be on the same host and in a project allowed under **Bot Settings → Project authorizations**. A reference gives temporary access to the thread’s conversation, not permission to edit it or send it a message.
+
+To send work back for review, open **Thread references and acceptance** in Home and confirm **Authorize acceptance delivery** on that reference. This allows one report; the confirmation does not send a report by itself. After delivery, open the target thread to review the report, then select **Approve** or **Request changes** on its receipt when it is awaiting a verdict. Receipt updates do not start a Home conversation. **Revoke access** permanently ends the reference’s read and delivery permission without removing reports already sent.
+
+Use **Plan mode** to review references and discuss work without dispatching jobs or sending acceptance reports. For a writable Bot, switch to **Execution mode** and send a new Home message when you want it to act. A read-only Bot cannot be unlocked by changing modes.
 
 ## Project configuration
 

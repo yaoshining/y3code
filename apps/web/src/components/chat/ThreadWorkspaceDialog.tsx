@@ -9,7 +9,7 @@ import { FolderXIcon, SearchIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { textDirection } from "~/textDirection";
 
-import { useProject, useProjects } from "../../state/entities";
+import { useProject } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { environmentThreadShells } from "../../state/threads";
 import {
@@ -19,6 +19,7 @@ import {
   type ThreadWorkspaceDialogRequest,
 } from "../../state/threadWorkspace";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useNonBotProjects } from "../../y3-bots/state";
 import { DialogWindow } from "../DialogWindow";
 import { Button } from "../ui/button";
 import {
@@ -112,7 +113,7 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const query = foldSearchText(search.trim());
-  const projects = useProjects().filter(
+  const projects = useNonBotProjects().filter(
     (project) =>
       project.environmentId === thread.environmentId &&
       !project.archivedAt &&

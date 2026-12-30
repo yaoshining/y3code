@@ -8,12 +8,31 @@ import { getMessages, msg } from "gt-react";
 
 import { isWebUrl } from "./browser/webUrl";
 import { requestConfirmDialog } from "./confirmDialog";
-import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
+import {
+  dismissContextMenu,
+  showContextMenuFallback,
+  type ContextMenuItemsWatch,
+} from "./contextMenuFallback";
 import { readBrowserClientSettings, writeBrowserClientSettings } from "./clientPersistenceStorage";
 
-let cachedApi: LocalApi | undefined;
+type ContextMenuOptions<T extends string> = {
+  minWidth?: number;
+  watchItems?: ContextMenuItemsWatch<T>;
+};
+type WebLocalApi = Omit<LocalApi, "contextMenu"> & {
+  contextMenu: Omit<LocalApi["contextMenu"], "show"> & {
+    show<T extends string>(
+      items: readonly ContextMenuItem<T>[],
+      position?: { x: number; y: number },
+      source?: ContextMenuSource,
+      options?: ContextMenuOptions<T>,
+    ): Promise<T | null>;
+  };
+};
 
-export function createLocalApi(): LocalApi {
+let cachedApi: WebLocalApi | undefined;
+
+export function createLocalApi(): WebLocalApi {
   return {
     dialogs: {
       pickFolder: async (options) => {
@@ -63,13 +82,25 @@ export function createLocalApi(): LocalApi {
         items: readonly ContextMenuItem<T>[],
         position?: { x: number; y: number },
         source?: ContextMenuSource,
-        options?: { minWidth: number },
+        options?: ContextMenuOptions<T>,
       ): Promise<T | null> => {
         const m = await getMessages();
-        if (window.desktopBridge && window.desktopBridge.getClientPlatform() !== "darwin") {
+        // Native menus cannot update permissions or availability while open.
+        if (
+          !options?.watchItems &&
+          window.desktopBridge &&
+          window.desktopBridge.getClientPlatform() !== "darwin"
+        ) {
           return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
         }
-        return showContextMenuFallback(items, position, source, m, options?.minWidth);
+        return showContextMenuFallback(
+          items,
+          position,
+          source,
+          m,
+          options?.minWidth,
+          options?.watchItems,
+        );
       },
       close: async () => {
         dismissContextMenu();
@@ -92,7 +123,7 @@ export function createLocalApi(): LocalApi {
   };
 }
 
-export function readLocalApi(): LocalApi | undefined {
+export function readLocalApi(): WebLocalApi | undefined {
   if (typeof window === "undefined") return undefined;
   if (cachedApi) return cachedApi;
 

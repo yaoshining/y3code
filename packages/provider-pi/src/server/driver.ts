@@ -1,7 +1,19 @@
-import type { ServerProvider } from "@t3tools/contracts";
+import {
+  evaluateBotIsolation,
+  evaluateCodeyBotMode,
+  supportsCodeyBotHostAccess,
+  selectCodeyBotProtocol,
+  type ServerProvider,
+  Y3BotsError,
+} from "@t3tools/contracts";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { CodeySettings, PiSettings } from "../settings.ts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
@@ -9,11 +21,16 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type { ProviderUsageReader } from "@t3tools/provider-core/server/usage";
+import { makeBotAcpProbe } from "./botAcpProbe.ts";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { codeyUsageReader, piUsageReader } from "./usage.ts";
 import {
   makeLazyProviderAdapter,
@@ -23,6 +40,7 @@ import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/sel
 import { PiMaintenanceResolver } from "./maintenance.ts";
 import type { PiAdapterDriverEnv } from "./adapter.ts";
 import { piFamilyCapabilities } from "./capabilities.ts";
+import { codeyReleaseHost, lookupLatestCodeyRelease } from "./codeyRelease.ts";
 import { codeyEnvironment, PI_FAMILY, type PiFamily } from "./family.ts";
 import { makeCodeyWorkspaceTrust } from "./workspaceTrust.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
@@ -52,8 +70,21 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 
+export const CodeyBotPermissionFence = Context.Reference<
+  ((scope: Scope.Scope) => Effect.Effect<boolean>) | undefined
+>("y3/CodeyBotPermissionFence", { defaultValue: () => undefined });
+
+export const CodeyBotProcessJournal = Context.Reference<
+  | ((
+      pgid: number,
+      confirmExit: Effect.Effect<void>,
+    ) => Effect.Effect<Effect.Effect<void, Y3BotsError>, Y3BotsError>)
+  | undefined
+>("y3/CodeyBotProcessJournal", { defaultValue: () => undefined });
+
 export type PiDriverEnv =
   | PiAdapterDriverEnv
+  | SecureRandom.SecureRandom
   | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
@@ -119,14 +150,19 @@ function makePiFamilyDriver<Config extends CodeySettings>(
         enabled,
         ...(family === "codey" ? { binaryPath: expandHomePath(config.binaryPath, home) } : {}),
       };
+      const releaseHost = family === "codey" ? yield* codeyReleaseHost : undefined;
       const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
-        family === "codey"
-          ? Effect.succeed(
-              makeManualOnlyProviderMaintenanceCapabilities({
+        releaseHost !== undefined
+          ? Effect.succeed({
+              ...makeManualOnlyProviderMaintenanceCapabilities({
                 provider: driver,
                 packageName: null,
+                lookupLatestVersion: lookupLatestCodeyRelease(releaseHost).pipe(
+                  Effect.provideService(HttpClient.HttpClient, httpClient),
+                ),
               }),
-            )
+              latestVersionCacheKey: `codey-github-release\0${releaseHost}`,
+            })
           : resolveProviderMaintenanceCapabilitiesEffect(PiMaintenanceResolver, {
               binaryPath: effectiveConfig.binaryPath,
               env: processEnv,
@@ -142,7 +178,30 @@ function makePiFamilyDriver<Config extends CodeySettings>(
         family === "codey"
           ? yield* makeCodeyWorkspaceTrust(effectiveConfig.launchArgs, processEnv, home)
           : undefined;
-      const orchestrationAdapter = yield* makeLazyProviderAdapter({
+      const botAcp =
+        family === "codey" && enabled
+          ? yield* makeBotAcpProbe(effectiveConfig.binaryPath || "codey", processEnv)
+          : undefined;
+      // Effect.context carries the registry's Scope at runtime, even when its type omits it.
+      const botServices = (yield* Effect.context<
+        PiAdapterDriverEnv | SecureRandom.SecureRandom
+      >()).pipe(
+        Context.pick(
+          ChildProcessSpawner.ChildProcessSpawner,
+          FileSystem.FileSystem,
+          Path.Path,
+          IdAllocator.IdAllocatorV2,
+          McpProviderSessions.McpProviderSessions,
+          ProviderHost.ProviderHost,
+          SecureRandom.SecureRandom,
+          AgentScope,
+          HostProcess.Platform,
+          HostProcess.Environment,
+          SpawnExecutableResolution,
+        ),
+      );
+      const botSelfInvocation = botAcp === undefined ? undefined : yield* resolveSelfInvocation();
+      const nativeAdapter = yield* makeLazyProviderAdapter({
         instanceId,
         driver,
         getCapabilities: (mode) => Effect.succeed(piFamilyCapabilities(family, mode)),
@@ -167,6 +226,74 @@ function makePiFamilyDriver<Config extends CodeySettings>(
                 }),
           }),
       });
+      const orchestrationAdapter =
+        family !== "codey"
+          ? nativeAdapter
+          : {
+              ...nativeAdapter,
+              ...(botAcp === undefined ? {} : { botCapabilities: botAcp.capabilities }),
+              openSession: Effect.fn("Codey.openSession")(function* (
+                input: ProviderAdapter.ProviderAdapterOpenSessionInput,
+              ) {
+                if (input.botPolicy === undefined) return yield* nativeAdapter.openSession(input);
+                const binary = yield* botAcp?.inspect() ?? Effect.undefined;
+                const isolation = evaluateBotIsolation(binary?.capabilities);
+                const wantsHost =
+                  "effectiveAccessScope" in input.botPolicy &&
+                  input.botPolicy.effectiveAccessScope === "host";
+                const mode = wantsHost
+                  ? !supportsCodeyBotHostAccess(binary?.capabilities)
+                    ? "host_access_unsupported"
+                    : input.botPolicy.ceiling !== "full-access"
+                      ? "full_access_required"
+                      : "supported"
+                  : evaluateCodeyBotMode(binary?.capabilities, input.botPolicy.ceiling);
+                const protocol = wantsHost
+                  ? 4
+                  : selectCodeyBotProtocol(binary?.capabilities, input.botPolicy.ceiling);
+                const reason =
+                  wantsHost ||
+                  mode === "codey_strict_bot_upgrade_required" ||
+                  mode === "writable_sandbox_unavailable"
+                    ? mode
+                    : isolation !== "supported"
+                      ? isolation
+                      : mode;
+                if (
+                  reason !== "supported" ||
+                  binary === undefined ||
+                  protocol === undefined ||
+                  ("strictProtocol" in input.botPolicy &&
+                    input.botPolicy.strictProtocol !== protocol) ||
+                  botSelfInvocation === undefined
+                ) {
+                  return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
+                    driver,
+                    providerSessionId: input.providerSessionId,
+                    cause: new Y3BotsError({
+                      code: "unavailable",
+                      reason: reason === "supported" ? "capability_unknown" : reason,
+                    }),
+                  });
+                }
+                const { openCodeyBotAcpSession } = yield* Effect.promise(
+                  () => import("./botAcpLane.ts"),
+                );
+                const permissionFence = yield* CodeyBotPermissionFence;
+                const recordProcess = yield* CodeyBotProcessJournal;
+                return yield* openCodeyBotAcpSession({
+                  input,
+                  ...(permissionFence === undefined ? {} : { permissionFence }),
+                  ...(recordProcess === undefined ? {} : { recordProcess }),
+                  protocol,
+                  runtimeMode: input.runtimePolicy.runtimeMode,
+                  instanceId,
+                  executable: binary.executable,
+                  environment: processEnv,
+                  selfInvocation: botSelfInvocation,
+                }).pipe(Effect.provideContext(botServices));
+              }),
+            };
       const workspaceTrustRevision =
         workspaceTrust === undefined
           ? undefined
@@ -215,7 +342,7 @@ function makePiFamilyDriver<Config extends CodeySettings>(
           buildInitialPiProviderSnapshot(settings.provider, family).pipe(Effect.map(stampIdentity)),
         checkProvider,
         ...(codeySpeed === undefined ? {} : { retryCheckSoon: codeySpeed.takeRetrySoon }),
-        awaitEnrichmentOnRefresh: true,
+        awaitEnrichmentOnRefresh: family !== "codey",
         enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
           resolveMaintenance().pipe(
             Effect.flatMap((maintenanceCapabilities) =>

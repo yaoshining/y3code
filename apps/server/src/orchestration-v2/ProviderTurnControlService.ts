@@ -1,3 +1,4 @@
+import * as BotExecutionBridge from "../y3-bots/BotExecutionBridge.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
@@ -108,6 +109,7 @@ export const layer: Layer.Layer<
   ProviderTurnControlServiceV2,
   never,
   | EventSink.EventSinkV2
+  | typeof BotExecutionBridge.BotExecutionBridge.Identifier
   | McpAppModelContext.McpAppModelContext
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
@@ -115,6 +117,7 @@ export const layer: Layer.Layer<
   ProviderTurnControlServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
+    const bots = yield* BotExecutionBridge.BotExecutionBridge;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
@@ -432,6 +435,17 @@ export const layer: Layer.Layer<
             });
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const projected = yield* bots.projectHomeMessage(message).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderTurnControlError({
+                  threadId: input.threadId,
+                  operation: "steer",
+                  providerTurnId: input.providerTurnId,
+                  cause,
+                }),
+            ),
+          );
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
@@ -450,10 +464,11 @@ export const layer: Layer.Layer<
                 messageId: message.id,
                 text: withMessageSenderNote(
                   message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
+                  projected ??
+                    projectComposerContextForProvider({
+                      text: message.text,
+                      records: message.context?.records ?? [],
+                    }),
                 ),
                 attachments: message.attachments,
                 createdBy: message.createdBy,

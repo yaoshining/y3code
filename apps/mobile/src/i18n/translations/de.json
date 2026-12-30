@@ -7581,6 +7581,7 @@
   ],
   "5906e2d9c2a37c35": ["„", ["name"], "“ überschreitet das Anhanglimit von ", ["size"], "."],
   "b4761d662bed1fc9": "Ab der letzten Antwort kann kein Fork erstellt werden.",
+  "bb9e9c8119cbcf8e": "Bot-Zuweisung wird synchronisiert…",
   "7a852a806bf97a90": "Diese Umgebung war mit diesem Konto über T3 Connect nicht erreichbar.",
   "2cab5cc58b8bf952": "Die Versionen der Geräte-Tools wurden nicht geprüft.",
   "faf9a54c3da0cfa0": "Geräte-Hub",
@@ -14635,5 +14636,7 @@
   "f21066241a7f203f": "Y3 Code liest das systemweit von jedem Agenten. Wähle, welche Agenten du erlaubst.",
   "f7f2fc0f70691901": "Für diese Nutzung sind keine Tarife bekannt.",
   "f344f700d2f54a65": "Ohne Preis",
-  "62b25b8d3ff418a2": "Aktualisiere Y3 Code, um in einer Umgebung zu transkribieren."
+  "62b25b8d3ff418a2": "Aktualisiere Y3 Code, um in einer Umgebung zu transkribieren.",
+  "9c5454598988cd76": "Die Berechtigungen des Home-Chats werden noch synchronisiert. Versuche es erneut, sobald sie verfügbar sind.",
+  "b1f73b51eeb5ec7a": "Die Berechtigungen oder der Modus des Home-Chats wurden geändert. Prüfe die Einstellungen, bevor du erneut sendest."
 }

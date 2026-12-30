@@ -25,6 +25,7 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
+import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import * as ProjectService from "./ProjectService.ts";
 
 export class ThreadWorkspaceError extends Schema.TaggedError<ThreadWorkspaceError>()(
@@ -81,6 +82,13 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
+  const bots = yield* BotExecutionBridge;
+  const assertMoveAllowed = (
+    input: Omit<Parameters<typeof bots.assertWorkspaceActionAllowed>[0], "action">,
+  ) =>
+    bots
+      .assertWorkspaceActionAllowed({ action: "move", ...input })
+      .pipe(Effect.mapError((cause) => new ThreadWorkspaceError({ reason: cause.message, cause })));
   const realPath = (folder: string) =>
     fileSystem.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
 
@@ -100,6 +108,7 @@ const make = Effect.gen(function* () {
       .getById(thread.projectId)
       .pipe(Effect.mapError(fail("Could not read the thread's project.")));
     const folder = thread.worktreePath ?? Option.getOrUndefined(project)?.workspaceRoot;
+    yield* assertMoveAllowed({ threadId: thread.id, projectId: thread.projectId, cwd: folder });
     const scratchRoot = Option.getOrUndefined(yield* managedFolders.scratchRoot);
     const isScratch = yield* managedFolders.isScratchProject(thread.projectId);
     // A thread already rooted at its folder is a partial earlier promotion; finish it.
@@ -196,6 +205,7 @@ const make = Effect.gen(function* () {
       if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
         return yield* new ThreadWorkspaceError({ reason: "Thread is unavailable." });
       }
+      yield* assertMoveAllowed({ threadId, projectId: thread.projectId, cwd: thread.worktreePath });
       if (
         thread.lineage.relationshipToParent === "subagent" ||
         thread.handoff?.state === "pending" ||
@@ -253,6 +263,12 @@ const make = Effect.gen(function* () {
           reason: "Enter an absolute path on the thread's machine.",
         });
       }
+      yield* assertMoveAllowed({
+        threadId,
+        projectId,
+        cwd: project.workspaceRoot,
+        targetPath: directoryTarget?.path,
+      });
       if (directoryTarget?.type === "project-directory") {
         if (isScratch || thread.worktreePath !== null) {
           return yield* new ThreadWorkspaceError({

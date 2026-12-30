@@ -1,3 +1,4 @@
+import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -11,11 +12,12 @@ import {
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
 import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import {
@@ -53,6 +55,25 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
+const composerThreadSourceFamily = Atom.family((key: string) => {
+  const ref = parseScopedThreadKey(key)!;
+  return Atom.make(
+    (get) =>
+      get(environmentThreadShells.threadShellAtom(ref)) ??
+      get(environmentThreadDetails.quietThreadAtom(ref))?.projection.thread ??
+      null,
+  );
+});
+export const composerThreadSourceAtom = (ref: ScopedThreadRef) =>
+  composerThreadSourceFamily(scopedThreadKey(ref.environmentId, ref.threadId));
+
+export function isBotComposerThread(ref: ScopedThreadRef) {
+  return hasBotExecutionAuthority(
+    ref.threadId,
+    appAtomRegistry.get(composerThreadSourceAtom(ref))?.botAssigned === true,
+  );
+}
+
 /** Counts the app's returns from the background; `App.tsx` adds them. */
 export const foregroundReturnsAtom = Atom.make(0).pipe(
   Atom.keepAlive,

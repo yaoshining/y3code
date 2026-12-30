@@ -7,7 +7,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -21,7 +21,7 @@ import {
 } from "../threadDetailsExpandedStore";
 
 const state = vi.hoisted(() => ({
-  serverConfig: { shellThreadFamilies: false },
+  serverConfig: { botsEnabled: false, shellThreadFamilies: false },
   familyLookupFails: false,
   scopes: new Map<string, Set<string>>(),
   threads: [] as {
@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
     };
     session: { status: "ready" | "stopped" } | null;
     runtime?: null;
+    source?: { botAssigned: boolean };
     latestTurn: null;
   }[],
   archivedThreads: [] as ReturnType<typeof archivedShell>[],
@@ -80,7 +81,10 @@ vi.mock("@tanstack/react-router", () => ({
   }),
 }));
 vi.mock("../state/session", () => ({
-  environmentSession: { sessionStateAtom: "session" },
+  environmentSession: {
+    sessionStateAtom: "session",
+    initialConfigValueAtom: () => Atom.make(null),
+  },
   readEnvironmentScope: (environmentId: string, scope: string) =>
     state.scopes.get(environmentId)?.has(scope) === true,
   readEnvironmentScopeDenied: (environmentId: string, scope: string) =>
@@ -141,7 +145,8 @@ vi.mock("../state/server", async (importOriginal) => {
     environmentServerConfigsAtom: Atom.make(new Map([["secondary", state.serverConfig]])),
   };
 });
-vi.mock("../state/threads", () => ({
+vi.mock("../state/threads", async () => ({
+  environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
   threadEnvironment: Object.fromEntries(
     [
       "archive",
@@ -395,6 +400,22 @@ describe("thread action permissions", () => {
       ]);
     },
   );
+
+  it("rechecks Bot authority after an ordinary thread deletion was confirmed", async () => {
+    state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+    const confirming = Promise.withResolvers<void>();
+    const choice = Promise.withResolvers<boolean>();
+    state.confirm.mockImplementationOnce(() => {
+      confirming.resolve();
+      return choice.promise;
+    });
+    const result = useThreadActions().confirmAndDeleteThread(target);
+    await confirming.promise;
+    state.threads[0]!.source = { botAssigned: true };
+    choice.resolve(true);
+    expect((await result)._tag).toBe("Failure");
+    expect(state.requests).toEqual([]);
+  });
 
   it("names an archived thread in its delete confirmation and preserves it on cancel", async () => {
     state.threads = [];

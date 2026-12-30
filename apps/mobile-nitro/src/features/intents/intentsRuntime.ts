@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -138,7 +139,8 @@ async function perform(request: IntentRequest, expiresAt: number | undefined): P
         canSteer: readThreadCanSteer(ref),
       });
       if (outcome?._tag === "Failure") {
-        return { ok: false, message: String(squashAtomCommandFailure(outcome)) };
+        const error = squashAtomCommandFailure(outcome);
+        return { ok: false, message: thrownErrorMessage(error, m) ?? String(error) };
       }
       return { ok: true, message: m(msg`Sent to ${{ title: threadTitle(ref) }}.`) };
     }

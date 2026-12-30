@@ -7443,6 +7443,7 @@
   ],
   "5906e2d9c2a37c35": ["'", ["name"], "' exceeds the ", ["size"], " attachment limit."],
   "b4761d662bed1fc9": "Cannot fork from the last response.",
+  "bb9e9c8119cbcf8e": "Syncing Bot assignment…",
   "7a852a806bf97a90": "Could not reach that environment through T3 Connect with this account.",
   "2cab5cc58b8bf952": "Device tool versions have not been checked.",
   "faf9a54c3da0cfa0": "Device hub",
@@ -14364,5 +14365,7 @@
   "f21066241a7f203f": "Y3 Code reads these from each agent, system-wide. Pick which agents to allow.",
   "f7f2fc0f70691901": "No known rates for this usage",
   "f344f700d2f54a65": "Unpriced",
-  "62b25b8d3ff418a2": "Update Y3 Code to transcribe on an environment."
+  "62b25b8d3ff418a2": "Update Y3 Code to transcribe on an environment.",
+  "9c5454598988cd76": "Home Chat permissions are still syncing. Try again when they’re available.",
+  "b1f73b51eeb5ec7a": "Home Chat permissions or mode changed. Review the settings before sending again."
 }

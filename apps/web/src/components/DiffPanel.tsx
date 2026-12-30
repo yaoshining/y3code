@@ -1,4 +1,5 @@
-import { T, useGT, useMessages, Var, plural, part } from "gt-react";
+import { T, msg, useGT, useMessages, Var, plural, part } from "gt-react";
+import type { BotWorkspaceContext } from "../y3-bots/botWorkspaceContext";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { FileDiffContentsLoader, FileDiffMetadata } from "@pierre/diffs";
@@ -280,15 +281,31 @@ interface DiffPanelProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
   visible: boolean;
+  botWorkspace?: BotWorkspaceContext | undefined;
 }
 
-export default function DiffPanel({
+export default function DiffPanel({ botWorkspace, ...props }: DiffPanelProps) {
+  const m = useMessages();
+  if (botWorkspace && botWorkspace.kind !== "project") {
+    return (
+      <p className="p-4 text-sm" role="status">
+        {botWorkspace.kind === "blocked"
+          ? botWorkspace.reason
+          : m(msg("This project workspace is unavailable."))}
+      </p>
+    );
+  }
+  return <WorkspaceDiffPanel {...props} workspacePath={botWorkspace?.path} />;
+}
+
+function WorkspaceDiffPanel({
   mode = "inline",
   threadRef,
   composerDraftTarget,
   workspaceMutationId,
   visible,
-}: DiffPanelProps) {
+  workspacePath,
+}: DiffPanelProps & { workspacePath: string | undefined }) {
   const gt = useGT();
   const messages = useMessages();
   const resolvedTheme = useRenderedAppearance();
@@ -347,7 +364,7 @@ export default function DiffPanel({
         }
       : null,
   );
-  const activeCwd = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
+  const activeCwd = workspacePath ?? activeThread?.worktreePath ?? activeProject?.workspaceRoot;
   const availableEditors = useAtomValue(
     serverEnvironment.configValueAtom(activeThread?.environmentId ?? null),
     (config) => config?.availableEditors,

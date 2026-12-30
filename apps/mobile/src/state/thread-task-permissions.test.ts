@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  BotId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
@@ -31,6 +32,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   grantedEnvironments: new Set<string>(),
   connectionState: "connected",
+  home: null as { id: import("@t3tools/contracts").BotId; accessScopeEpoch: number } | null,
   draft: {
     text: "Keep my draft",
     attachments: [] as DraftComposerImageAttachment[],
@@ -41,12 +43,13 @@ const state = vi.hoisted(() => ({
   serverConfig: null as ServerConfig | null,
   projection: null as OrchestrationV2ThreadProjection | null,
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
-  enqueue: vi.fn(async () => undefined),
+  enqueue: vi.fn(async (_input: unknown) => undefined),
   queuedEdit: null as QueuedRunEdit | null,
   editQueuedRun: vi.fn(),
   freshPending: false,
   compactModel: null as string | null,
   compactDueAt: "",
+  onPrepareAttachments: null as (() => void) | null,
   setFreshPending: vi.fn(),
   clearDraft: vi.fn(),
   appendAttachments: vi.fn(),
@@ -75,8 +78,10 @@ const state = vi.hoisted(() => ({
     modelSelection: { instanceId: "codex", model: "gpt-5.4" },
     runtimeMode: "full-access",
     interactionMode: "default",
+    authorityEpoch: 0,
     runtime: null,
     latestRun: null as unknown,
+    botAssigned: false,
   },
 }));
 
@@ -116,15 +121,18 @@ vi.mock("../lib/attachmentUpload", async () => {
   return {
     prepareTurnAttachments: vi.fn(
       (input: { readonly attachments: ReadonlyArray<{ readonly id: string }> }) =>
-        Effect.succeed({
-          status: "ready",
-          attachments: input.attachments.map((attachment) => ({
-            type: "image",
-            id: `uploaded-${attachment.id}`,
-            name: "shot.png",
-            mimeType: "image/png",
-            sizeBytes: 1,
-          })),
+        Effect.sync(() => {
+          state.onPrepareAttachments?.();
+          return {
+            status: "ready" as const,
+            attachments: input.attachments.map((attachment) => ({
+              type: "image" as const,
+              id: `uploaded-${attachment.id}`,
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 1,
+            })),
+          };
         }),
     ),
   };
@@ -157,6 +165,10 @@ vi.mock("@effect/atom-react", async () => {
 });
 vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => null }));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
+vi.mock("./server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { y3Bots: { homeForThread: () => () => Atom.make(state.home) } };
+});
 vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ data: undefined }) }));
 vi.mock("./session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
@@ -187,11 +199,12 @@ vi.mock("./threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     environmentThreadDetails: {
-      queueWorkflowAtom: () => Atom.make(null),
+      queueWorkflowAtom: () => Atom.make({ canPromoteToSteer: true }),
       checkpointSummariesAtom: () => Atom.make([]),
       sequenceAtom: () => Atom.make(0),
       pendingRequestsAtom: () => Atom.make(state.pendingRequests),
     },
+    isBotComposerThread: () => state.thread.botAssigned,
     threadEnvironment: {
       respondToApproval: state.approve,
       respondToUserInput: state.answer,
@@ -284,7 +297,13 @@ beforeEach(() => {
   state.questionDrafts = {};
   state.compactModel = null;
   state.compactDueAt = "";
+  state.onPrepareAttachments = null;
   state.thread.latestRun = null;
+  state.thread.botAssigned = false;
+  state.thread.id = "thread";
+  state.thread.interactionMode = "default";
+  state.thread.authorityEpoch = 0;
+  state.home = null;
   state.projection = null;
   state.serverConfig = {
     providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
@@ -308,6 +327,82 @@ beforeEach(() => {
 });
 
 describe("mobile task permissions", () => {
+  it("queues typed /clear literally for an assigned thread, without draft model, compaction or fresh context", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.pendingRequests = { approvals: [], userInputs: [] };
+    state.thread.botAssigned = true;
+    state.thread.latestRun = { runId: "prior-run", status: "completed" };
+    state.serverConfig = {
+      ...state.serverConfig!,
+      settings: { ...DEFAULT_SERVER_SETTINGS, promptSuggestionsEnabled: false },
+      environment: {
+        ...state.serverConfig!.environment,
+        capabilities: { ...state.serverConfig!.environment.capabilities, freshContext: true },
+      },
+    };
+    state.draft.text = "/clear";
+    state.draft.modelSelection = { instanceId: ProviderInstanceId.make("other"), model: "local" };
+    state.compactModel = state.thread.modelSelection.model;
+    state.freshPending = true;
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    expect(composer.modelSelection).toEqual(state.thread.modelSelection);
+    expect(composer.canSteerActiveTurn).toBe(false);
+    expect(composer.compactBeforeSend).toBeNull();
+    expect(await composer.onSendMessage("restart")).toBe("message");
+    expect(state.setFreshPending).not.toHaveBeenCalled();
+    const queued = state.enqueue.mock.calls[0]?.[0];
+    expect(queued).toMatchObject({ text: "/clear", dispatchMode: "queue" });
+    expect(queued).not.toHaveProperty("modelSelection");
+    expect(queued).not.toHaveProperty("compactBeforeSend");
+    expect(queued).not.toHaveProperty("freshContext");
+  });
+
+  it("freezes a Home submission before awaiting the approval redirect", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.thread.id = "y3-bot-home";
+    state.thread.interactionMode = "plan";
+    state.thread.authorityEpoch = 4;
+    const botId = BotId.make("atlas");
+    state.home = { id: botId, accessScopeEpoch: 6 };
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    const declined = Promise.withResolvers<boolean>();
+    const send = composer.onSendMessage(undefined, () => declined.promise);
+    state.home.accessScopeEpoch = 7;
+    state.thread.interactionMode = "default";
+    state.thread.authorityEpoch = 5;
+    declined.resolve(true);
+    expect(await send).toBe("message");
+    expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        botHomeAuthorization: {
+          botId,
+          expectedAuthorityEpoch: 4,
+          expectedAccessScopeEpoch: 6,
+          expectedInteractionMode: "plan",
+        },
+      }),
+    );
+  });
+
+  it("keeps an open queued-message edit if assignment arrives while preparing the save", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.queuedEdit = {
+      runId: RunId.make("queued"),
+      messageId: MessageId.make("queued-message"),
+      originalText: "Old text",
+      followsThreadSelection: false,
+      existingAttachments: [],
+    };
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    state.onPrepareAttachments = () => {
+      state.thread.botAssigned = true;
+    };
+    expect(await composer.onSendMessage()).toBeNull();
+    expect(state.thread.botAssigned).toBe(true);
+    expect(state.editQueuedRun).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+    expect(state.draft.text).toBe("Keep my draft");
+  });
   it("consumes an approval reply without queueing a parent message", async () => {
     state.grantedEnvironments.add("secondary");
     const composer = useThreadComposerState(NO_SIDE_CHATS);

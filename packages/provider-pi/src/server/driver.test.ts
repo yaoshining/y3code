@@ -1,9 +1,15 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -13,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -206,7 +213,9 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
     "uses Codey's release version and isolates discovery from the host's Pi directories",
     () =>
       Effect.gen(function* () {
-        const { spawner, launches } = yield* makePiSpawner();
+        const { spawner, launches } = yield* makePiSpawner({
+          state: { sessionFile: "/home/test/codey-sessions/ordinary.jsonl" },
+        });
         const instance = yield* CodeyDriver.create({
           instanceId: ProviderInstanceId.make("codey"),
           displayName: undefined,
@@ -265,7 +274,93 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
           assert.isUndefined(launch.options.env?.PI_CODING_AGENT_DIR);
           assert.isUndefined(launch.options.env?.PI_CODING_AGENT_SESSION_DIR);
         }
+        const beforeOpen = launches.length;
+        const input = {
+          threadId: ThreadId.make("ordinary-codey"),
+          providerSessionId: ProviderSessionId.make("ordinary-codey-session"),
+          modelSelection: { instanceId: instance.instanceId, model: snapshot.models[0]!.slug },
+          runtimePolicy: {
+            cwd: "/project",
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+          },
+        } as const;
+        yield* Effect.gen(function* () {
+          const runtime = yield* adapter.openSession(input);
+          const thread = yield* runtime.ensureThread(input);
+          assert.equal(
+            thread.nativeThreadRef?.nativeId,
+            "/home/test/codey-sessions/ordinary.jsonl",
+          );
+        }).pipe(Effect.scoped);
+        const ordinary = launches.slice(beforeOpen);
+        assert.isTrue(ordinary.some(({ args }) => args.includes("rpc")));
+        assert.isFalse(ordinary.some(({ args }) => args.includes("acp")));
       }),
+  );
+
+  it.effect("publishes the product release advisory without waiting for GitHub on refresh", () =>
+    Effect.gen(function* () {
+      const hostSettings = yield* TestProviderHost.TestProviderHostSettings;
+      yield* Effect.acquireRelease(
+        hostSettings.set({ ...DEFAULT_SERVER_SETTINGS, enableProviderUpdateChecks: true }),
+        () => hostSettings.set({ ...DEFAULT_SERVER_SETTINGS, enableProviderUpdateChecks: false }),
+      );
+      const { spawner } = yield* makePiSpawner();
+      const lookup = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const client = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          assert.equal(
+            request.url,
+            "https://api.github.com/repos/yaoshining/codey/releases/latest",
+          );
+          yield* Deferred.succeed(lookup, undefined);
+          yield* Deferred.await(release);
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              tag_name: "codey-v0.2.0",
+              draft: false,
+              prerelease: false,
+              assets: [{ name: "codey-0.2.0-linux-x64.tar.gz" }],
+            }),
+          );
+        }),
+      );
+      const instance = yield* CodeyDriver.create({
+        instanceId: ProviderInstanceId.make("codey-release-test"),
+        displayName: undefined,
+        environment: [],
+        enabled: true,
+        config: CodeyDriver.defaultConfig(),
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Architecture, "x64"),
+      );
+      const probed = yield* instance.snapshot.refresh;
+      assert.equal(probed.status, "ready");
+      assert.equal(probed.version, "0.1.0");
+      assert.isNull(probed.versionAdvisory?.latestVersion ?? null);
+      yield* Deferred.await(lookup);
+      const advisory = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.versionAdvisory?.latestVersion === "0.2.0"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(release, undefined);
+      const enriched = Option.getOrThrow(yield* Fiber.join(advisory));
+      assert.include(enriched.versionAdvisory, {
+        currentVersion: "0.1.0",
+        latestVersion: "0.2.0",
+        status: "behind_latest",
+        canUpdate: false,
+        canInstallVersion: false,
+      });
+      assert.isNull((yield* instance.snapshot.resolveMaintenance()).packageName);
+    }),
   );
 
   it.effect("keeps each workspace's skills and commands separate from the machine catalog", () =>
@@ -366,6 +461,101 @@ it.layer(layerTest)("Pi-family workspace discovery", (it) => {
             ["other/model", []],
             ["test/other", []],
           ],
+        );
+      }),
+  );
+});
+
+it.layer(layerTest)("Codey strict Bot startup", (it) => {
+  it.effect.each([1, 2, 3])(
+    "rejects Host Access on a v%s binary without spawning a session",
+    (version) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const executable = path.join(cwd, "codey");
+        const trace = path.join(cwd, "trace");
+        const probe = {
+          protocolVersion: 1,
+          platform: "darwin",
+          readOnlySandbox: "supported",
+          mcpIsolation: "gateway_only",
+          skillsIsolation: "allowlist_only",
+          reasons: [],
+          ...(version === 2
+            ? {
+                strictWritable: {
+                  protocolVersion: 2,
+                  sandbox: "workspace-write",
+                  backend: "darwin-seatbelt",
+                  approval: "acp_request_permission_once",
+                  approvalTools: ["edit", "write", "bash", "mcp"],
+                  mcpIsolation: "gateway_only",
+                  skillsIsolation: "allowlist_only",
+                  workerNetwork: "deny",
+                  status: "supported",
+                  runtimeModes: ["approval-required"],
+                  reasons: [],
+                },
+              }
+            : {}),
+          ...(version === 3
+            ? {
+                strictPermissions: {
+                  protocolVersion: 3,
+                  sandbox: "workspace-write",
+                  backend: "darwin-seatbelt",
+                  approval: "bounded_permission_modes",
+                  permissionSemantics: "workspace_bound",
+                  approvalTools: ["edit", "write", "bash", "mcp"],
+                  mcpIsolation: "gateway_only",
+                  skillsIsolation: "allowlist_only",
+                  workerNetwork: "deny",
+                  status: "supported",
+                  runtimeModes: ["full-access"],
+                  reasons: [],
+                },
+              }
+            : {}),
+        };
+        yield* fs.writeFileString(
+          executable,
+          `#!${process.execPath}\nconst args = process.argv.slice(2);\nrequire('node:fs').appendFileSync(${JSON.stringify(trace)}, JSON.stringify(args) + '\\n');\nif (args[1] === '--probe-bot-capabilities') process.stdout.write(${JSON.stringify(JSON.stringify(probe))});\n`,
+          { mode: 0o700 },
+        );
+        const instanceId = ProviderInstanceId.make("codey-legacy-host-test");
+        const instance = yield* CodeyDriver.create({
+          instanceId,
+          displayName: undefined,
+          environment: [],
+          enabled: true,
+          config: { ...CodeyDriver.defaultConfig(), binaryPath: executable },
+        }).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+        const botPolicy = {
+          ceiling: "full-access",
+          skills: [],
+          builtinMcp: false,
+          effectiveAccessScope: "host",
+          strictProtocol: 4,
+        } as const;
+        const failure = yield* instance.orchestrationAdapter
+          .openSession({
+            botPolicy,
+            threadId: ThreadId.make("strict-host"),
+            providerSessionId: ProviderSessionId.make("strict-host"),
+            modelSelection: { instanceId, model: "dummy" },
+            runtimePolicy: { cwd, runtimeMode: "full-access", interactionMode: "default" },
+          })
+          .pipe(Effect.scoped, Effect.flip);
+        assert.propertyVal(failure.cause, "reason", "host_access_unsupported");
+        assert.deepEqual(
+          (yield* fs.readFileString(trace))
+            .trim()
+            .split("\n")
+            .map((line): string[] => JSON.parse(line))
+            .filter(([command]) => command !== "--version"),
+          [["acp", "--probe-bot-capabilities"]],
         );
       }),
   );

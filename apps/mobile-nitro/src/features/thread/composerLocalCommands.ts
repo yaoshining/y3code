@@ -119,6 +119,7 @@ export function useComposerLocalCommands(
               ? m(msg("Available once the thread's worktree is set up."))
               : null;
   return {
+    botControlled: picks.botControlled,
     provider,
     modelSelection: picks.selection,
     runtimeMode: picks.runtimeMode,
@@ -126,6 +127,7 @@ export function useComposerLocalCommands(
     handlesFork,
     forkLatest: forkTarget && !busy ? forkLatest : undefined,
     offersFreshSession:
+      !picks.botControlled &&
       hasThread &&
       !editingQueuedMessage &&
       shell?.latestRun != null &&

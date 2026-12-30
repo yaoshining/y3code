@@ -1,7 +1,11 @@
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { trimMessageText } from "@t3tools/shared/model";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  errorDisplayMessage,
+  wasBotHomeAuthorizationChanged,
+} from "@t3tools/client-runtime/errors";
+import { BOT_HOME_AUTHORIZATION_CHANGED } from "@t3tools/client-runtime/state/y3Bots";
 import * as Dialog from "../components/ui/Dialog";
 import {
   type EnvironmentProject,
@@ -58,7 +62,7 @@ import {
 } from "./pending-thread-creation";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentProjects } from "./projects";
-import { environmentServerConfigsAtom, serverEnvironment } from "./server";
+import { environmentServerConfigsAtom, serverEnvironment, y3Bots } from "./server";
 import { uploadComposerAttachmentShared } from "./composer-attachment-uploads";
 import { gitEnvironment } from "./git";
 import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
@@ -83,6 +87,10 @@ import {
   type ThreadOutboxFailureAction,
 } from "./thread-outbox-model";
 import { environmentThreadShells, threadEnvironment, threadFamilies } from "./threads";
+import {
+  hasBotExecutionAuthority,
+  isBotOriginatedThread,
+} from "@t3tools/client-runtime/state/composer-dispatch";
 import {
   appendComposerDraftAttachments,
   composerDraftsAtom,
@@ -230,6 +238,7 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
       "flush-drafts",
       "remove-recovered",
       "remove-restored",
+      "reject-home-authorization",
     ]),
     messageId: Schema.String,
     cause: Schema.Defect(),
@@ -813,6 +822,7 @@ export function createThreadOutboxDelivery(): {
   // Targets the shell may have left out hold their thread family until they leave the queue, so
   // the row stays readable through dispatch.
   const familyMounts = new Map<MessageId, () => void>();
+  const rejectedHomeMessages = new Set<MessageId>();
   const blockedRecoveries = new Map<
     MessageId,
     { readonly message: QueuedThreadMessage; readonly unsubscribe: () => void }
@@ -872,6 +882,25 @@ export function createThreadOutboxDelivery(): {
     blockedRecoveries.set(queuedMessage.messageId, { message: queuedMessage, unsubscribe });
   });
 
+  const restoreHomeMessage = Effect.fn("ThreadOutbox.restoreHomeMessage")(function* (
+    message: QueuedThreadMessage,
+    m: M,
+    revision = threadOutboxRevision(message.messageId),
+  ) {
+    let rejected = message;
+    if (!message.homeAuthorizationRejected) {
+      rejectedHomeMessages.add(message.messageId);
+      rejected = { ...message, homeAuthorizationRejected: true };
+      // Retry recovery, not dispatch, if a draft or outbox write fails.
+      const updated = yield* storage("reject-home-authorization", message.messageId, () =>
+        updateThreadOutboxMessage(rejected, revision),
+      ).pipe(Effect.catch(() => retryDelivery));
+      if (!updated) return yield* retryDelivery;
+      rejectedHomeMessages.delete(message.messageId);
+    }
+    return yield* restoreQueuedMessage(rejected, m(BOT_HOME_AUTHORIZATION_CHANGED));
+  });
+
   const sendQueuedMessage = Effect.fn("ThreadOutbox.sendQueuedMessage")(function* (
     queuedMessage: QueuedThreadMessage,
     thread: EnvironmentThreadShell,
@@ -880,12 +909,26 @@ export function createThreadOutboxDelivery(): {
     const hasAccess = () =>
       readEnvironmentScope(queuedMessage.environmentId, AuthOrchestrationOperateScope);
     if (!hasAccess()) return;
+    const homeAuthorization = queuedMessage.botHomeAuthorization;
+    if (
+      queuedMessage.homeAuthorizationRejected ||
+      rejectedHomeMessages.has(queuedMessage.messageId) ||
+      (homeAuthorization === undefined && isBotOriginatedThread(thread.id))
+    ) {
+      return yield* restoreHomeMessage(queuedMessage, initialMessages);
+    }
     const serverConfig = appAtomRegistry.get(
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!serverConfig) return yield* retryDelivery;
-    const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
-    if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
+    const botControlled = hasBotExecutionAuthority(thread.id, thread.botAssigned === true);
+    const settings = botControlled
+      ? thread
+      : resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
+    if (
+      !botControlled &&
+      isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)
+    ) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
         settings.modelSelection,
@@ -900,7 +943,7 @@ export function createThreadOutboxDelivery(): {
       settings.runtimeMode,
       initialMessages,
     );
-    if (runtimeModeDenial !== undefined) {
+    if (!botControlled && runtimeModeDenial !== undefined) {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
     }
 
@@ -981,7 +1024,10 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return yield* retryDelivery;
-    if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, thread.projectId)) {
+    if (
+      !botControlled &&
+      isModelSelectionUnavailable(currentConfig, settings.modelSelection, thread.projectId)
+    ) {
       const { title, detail } = describeUnavailableModelSelection(
         currentConfig,
         settings.modelSelection,
@@ -990,12 +1036,10 @@ export function createThreadOutboxDelivery(): {
       );
       return yield* restoreQueuedMessage(persistedMessage, `${title}. ${detail}`);
     }
-    const sendSettings = resolveQueuedThreadSettings(
-      queuedMessage,
-      settings,
-      currentConfig.providers,
-    );
-    if (queuedMessage.compactBeforeSend === true) {
+    const sendSettings = botControlled
+      ? thread
+      : resolveQueuedThreadSettings(queuedMessage, settings, currentConfig.providers);
+    if (!botControlled && queuedMessage.compactBeforeSend === true) {
       if (!hasAccess()) return;
       // Queued, since steering a running turn with a compaction is rejected.
       const compactionResult = yield* deliveryCommand(threadEnvironment.startTurn, {
@@ -1052,19 +1096,37 @@ export function createThreadOutboxDelivery(): {
           ),
           attachments: prepared.attachments,
         },
-        modelSelection: sendSettings.modelSelection,
+        ...(botControlled ? {} : { modelSelection: sendSettings.modelSelection }),
+        ...(thread.botAssigned === true ? { botAssigned: true } : {}),
+        ...(homeAuthorization
+          ? {
+              expectedAuthorityEpoch: homeAuthorization.expectedAuthorityEpoch,
+              botHomeAuthorization: homeAuthorization,
+            }
+          : {}),
         titleSeed: deriveThreadTitleSeed(
           { text: queuedMessage.text, attachments: queuedMessage.attachments },
           m,
         ),
         runtimeMode: sendSettings.runtimeMode,
-        interactionMode: sendSettings.interactionMode,
+        interactionMode: homeAuthorization?.expectedInteractionMode ?? sendSettings.interactionMode,
         createdAt: queuedMessage.createdAt,
-        dispatchMode: queuedMessage.dispatchMode ?? "start",
-        ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        dispatchMode: botControlled ? "queue" : (queuedMessage.dispatchMode ?? "start"),
+        ...(!botControlled && queuedMessage.freshContext ? { freshContext: true } : {}),
         resendAfterSocketLoss: false,
       },
     });
+    if (
+      AsyncResult.isFailure(deliveryResult) &&
+      wasBotHomeAuthorizationChanged(Cause.squash(deliveryResult.cause))
+    ) {
+      y3Bots.refreshHomeAuthorization(
+        queuedMessage.environmentId,
+        homeAuthorization?.botId,
+        appAtomRegistry,
+      );
+      return yield* restoreHomeMessage(persistedMessage, m, deliveryRevision);
+    }
     if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return;
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn", m);
     if (failure?.action === "retry") {

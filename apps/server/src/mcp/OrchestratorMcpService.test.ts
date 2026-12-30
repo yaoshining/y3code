@@ -1223,8 +1223,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   listAppOwnedChildThreadIds: () => Effect.succeed([]),
                   delegatedTaskResultPending: () => Effect.succeed(false),
                   stopDelegatedTasks: () => Effect.void,
-                  cancelDelegatedTask: ({ command }) =>
-                    Ref.update(dispatched, (commands) => [...commands, command]),
+                  cancelDelegatedTask: (input) =>
+                    input.exactRun
+                      ? Effect.die("Unexpected Bot worker cancellation")
+                      : Ref.update(dispatched, (commands) => [...commands, input.command]),
                   // The orchestrator's subagent.stop repair is covered in ThreadStop.test.ts.
                   dispatch: (command) =>
                     Ref.update(dispatched, (commands) => [...commands, command]).pipe(
@@ -1307,10 +1309,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                     ),
                   ),
                 stopDelegatedTasks: () => Effect.void,
-                cancelDelegatedTask: ({ command, stopDescendants }) =>
-                  stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
-                    Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
-                  ),
+                cancelDelegatedTask: (input) =>
+                  input.exactRun
+                    ? Effect.die("Unexpected Bot worker cancellation")
+                    : input
+                        .stopDescendants(() => Effect.die("No remote descendants in this test"))
+                        .pipe(
+                          Effect.andThen(
+                            Ref.update(dispatched, (commands) => [...commands, input.command]),
+                          ),
+                        ),
               }),
           }),
         ),
@@ -1380,10 +1388,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                     ),
                   ),
                 stopDelegatedTasks: () => Effect.void,
-                cancelDelegatedTask: ({ command, stopDescendants }) =>
-                  stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
-                    Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
-                  ),
+                cancelDelegatedTask: (input) =>
+                  input.exactRun
+                    ? Effect.die("Unexpected Bot worker cancellation")
+                    : input
+                        .stopDescendants(() => Effect.die("No remote descendants in this test"))
+                        .pipe(
+                          Effect.andThen(
+                            Ref.update(dispatched, (commands) => [...commands, input.command]),
+                          ),
+                        ),
               }),
           }),
         ),
@@ -1535,10 +1549,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   Ref.update(dispatched, (commands) => [...commands, command]).pipe(
                     Effect.as(emptyDispatchResult),
                   ),
-                cancelDelegatedTask: ({ command, stopDescendants }) =>
-                  stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
-                    Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
-                  ),
+                cancelDelegatedTask: (input) =>
+                  input.exactRun
+                    ? Effect.die("Unexpected Bot worker cancellation")
+                    : input
+                        .stopDescendants(() => Effect.die("No remote descendants in this test"))
+                        .pipe(
+                          Effect.andThen(
+                            Ref.update(dispatched, (commands) => [...commands, input.command]),
+                          ),
+                        ),
                 stopDelegatedTasks: () =>
                   Effect.gen(function* () {
                     const limit = yield* DispatchModeLimit;

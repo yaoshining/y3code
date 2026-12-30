@@ -81,6 +81,7 @@ interface PackageNoticeOverrideConfigEntry {
   readonly license?: string;
   readonly name?: string;
   readonly noticeFile?: string;
+  readonly packageNoticeFile?: string;
   readonly repositoryUrl?: string;
   readonly sourceUrl?: string;
   readonly version?: string;
@@ -263,6 +264,7 @@ function decodePackageOverrides(value: unknown): ReadonlyArray<PackageNoticeOver
     const version = readOptionalString(entry, "version", context);
     const license = readOptionalString(entry, "license", context);
     const noticeFile = readOptionalString(entry, "noticeFile", context);
+    const packageNoticeFile = readOptionalString(entry, "packageNoticeFile", context);
     const generatedNotice =
       entry.generatedNotice === undefined
         ? undefined
@@ -270,13 +272,20 @@ function decodePackageOverrides(value: unknown): ReadonlyArray<PackageNoticeOver
     const generatedNotices = decodeGeneratedNotices(entry.generatedNotices, context);
     if (
       Number(noticeFile !== undefined) +
+        Number(packageNoticeFile !== undefined) +
         Number(generatedNotice !== undefined) +
         Number(generatedNotices !== undefined) >
       1
     ) {
       throw new Error(
-        `${context} can define only one of "noticeFile", "generatedNotice", or "generatedNotices".`,
+        `${context} can define only one of "noticeFile", "packageNoticeFile", "generatedNotice", or "generatedNotices".`,
       );
+    }
+    if (
+      packageNoticeFile !== undefined &&
+      NodePath.basename(packageNoticeFile) !== packageNoticeFile
+    ) {
+      throw new Error(`${context} packageNoticeFile must name a file in the package root.`);
     }
     const sourceUrl = readOptionalString(entry, "sourceUrl", context);
     return {
@@ -285,6 +294,7 @@ function decodePackageOverrides(value: unknown): ReadonlyArray<PackageNoticeOver
       ...(version !== undefined ? { version } : {}),
       ...(license !== undefined ? { license } : {}),
       ...(noticeFile !== undefined ? { noticeFile } : {}),
+      ...(packageNoticeFile !== undefined ? { packageNoticeFile } : {}),
       ...(generatedNotice !== undefined ? { generatedNotices: [generatedNotice] } : {}),
       ...(generatedNotices !== undefined ? { generatedNotices } : {}),
       ...(sourceUrl !== undefined ? { sourceUrl } : {}),
@@ -883,12 +893,15 @@ async function packageEntry(
   }
 
   const repositoryKey = repositoryNoticeKey(collected.packageJson, license);
+  const noticePath = override?.noticeFile
+    ? NodePath.resolve(configDirectory, override.noticeFile)
+    : override?.packageNoticeFile
+      ? NodePath.join(collected.packageRoot, override.packageNoticeFile)
+      : undefined;
   const noticeText = override?.generatedNotices
     ? await generatedNoticeText(override.generatedNotices, configDirectory)
-    : override?.noticeFile
-      ? (
-          await NodeFSP.readFile(NodePath.resolve(configDirectory, override.noticeFile), "utf8")
-        ).trim()
+    : noticePath
+      ? (await NodeFSP.readFile(noticePath, "utf8")).trim()
       : ((await packageNoticeText(collected.packageRoot, packageNotices)) ??
         (repositoryKey ? repositoryNotices.get(repositoryKey) : undefined));
   if (!noticeText) {

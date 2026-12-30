@@ -48,6 +48,12 @@ import {
 } from "../lib/archivedThreadsState";
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
+import { unassignFirstLabel } from "../lib/chatThreadActions";
+import {
+  genericThreadDeleteBlockLabel,
+  readBotControlledThread,
+  readGenericThreadDeleteBlock,
+} from "../y3-bots/state";
 import { readLocalApi } from "../localApi";
 import {
   readDelegatedUnderParent,
@@ -471,6 +477,8 @@ export function useThreadActions() {
   };
 
   const archiveThread = async (target: ScopedThreadRef, opts: { onArchived?: () => void } = {}) => {
+    if (readBotControlledThread(target))
+      return AsyncResult.failure(Cause.fail(new Error(m(unassignFirstLabel))));
     const resolved = resolveThreadTarget(target);
     if (!resolved) return AsyncResult.success(undefined);
     const { thread, threadRef } = resolved;
@@ -531,12 +539,36 @@ export function useThreadActions() {
     return archiveResult;
   };
 
+  function checkDeleteSelection(targets: readonly ScopedThreadRef[]) {
+    for (const target of targets) {
+      const block = readGenericThreadDeleteBlock(target);
+      if (block)
+        return AsyncResult.failure(Cause.fail(new Error(genericThreadDeleteBlockLabel(block, m))));
+      const failure = threadOperationFailure(target, m);
+      if (failure) return failure;
+    }
+    return null;
+  }
+
   const deleteThread = async (
     target: ScopedThreadRef,
-    opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
+    opts: {
+      deletedThreadKeys?: ReadonlySet<string>;
+      deleteSelection?: readonly ScopedThreadRef[];
+    } = {},
   ) => {
-    const permissionFailure = threadOperationFailure(target, m);
-    if (permissionFailure) return permissionFailure;
+    const selection = opts.deleteSelection ?? [target];
+    function submitDelete(ref: ScopedThreadRef) {
+      return Promise.resolve(
+        checkDeleteSelection(selection) ??
+          deleteThreadMutation({
+            environmentId: ref.environmentId,
+            input: { threadId: ref.threadId },
+          }),
+      );
+    }
+    const blocked = checkDeleteSelection(selection);
+    if (blocked) return blocked;
     const liveResolved = resolveThreadTarget(target);
     const archivedThread = liveResolved === null ? readArchivedThreadShell(target) : null;
     const resolved =
@@ -556,10 +588,7 @@ export function useThreadActions() {
         });
         if (family._tag === "Success") threads = [...family.value.threads];
       }
-      const result = await deleteThreadMutation({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId },
-      });
+      const result = await submitDelete(target);
       if (result._tag === "Success") {
         for (const ref of [
           target,
@@ -744,6 +773,8 @@ export function useThreadActions() {
       shouldDeleteWorktree = confirmationResult.value;
     }
 
+    const newlyBlocked = checkDeleteSelection(selection);
+    if (newlyBlocked) return newlyBlocked;
     if (thread.runtime !== null) {
       await stopThreadSession({
         environmentId: threadRef.environmentId,
@@ -770,10 +801,7 @@ export function useThreadActions() {
     const stopWatchingHistory = router.history.subscribe(({ action }) => {
       if (action.type !== "REPLACE") navigatedDuringDelete = true;
     });
-    const deleteResult = await deleteThreadMutation({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
-    }).finally(stopWatchingHistory);
+    const deleteResult = await submitDelete(threadRef).finally(stopWatchingHistory);
     if (deleteResult._tag === "Failure") {
       return deleteResult;
     }
@@ -1214,8 +1242,8 @@ export function useThreadActions() {
   };
 
   const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
-    const permissionFailure = threadOperationFailure(target, m);
-    if (permissionFailure) return permissionFailure;
+    const failure = checkDeleteSelection([target]);
+    if (failure) return failure;
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);
 
@@ -1248,6 +1276,7 @@ export function useThreadActions() {
     archiveThread,
     unarchiveThread,
     deleteThread,
+    checkDeleteSelection,
     confirmAndDeleteThread,
     settleThread,
     unsettleThread,

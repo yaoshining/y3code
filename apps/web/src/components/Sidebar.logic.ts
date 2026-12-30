@@ -821,6 +821,7 @@ export async function deleteSelectedThreadEntries<
   TEntry extends { readonly threadKey: string },
 >(input: {
   entries: readonly TEntry[];
+  stopOnFailure?: boolean;
   delete: (
     entry: TEntry,
     deletedThreadKeys: ReadonlySet<string>,
@@ -835,6 +836,7 @@ export async function deleteSelectedThreadEntries<
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) break;
       firstFailure ??= result;
+      if (input.stopOnFailure) break;
       continue;
     }
     deletedThreadKeys.add(entry.threadKey);

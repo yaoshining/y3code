@@ -66,6 +66,7 @@ interface RightPanelActionsInput {
   readonly embedded: boolean;
   /** The thread has a diff to show: a Git folder, or turns that changed tracked repositories. */
   readonly diffAvailable: boolean;
+  readonly workspaceAllowsDiff: boolean;
   readonly browserAvailable: boolean;
   readonly canOperatePreview: boolean;
   readonly diffOpen: boolean;
@@ -106,6 +107,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     isServerThread,
     embedded,
     diffAvailable,
+    workspaceAllowsDiff,
     browserAvailable,
     canOperatePreview,
     diffOpen,
@@ -125,7 +127,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const view = useOwnerWindow();
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const onToggleDiff = () => {
-    if (!activeThreadRef) return false;
+    if (!activeThreadRef || !workspaceAllowsDiff) return false;
     const { byThreadKey, open, close } = useRightPanelStore.getState();
     const { surfaces } = selectThreadRightPanelState(byThreadKey, activeThreadRef);
     // Without a Git diff, only a retained tool-call diff still has something to show.
@@ -208,7 +210,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const openFileSurfaceStable = useStableCallback(openFileSurface);
   const keepFileSurface = (relativePath: string) => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || !activeProject) return;
     useRightPanelStore.getState().keepFile(activeThreadRef, relativePath);
   };
   const keepFileSurfaceStable = useStableCallback(keepFileSurface);
@@ -327,6 +329,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const moveRightPanelSurfacesStable = useStableCallback(moveRightPanelSurfaces);
   const copyRightPanelFilePath = (relativePath: string) => {
+    if (!activeProject) return;
     const cwd = gitCwd ?? activeProjectCwd;
     const clipboardPath = formatFilePathForClipboard(
       cwd ? resolveWorkspaceFilePath(relativePath, cwd) : relativePath,
@@ -351,7 +354,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const addPullRequestSurfaceStable = useStableCallback(addPullRequestSurface);
   const onOpenToolDiffStable = useStableCallback((target: ToolCallDiffTarget) => {
-    if (!isServerThread || !activeThreadRef) return;
+    if (!workspaceAllowsDiff || !isServerThread || !activeThreadRef) return;
     useDiffPanelStore.getState().selectToolCall(activeThreadRef, target);
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();

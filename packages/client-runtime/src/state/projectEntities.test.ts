@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, type ServerConfig } from "@t3tools/contracts";
+import {
+  BOT_BACKING_PROJECT_PREFIX,
+  EnvironmentId,
+  ProjectId,
+  type OrchestrationV2ShellSnapshot,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
@@ -6,13 +12,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import { createEnvironmentProjectAtoms } from "./projectEntities.ts";
 import { v2Project, v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
+import { applyShellStreamEvents } from "./shellReducer.ts";
 
 const environmentId = EnvironmentId.make("local");
 const remoteEnvironmentId = EnvironmentId.make("remote");
 
 function makeHarness(withConfig = true) {
   const snapshotAtom = Atom.family((_environmentId: EnvironmentId) =>
-    Atom.make({
+    Atom.make<OrchestrationV2ShellSnapshot>({
       ...v2ShellSnapshot,
       projects: [
         { ...v2Project, title: "No project" },
@@ -53,6 +60,38 @@ function makeHarness(withConfig = true) {
   });
   return { registry: AtomRegistry.make(), projects, configAtom, snapshotAtom, catalogValueAtom };
 }
+
+it("indexes a backing project by ref after live sync and refresh without listing it", () => {
+  const harnesses = [makeHarness(), makeHarness(), makeHarness()];
+  const backing = {
+    ...v2Project,
+    id: ProjectId.make(`${BOT_BACKING_PROJECT_PREFIX}atlas`),
+    workspaceRoot: "/private/atlas",
+  };
+  const ref = { environmentId, projectId: backing.id };
+  try {
+    for (const [index, { registry, projects, snapshotAtom }] of harnesses.entries()) {
+      const atom = snapshotAtom(environmentId);
+      const prior = registry.get(atom);
+      const ordinary = registry.get(projects.projectsAtom);
+      expect(registry.get(projects.projectAtom(ref))).toBeNull();
+      const sequence = prior.snapshotSequence + 1;
+      registry.set(
+        atom,
+        index < 2
+          ? applyShellStreamEvents(prior, [{ kind: "project.updated", sequence, project: backing }])
+          : { ...prior, snapshotSequence: sequence, projects: [...prior.projects, backing] },
+      );
+      expect(registry.get(projects.projectAtom(ref))).toMatchObject({
+        id: backing.id,
+        workspaceRoot: backing.workspaceRoot,
+      });
+      expect(registry.get(projects.projectsAtom)).toBe(ordinary);
+    }
+  } finally {
+    for (const { registry } of harnesses) registry.dispose();
+  }
+});
 
 describe("project scratch identity", () => {
   it("updates a loaded project when config arrives, preserving unrelated projects and snapshots", () => {

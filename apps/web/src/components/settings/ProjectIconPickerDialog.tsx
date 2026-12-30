@@ -222,12 +222,14 @@ function EmojiPane({
   onDraftChange,
   onPickedEmojiChange,
   onKeyDown,
+  validateEmoji = firstEmoji,
 }: {
   readonly draft: ProjectIconDraft;
   readonly pickedEmoji: string;
   readonly onDraftChange: (draft: ProjectIconDraft) => void;
   readonly onPickedEmojiChange: (emoji: string) => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
+  readonly validateEmoji?: (value: string) => string | null;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -277,14 +279,14 @@ function EmojiPane({
           value={customEmoji}
           aria-label={gt`Custom emoji`}
           placeholder={gt`Paste an emoji`}
-          aria-invalid={customEmoji.trim() !== "" && firstEmoji(customEmoji) === null}
+          aria-invalid={customEmoji.trim() !== "" && validateEmoji(customEmoji) === null}
           autoComplete="off"
           onChange={(event) => {
             const value = event.currentTarget.value;
             setCustomEmoji(value);
             onDraftChange({
               ...draft,
-              emoji: value.trim() ? (firstEmoji(value) ?? value) : pickedEmoji,
+              emoji: value.trim() ? (validateEmoji(value) ?? value) : pickedEmoji,
             });
           }}
           onKeyDown={onKeyDown}
@@ -305,12 +307,23 @@ export function ProjectIconPicker({
   onDraftChange,
   preview,
   onEnter,
+  extraModes,
+  validateEmoji,
+  validateMonogram = isValidProjectMonogram,
 }: {
   readonly draft: ProjectIconDraft;
   readonly savedIcon: string | null;
   readonly onDraftChange: (draft: ProjectIconDraft) => void;
   readonly preview: ReactNode;
   readonly onEnter?: () => void;
+  readonly extraModes?: {
+    readonly value: string | null;
+    readonly choices: ReadonlyArray<{ value: string; label: string }>;
+    readonly onChange: (value: string | null) => void;
+    readonly content: ReactNode;
+  };
+  readonly validateEmoji?: (value: string) => string | null;
+  readonly validateMonogram?: (value: string) => boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -319,9 +332,7 @@ export function ProjectIconPicker({
   const [pickedEmoji, setPickedEmoji] = useState(() =>
     PROJECT_EMOJIS.some((option) => option.emoji === draft.emoji) ? draft.emoji : "",
   );
-  const validMonogram = isValidProjectMonogram(
-    draft.letters.normalize("NFKC").trim().toUpperCase(),
-  );
+  const validMonogram = validateMonogram(draft.letters.normalize("NFKC").trim().toUpperCase());
   const enterKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (
       !onEnter ||
@@ -340,12 +351,18 @@ export function ProjectIconPicker({
       <ToggleGroup
         aria-label={gt`Icon type`}
         variant="segmented"
-        className="w-full *:flex-1"
-        value={[draft.mode]}
+        className={cn("w-full *:flex-1", extraModes && "flex-wrap")}
+        value={[extraModes?.value ?? draft.mode]}
         onValueChange={(next) => {
           const mode = next[0];
           if (mode === "lucide" || mode === "emoji" || mode === "monogram") {
+            extraModes?.onChange(null);
             onDraftChange({ ...draft, mode });
+          } else if (
+            mode !== undefined &&
+            extraModes?.choices.some(({ value }) => value === mode)
+          ) {
+            extraModes.onChange(mode);
           }
         }}
       >
@@ -358,9 +375,15 @@ export function ProjectIconPicker({
         <Toggle value="monogram">
           <T>Monogram</T>
         </Toggle>
+        {extraModes?.choices.map(({ value, label }) => (
+          <Toggle key={value} value={value}>
+            {label}
+          </Toggle>
+        ))}
       </ToggleGroup>
 
-      {draft.mode !== "emoji" ? (
+      {extraModes?.value ? extraModes.content : null}
+      {!extraModes?.value && draft.mode !== "emoji" ? (
         <div>
           <PickerSectionLabel>
             <T>Color</T>
@@ -389,7 +412,7 @@ export function ProjectIconPicker({
         </div>
       ) : null}
 
-      {draft.mode === "lucide" ? (
+      {extraModes?.value ? null : draft.mode === "lucide" ? (
         <LucideIconPane draft={draft} savedIcon={savedIcon} onDraftChange={onDraftChange} />
       ) : draft.mode === "emoji" ? (
         <EmojiPane
@@ -398,6 +421,7 @@ export function ProjectIconPicker({
           onDraftChange={onDraftChange}
           onPickedEmojiChange={setPickedEmoji}
           onKeyDown={enterKeyDown}
+          {...(validateEmoji ? { validateEmoji } : {})}
         />
       ) : (
         <div className="space-y-1.5">

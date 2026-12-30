@@ -19,6 +19,9 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     readonly providerMessage: OrchestrationV2ConversationMessage;
     readonly manualResume: boolean;
     readonly session: ProviderAdapterSessionRuntime;
+    readonly projectMessage?: (
+      message: Pick<OrchestrationV2ConversationMessage, "id" | "threadId" | "text" | "context">,
+    ) => Effect.Effect<string | undefined, import("@t3tools/contracts").Y3BotsError>;
   }) {
     const { attempt, providerMessage } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -54,20 +57,30 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
-    const promptText = promptMessages
-      .map((part, index) => {
+    const promptParts = yield* Effect.forEach(promptMessages, (part, index) =>
+      Effect.gen(function* () {
+        const projected =
+          input.projectMessage === undefined
+            ? undefined
+            : yield* input.projectMessage({
+                ...part,
+                threadId: providerMessage.threadId,
+                id: "messageId" in part ? part.messageId : part.id,
+              });
         const text = withMessageSenderNote(
           part,
-          projectComposerContextForProvider({
-            text: part.text,
-            records: part.context?.records ?? [],
-          }),
+          projected ??
+            projectComposerContextForProvider({
+              text: part.text,
+              records: part.context?.records ?? [],
+            }),
         );
         return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
           ? `User message:\n${text}`
           : text;
-      })
-      .join("\n\n");
+      }),
+    );
+    const promptText = promptParts.join("\n\n");
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,

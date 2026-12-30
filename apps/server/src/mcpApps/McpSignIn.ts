@@ -730,7 +730,10 @@ const make = Effect.gen(function* () {
       .signOut(server)
       .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
     // Open relays end, so each routed agent's next call finds no sign-in and asks for one.
-    if (Option.isSome(gateway)) yield* gateway.value.serverChanged(input.server);
+    if (Option.isSome(gateway))
+      yield* gateway.value
+        .serverChanged(input.server)
+        .pipe(Effect.mapError((error) => fail(input.server, error.message)));
   });
 
   /** Whether two configs of a server reach the same address once `${NAME}` references expand. */
@@ -811,7 +814,10 @@ const make = Effect.gen(function* () {
           ),
         );
       }
-      if (Option.isSome(gateway)) yield* gateway.value.serverChanged(input.name);
+      if (Option.isSome(gateway))
+        yield* gateway.value
+          .serverChanged(input.name)
+          .pipe(Effect.mapError((error) => fail(input.name, error.message)));
     }
     if (input.threadId === undefined || after?.type !== "http" || Option.isNone(settings)) return;
     // The server this thread reaches under that name, a project's own one included: only the one

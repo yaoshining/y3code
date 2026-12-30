@@ -1,4 +1,9 @@
-import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type ContextMenuItem,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import { useEnvironmentScope } from "../state/session";
 import {
   ArchiveIcon,
   CheckIcon,
@@ -26,6 +31,8 @@ import {
 } from "lucide-react";
 
 import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
+import { useAssignedModelMenu } from "../y3-bots/BotThreadAssignmentDialog";
+import { useGenericThreadDeleteBlock } from "../y3-bots/state";
 import {
   ADDON_ICON_CLASS,
   ITEM_ICON_CLASS,
@@ -75,7 +82,13 @@ export function useCommandPaletteThreadActions(input: {
   readonly projectCwd: string | null;
 }): Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> {
   const { readMenu } = useThreadActionMenu({ ...input, canShareWithGuest: false });
-  const menu = readMenu();
+  const deleteBlock = useGenericThreadDeleteBlock(input.threadRef);
+  const canOperate = useEnvironmentScope(
+    input.threadRef?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
+  const modelMenu = useAssignedModelMenu(input.threadRef);
+  const menu = readMenu(undefined, deleteBlock, canOperate, modelMenu);
   if (!menu) return [];
 
   const toPaletteItem = (

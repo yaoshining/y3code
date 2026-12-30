@@ -1,3 +1,14 @@
+import { BotMcpServerCompatibility, Y3BotsError } from "@t3tools/contracts";
+import { BotExecutionBridge, isBotThread } from "../y3-bots/BotExecutionBridge.ts";
+import { botMcpCompatibilityError } from "../y3-bots/BotMcpCompatibility.ts";
+import { isExternalBotMcp } from "@t3tools/y3-bots/permissions";
+import {
+  botSkillReauthorizationMessage,
+  selectBotSkills,
+  verifyBotSkillPin,
+} from "../y3-bots/BotSkillAuthorizations.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { StrictBotMcp } from "../mcp/AgentMcpServers.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -65,6 +76,8 @@ import {
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { detachedAcpGroupExited } from "../process/agentScope.ts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
@@ -88,6 +101,10 @@ import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  CodeyBotPermissionFence,
+  CodeyBotProcessJournal,
+} from "@t3tools/provider-pi/server/driver";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   endOrphanedNativeSubagent,
@@ -190,6 +207,29 @@ const activeTurnItemStatuses: ReadonlyArray<OrchestrationV2TurnItem["status"]> =
   "waiting",
 ];
 
+export class BotMcpSessionPolicyError extends Schema.TaggedError<BotMcpSessionPolicyError>()(
+  "BotMcpSessionPolicyError",
+  {
+    cause: Schema.Defect(),
+    mcpIssues: Schema.optionalKey(Schema.Array(BotMcpServerCompatibility)),
+  },
+) {
+  override get message() {
+    return (
+      this.mcpIssues?.map(({ name, reason }) => `${name}: ${reason}`).join(", ") ??
+      (typeof this.cause === "string" ? this.cause : "Could not enforce the Bot MCP policy.")
+    );
+  }
+}
+const isY3BotsError = Schema.is(Y3BotsError);
+const botMcpSessionPolicyError = (cause: unknown) =>
+  new BotMcpSessionPolicyError({
+    cause,
+    ...(isY3BotsError(cause) && cause.mcpIssues !== undefined
+      ? { mcpIssues: cause.mcpIssues }
+      : {}),
+  });
+
 export class ProviderSessionOpenError extends Schema.TaggedError<ProviderSessionOpenError>()(
   "ProviderSessionOpenError",
   {
@@ -202,6 +242,8 @@ export class ProviderSessionOpenError extends Schema.TaggedError<ProviderSession
     return `Failed to open provider instance ${this.instanceId} session ${this.providerSessionId}.`;
   }
 }
+
+const isProviderSessionOpenError = Schema.is(ProviderSessionOpenError);
 
 export class ProviderSessionLookupError extends Schema.TaggedError<ProviderSessionLookupError>()(
   "ProviderSessionLookupError",
@@ -273,6 +315,7 @@ export interface ProviderSessionManagerV2Shape {
     readonly resumeFromSession?: OrchestrationV2ProviderSession;
     readonly initialNativeThreadId?: string;
     readonly initialProviderItemIdentityVersion?: 2;
+    readonly botPermissionEpoch?: number;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterSessionRuntime, ProviderSessionManagerV2Error>;
   /** Refuses, before any workspace change, a session `open` would refuse for its driver. */
   readonly checkCompatible: (input: {
@@ -298,6 +341,10 @@ export interface ProviderSessionManagerV2Shape {
     readonly reason: ProviderSessionReleaseReason;
     readonly detail?: string;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
+  readonly recreateBotSession: (
+    threadId: ThreadId,
+    options?: { readonly retry?: boolean },
+  ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly detach: (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly threadId: ThreadId;
@@ -363,6 +410,14 @@ export class ProviderSessionManagerV2 extends Context.Service<
 
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
+  readonly botPolicyFingerprint?: string;
+  readonly botPermissionEpoch?: number;
+  readonly botTeardown?: {
+    readonly threadId: ThreadId;
+    readonly done: Deferred.Deferred<boolean>;
+    readonly close: Effect.Effect<Option.Option<Exit.Exit<void>>>;
+    readonly retry: Effect.Effect<boolean>;
+  };
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
@@ -529,6 +584,8 @@ export const layerWithOptions = (
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+      const bots = yield* BotExecutionBridge;
+      const botCatalog = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
@@ -599,14 +656,26 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => "off" as const),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
-          if (Option.isNone(serverSettings))
+        function* (
+          threadId: ThreadId,
+          strict: boolean,
+          launch?: {
+            readonly providerSessionId: string;
+            readonly modelSelection: ModelSelection;
+            readonly cwd: string | null;
+          },
+        ) {
+          const denied = () =>
+            new Y3BotsError({ code: "unavailable", reason: "bot_mcp_gateway_unavailable" });
+          if (Option.isNone(serverSettings)) {
+            if (strict) return yield* denied();
             return {
               mcpProject: undefined,
               browser: true,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
             };
+          }
           let settingsRead: ServerSettingsValue | undefined;
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
@@ -620,6 +689,72 @@ export const layerWithOptions = (
                 ).flatMap(([name, config]) => (config.transport ? [name] : [])),
               ),
             };
+            if (strict) {
+              const policy = yield* bots.tools(threadId, thread.runtimeMode, true);
+              if (policy === undefined || Option.isNone(botCatalog) || launch === undefined)
+                return yield* denied();
+              const base = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
+              const selected = policy.requestedMcpServers;
+              const botRoute = selected.some(isExternalBotMcp)
+                ? yield* bots
+                    .bindMcpRoute({
+                      threadId,
+                      providerSessionId: launch.providerSessionId,
+                      cwd: launch.cwd,
+                      authVersion: policy.authVersion,
+                      projectAuthorizationRevision: policy.projectAuthorizationRevision,
+                    })
+                    .pipe(
+                      Effect.mapError(() =>
+                        botMcpCompatibilityError(
+                          selected.filter(isExternalBotMcp).map((name) => ({
+                            name,
+                            status: "unsupported",
+                            reason: "policy_blocked",
+                            affectedProjectIds: [thread.projectId],
+                          })),
+                        ),
+                      ),
+                    )
+                : undefined;
+              const { issues, launchServers } = yield* bots.resolveMcpCompatibility({
+                model: launch.modelSelection,
+                ceiling: policy.ceiling,
+                hostAccess: policy.effectiveAccessScope === "host",
+                selectedServers: selected,
+                projectIds: [thread.projectId],
+                allowedServers: policy.tools.mcpServers,
+                ...(botRoute === undefined
+                  ? {}
+                  : { checkout: { projectId: thread.projectId, cwd: botRoute.cwd } }),
+              });
+              if (issues.length > 0) return yield* botMcpCompatibilityError(issues);
+              const provider = (yield* botCatalog.value.getProviders).find(
+                ({ instanceId }) => instanceId === launch.modelSelection.instanceId,
+              );
+              const skills = [
+                ...(provider?.skills ?? []),
+                ...(provider?.workspaceSnapshots ?? []).flatMap(
+                  (workspace) => workspace.skills ?? [],
+                ),
+              ];
+              const tools = agentTools(launchServers, [
+                ...base.disabledSkills,
+                ...skills.flatMap(({ name }) => (policy.tools.skills.includes(name) ? [] : [name])),
+              ]);
+              return {
+                mcpProject,
+                browser: false,
+                device: false,
+                tools,
+                botPolicy: policy,
+                botRoute,
+                // ACP v4 requires a gateway connection even when it has no tool grants.
+                botBuiltinMcp:
+                  policy.tools.mcpServers.some((name) => !isExternalBotMcp(name)) ||
+                  (policy.effectiveAccessScope === "host" && launchServers.length === 0),
+              };
+            }
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -659,6 +794,7 @@ export const layerWithOptions = (
           }).pipe(
             Effect.catch((cause) =>
               Effect.gen(function* () {
+                if (strict) return yield* cause;
                 yield* Effect.logWarning(
                   "Could not resolve agent access; withholding browser, device and user MCP servers.",
                   { threadId, cause },
@@ -714,6 +850,15 @@ export const layerWithOptions = (
       const releaseCleanups = yield* FiberSet.make();
       const nextSubscriberId = yield* Ref.make(0);
       const sessionOpen = yield* KeyedLock.make<ProviderSessionId>();
+      const botSessionOpen = yield* KeyedLock.make<ThreadId>();
+      const closingBotSessions = new Map<ThreadId, Set<Deferred.Deferred<boolean>>>();
+      const unconfirmedBotTeardown = new Map<ThreadId, Set<Effect.Effect<boolean>>>();
+      const localCodeyLaunches = new Set<string>();
+      const markBotTeardownUnconfirmed = (threadId: ThreadId, retry: Effect.Effect<boolean>) => {
+        const pending = unconfirmedBotTeardown.get(threadId) ?? new Set<Effect.Effect<boolean>>();
+        pending.add(retry);
+        unconfirmedBotTeardown.set(threadId, pending);
+      };
       const openGenerations = yield* Ref.make(0);
       /** Kept until the latest open records its release, so an older release still sees it was replaced. */
       const latestOpenGeneration = new Map<string, number>();
@@ -836,18 +981,48 @@ export const layerWithOptions = (
           },
           tools: McpProviderSessionTools,
           allowLocalStdio: boolean,
+          strict: boolean,
+          botBuiltinMcp: boolean,
+          botRoute: McpGateway.BotMcpRouteAuthority | undefined,
         ) {
-          if (Option.isNone(mcpGateway)) return tools;
-          return yield* mcpGateway.value.route({
-            enabled: yield* mcpGatewayEnabled,
-            allowLocalStdio,
-            providerInstanceId,
-            threadId,
-            credentialId: credential.providerSessionId,
-            endpoint: credential.endpoint,
-            authorizationHeader: credential.authorizationHeader,
-            tools,
-          });
+          const enabled = yield* mcpGatewayEnabled;
+          const unavailable = () =>
+            botMcpCompatibilityError(
+              tools.servers.map(({ name, transport }) => ({
+                name,
+                transport: transport.type,
+                status: "unsupported",
+                reason: enabled ? "gateway_unavailable" : "gateway_disabled",
+              })),
+            );
+          if (
+            strict &&
+            tools.servers.length > 0 &&
+            (!enabled || Option.isNone(mcpGateway) || botRoute === undefined)
+          )
+            return yield* unavailable();
+          const routed = Option.isNone(mcpGateway)
+            ? tools
+            : yield* mcpGateway.value.route({
+                enabled,
+                gatewayOnly: strict,
+                ...(botRoute === undefined ? {} : { bot: botRoute }),
+                allowLocalStdio,
+                providerInstanceId,
+                threadId,
+                credentialId: credential.providerSessionId,
+                endpoint: credential.endpoint,
+                authorizationHeader: credential.authorizationHeader,
+                tools,
+              });
+          if (strict && routed.servers.length !== tools.servers.length) return yield* unavailable();
+          return strict
+            ? {
+                ...routed,
+                [StrictBotMcp]: botBuiltinMcp,
+                fingerprint: `bot:${botBuiltinMcp}:${routed.fingerprint}`,
+              }
+            : routed;
         },
       );
       const gatewaySignInRequiredFor = (threadId: ThreadId) =>
@@ -857,14 +1032,182 @@ export const layerWithOptions = (
               gatewaySignInRequired: (server: string) =>
                 mcpGateway.value.signInRequired(threadId, server),
             };
+      const strictBotAccess = Effect.fn("ProviderSessionManagerV2.strictBotAccess")(
+        function* (input: {
+          readonly threadId: ThreadId;
+          readonly providerSessionId: ProviderSessionId;
+          readonly modelSelection: ModelSelection;
+          readonly cwd: string | null;
+          readonly botPermissionEpoch?: number;
+        }) {
+          const denied = (cause: unknown) =>
+            new ProviderSessionOpenError({
+              instanceId: input.modelSelection.instanceId,
+              providerSessionId: input.providerSessionId,
+              cause: botMcpSessionPolicyError(cause),
+            });
+          if (!(yield* bots.ownsThread(input.threadId).pipe(Effect.mapError(denied))))
+            return undefined;
+          const permissionEpoch = yield* bots
+            .permissionEpoch(input.threadId)
+            .pipe(Effect.mapError(denied));
+          if (
+            input.botPermissionEpoch !== undefined &&
+            input.botPermissionEpoch !== permissionEpoch
+          )
+            return yield* denied("Bot permissions changed while preparing this turn.");
+          const access = yield* agentAccessSettings(input.threadId, true, input).pipe(
+            Effect.mapError(denied),
+          );
+          if (
+            !("botPolicy" in access) ||
+            access.botPolicy === undefined ||
+            Option.isNone(botCatalog)
+          )
+            return yield* denied("Bot policy unavailable.");
+          const { botPolicy: policy, botBuiltinMcp } = access;
+          const strictProtocol = yield* bots
+            .requireCapability({
+              model: input.modelSelection,
+              ceiling: policy.ceiling,
+              hostAccess: policy.effectiveAccessScope === "host",
+              mcpServers: policy.tools.mcpServers,
+            })
+            .pipe(Effect.mapError(denied));
+          if (options.configureMcp === false)
+            return yield* denied(
+              new Y3BotsError({
+                code: "unavailable",
+                reason: "bot_mcp_gateway_unavailable",
+              }),
+            );
+          const provider = (yield* botCatalog.value.getProviders).find(
+            ({ instanceId }) => instanceId === input.modelSelection.instanceId,
+          );
+          const writableCodey = strictProtocol !== undefined && strictProtocol !== 1;
+          if (
+            writableCodey &&
+            (input.cwd === null || Option.isNone(mcpGateway) || !(yield* mcpGatewayEnabled))
+          )
+            return yield* denied(
+              new Y3BotsError({ code: "unavailable", reason: "bot_mcp_gateway_unavailable" }),
+            );
+          const canonicalWorkspace =
+            strictProtocol !== undefined &&
+            input.cwd !== null &&
+            (writableCodey || policy.tools.skills.length > 0)
+              ? yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(denied))
+              : undefined;
+          const selected = selectBotSkills(provider, input.cwd, policy.tools.skills);
+          const reauthorize = (name: string) => denied(botSkillReauthorizationMessage(name));
+          const checkPin = (pin: Parameters<typeof verifyBotSkillPin>[0], selectedPath: string) =>
+            verifyBotSkillPin(pin, selectedPath).pipe(
+              Effect.mapError((issue) => denied(botSkillReauthorizationMessage(pin.name, issue))),
+            );
+          const pins =
+            strictProtocol === undefined || policy.tools.skills.length === 0
+              ? []
+              : yield* bots.skillPins(policy.botId).pipe(Effect.mapError(denied));
+          const scoped = pins.filter(({ workspace }) => workspace === canonicalWorkspace);
+          for (const pin of scoped) {
+            if (
+              policy.tools.skills.includes(pin.name) &&
+              !selected.some((skill) => skill.name === pin.name)
+            ) {
+              yield* checkPin(pin, pin.path);
+              return yield* reauthorize(pin.name);
+            }
+          }
+          const skillPins =
+            strictProtocol === undefined
+              ? []
+              : yield* Effect.forEach(selected, ({ name, path }) =>
+                  Effect.gen(function* () {
+                    const localPins = scoped.filter((pin) => pin.name === name);
+                    const candidates =
+                      localPins.length > 0 ? localPins : pins.filter((pin) => pin.name === name);
+                    const canonical = candidates.some((pin) => pin.path === path)
+                      ? path
+                      : yield* fileSystem
+                          .realPath(path)
+                          .pipe(Effect.mapError(() => reauthorize(name)));
+                    const pin = candidates.find((pin) => pin.path === canonical);
+                    if (pin === undefined) return yield* reauthorize(name);
+                    return { pin, selectedPath: path };
+                  }),
+                );
+          const skills =
+            strictProtocol === undefined
+              ? selected
+              : skillPins.map(({ pin }) => ({
+                  name: pin.name,
+                  path: pin.path,
+                  ...(writableCodey ? { sha256: pin.sha256 } : {}),
+                }));
+          const botPolicy = {
+            ceiling: policy.ceiling,
+            skills,
+            builtinMcp: botBuiltinMcp,
+            effectiveAccessScope: policy.effectiveAccessScope,
+            ...(!writableCodey || canonicalWorkspace === undefined ? {} : { canonicalWorkspace }),
+          };
+          const fingerprint = McpProviderSessions.hashToolInput({
+            strictProtocol,
+            permissionEpoch,
+            interactionMode: policy.interactionMode,
+            accessScopeEpoch: policy.accessScopeEpoch,
+            authVersion: policy.authVersion,
+            projectAuthorizationRevision: policy.projectAuthorizationRevision,
+            ...(writableCodey ? { runtimeMode: policy.runtimeMode } : {}),
+            threadId: input.threadId,
+            instanceId: input.modelSelection.instanceId,
+            cwd: input.cwd,
+            botPolicy,
+            ...(strictProtocol === 1 && skillPins.length > 0
+              ? { skillDigests: skillPins.map(({ pin }) => pin.sha256) }
+              : {}),
+            tools: access.tools.fingerprint,
+            mcpServers: [...policy.tools.mcpServers].sort(),
+          });
+          return {
+            access,
+            botPolicy: {
+              ...botPolicy,
+              ...(strictProtocol === undefined ? {} : { strictProtocol }),
+            },
+            fingerprint,
+            permissionEpoch,
+            writableCodey,
+            runtimeMode: policy.runtimeMode,
+            interactionMode: policy.readOnly ? ("plan" as const) : policy.interactionMode,
+            verifySkills: Effect.forEach(
+              skillPins,
+              ({ pin, selectedPath }) => checkPin(pin, selectedPath),
+              { discard: true },
+            ),
+          };
+        },
+      );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
-      const prepareMcpSession = (
+      const prepareMcpSession = Effect.fn("ProviderSessionManagerV2.prepareMcpSession")(function* (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
         driverKind: ProviderAdapter.ProviderAdapter["Service"]["driver"],
-      ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false
+        providerSessionId: ProviderSessionId,
+        botAccess?: NonNullable<Effect.Success<ReturnType<typeof strictBotAccess>>>,
+      ) {
+        const denied = (cause: unknown) =>
+          new ProviderSessionOpenError({
+            instanceId: providerInstanceId,
+            providerSessionId,
+            cause: botMcpSessionPolicyError(cause),
+          });
+        const epoch = yield* bots.authorityEpoch(threadId).pipe(Effect.mapError(denied));
+        const strict = yield* bots.ownsThread(threadId).pipe(Effect.mapError(denied));
+        if (strict && botAccess === undefined)
+          return yield* denied("Bot provider sessions cannot be shared with another thread.");
+        return yield* options.configureMcp === false
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
@@ -872,12 +1215,25 @@ export const layerWithOptions = (
               threadId,
               Effect.gen(function* () {
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
+                const access =
+                  botAccess?.access ??
+                  (yield* agentAccessSettings(threadId, strict).pipe(Effect.mapError(denied)));
                 const {
                   mcpProject,
                   browser: browserToolsAvailable,
                   device: deviceToolsAvailable,
                   tools,
-                } = yield* agentAccessSettings(threadId);
+                } = access;
+                const botBuiltinMcp = "botBuiltinMcp" in access && access.botBuiltinMcp === true;
+                if (
+                  strict &&
+                  tools.servers.length === 0 &&
+                  botAccess?.writableCodey === true &&
+                  (Option.isNone(mcpGateway) || !(yield* mcpGatewayEnabled))
+                )
+                  return yield* denied(
+                    new Y3BotsError({ code: "unavailable", reason: "bot_mcp_gateway_unavailable" }),
+                  );
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
@@ -895,11 +1251,12 @@ export const layerWithOptions = (
                 const subagent =
                   Option.isSome(thread) && thread.value.lineage.relationshipToParent === "subagent";
                 const localStdioEligible =
+                  !strict &&
                   driverKind === "codey" &&
                   Option.isSome(thread) &&
                   isInteractiveLocalMcpThread(thread.value);
                 const existing = yield* mcpSessions.read(threadId);
-                if (existing !== undefined) {
+                if (existing !== undefined && !strict) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
                   reserveMcpCredential(threadId, existing.providerSessionId);
                   const rawToken = existing.authorizationHeader.replace(/^Bearer\s+/, "");
@@ -917,6 +1274,7 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
+                    (resolved.thread.authorityEpoch ?? 0) === epoch &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
                     // A failed capability read cannot tell that the live credential is wrong.
@@ -941,7 +1299,10 @@ export const layerWithOptions = (
                           existing,
                           tools,
                           localStdioEligible,
-                        ),
+                          strict,
+                          botBuiltinMcp,
+                          botAccess?.access.botRoute,
+                        ).pipe(Effect.mapError(denied)),
                       });
                     }).pipe(
                       Effect.onInterrupt(() =>
@@ -965,27 +1326,46 @@ export const layerWithOptions = (
                         : Effect.void,
                     ),
                     Effect.uninterruptible,
+                    Effect.mapError(denied),
                   );
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
                   providerInstanceId,
+                  ...(epoch === 0 ? {} : { authorityEpoch: epoch }),
                   browserToolsAvailable,
                   capabilities,
                   subagent,
                   ...(localStdioEligible ? { localStdioEligible } : {}),
                 });
+                const routed = yield* routeThroughGateway(
+                  threadId,
+                  providerInstanceId,
+                  credential.config,
+                  tools,
+                  localStdioEligible,
+                  strict,
+                  botBuiltinMcp,
+                  botAccess?.access.botRoute,
+                ).pipe(
+                  Effect.onExitIf(Exit.isFailure, () =>
+                    mcpSessionRegistry
+                      .revokeProviderSession(credential.config.providerSessionId)
+                      .pipe(
+                        Effect.andThen(
+                          Option.isSome(mcpGateway)
+                            ? mcpGateway.value.revokeCredential(credential.config.providerSessionId)
+                            : Effect.void,
+                        ),
+                      ),
+                  ),
+                  Effect.mapError(denied),
+                );
                 yield* mcpSessions.set({
                   ...credential.config,
                   subagent,
                   mcpProject,
                   ...gatewaySignInRequiredFor(threadId),
-                  tools: yield* routeThroughGateway(
-                    threadId,
-                    providerInstanceId,
-                    credential.config,
-                    tools,
-                    localStdioEligible,
-                  ),
+                  tools: routed,
                   hasPendingWake: projectionStore
                     .getThreadRecords(threadId, ["runs", "subagents"])
                     .pipe(
@@ -997,6 +1377,7 @@ export const layerWithOptions = (
                 return { mcpCredentialId: credential.config.providerSessionId, issued: true };
               }),
             );
+      });
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
         mcpCredentialId === undefined
           ? mcpSessionRegistry.revokeThread(threadId).pipe(
@@ -1007,16 +1388,16 @@ export const layerWithOptions = (
             )
           : mcpSessionRegistry.revokeProviderSession(mcpCredentialId).pipe(
               Effect.tap(() =>
-                Option.isSome(mcpGateway)
-                  ? mcpGateway.value.revokeCredential(mcpCredentialId)
-                  : Effect.void,
-              ),
-              Effect.tap(() =>
                 Effect.gen(function* () {
                   if ((yield* mcpSessions.read(threadId))?.providerSessionId === mcpCredentialId) {
                     yield* mcpSessions.clear(threadId);
                   }
                 }),
+              ),
+              Effect.tap(() =>
+                Option.isSome(mcpGateway)
+                  ? mcpGateway.value.revokeCredential(mcpCredentialId)
+                  : Effect.void,
               ),
             );
 
@@ -1106,6 +1487,9 @@ export const layerWithOptions = (
       const cancelIdleFiber = (fiber: LiveSessionEntry["idleFiber"]) =>
         fiber === null ? Effect.void : Fiber.interrupt(fiber).pipe(Effect.ignore);
 
+      const includeLiveThread = (threadId: ThreadId) =>
+        bots.isThreadDeleted(threadId).pipe(Effect.map((deleted) => !deleted));
+
       const writeProviderSessionEvents = Effect.fn(
         "ProviderSessionManager.writeProviderSessionEvents",
       )(function* (input: {
@@ -1114,6 +1498,7 @@ export const layerWithOptions = (
         readonly type: "provider-session.attached" | "provider-session.updated";
         readonly payload: OrchestrationV2ProviderSession;
         readonly onlyIf?: Effect.Effect<boolean>;
+        readonly releasing?: boolean;
       }) {
         const now = yield* DateTime.now;
         const events = yield* Effect.forEach(input.threadIds, (threadId) =>
@@ -1136,6 +1521,7 @@ export const layerWithOptions = (
           yield* eventSink.write({
             events,
             ...(input.onlyIf === undefined ? {} : { onlyIf: input.onlyIf }),
+            ...(input.releasing === true ? { includeThread: includeLiveThread } : {}),
           });
         }
       });
@@ -1147,6 +1533,7 @@ export const layerWithOptions = (
         }) {
           const now = yield* DateTime.now;
           yield* eventSink.write({
+            includeThread: includeLiveThread,
             events: [
               {
                 id: yield* idAllocator.allocate.event({
@@ -1175,6 +1562,7 @@ export const layerWithOptions = (
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
+        readonly detachedThreadId?: ThreadId;
       }) {
         const now = yield* DateTime.now;
         const {
@@ -1199,10 +1587,11 @@ export const layerWithOptions = (
         );
         yield* writeProviderSessionEvents({
           runtime: input.entry.runtime,
-          threadIds: input.entry.attachedThreadIds,
+          threadIds: releasedThreadIds(input),
           type: "provider-session.updated",
           payload,
           onlyIf: isLatestOpen,
+          releasing: true,
         });
         // Compare and clear in one step: a replacement may publish its generation if this fiber yields.
         yield* Effect.sync(() => {
@@ -1337,7 +1726,7 @@ export const layerWithOptions = (
         }
 
         if (events.length > 0) {
-          yield* eventSink.write({ events });
+          yield* eventSink.write({ events, includeThread: includeLiveThread });
         }
       });
 
@@ -1424,6 +1813,7 @@ export const layerWithOptions = (
       }: ReleasedProviderThread) {
         if (taskIds.size === 0) return;
         for (let attempt = 0; attempt < 3; attempt++) {
+          if (!(yield* includeLiveThread(threadId))) return;
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
           const providerThread = projection.providerThreads.find(
             (candidate) => candidate.id === providerThreadId,
@@ -1434,6 +1824,7 @@ export const layerWithOptions = (
           const now = yield* DateTime.now;
           const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
             expected: providerThread,
+            includeThread: includeLiveThread,
             events: [
               {
                 id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
@@ -1484,6 +1875,7 @@ export const layerWithOptions = (
         // after each pass: queued events can also store more cut-off items.
         let pending = yield* readCutOff;
         for (let pass = 0; pass < 3 && pending.length > 0; pass++) {
+          if (!(yield* includeLiveThread(threadId))) return;
           const { nodes } = yield* projectionStore.getThreadRecords(threadId, ["nodes"], {
             nodeIds: pending.flatMap((item) => (item.nodeId === null ? [] : [item.nodeId])),
           });
@@ -1513,7 +1905,11 @@ export const layerWithOptions = (
               occurredAt: now,
               payload: { ...item, status: "interrupted", completedAt: now, updatedAt: now },
             });
-            yield* eventSink.writeIfTurnItemUnchanged({ expected: item, events });
+            yield* eventSink.writeIfTurnItemUnchanged({
+              expected: item,
+              events,
+              includeThread: includeLiveThread,
+            });
           }
           pending = yield* readCutOff;
         }
@@ -1576,6 +1972,7 @@ export const layerWithOptions = (
         });
         let pending = yield* readCutOff;
         for (let pass = 0; pass < 3 && pending.subagents.length > 0; pass++) {
+          if (!(yield* includeLiveThread(threadId))) return;
           for (const subagent of pending.subagents) {
             const now = yield* DateTime.now;
             const allocateEventId = () =>
@@ -1614,7 +2011,11 @@ export const layerWithOptions = (
               }
             }
             // A late update from the dead session's queued events or a resume rejects only this write.
-            yield* eventSink.writeIfSubagentUnchanged({ expected: subagent, events });
+            yield* eventSink.writeIfSubagentUnchanged({
+              expected: subagent,
+              events,
+              includeThread: includeLiveThread,
+            });
           }
           pending = yield* readCutOff;
         }
@@ -1696,7 +2097,11 @@ export const layerWithOptions = (
               },
             });
           }
-          yield* eventSink.writeWithEffects({ events, effects });
+          yield* eventSink.writeWithEffects({
+            events,
+            effects,
+            onlyIf: includeLiveThread(threadId),
+          });
         },
       );
 
@@ -1786,6 +2191,7 @@ export const layerWithOptions = (
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
           readonly onlyIfIdleFiber?: Fiber.Fiber<unknown, unknown>;
+          readonly onlyIfUnattachedGeneration?: number;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
         }): Effect.fn.Return<
@@ -1807,6 +2213,12 @@ export const layerWithOptions = (
                 if (existing !== candidate) {
                   return [existing === undefined ? "gone" : "changed", current] as const;
                 }
+                if (
+                  input.onlyIfUnattachedGeneration !== undefined &&
+                  (existing.openGeneration !== input.onlyIfUnattachedGeneration ||
+                    existing.attachedThreadIds.size > 0)
+                )
+                  return ["kept", current] as const;
                 if (
                   input.onlyIfIdleFiber !== undefined &&
                   (existing.busyTurns.size > 0 || existing.idleFiber !== input.onlyIfIdleFiber)
@@ -1833,6 +2245,12 @@ export const layerWithOptions = (
                 }
                 const updated = new Map(current);
                 updated.delete(key);
+                if (existing.botTeardown !== undefined) {
+                  const { threadId, done } = existing.botTeardown;
+                  const closing = closingBotSessions.get(threadId) ?? new Set();
+                  closing.add(done);
+                  closingBotSessions.set(threadId, closing);
+                }
                 return ["removed", updated] as const;
               }),
               DateTime.now,
@@ -1855,9 +2273,11 @@ export const layerWithOptions = (
       const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
         scope: Scope.Closeable,
         annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
+        onClosed?: (exit: Exit.Exit<void>) => void,
       ) {
         const closeFiber = yield* Scope.close(scope, Exit.void).pipe(
           Effect.exit,
+          Effect.tap((exit) => Effect.sync(() => onClosed?.(exit))),
           Effect.forkDetach({ startImmediately: true }),
         );
         const closeExit = yield* Fiber.join(closeFiber).pipe(
@@ -1886,6 +2306,75 @@ export const layerWithOptions = (
         return closeExit;
       });
 
+      const confirmRecordedCodeyExit = Effect.fn("ProviderSessionManager.confirmRecordedCodeyExit")(
+        function* (threadId: ThreadId) {
+          const previous = yield* bots.codeyProcess(threadId);
+          if (previous === undefined) return true;
+          // Only a launch inherited across restart lacks a child exit handle.
+          if (localCodeyLaunches.has(previous.launchId) || !detachedAcpGroupExited(previous.pgid))
+            return false;
+          yield* bots.forgetCodeyProcess(threadId, previous.launchId);
+          return true;
+        },
+      );
+
+      const makeBotTeardown = Effect.fn("ProviderSessionManager.makeBotTeardown")(function* (
+        scope: Scope.Closeable,
+        {
+          threadId,
+          providerSessionId,
+        }: { threadId: ThreadId; providerSessionId: ProviderSessionId },
+      ) {
+        let launchedCodey = false;
+        const pendingExits = new Set<Effect.Effect<void>>();
+        const recordCodeyProcess = Effect.fnUntraced(function* (
+          pgid: number,
+          confirmExit: Effect.Effect<void>,
+        ) {
+          launchedCodey = true;
+          pendingExits.add(confirmExit);
+          if (!Number.isSafeInteger(pgid) || pgid <= 1)
+            return yield* Effect.die("Invalid Codey PGID");
+          const launchId = SecureRandom.uuidV4Unsafe();
+          yield* bots.recordCodeyProcess(threadId, launchId, pgid);
+          localCodeyLaunches.add(launchId);
+          return bots.forgetCodeyProcess(threadId, launchId).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                localCodeyLaunches.delete(launchId);
+                pendingExits.delete(confirmExit);
+              }),
+            ),
+          );
+        });
+        let closed: Exit.Exit<void> | undefined;
+        // Re-closing the scope would not rerun its finalizers or prove that they succeeded.
+        const close = yield* Effect.cached(
+          closeScopeWithin(scope, { providerSessionId, reason: "bot_teardown" }, (exit) => {
+            closed = exit;
+          }).pipe(Effect.uninterruptible),
+        );
+        return {
+          threadId,
+          done: yield* Deferred.make<boolean>(),
+          close,
+          recordCodeyProcess,
+          retry: close.pipe(
+            Effect.flatMap(() => {
+              if (closed === undefined) return Effect.succeed(false);
+              if (Exit.isSuccess(closed)) return Effect.succeed(true);
+              if (!launchedCodey) return Effect.succeed(false);
+              return Effect.forEach([...pendingExits], (confirmExit) =>
+                confirmExit.pipe(
+                  Effect.tap(() => Effect.sync(() => pendingExits.delete(confirmExit))),
+                  Effect.exit,
+                ),
+              ).pipe(Effect.map((results) => results.every(Exit.isSuccess)));
+            }),
+          ),
+        };
+      });
+
       const releaseEntryWithOutcome = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
@@ -1893,6 +2382,7 @@ export const layerWithOptions = (
         readonly detachedThreadId?: ThreadId;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleFiber?: Fiber.Fiber<unknown, unknown>;
+        readonly onlyIfUnattachedGeneration?: number;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
         readonly keepIf?: Effect.Effect<boolean>;
         readonly gracefulSubscribers?: boolean;
@@ -1938,10 +2428,13 @@ export const layerWithOptions = (
                       input.detachedThreadId,
                     );
                   }
-                  const closeExit = yield* closeScopeWithin(entry.scope, {
-                    providerSessionId: input.providerSessionId,
-                    reason: input.reason,
-                  });
+                  const closeExit = yield* (
+                    entry.botTeardown?.close ??
+                    closeScopeWithin(entry.scope, {
+                      providerSessionId: input.providerSessionId,
+                      reason: input.reason,
+                    })
+                  );
                   const records = {
                     entry,
                     reason: input.reason,
@@ -1955,6 +2448,11 @@ export const layerWithOptions = (
                     yield* retryReleaseRecords(records);
                     return yield* recorded;
                   }
+                  if (entry.botTeardown !== undefined && Option.isNone(closeExit))
+                    return yield* new ProviderSessionCloseError({
+                      providerSessionId: input.providerSessionId,
+                      cause: "Bot process teardown could not be confirmed.",
+                    });
                   if (Option.isSome(closeExit) && Exit.isFailure(closeExit.value)) {
                     return yield* Effect.failCause(closeExit.value.cause);
                   }
@@ -1968,6 +2466,16 @@ export const layerWithOptions = (
                     },
                   }),
                   Effect.as(false),
+                  Effect.onExit((exit) => {
+                    if (entry.botTeardown === undefined) return Effect.void;
+                    const { threadId, done, retry } = entry.botTeardown;
+                    return Effect.sync(() => {
+                      if (Exit.isFailure(exit)) markBotTeardownUnconfirmed(threadId, retry);
+                      const closing = closingBotSessions.get(threadId);
+                      closing?.delete(done);
+                      if (closing?.size === 0) closingBotSessions.delete(threadId);
+                    }).pipe(Effect.andThen(Deferred.succeed(done, Exit.isSuccess(exit))));
+                  }),
                 ),
             }),
           ([entry]) =>
@@ -2012,6 +2520,24 @@ export const layerWithOptions = (
 
       const releaseEntry = (input: Parameters<typeof releaseEntryWithOutcome>[0]) =>
         releaseEntryWithOutcome(input).pipe(Effect.asVoid);
+
+      const awaitBotTeardown = Effect.fn("ProviderSessionManager.awaitBotTeardown")(function* (
+        threadId: ThreadId,
+        retry = false,
+      ) {
+        const results = yield* Effect.forEach(
+          [...(closingBotSessions.get(threadId) ?? [])],
+          Deferred.await,
+        );
+        const pending = unconfirmedBotTeardown.get(threadId);
+        if (retry && pending !== undefined) {
+          for (const proof of pending) {
+            if (yield* proof) pending.delete(proof);
+          }
+          if (pending.size === 0) unconfirmedBotTeardown.delete(threadId);
+        }
+        return !unconfirmedBotTeardown.has(threadId) && (retry || results.every(Boolean));
+      });
 
       const hasLiveRuntimeRequests = (entry: LiveSessionEntry) =>
         Effect.forEach(entry.attachedThreadIds, (threadId) =>
@@ -2351,6 +2877,15 @@ export const layerWithOptions = (
                 input.threadId,
                 input.providerInstanceId,
                 attached.driver,
+                input.providerSessionId,
+              ).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionActivityError({
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
               );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
@@ -2386,8 +2921,8 @@ export const layerWithOptions = (
               }
             }
           }).pipe(
-            Effect.onError(() =>
-              attachedTo === undefined
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit) || attachedTo === undefined
                 ? Effect.void
                 : removeThreadAttachment({ ...input, runtime: attachedTo }).pipe(
                     Effect.andThen(
@@ -2424,9 +2959,16 @@ export const layerWithOptions = (
                   ),
             ),
           );
-          return threadAttachment
-            .withLock(threadAttachmentKey(input), attach)
-            .pipe(Effect.ensuring(Effect.sync(dropReservation)));
+          return threadAttachment.withLock(threadAttachmentKey(input), attach).pipe(
+            Effect.ensuring(Effect.sync(dropReservation)),
+            Effect.catchTags({
+              McpStdioTeardownError: (cause) =>
+                new ProviderSessionActivityError({
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                }),
+            }),
+          );
         });
 
       // Marks only the entry this runtime belongs to: a released or replaced session must not
@@ -2915,7 +3457,36 @@ export const layerWithOptions = (
         eventSubscribers: LiveSessionEntry["eventSubscribers"],
         preparingCompactions: LiveSessionEntry["preparingCompactions"],
         readyCompactions: LiveSessionEntry["readyCompactions"],
+        authorizeApproval?: Effect.Effect<boolean>,
+        permissionEpoch?: number,
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
+        const dispatch = <A, E>(
+          input: Pick<
+            ProviderAdapter.ProviderAdapterTurnInput,
+            "threadId" | "providerThread" | "runId"
+          >,
+          send: Effect.Effect<A, E>,
+        ) => {
+          if (permissionEpoch === undefined) return send;
+          const check = bots.permissionEpoch(input.threadId).pipe(
+            Effect.orElseSucceed(() => -1),
+            Effect.flatMap((current) =>
+              current === permissionEpoch
+                ? Effect.void
+                : new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver: runtime.driver,
+                    threadId: input.threadId,
+                    providerThreadId: input.providerThread.id,
+                    runId: input.runId,
+                    cause: "Bot permissions changed before dispatch.",
+                  }),
+            ),
+          );
+          // Codey acquires the same fence at actual process spawn and ACP stdin write.
+          return runtime.driver === "codey"
+            ? bots.withAuthorizationCommit(check).pipe(Effect.andThen(send))
+            : bots.withAuthorizationCommit(check.pipe(Effect.andThen(send)));
+        };
         const providerSessionId = runtime.providerSessionId;
         const prepareCompaction = runtime.prepareCompaction;
         const applyPreparedCompaction = runtime.applyPreparedCompaction;
@@ -3130,7 +3701,9 @@ export const layerWithOptions = (
             busyTurn(input, () =>
               prepareTextCache(input.message.attachments).pipe(
                 Effect.andThen(agentFeedbackMode),
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap((agentFeedback) =>
+                  dispatch(input, runtime.startTurn({ ...input, agentFeedback })),
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -3139,7 +3712,7 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                    dispatch(input, runtime.resumeTurn!(input)).pipe(
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -3149,7 +3722,7 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    dispatch(input, runtime.compactThread!(input)).pipe(
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),
@@ -3219,9 +3792,16 @@ export const layerWithOptions = (
           respondToRuntimeRequest: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(
-                runtime
-                  .respondToRuntimeRequest(input)
-                  .pipe(turnMetrics("runtime-request-response")),
+                (authorizeApproval !== undefined && input.decision?.startsWith("accept")
+                  ? authorizeApproval.pipe(
+                      Effect.flatMap((authorized) =>
+                        runtime.respondToRuntimeRequest(
+                          authorized ? input : { requestId: input.requestId, decision: "cancel" },
+                        ),
+                      ),
+                    )
+                  : runtime.respondToRuntimeRequest(input)
+                ).pipe(turnMetrics("runtime-request-response")),
               ),
             ),
         };
@@ -3572,6 +4152,15 @@ export const layerWithOptions = (
                           providerInstanceId: entry.runtime.instanceId,
                           threadId,
                           event,
+                          ...(event.type === "provider_thread.updated" &&
+                          current.botPermissionEpoch !== undefined
+                            ? {
+                                onlyIf: bots.permissionEpoch(threadId).pipe(
+                                  Effect.map((epoch) => epoch === current.botPermissionEpoch),
+                                  Effect.orElseSucceed(() => false),
+                                ),
+                              }
+                            : {}),
                         })
                         .pipe(
                           Effect.mapError(
@@ -3746,14 +4335,92 @@ export const layerWithOptions = (
           ),
         );
 
+      const withBotSessionOpen = <A, E, R>(threadId: ThreadId, effect: Effect.Effect<A, E, R>) =>
+        bots.ownsThread(threadId).pipe(
+          Effect.map((owned) => owned || isBotThread(threadId)),
+          Effect.flatMap((owned) => (owned ? botSessionOpen.withLock(threadId, effect) : effect)),
+        );
       return ProviderSessionManagerV2.of({
         shutdown,
+        recreateBotSession: Effect.fn("ProviderSessionManager.recreateBotSession")(
+          (threadId, options) =>
+            botSessionOpen.withLock(
+              threadId,
+              Effect.gen(function* () {
+                const failure = (cause: unknown) =>
+                  new ProviderSessionCloseError({
+                    providerSessionId: ProviderSessionId.make(`bot-policy:${threadId}`),
+                    cause,
+                  });
+                const cleared = yield* Effect.exit(
+                  clearMcpSession(threadId).pipe(Effect.mapError(failure)),
+                );
+                const entries = [...(yield* Ref.get(sessions)).values()].filter(
+                  (entry) =>
+                    entry.botTeardown?.threadId === threadId ||
+                    entry.attachedThreadIds.has(threadId),
+                );
+                const released = yield* Effect.forEach(entries, (entry) =>
+                  Effect.exit(
+                    Effect.gen(function* () {
+                      if (entry.attachedThreadIds.size > 1)
+                        return yield* new ProviderSessionCloseError({
+                          providerSessionId: entry.runtime.providerSessionId,
+                          cause: "Bot session is not dedicated.",
+                        });
+                      yield* releaseEntry({
+                        providerSessionId: entry.runtime.providerSessionId,
+                        reason: "manual_shutdown",
+                        detail: "Bot execution policy changed.",
+                      });
+                    }),
+                  ),
+                );
+                const confirmed = yield* awaitBotTeardown(threadId, options?.retry);
+                // A failed exit check leaves the policy blocked, not the old native resume identifier.
+                yield* threadCommands
+                  .withLock(
+                    threadId,
+                    Effect.gen(function* () {
+                      if ((yield* projectionStore.findThread(threadId)) === null) return;
+                      const { providerThreads } = yield* projectionStore.getThreadRecords(
+                        threadId,
+                        ["providerThreads"],
+                      );
+                      const at = yield* DateTime.now;
+                      const events = yield* Effect.forEach(
+                        providerThreads.filter((thread) => thread.nativeThreadRef !== null),
+                        Effect.fnUntraced(function* ({ nativeMetadata: _oldMetadata, ...thread }) {
+                          return {
+                            id: yield* idAllocator.allocate.event({ threadId }),
+                            type: "provider-thread.updated",
+                            threadId,
+                            driver: thread.driver,
+                            providerInstanceId: thread.providerInstanceId,
+                            occurredAt: at,
+                            payload: { ...thread, nativeThreadRef: null, updatedAt: at },
+                          } satisfies OrchestrationV2DomainEvent;
+                        }),
+                      );
+                      if (events.length > 0) yield* eventSink.write({ events });
+                    }),
+                  )
+                  .pipe(Effect.mapError(failure));
+                if (
+                  !confirmed ||
+                  !(yield* confirmRecordedCodeyExit(threadId).pipe(Effect.mapError(failure)))
+                )
+                  return yield* failure("Bot process teardown could not be confirmed.");
+                yield* Exit.asVoidAll([...released, cleared]);
+              }),
+            ),
+        ),
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
           yield* checkDriver(input, live?.runtime.driver ?? (yield* lookupAdapter(input)).driver);
         }),
-        open: (input) =>
-          sessionOpen.withLock(
+        open: (input) => {
+          const open = sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
               const cwd = input.runtimePolicy.cwd;
@@ -3768,6 +4435,29 @@ export const layerWithOptions = (
                     cwd,
                   });
                 }
+              }
+              if (
+                input.providerSessionId ===
+                  idAllocator.derive.providerSession({
+                    providerInstanceId: input.modelSelection.instanceId,
+                  }) &&
+                (yield* bots.authorityEpoch(input.threadId).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderSessionOpenError({
+                        instanceId: input.modelSelection.instanceId,
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
+                )) !== 0
+              ) {
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause:
+                    "A thread with an authority boundary cannot open a shared provider session.",
+                });
               }
               const key = sessionKey(input.providerSessionId);
               let existing = (yield* Ref.get(sessions)).get(key);
@@ -3786,6 +4476,77 @@ export const layerWithOptions = (
                 instanceId: input.modelSelection.instanceId,
                 expectedDriver: input.expectedDriver,
               };
+              const botAccess = yield* strictBotAccess({ ...input, cwd }).pipe(
+                Effect.tapError(() =>
+                  existing?.botPolicyFingerprint === undefined
+                    ? Effect.void
+                    : releaseEntry({
+                        providerSessionId: input.providerSessionId,
+                        reason: "manual_shutdown",
+                        detail: "Bot session isolation is no longer available.",
+                      }),
+                ),
+              );
+              const guardBotEpoch =
+                botAccess === undefined
+                  ? Effect.void
+                  : bots.permissionEpoch(input.threadId).pipe(
+                      Effect.orElseSucceed(() => -1),
+                      Effect.flatMap((current) =>
+                        current === botAccess.permissionEpoch
+                          ? Effect.void
+                          : new ProviderSessionOpenError({
+                              ...target,
+                              cause: botMcpSessionPolicyError(
+                                "Bot permissions changed while opening this session.",
+                              ),
+                            }),
+                      ),
+                    );
+              const withBotEpoch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                botAccess === undefined
+                  ? effect
+                  : bots.withAuthorizationCommit(guardBotEpoch.pipe(Effect.andThen(effect)));
+              if (
+                botAccess?.botPolicy.effectiveAccessScope === "host" &&
+                input.runtimePolicy.interactionMode === "plan"
+              )
+                return yield* new ProviderSessionOpenError({
+                  ...target,
+                  cause: "A Plan turn cannot open a host-access session.",
+                });
+              if (botAccess !== undefined && !(yield* awaitBotTeardown(input.threadId)))
+                return yield* new ProviderSessionOpenError({
+                  ...target,
+                  cause: "Bot process teardown could not be confirmed.",
+                });
+              if (
+                botAccess !== undefined &&
+                input.providerSessionId ===
+                  idAllocator.derive.providerSession({
+                    providerInstanceId: input.modelSelection.instanceId,
+                  })
+              )
+                return yield* new ProviderSessionOpenError({
+                  ...target,
+                  cause: "Bot execution requires a dedicated provider session.",
+                });
+              if (
+                existing !== undefined &&
+                existing.botPolicyFingerprint !== botAccess?.fingerprint
+              ) {
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                  detail: "Bot session isolation policy changed.",
+                });
+                existing = (yield* Ref.get(sessions)).get(key);
+                if (existing !== undefined)
+                  return yield* new ProviderSessionOpenError({
+                    ...target,
+                    cause: "Could not release the outdated Bot provider session.",
+                  });
+              }
               if (
                 existing?.readWorkspaceTrustRevision !== undefined &&
                 existing.workspaceTrustRevision !==
@@ -3834,18 +4595,33 @@ export const layerWithOptions = (
                   providerInstanceId: existing.runtime.instanceId,
                 });
                 yield* touchActivity(input.providerSessionId);
-                return existing.exposedRuntime;
+                return yield* withBotEpoch(Effect.succeed(existing.exposedRuntime));
               }
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
-              const workspaceTrustRevision = yield* (
-                adapter.workspaceTrustRevision?.(input.runtimePolicy) ?? Effect.undefined
-              );
-              const prepared = yield* prepareMcpSession(
-                input.threadId,
-                input.modelSelection.instanceId,
-                adapter.driver,
+              if (botAccess !== undefined) {
+                const previousExited = yield* confirmRecordedCodeyExit(input.threadId).pipe(
+                  Effect.mapError((cause) => new ProviderSessionOpenError({ ...target, cause })),
+                );
+                if (!previousExited)
+                  return yield* new ProviderSessionOpenError({
+                    ...target,
+                    cause: "A previous Codey Bot process has not been confirmed exited.",
+                  });
+              }
+              const workspaceTrustRevision =
+                botAccess === undefined
+                  ? yield* adapter.workspaceTrustRevision?.(input.runtimePolicy) ?? Effect.undefined
+                  : undefined;
+              const prepared = yield* withBotEpoch(
+                prepareMcpSession(
+                  input.threadId,
+                  input.modelSelection.instanceId,
+                  adapter.driver,
+                  input.providerSessionId,
+                  botAccess,
+                ),
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
@@ -3880,64 +4656,151 @@ export const layerWithOptions = (
                   Effect.forkIn(sessionScope),
                 );
               }
-              const runtime = yield* installationGate
+              const authorizeApproval =
+                botAccess?.writableCodey === true
+                  ? strictBotAccess({
+                      ...input,
+                      cwd,
+                      botPermissionEpoch: botAccess.permissionEpoch,
+                    }).pipe(
+                      Effect.map((current) => current?.fingerprint === botAccess.fingerprint),
+                      Effect.orElseSucceed(() => false),
+                    )
+                  : undefined;
+              const guardedOpen = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                adapter.driver === "codey" && botAccess !== undefined
+                  ? withBotEpoch(Effect.void).pipe(
+                      Effect.andThen(
+                        effect.pipe(
+                          Effect.provideService(CodeyBotPermissionFence, (scope) =>
+                            bots.authorizeApprovalSend(
+                              scope,
+                              guardBotEpoch.pipe(
+                                Effect.as(true),
+                                Effect.orElseSucceed(() => false),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : withBotEpoch(effect);
+              const resumeMatchesBotPolicy =
+                botAccess === undefined ||
+                input.resumeFromSession?.botPolicyFingerprint === botAccess.fingerprint;
+              const allowNativeHistory = resumeMatchesBotPolicy;
+              const botTeardown =
+                botAccess === undefined ? undefined : yield* makeBotTeardown(sessionScope, input);
+              // A failed launch or registration must not leave a process or its bearer behind.
+              const cleanupFailedOpen = () =>
+                dropReservation.pipe(
+                  Effect.andThen(
+                    prepared.issued
+                      ? clearMcpSession(input.threadId, mcpCredentialId)
+                      : Effect.void,
+                  ),
+                  Effect.ensuring(
+                    botTeardown === undefined
+                      ? closeScopeWithin(sessionScope, {
+                          providerSessionId: input.providerSessionId,
+                          reason: "open_failed",
+                        })
+                      : botTeardown.close.pipe(
+                          Effect.tap((closed) =>
+                            Effect.sync(() => {
+                              if (Option.isNone(closed) || Exit.isFailure(closed.value))
+                                markBotTeardownUnconfirmed(input.threadId, botTeardown.retry);
+                            }),
+                          ),
+                        ),
+                  ),
+                );
+              const nativeRuntime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
-                  adapter.openSession({
-                    threadId: input.threadId,
-                    providerSessionId: input.providerSessionId,
-                    modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
-                    promptSuggestions: promptSuggestionsEnabled,
-                    backgroundCompaction: backgroundCompactionEnabled,
-                    ...(input.resumeFromSession === undefined
-                      ? {}
-                      : { resumeFromSession: input.resumeFromSession }),
-                    ...(input.initialNativeThreadId === undefined
-                      ? {}
-                      : { initialNativeThreadId: input.initialNativeThreadId }),
-                    ...(input.initialProviderItemIdentityVersion === undefined
-                      ? {}
-                      : {
-                          initialProviderItemIdentityVersion:
-                            input.initialProviderItemIdentityVersion,
-                        }),
-                  }),
+                  // ACP v1 accepts paths only. Verify the pinned bytes after the installation gate waits.
+                  (botAccess?.verifySkills ?? Effect.void).pipe(
+                    Effect.andThen(
+                      guardedOpen(
+                        Effect.suspend(() =>
+                          adapter.openSession({
+                            threadId: input.threadId,
+                            providerSessionId: input.providerSessionId,
+                            modelSelection: input.modelSelection,
+                            runtimePolicy:
+                              botAccess === undefined
+                                ? input.runtimePolicy
+                                : {
+                                    ...input.runtimePolicy,
+                                    runtimeMode: botAccess.runtimeMode,
+                                    interactionMode: botAccess.interactionMode,
+                                  },
+                            ...(botAccess === undefined
+                              ? {}
+                              : {
+                                  botPolicy: botAccess.botPolicy,
+                                  botPolicyFingerprint: botAccess.fingerprint,
+                                  ...(authorizeApproval === undefined
+                                    ? {}
+                                    : {
+                                        authorizeBotApproval: (scope: Scope.Scope) =>
+                                          bots.authorizeApprovalSend(scope, authorizeApproval),
+                                      }),
+                                }),
+                            promptSuggestions: promptSuggestionsEnabled,
+                            backgroundCompaction: backgroundCompactionEnabled,
+                            ...(input.resumeFromSession === undefined || !resumeMatchesBotPolicy
+                              ? {}
+                              : { resumeFromSession: input.resumeFromSession }),
+                            ...(input.initialNativeThreadId === undefined || !allowNativeHistory
+                              ? {}
+                              : { initialNativeThreadId: input.initialNativeThreadId }),
+                            ...(input.initialProviderItemIdentityVersion === undefined ||
+                            !allowNativeHistory
+                              ? {}
+                              : {
+                                  initialProviderItemIdentityVersion:
+                                    input.initialProviderItemIdentityVersion,
+                                }),
+                          }),
+                        ),
+                      ),
+                    ),
+                  ),
                   requestIdleRelease && adapter.requiresInstallationWhileRunning
                     ? { scope: sessionScope, requestIdleRelease, closed: sessionClosed }
                     : undefined,
                 )
                 .pipe(
                   Effect.provideService(Scope.Scope, sessionScope),
-                  // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
-                  Effect.onError(() =>
-                    dropReservation.pipe(
-                      Effect.andThen(
-                        prepared.issued
-                          ? clearMcpSession(input.threadId, mcpCredentialId)
-                          : Effect.void,
-                      ),
-                      Effect.ensuring(
-                        closeScopeWithin(sessionScope, {
+                  Effect.provideService(CodeyBotProcessJournal, botTeardown?.recordCodeyProcess),
+                  Effect.onExitIf(Exit.isFailure, cleanupFailedOpen),
+                  Effect.mapError((cause) =>
+                    isProviderSessionOpenError(cause)
+                      ? cause
+                      : new ProviderSessionOpenError({
+                          instanceId: input.modelSelection.instanceId,
                           providerSessionId: input.providerSessionId,
-                          reason: "open_failed",
+                          cause,
                         }),
-                      ),
-                    ),
-                  ),
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderSessionOpenError({
-                        instanceId: input.modelSelection.instanceId,
-                        providerSessionId: input.providerSessionId,
-                        cause,
-                      }),
                   ),
                   withMetrics({
                     counter: providerSessionsTotal,
                     attributes: { provider: adapter.driver, operation: "open" },
                   }),
                 );
+              const runtime =
+                botAccess === undefined
+                  ? nativeRuntime
+                  : {
+                      ...nativeRuntime,
+                      get providerSession() {
+                        return {
+                          ...nativeRuntime.providerSession,
+                          botPolicyFingerprint: botAccess.fingerprint,
+                        };
+                      },
+                    };
               const eventSubscribers = yield* Ref.make<ReadonlyMap<number, SessionSubscriber>>(
                 new Map(),
               );
@@ -3948,6 +4811,8 @@ export const layerWithOptions = (
                 eventSubscribers,
                 preparingCompactions,
                 readyCompactions,
+                authorizeApproval,
+                botAccess?.permissionEpoch,
               );
               const shared =
                 runtime.providerSession.capabilities.sessions
@@ -3961,8 +4826,16 @@ export const layerWithOptions = (
                     : new Map([[input.threadId, mcpCredentialId]]),
                 supportsMultipleProviderThreads: shared,
                 viewedIdlePolicy: shared ? viewedIdlePolicy : undefined,
+                ...(botAccess === undefined
+                  ? {}
+                  : {
+                      botPolicyFingerprint: botAccess.fingerprint,
+                      botPermissionEpoch: botAccess.permissionEpoch,
+                      ...(botTeardown === undefined ? {} : { botTeardown }),
+                    }),
                 workspaceTrustRevision,
-                readWorkspaceTrustRevision: adapter.workspaceTrustRevision,
+                readWorkspaceTrustRevision:
+                  botAccess === undefined ? adapter.workspaceTrustRevision : undefined,
                 runtime,
                 exposedRuntime,
                 eventSubscribers,
@@ -3980,12 +4853,16 @@ export const layerWithOptions = (
               };
               // Publish the entry and its generation in one step, so an interruption cannot leave a
               // live replacement whose release still looks stale.
-              yield* Ref.update(sessions, (current) => {
-                const updated = new Map(current);
-                updated.set(key, entry);
-                latestOpenGeneration.set(key, entry.openGeneration);
-                return updated;
-              });
+              yield* withBotEpoch(
+                Ref.update(sessions, (current) => {
+                  const updated = new Map(current);
+                  updated.set(key, entry);
+                  latestOpenGeneration.set(key, entry.openGeneration);
+                  return updated;
+                }),
+              ).pipe(
+                Effect.onExitIf(Exit.isFailure, () => cleanupFailedOpen().pipe(Effect.ignore)),
+              );
               yield* dropReservation;
               // Deletion plans and commits under this lock: it either sees this attachment and
               // detaches it, or committed first and this open must not outlive the thread.
@@ -4035,7 +4912,19 @@ export const layerWithOptions = (
               yield* scheduleIdleRelease(input.providerSessionId);
               return exposedRuntime;
             }),
-          ),
+          );
+          return withBotSessionOpen(input.threadId, open).pipe(
+            Effect.mapError((cause) =>
+              isY3BotsError(cause)
+                ? new ProviderSessionOpenError({
+                    instanceId: input.modelSelection.instanceId,
+                    providerSessionId: input.providerSessionId,
+                    cause: botMcpSessionPolicyError(cause),
+                  })
+                : cause,
+            ),
+          );
+        },
         isLive: (providerSessionId) =>
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
@@ -4327,12 +5216,19 @@ export const layerWithOptions = (
             const detached = detachResult.value.entry;
             if (
               detached.attachedThreadIds.size === 0 &&
-              !detached.supportsMultipleProviderThreads
+              (!detached.supportsMultipleProviderThreads ||
+                detached.botPolicyFingerprint !== undefined ||
+                (isBotThread(input.threadId) &&
+                  input.providerSessionId !==
+                    idAllocator.derive.providerSession({
+                      providerInstanceId: detached.runtime.instanceId,
+                    })))
             ) {
               yield* releaseEntry({
                 providerSessionId: input.providerSessionId,
                 reason: "manual_shutdown",
                 ...(input.detail === undefined ? {} : { detail: input.detail }),
+                onlyIfUnattachedGeneration: detached.openGeneration,
                 detachedThreadId: input.threadId,
               });
               return;

@@ -93,6 +93,8 @@ function threadDetailToShell(
     forkedFrom: thread.forkedFrom,
     createdBy: thread.createdBy,
     creationSource: thread.creationSource,
+    ...(thread.authorityEpoch === undefined ? {} : { authorityEpoch: thread.authorityEpoch }),
+    ...(thread.botAssigned === undefined ? {} : { botAssigned: thread.botAssigned }),
     latestRunId: latestRun?.runId ?? null,
     activeRunId: runtime?.activeRunId ?? null,
     status: runtime?.status ?? "idle",

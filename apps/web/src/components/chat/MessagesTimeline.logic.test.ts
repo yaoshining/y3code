@@ -30,6 +30,7 @@ import {
   computeStableMessagesTimelineRows,
   deriveMessagesTimelineRows,
   liveAnswerPreview,
+  timelineHistoryLeadingItemId,
   deriveMessagesTimelineRowsWithState,
   type MessagesTimelineRow,
   workEntryDisplayLabel,
@@ -2123,6 +2124,77 @@ it("keeps the latest stable rows when a text change is followed by a reorder", (
   expect(moved.result[0]).toBe(latest);
   expect(moved.result[1]).toBe(first);
   expect(computeStableMessagesTimelineRows([{ ...first }], moved).result[0]).toBe(first);
+});
+
+it("inserts extra rows before styling and refreshes their content without replacing native rows", () => {
+  const user = (id: string, second: number): TimelineEntry => {
+    const createdAt = `2026-01-01T00:00:0${second}.000Z`;
+    return {
+      kind: "message",
+      id,
+      createdAt,
+      message: {
+        id: MessageId.make(id),
+        role: "user",
+        text: id,
+        runId: null,
+        createdAt,
+        updatedAt: createdAt,
+        streaming: false,
+      },
+    };
+  };
+  const input = {
+    timelineEntries: [user("first", 1), user("second", 4)],
+    isWorking: true,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+    extraTimelineItems: [
+      { id: "b", createdAt: "2026-01-01T00:00:01Z", content: "pending" },
+      { id: "a", createdAt: "2026-01-01T00:00:01.000Z", content: "unchanged" },
+      { id: "last", createdAt: "2026-01-01T00:00:05Z", content: "last" },
+    ],
+  };
+  const before = deriveMessagesTimelineRowsWithState(input);
+  expect(before.rows.map(({ id }) => id)).toEqual([
+    "first",
+    "a",
+    "b",
+    "second",
+    "last",
+    "working-indicator-row",
+    "live-activity-row",
+  ]);
+  expect(before.rows[0]).not.toHaveProperty("groupedWithNext");
+  expect(before.rows[3]).not.toHaveProperty("groupedWithPrevious");
+  const stable = computeStableMessagesTimelineRows(before.rows, { result: [], byId: new Map() });
+  const after = deriveMessagesTimelineRowsWithState(
+    {
+      ...input,
+      extraTimelineItems: input.extraTimelineItems.map((item) =>
+        item.id === "b" ? { ...item, content: "applied" } : item,
+      ),
+    },
+    before,
+  );
+  const refreshed = computeStableMessagesTimelineRows(after.rows, stable);
+  expect(refreshed.result[0]).toBe(before.rows[0]);
+  expect(refreshed.result[1]).toBe(before.rows[1]);
+  expect(refreshed.result[2]).toMatchObject({ id: "b", content: "applied" });
+
+  const extraTimelineItems = [
+    { id: "older-extra", createdAt: "2025-12-31T23:59:59Z", content: "proposal" },
+  ];
+  const page = deriveMessagesTimelineRows({ ...input, extraTimelineItems });
+  const expandedPage = deriveMessagesTimelineRows({
+    ...input,
+    extraTimelineItems,
+    timelineEntries: [user("older", 0), ...input.timelineEntries],
+  });
+  expect(page[0]?.id).toBe("older-extra");
+  expect(expandedPage[0]?.id).toBe("older-extra");
+  expect(timelineHistoryLeadingItemId(page)).toBe("first");
+  expect(timelineHistoryLeadingItemId(expandedPage)).toBe("older");
 });
 
 describe("streaming v2 row projection", () => {

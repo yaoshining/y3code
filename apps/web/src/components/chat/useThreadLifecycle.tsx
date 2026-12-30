@@ -52,7 +52,8 @@ import { useUiStateStore } from "../../uiStateStore";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
 import { AlarmClockIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { titleRegenerationToast } from "../threadTitleRegenerationToast";
+import { useThreadTitleRegeneration } from "../useThreadTitleRegeneration";
+import { readCanRegenerateThreadTitle, useMountThreadTitleAccess } from "../../y3-bots/state";
 import { newMessageId } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { getClientSettings } from "../../hooks/useSettings";
@@ -211,9 +212,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
-  const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
-    reportFailure: false,
-  });
+  useMountThreadTitleAccess(activeThreadShell);
+  const titleRegeneration = useThreadTitleRegeneration(activeThreadRef);
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -796,14 +796,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         return false;
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
       if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+      if (!readCanRegenerateThreadTitle(activeThreadShell)) return false;
       if (activeThreadShell.titleRegeneration != null) return;
-      void regenerateThreadTitle({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId },
-      }).then((result) => {
-        const toast = titleRegenerationToast([result], messages);
-        if (toast) toastManager.add(toast);
-      });
+      void titleRegeneration.regenerate();
     },
   } satisfies ChatShortcutCommands;
   return {

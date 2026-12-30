@@ -14,6 +14,7 @@ import { extractedTextPath } from "../attachmentPaths.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -144,6 +145,19 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   incoming: OrchestrationV2Command,
   sender: { readonly managesProviders: boolean },
 ) {
+  if (incoming.type === "message.dispatch") {
+    const bots = yield* BotExecutionBridge;
+    yield* bots.checkHomeMessageIntake(incoming).pipe(
+      Effect.mapError(
+        (cause) =>
+          new Orchestrator.OrchestratorCommandRejectedError({
+            commandId: incoming.commandId,
+            commandType: incoming.type,
+            cause,
+          }),
+      ),
+    );
+  }
   const command =
     incoming.type === "message.dispatch"
       ? yield* withGuestAttachments(incoming)

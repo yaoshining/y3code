@@ -43,7 +43,11 @@ import {
   sendQueuedRunNow,
   useQueuedRunEdit,
 } from "../../state/threadRun.ts";
-import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
+import {
+  composerThreadSourceAtom,
+  environmentThreadDetails,
+  isBotComposerThread,
+} from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GlassSurface } from "../../ui/GlassSurface.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -106,7 +110,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
   const { target } = props;
   const workflow = useAtomValue(environmentThreadDetails.queueWorkflowAtom(target));
   const pendingRequests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(target));
-  const shell = useAtomValue(environmentThreadShells.threadShellAtom(target));
+  const { shell, botControlled } = useAtomValue(composerThreadSourceAtom(target));
   const workspaceMissing = useMissingWorkspace(shell) !== null;
   const editing = useQueuedRunEdit(target);
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
@@ -119,7 +123,8 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
     { openQuestionCount: pendingRequests?.userInputs.length ?? 0 },
     m,
   );
-  const offersSend = workflow?.canPromoteToSteer === true || workflow?.canSendNow === true;
+  const offersSend =
+    !botControlled && (workflow?.canPromoteToSteer === true || workflow?.canSendNow === true);
 
   const hadQueuedRuns = useRef(queuedRuns.length > 0);
   // Closes the native sheet once the server-side queue empties after it had runs.
@@ -134,7 +139,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
     const entry = queuedRuns[index];
     if (entry === undefined) return;
     if (action === "edit") {
-      if (editBlockedReason !== null) return;
+      if (botControlled || isBotComposerThread(target) || editBlockedReason !== null) return;
       const thread = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(target));
       const followsThreadSelection = entry.message?.followsThreadSelection === true;
       const originalText = restoreTrailingTokenSpace(
@@ -166,7 +171,8 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
     }
     const beforeRunId = movesFor(index).find(({ id }) => id === action)?.beforeRunId;
     if (action !== "steer" && action !== "remove" && beforeRunId === undefined) return;
-    if (action === "steer" && workspaceMissing) return;
+    if (action === "steer" && (!offersSend || isBotComposerThread(target) || workspaceMissing))
+      return;
     setBusyRunId(runId);
     setFailure(null);
     const result =
@@ -184,7 +190,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
 
   return (
     <ScrollPage paddingHorizontal={20} paddingTop={8} paddingBottom={24} background={theme.sheet}>
-      {workflow?.isHeld && queuedRuns.length > 0 ? (
+      {!botControlled && workflow?.isHeld && queuedRuns.length > 0 ? (
         <View key="held" layout={{ gap: 8, paddingTop: 12, paddingBottom: 12 }}>
           <Text fontSize={14} color={theme.muted}>
             {m(msg("Queue paused"))}
@@ -197,7 +203,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
               setResuming(true);
               void resumeQueue(target).then((result) => {
                 setResuming(false);
-                if (result._tag === "Failure") {
+                if (result?._tag === "Failure") {
                   const reason =
                     Cause.pretty(result.cause).split("\n")[0] ?? mNow(msg("Try again."));
                   setFailure({ reason });
@@ -214,7 +220,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
             : m(msg`Could not send queued message. ${{ reason: failure.reason }}`)}
         </Text>
       )}
-      {editBlockedReason !== null && queuedRuns.length > 0 ? (
+      {!botControlled && editBlockedReason !== null && queuedRuns.length > 0 ? (
         <Text
           key="blocked"
           fontSize={14}
@@ -245,7 +251,11 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
         const canSend =
           !busy && !workspaceMissing && (canSteer || (workflow?.canSendNow ?? false)) && !isEditing;
         const canEdit =
-          !busy && !isEditing && context?.guest === undefined && editBlockedReason === null;
+          !botControlled &&
+          !busy &&
+          !isEditing &&
+          context?.guest === undefined &&
+          editBlockedReason === null;
         const presentation = message ? resolveUserMessagePresentation(message) : null;
         const attribution = presentation?.attribution ?? null;
         const displayText = queuedDisplayText(
@@ -319,14 +329,18 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                       group: "",
                       on: false,
                     })),
-                    {
-                      id: "edit",
-                      title: m(msg({ context: "verb, menu action" })`Edit`),
-                      systemImage: "pencil",
-                      disabled: !canEdit,
-                      group: "",
-                      on: false,
-                    },
+                    ...(!botControlled
+                      ? [
+                          {
+                            id: "edit",
+                            title: m(msg({ context: "verb, menu action" })`Edit`),
+                            systemImage: "pencil",
+                            disabled: !canEdit,
+                            group: "",
+                            on: false,
+                          },
+                        ]
+                      : []),
                     {
                       id: "remove",
                       title: m(msg({ context: "verb, menu action" })`Remove`),
@@ -337,7 +351,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                     },
                   ]}
                   onSelect={(id) => void act(run.id, id as QueueAction)}
-                  onPress={() => void act(run.id, "edit")}
+                  {...(canEdit ? { onPress: () => void act(run.id, "edit") } : {})}
                 />
               </Pressable>
               {offersSend ? (

@@ -25,6 +25,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -230,6 +231,7 @@ export interface ProviderEventIngestorV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
   readonly ingestNormalized: (
     input: ProviderEventIngestInput & {
+      readonly onlyIf?: Effect.Effect<boolean>;
       readonly writeIfRunCurrent?: {
         readonly runId: RunId;
         readonly activeAttemptId: RunAttemptId;
@@ -614,7 +616,11 @@ export const layer: Layer.Layer<
         function* (input, compareAtCommit = false) {
           switch (input.event.type) {
             case "app_thread.created": {
-              const offered = input.event.appThread;
+              // Native subagent projections may copy their parent's thread metadata.
+              const offered = Struct.omit(input.event.appThread, [
+                "authorityEpoch",
+                "authorityProviderBoundary",
+              ]);
               const existing = yield* projections.findThread(offered.id);
               if (
                 existing !== null &&
@@ -957,6 +963,7 @@ export const layer: Layer.Layer<
             if (input.writeIfProviderThreadOwner !== undefined) {
               const ownerResult = yield* eventSink
                 .writeIfProviderThreadOwner({
+                  ...(input.onlyIf === undefined ? {} : { onlyIf: input.onlyIf }),
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                   ...input.writeIfProviderThreadOwner,
@@ -970,6 +977,13 @@ export const layer: Layer.Layer<
               return yield* eventSink
                 .write({
                   ...(compareAtCommit && { skipUnchangedNode: true }),
+                  onlyIf: eventSink
+                    .providerBindingIsCurrent(input.threadId, input.providerSessionId)
+                    .pipe(
+                      Effect.flatMap((bound) =>
+                        bound ? (input.onlyIf ?? Effect.succeed(true)) : Effect.succeed(false),
+                      ),
+                    ),
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                   ...(input.event.type === "steer.updated" &&
@@ -985,6 +999,7 @@ export const layer: Layer.Layer<
             }
             const result = yield* eventSink
               .writeIfRunCurrent({
+                ...(input.onlyIf === undefined ? {} : { onlyIf: input.onlyIf }),
                 guardPendingRequestCancellations,
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 threadId: input.threadId,

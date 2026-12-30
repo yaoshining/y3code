@@ -69,6 +69,10 @@ export class ProviderRegistry extends Context.Service<
   ProviderRegistry,
   {
     readonly getProviders: Effect.Effect<ReadonlyArray<ServerProvider>>;
+    /** Wait for the current instance's health check rather than returning its boot placeholder. */
+    readonly getCheckedProvider: (
+      instance: ProviderInstance,
+    ) => Effect.Effect<ServerProvider | undefined>;
     readonly preloadAdapter: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
 
     readonly refresh: (
@@ -115,6 +119,8 @@ export class ProviderRegistry extends Context.Service<
       /** Directory the driver scans; the snapshot stays keyed by `cwd`. Defaults to `cwd`. */
       readonly scanCwd?: string;
       readonly fresh?: boolean;
+      /** Return a fresh, transient scan without changing the registry or refreshing the provider. */
+      readonly publish?: false;
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /**
@@ -866,6 +872,24 @@ export const layer = Layer.effect(
         .getInstance(instance.instanceId)
         .pipe(Effect.map((current) => current === instance));
 
+    const getCheckedProvider = Effect.fn("ProviderRegistry.getCheckedProvider")(function* (
+      instance: ProviderInstance,
+    ) {
+      // Subscribe before reading: the driver records its check before the registry publishes it.
+      const changes = yield* PubSub.subscribe(changesPubSub);
+      while (yield* isCurrentInstance(instance)) {
+        if (!(yield* instance.snapshot.isAwaitingFirstCheck ?? Effect.succeed(false))) {
+          const checked = yield* instance.snapshot.getSnapshot;
+          const published = (yield* Ref.get(providersRef)).find(
+            (provider) => provider.instanceId === instance.instanceId,
+          );
+          if (published?.checkedAt === checked.checkedAt)
+            return (yield* isCurrentInstance(instance)) ? published : undefined;
+        }
+        yield* PubSub.take(changes);
+      }
+    }, Effect.scoped);
+
     const refreshOneSource = Effect.fn("refreshOneSource")(function* (instance: ProviderInstance) {
       const providerSource = buildSnapshotSource(instance);
       // Enrichment can publish a newer snapshot before refresh returns its pre-enrichment probe.
@@ -1379,6 +1403,7 @@ export const layer = Layer.effect(
       readonly cwd: string;
       readonly scanCwd?: string;
       readonly fresh?: boolean;
+      readonly publish?: false;
       // Set by an instance's own report that its workspace skills changed.
       readonly rescan?: ProviderInstance;
     }
@@ -1386,6 +1411,31 @@ export const layer = Layer.effect(
       input: WorkspaceSnapshotRefresh,
     ): Effect.Effect<ReadonlyArray<ServerProvider>, ProviderDriverError> =>
       refreshWorkspaceSnapshot(input);
+    const readWorkspaceSnapshot = Effect.fn("ProviderRegistry.readWorkspaceSnapshot")(function* (
+      input: WorkspaceSnapshotRefresh,
+    ) {
+      const providers = yield* Ref.get(providersRef);
+      if (
+        !providers.some((provider) => provider.instanceId === input.instanceId && provider.enabled)
+      )
+        return providers;
+      const instance = yield* instanceRegistry.getInstance(input.instanceId);
+      if (!instance?.enabled || !instance.snapshotForCwd) return providers;
+      const scanCwd = input.scanCwd ?? input.cwd;
+      const scopedSnapshot = yield* instance.snapshotForCwd(scanCwd).pipe(Effect.result);
+      return providers.map((provider) =>
+        provider.instanceId !== input.instanceId
+          ? provider
+          : scopedSnapshot._tag === "Failure"
+            ? dropProviderWorkspaceSnapshot(provider, input.cwd)
+            : upsertProviderWorkspaceSnapshot(
+                provider,
+                input.cwd,
+                scopedSnapshot.success,
+                scanCwd === input.cwd ? undefined : scanCwd,
+              ),
+      );
+    });
     const refreshWorkspaceSnapshot = Effect.fn("refreshWorkspaceSnapshot")(function* (
       input: WorkspaceSnapshotRefresh,
     ) {
@@ -1750,6 +1800,7 @@ export const layer = Layer.effect(
 
     return {
       getProviders: Ref.get(providersRef),
+      getCheckedProvider,
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
@@ -1773,7 +1824,9 @@ export const layer = Layer.effect(
         );
       }),
       refreshWorkspaceSnapshot: (input) =>
-        refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
+        input.publish === false
+          ? readWorkspaceSnapshot(input)
+          : refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
       rescanWorkspace,
       prepareUpdate,
       refreshAfterUpdate,
@@ -1802,6 +1855,7 @@ export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
   ProviderRegistry,
   ProviderRegistry.of({
     getProviders: Effect.succeed([]),
+    getCheckedProvider: Effect.fn("ProviderRegistry.getCheckedProvider")(() => Effect.undefined),
     preloadAdapter: Effect.fn("ProviderRegistry.preloadAdapter")(() => Effect.void),
     refresh: Effect.fn("ProviderRegistry.refresh")(() => Effect.succeed([])),
     refreshInstance: Effect.fn("ProviderRegistry.refreshInstance")(() => Effect.succeed([])),

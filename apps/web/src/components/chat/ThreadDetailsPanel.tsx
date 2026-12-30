@@ -68,11 +68,13 @@ import {
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
+import type { BotWorkspaceContext } from "../../y3-bots/botWorkspaceContext";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
   "anchor" | "handle"
 > {
+  botWorkspace?: BotWorkspaceContext | undefined;
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -126,7 +128,13 @@ const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId
 );
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
-  const visible = useClientSettings(resolveThreadDetailsVisibility);
+  const { botWorkspace } = props;
+  const visible = useClientSettings((settings) => {
+    const visible = resolveThreadDetailsVisibility(settings);
+    return botWorkspace?.kind === "project" && settings.threadDetailsItems.gitActions === undefined
+      ? { ...visible, gitActions: true }
+      : visible;
+  });
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const [internalSpotlight, setInternalSpotlight] = useState(false);
@@ -148,9 +156,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     setMenuPosition(null);
     setSpotlight(true);
   }
+  const projectActions = !botWorkspace || botWorkspace.kind === "project";
   const t3File = useT3ProjectFileState(
     props.environmentId,
-    props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
+    projectActions && props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
   );
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
@@ -159,7 +168,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   // A worktree thread reaches tracked repositories only through its own task folder.
   const taskFolderQuery = useEnvironmentQuery(
     // Asked whatever the project tracks now: a thread keeps its task folder when that changes.
-    props.isServerThread && props.worktreePath !== null
+    projectActions && props.isServerThread && props.worktreePath !== null
       ? filesystemEnvironment.taskFolder({
           environmentId: props.environmentId,
           input: { worktreePath: props.worktreePath },
@@ -172,6 +181,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   // A No project thread's folder sits inside the shared scratch root, so it must never get git.
   // Until the config and project load, a No project thread looks like any other folder.
   const offersGit =
+    projectActions &&
     props.gitCwd !== null &&
     scratchWorkspaceRoot !== undefined &&
     project !== null &&
@@ -240,13 +250,19 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       {(density) => {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
         const show = {
-          environment: density === "full" && visible.environment,
-          workspace: density === "full" && visible.workspace,
-          openIn: density !== "essential" && visible.openIn && props.showOpenInPicker,
-          scripts: visible.scripts && props.activeProjectScripts !== undefined,
+          environment: projectActions && density === "full" && visible.environment,
+          workspace:
+            projectActions &&
+            (botWorkspace !== undefined || density === "full") &&
+            visible.workspace,
+          openIn:
+            botWorkspace?.kind !== "blocked" &&
+            (botWorkspace !== undefined || (density !== "essential" && visible.openIn)) &&
+            props.showOpenInPicker,
+          scripts: projectActions && visible.scripts && props.activeProjectScripts !== undefined,
           branch: offersGit && folderIsRepo && visible.branch,
           // Without a branch selector, linked pull requests and issues still need somewhere to show.
-          pullRequests: !(offersGit && folderIsRepo) && visible.branch,
+          pullRequests: projectActions && !(offersGit && folderIsRepo) && visible.branch,
           // A plain folder that tracks repositories is not asked to become one itself.
           git:
             offersGit &&
@@ -289,7 +305,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               )}
               environmentId={props.environmentId}
               availableEditors={props.availableEditors}
-              openInCwd={props.gitCwd}
+              openInCwd={botWorkspace?.path ?? props.gitCwd}
               enableShortcut={props.openInShortcutEnabled}
               displayMode="panel"
             />
@@ -330,7 +346,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           git:
             show.git && props.gitCwd ? (
               <GitActionsControl
-                compact={density !== "full"}
+                compact={botWorkspace === undefined && density !== "full"}
                 showActions={visible.gitActions}
                 showChanges={visible.changes}
                 gitCwd={props.gitCwd}
@@ -391,9 +407,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             visible.context && props.usage.contextWindow ? (
               <ThreadDetailsContext usage={props.usage.contextWindow} onSpotlight={openSpotlight} />
             ) : null,
-          machineLoad: visible.machineLoad ? (
-            <ThreadDetailsMachineLoad environmentId={props.environmentId} />
-          ) : null,
+          machineLoad:
+            !botWorkspace && visible.machineLoad ? (
+              <ThreadDetailsMachineLoad environmentId={props.environmentId} />
+            ) : null,
         };
         return (
           <>
@@ -430,6 +447,22 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               </div>
             ) : null}
             <div className="group/details-items" hidden={spotlight}>
+              {botWorkspace && (
+                <div className="grid gap-1 border-b p-2.5 text-xs">
+                  <h2 className="font-semibold">{botWorkspace.areaLabel}</h2>
+                  {botWorkspace.kind === "blocked" ? (
+                    <p role="status" className="text-muted-foreground">
+                      {botWorkspace.reason}
+                    </p>
+                  ) : (
+                    <code className="break-all">{botWorkspace.path}</code>
+                  )}
+                  <h3 className="mt-1 font-medium">
+                    <T>Host Resources</T>
+                  </h3>
+                  <ThreadDetailsMachineLoad environmentId={props.environmentId} />
+                </div>
+              )}
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />
 
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}

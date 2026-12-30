@@ -516,6 +516,7 @@ import {
   HomeWidgetListInput,
   HomeWidgetListResult,
 } from "./homeWidget.ts";
+import { Y3BotsRpcGroup } from "./y3Bots.ts";
 import {
   SecretRequestAnswerInput,
   SecretRequestError,
@@ -3110,4 +3111,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
-).middleware(RpcScopeAuthorization);
+)
+  .merge(Y3BotsRpcGroup)
+  .middleware(RpcScopeAuthorization);

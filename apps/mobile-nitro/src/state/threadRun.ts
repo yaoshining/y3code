@@ -5,6 +5,7 @@ import {
   resolveQueuedEditExit,
 } from "@t3tools/client-runtime/queued-run-edit";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
+import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import {
@@ -55,6 +56,7 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  isBotComposerThread,
   threadEnvironment,
 } from "./threads.ts";
 
@@ -88,17 +90,23 @@ export function useThreadRunControls(ref: ThreadRef): ThreadRunControls {
   const runtime = deriveThreadStructureRuntime(projection);
   const busy = threadRuntimeIsActive(runtime);
   const activeRunId = busy ? (runtime?.activeRunId ?? null) : null;
+  const botControlled = hasBotExecutionAuthority(
+    ref.threadId,
+    projection.thread.botAssigned === true,
+  );
   return {
     busy,
     interruptibleRunId: threadRuntimeHasInterruptibleRun(runtime)
       ? (runtime?.activeRunId ?? null)
       : null,
     canSteer: canSteerRun(projection, workflow, activeRunId),
-    canResume: canResumeThread(
-      projection,
-      deriveResumableRunId(projection, runtime),
-      workflow?.isHeld === true,
-    ),
+    canResume:
+      !botControlled &&
+      canResumeThread(
+        projection,
+        deriveResumableRunId(projection, runtime),
+        workflow?.isHeld === true,
+      ),
     queuedCount,
   };
 }
@@ -148,6 +156,7 @@ export function stopThread(ref: ThreadRef, runId: RunId) {
 
 /** apps/mobile's Resume: continues a stopped or usage-limited run, else releases the held queue. */
 export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelection | null) {
+  if (isBotComposerThread(ref)) return null;
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
   if (thread === null) return null;
   const { projection } = thread;
@@ -158,12 +167,7 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     (request: W) =>
       runAtomCommand(appAtomRegistry, atom, request);
   const result = await resumeThread({
-    thread: {
-      environmentId: ref.environmentId,
-      id: ref.threadId,
-      runtimeMode: projection.thread.runtimeMode,
-      interactionMode: projection.thread.interactionMode,
-    },
+    thread: { ...projection.thread, environmentId: ref.environmentId },
     resumableRunId: deriveResumableRunId(projection, runtime),
     queueHeld: workflow?.isHeld === true,
     runtimeMode: projection.thread.runtimeMode,
@@ -176,11 +180,12 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     startTurn: command(threadEnvironment.startTurn),
     resumeQueue: command(threadEnvironment.resumeThreadQueue),
   });
-  if (result._tag === "Success") armLiveActivityForThread(ref);
+  if (result?._tag === "Success") armLiveActivityForThread(ref);
   return result;
 }
 
 export async function resumeQueue(ref: ThreadRef) {
+  if (isBotComposerThread(ref)) return null;
   const result = await runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
     environmentId: ref.environmentId,
     input: { threadId: ref.threadId },
@@ -191,6 +196,7 @@ export async function resumeQueue(ref: ThreadRef) {
 
 /** The queue sheet's Send now: starts the run when the thread is idle, else steers it in. */
 export function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
+  if (isBotComposerThread(ref)) return Promise.resolve(null);
   const workflow = appAtomRegistry.get(environmentThreadDetails.queueWorkflowAtom(ref));
   if (workflow?.canSendNow) {
     return runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
@@ -321,6 +327,7 @@ function exitQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
  * run starts.
  */
 export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
+  if (isBotComposerThread(ref)) return;
   const key = threadKey(ref);
   const previous = queuedRunEdits.get(key);
   // The queue's row for the open edit asks again; that edit keeps what was typed and attached.
@@ -383,6 +390,7 @@ export async function saveQueuedRunEdit(
   const key = threadKey(ref);
   const edit = queuedRunEdits.get(key);
   if (edit === null) return null;
+  if (isBotComposerThread(ref)) return mNow(msg("Your edit is still in the composer."));
   const attachments = [...edit.existingAttachments, ...added];
   if (text.trim().length === 0 && attachments.length === 0) {
     return mNow(msg("A queued message cannot be left empty."));

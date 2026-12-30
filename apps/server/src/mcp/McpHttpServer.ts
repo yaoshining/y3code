@@ -20,11 +20,13 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
 import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import { coordinatorResult } from "../y3-bots/BotCoordinatorErrors.ts";
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   AuthSessionId,
   DeviceToolError,
   managedCapabilityDenial,
+  BotCoordinatorToolError,
   OrchestratorMcpFailure,
   PreviewAutomationError,
   ProviderInteractionMode,
@@ -61,6 +63,16 @@ import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
+import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
+import { hasBotProposalToolGrant } from "@t3tools/y3-bots/permissions";
+import {
+  botReadOnlyMcpTools,
+  coordinatorToolNames,
+  type BotCoordinatorTool,
+} from "../y3-bots/BotPermissions.ts";
+import { BotService } from "../y3-bots/BotService.ts";
+import { BotToolkit } from "./toolkits/bots/tools.ts";
+import * as BotHandlers from "./toolkits/bots/handlers.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
@@ -327,6 +339,7 @@ const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
+  const bots = yield* BotExecutionBridge;
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const proxySecret = Option.getOrUndefined(config)?.y3ConnectProxySecret;
@@ -445,8 +458,21 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   ) {
     const authorization = request.headers.authorization;
     const token = parseBearerToken(request) ?? "";
+    const providerCredential = yield* bots.withAuthorizationCommit(
+      Effect.gen(function* () {
+        const credential = yield* registry.resolve(token);
+        if (credential === undefined) return undefined;
+        const current = yield* bots.authorityEpoch(credential.thread.threadId).pipe(
+          Effect.map((epoch) => epoch === (credential.thread.authorityEpoch ?? 0)),
+          Effect.orElseSucceed(() => false),
+        );
+        return current ? credential : null;
+      }),
+    );
+    if (providerCredential === null)
+      return unauthorized({ publicBaseUrl: undefined, presentedToken: true, offerOAuth: false });
     const invocation =
-      (yield* registry.resolve(token)) ??
+      providerCredential ??
       (Option.isSome(clients) && token.length > 0
         ? yield* clients.value.authenticate(request)
         : undefined);
@@ -505,8 +531,19 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const credentialIsCurrent =
+      admitted.client === undefined && admitted.thread !== undefined
+        ? registry
+            .resolve(parseBearerToken(request) ?? "")
+            .pipe(
+              Effect.map(
+                (scope) => scope?.thread.providerSessionId === admitted.thread?.providerSessionId,
+              ),
+            )
+        : undefined;
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+      Effect.provideService(CurrentProviderCredential, credentialIsCurrent),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -521,6 +558,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
   }) satisfies McpAuthMiddleware;
 }).pipe(Effect.withSpan("McpHttpServer.makeAuthMiddleware"));
+
+const CurrentProviderCredential = Context.Reference<Effect.Effect<boolean> | undefined>(
+  "t3/mcp/McpHttpServer/CurrentProviderCredential",
+  { defaultValue: () => undefined },
+);
 
 const layerMcpAuthMiddleware = HttpRouter.middleware<{
   provides: McpInvocationContext.McpInvocationContext;
@@ -1366,6 +1408,8 @@ const SCREENSHOT_TOOLS: ReadonlySet<string> = new Set([
 
 /** A screenshot tool's images and details, in the shape an MCP result takes on a tool item. */
 const isCallToolResult = Schema.is(McpSchema.CallToolResult);
+const coordinatorErrorJson = Schema.fromJsonString(BotCoordinatorToolError);
+const decodeCoordinatorError = Schema.decodeUnknownOption(coordinatorErrorJson);
 
 function screenshotToolOutput(result: unknown): Record<string, unknown> | undefined {
   if (!isCallToolResult(result) || result.isError === true) return undefined;
@@ -1462,6 +1506,10 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const bots = yield* BotExecutionBridge;
+  const threads = Option.getOrUndefined(
+    yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+  );
   const tracingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1479,7 +1527,88 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            () =>
+              Effect.withFiber((fiber) => {
+                const invocation = Context.getOrUndefined(
+                  fiber.context,
+                  McpInvocationContext.McpInvocationContext,
+                );
+                const caller = invocation?.thread;
+                const toolClass = coordinatorToolNames.has(name) ? "coordinator" : "standard";
+                const denied = () =>
+                  new McpSchema.InvalidParams({ message: `Bot policy does not allow '${name}'.` });
+                if (toolClass === "coordinator") {
+                  // Coordinator handlers verify the live Home turn under the Bot mutation lock.
+                  return options.handle(payload).pipe(
+                    Effect.flatMap((result) => {
+                      if (!isCallToolResult(result) || !result.isError)
+                        return Effect.succeed(result);
+                      const item = result.content[0];
+                      if (item?.type !== "text") return Effect.succeed(result);
+                      const parsed = decodeCoordinatorError(item.text);
+                      if (Option.isNone(parsed)) return Effect.succeed(result);
+                      const botCaller =
+                        caller === undefined ||
+                        invocation?.client !== undefined ||
+                        parsed.value.reason === "internal"
+                          ? Effect.succeed(false)
+                          : bots
+                              .ownsThread(caller.threadId)
+                              .pipe(Effect.orElseSucceed(() => false));
+                      return botCaller.pipe(
+                        Effect.map((isBotCaller) =>
+                          isBotCaller
+                            ? BotHandlers.coordinatorRefusal(parsed.value)
+                            : new McpSchema.CallToolResult({
+                                ...result,
+                                structuredContent: parsed.value,
+                              }),
+                        ),
+                      );
+                    }),
+                  );
+                }
+                if (caller === undefined) return options.handle(payload);
+                return bots
+                  .withToolAuthority(
+                    caller.threadId,
+                    caller.authorityEpoch ?? 0,
+                    Effect.gen(function* () {
+                      if (!(yield* bots.ownsThread(caller.threadId).pipe(Effect.mapError(denied))))
+                        return yield* options.handle(payload);
+                      if (threads === undefined) return yield* denied();
+                      const shell = yield* threads
+                        .getThreadShell(caller.threadId)
+                        .pipe(Effect.mapError(denied));
+                      if (shell === null) return yield* denied();
+                      const policy = yield* bots
+                        .tools(caller.threadId, shell.runtimeMode)
+                        .pipe(Effect.mapError(denied));
+                      if (policy === undefined) return yield* denied();
+                      const names = policy.tools.mcpServers;
+                      const delegated =
+                        name === "delegate_task" && names.includes("t3-code/delegate_task");
+                      const read =
+                        botReadOnlyMcpTools.has(name) &&
+                        (names.includes("t3-code") || names.includes(`t3-code/${name}`));
+                      const proposal = hasBotProposalToolGrant(name, names);
+                      if (read || delegated || proposal) return yield* options.handle(payload);
+                      if (
+                        name !== "t3_thread_read" ||
+                        !(yield* bots.isHomeChat(caller.threadId).pipe(Effect.mapError(denied)))
+                      )
+                        return yield* denied();
+                      const result = {
+                        ...coordinatorResult("reference_required"),
+                        action:
+                          "Ask the user to attach the thread in Bot Home and call y3_bot_read_referenced_thread with the referenceId from the prompt.",
+                      };
+                      return BotHandlers.coordinatorRefusal(result);
+                    }),
+                    Context.get(fiber.context, CurrentProviderCredential),
+                  )
+                  .pipe(Effect.catchTags({ Y3BotsError: () => Effect.fail(denied()) }));
+              }),
           ),
       });
     }),
@@ -1590,9 +1719,11 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   );
 
 /** A served tool without work-log copy in `T3_MCP_TOOLS` fails to compile here. */
-type RequirePresentation<Tools> = [Exclude<keyof Tools & string, T3McpToolId>] extends [never]
+// The server-only Bot coordinator uses generic work-log copy until its client surface is wired.
+type MissingPresentation<Tools> = Exclude<keyof Tools & string, T3McpToolId | BotCoordinatorTool>;
+type RequirePresentation<Tools> = [MissingPresentation<Tools>] extends [never]
   ? unknown
-  : { readonly missingT3McpToolPresentation: Exclude<keyof Tools & string, T3McpToolId> };
+  : { readonly missingT3McpToolPresentation: MissingPresentation<Tools> };
 
 /** Registers one of T3's own toolkits. */
 const servedToolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
@@ -1741,8 +1872,17 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+export const layerBotToolkit = Layer.unwrap(
+  Effect.suspend(() =>
+    Effect.map(BotService, (bots) =>
+      bots === null ? Layer.empty : servedToolkitRegistration(BotToolkit, BotHandlers.layer(bots)),
+    ),
+  ),
+);
+
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
+  layerBotToolkit,
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
@@ -1964,7 +2104,8 @@ const layerDeferredListing = McpServer.visibility(
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
-        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target)
+        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target) &&
+        !coordinatorToolNames.has(target)
       ) {
         return false;
       }

@@ -3,6 +3,7 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   AuthStandardClientScopes,
+  type AuthEnvironmentScope,
   EnvironmentId,
   ExecutionEnvironmentDescriptor,
   MessageId,
@@ -17,8 +18,12 @@ import {
   TurnItemId,
   WS_METHODS,
   WsRpcGroup,
+  Y3_BOTS_WS_METHODS,
+  type BotCheckMcpCompatibilityInput,
+  type BotMcpCompatibilityReport,
   type VcsStatusStreamEvent,
   type ModelSelection,
+  type BotIndexEvent,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
   type OrchestrationV2ProjectedTurnItem,
@@ -115,6 +120,7 @@ const makeServerConfig = (
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
   providerInstances?: ServerConfig["settings"]["providerInstances"],
+  botsEnabled?: boolean,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -139,6 +145,7 @@ const makeServerConfig = (
     threadSnapshotPagination: true,
     threadResumeCompletionMarker: true,
     shellResumeCompletionMarker: true,
+    ...(botsEnabled === undefined ? {} : { botsEnabled }),
   }),
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
 });
@@ -235,6 +242,10 @@ function run(
 }
 
 export interface FakeThread {
+  readonly authorityEpoch?: number;
+  readonly botAssigned?: boolean;
+  readonly messages?: OrchestrationV2ThreadProjection["messages"];
+  readonly checkpoints?: OrchestrationV2ThreadProjection["checkpoints"];
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -245,15 +256,21 @@ export interface FakeThread {
   readonly woke?: true;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
+  readonly archived?: true;
   readonly id: ThreadId;
+  readonly projectId?: ProjectId;
+  readonly worktreePath?: string;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: OrchestrationV2ThreadShell["runtimeMode"];
+  readonly interactionMode?: OrchestrationV2ThreadShell["interactionMode"];
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
+  readonly titleRegeneration?: OrchestrationV2ThreadShell["titleRegeneration"];
+  readonly lastTitleRegeneration?: OrchestrationV2ThreadShell["lastTitleRegeneration"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
   readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"];
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
@@ -296,14 +313,16 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    ...(thread.authorityEpoch === undefined ? {} : { authorityEpoch: thread.authorityEpoch }),
+    ...(thread.botAssigned === undefined ? {} : { botAssigned: thread.botAssigned }),
+    projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: thread.runtimeMode ?? "full-access",
-    interactionMode: "default",
+    interactionMode: thread.interactionMode ?? "default",
     branch: "main",
-    worktreePath: null,
+    worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
@@ -330,11 +349,17 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     visibleItemCount: thread.items.length,
     createdAt: AT,
     updatedAt: AT,
-    archivedAt: null,
+    archivedAt: thread.archived ? AT : null,
     settledOverride: thread.olderSettled ? "settled" : null,
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.titleRegeneration === undefined
+      ? {}
+      : { titleRegeneration: thread.titleRegeneration }),
+    ...(thread.lastTitleRegeneration === undefined
+      ? {}
+      : { lastTitleRegeneration: thread.lastTitleRegeneration }),
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }
@@ -353,6 +378,8 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
   return {
     thread: {
       id: shell.id,
+      ...(shell.authorityEpoch === undefined ? {} : { authorityEpoch: shell.authorityEpoch }),
+      ...(shell.botAssigned === undefined ? {} : { botAssigned: shell.botAssigned }),
       projectId: shell.projectId,
       title: shell.title,
       providerInstanceId: shell.providerInstanceId,
@@ -370,7 +397,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       creationSource: shell.creationSource,
       createdAt: AT,
       updatedAt: AT,
-      archivedAt: null,
+      archivedAt: thread.archived ? AT : null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
       lastVisitedAt: AT,
@@ -384,11 +411,11 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     providerThreads: [...(thread.providerThreads ?? [])],
     providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
-    messages: [],
+    messages: [...(thread.messages ?? [])],
     plans: [],
     turnItems: [...thread.items],
     checkpointScopes: [],
-    checkpoints: [],
+    checkpoints: [...(thread.checkpoints ?? [])],
     contextHandoffs: [],
     contextTransfers: [],
     visibleTurnItems,
@@ -406,6 +433,7 @@ let shellSubscriber: Queue.Queue<OrchestrationV2ShellStreamItem> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
 let dispatched: OrchestrationV2Command[] = [];
 let acceptCommands = false;
+let rejectCommand: (command: OrchestrationV2Command) => string | undefined = () => undefined;
 let projects: ReadonlyArray<OrchestrationProjectShell> = [project];
 let holdCommand: (command: OrchestrationV2Command) => boolean = () => false;
 let pendingDispatches: Array<{
@@ -424,7 +452,9 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     schemaVersion: 1,
     snapshotSequence: sequence,
     projects,
-    threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
+    threads: threads
+      .filter((thread) => !thread.olderSettled && !thread.deleted && !thread.archived)
+      .map(shellOf),
     archivedThreads: [],
   },
 });
@@ -470,6 +500,15 @@ const handlers: Record<string, (input: never) => unknown> = {
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
     Effect.suspend(() => {
       dispatched.push(command);
+      const rejection = rejectCommand(command);
+      if (rejection !== undefined)
+        return Effect.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: command.commandId,
+            commandType: command.type,
+            message: rejection,
+          }),
+        );
       if (acceptCommands && !holdCommand(command)) {
         if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
@@ -510,6 +549,23 @@ const handlers: Record<string, (input: never) => unknown> = {
         };
       },
     ),
+  [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: () =>
+    Effect.succeed({
+      schemaVersion: 1,
+      snapshotSequence: sequence,
+      projects,
+      threads: threads.filter((thread) => thread.archived && !thread.deleted).map(shellOf),
+    }),
+  [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: ({
+    threadId,
+  }: {
+    readonly threadId: ThreadId;
+  }) => {
+    const thread = threads.find(({ id }) => id === threadId);
+    return thread
+      ? Effect.succeed(projectionOf(thread))
+      : Effect.die(`Unknown fake thread ${threadId}`);
+  },
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly threadId: ThreadId }) => {
     const thread = threads.find((candidate) => candidate.id === input.threadId);
     if (!thread) return Stream.never;
@@ -546,6 +602,12 @@ const handlers: Record<string, (input: never) => unknown> = {
       };
     }),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
+  [Y3_BOTS_WS_METHODS.checkMcpCompatibility]: ({
+    selectedServers,
+  }: BotCheckMcpCompatibilityInput) =>
+    Effect.succeed({
+      servers: selectedServers.map((name) => ({ name, status: "supported" })),
+    } satisfies BotMcpCompatibilityReport),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -569,26 +631,84 @@ const session: EnvironmentConnectionLease["session"] = {
   closed: Effect.never,
 };
 
-/** Stands in for client-runtime's ConnectionDriver: every connection opens the session above. */
+const peerSessions = new Map<EnvironmentId, EnvironmentConnectionLease["session"]>();
+
+export function installFakePeerEnvironment(input: {
+  environmentId: EnvironmentId;
+  label: string;
+  threads: readonly FakeThread[];
+  index: Stream.Stream<BotIndexEvent>;
+}): Disposable {
+  const { environmentId, label } = input;
+  const base = serverConfig();
+  const config = {
+    ...base,
+    botsEnabled: true,
+    environment: { ...base.environment, environmentId, label },
+  };
+  const configStream = () =>
+    Stream.concat(
+      Stream.make({ version: 1 as const, type: "snapshot" as const, config }),
+      Stream.never,
+    );
+  const peerClient = new Proxy(client, {
+    get(target, method: string) {
+      if (method === Y3_BOTS_WS_METHODS.subscribeIndex) return () => input.index;
+      if (method === ORCHESTRATION_V2_WS_METHODS.subscribeShell)
+        return () =>
+          subscribe<OrchestrationV2ShellStreamItem>([
+            {
+              kind: "snapshot",
+              snapshot: {
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                projects: [project],
+                threads: input.threads.map(shellOf),
+                archivedThreads: [],
+              },
+            },
+            { kind: "synchronized" },
+          ]);
+      return target[method];
+    },
+  }) as unknown as WsRpcProtocolClient;
+  peerSessions.set(environmentId, {
+    ...session,
+    client: peerClient,
+    initialConfig: Effect.succeed(config),
+    subscribeServerConfig: configStream,
+  });
+  return {
+    [Symbol.dispose]: () => {
+      peerSessions.delete(environmentId);
+    },
+  };
+}
+
+/** Stands in for the connection driver and gives each fixture host its own session. */
 export const fakeDriver = {
   connect: (
     entry: ConnectionCatalogEntry,
-  ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> =>
+  ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> => {
+    const { environmentId, label } = entry.target;
+    const active = peerSessions.get(environmentId) ?? session;
     // Like the real driver, a connection is not up until its session is ready.
-    session.ready.pipe(
+    return active.ready.pipe(
       Effect.as({
         prepared: {
-          environmentId: ENVIRONMENT_ID,
-          label: descriptor.label,
+          environmentId,
+          label,
           httpBaseUrl: window.location.origin,
           socketUrl: window.location.origin.replace(/^http/, "ws"),
-          httpAuthorization: null,
+          httpAuthorization:
+            active === session ? null : { _tag: "Bearer" as const, token: "fake-peer-session" },
           target: entry.target,
         },
-        session,
+        session: active,
         refusedRouteIds: [],
       }),
-    ),
+    );
+  },
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),
 };
@@ -613,8 +733,15 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
+    readonly rejectCommand?: typeof rejectCommand;
+    readonly botsEnabled?: boolean;
+    readonly sessionScopes?: () => readonly AuthEnvironmentScope[];
     readonly keybindings?: ResolvedKeybindingsConfig;
-    readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
+    readonly extraProjects?: ReadonlyArray<
+      Pick<OrchestrationProjectShell, "id" | "title"> &
+        Partial<Pick<OrchestrationProjectShell, "workspaceRoot" | "scripts">>
+    >;
+    readonly availableEditors?: ServerConfig["availableEditors"];
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
@@ -631,17 +758,20 @@ export function installFakeEnvironment(
       options?.settings,
       options?.scratchWorkspaceRoot,
       options?.providerInstances,
+      options?.botsEnabled,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    availableEditors: options?.availableEditors ?? [],
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
+  rejectCommand = options?.rejectCommand ?? (() => undefined);
   projects = [
     project,
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,
-      workspaceRoot: `/workspace/${extra.title}`,
+      workspaceRoot: extra.workspaceRoot ?? `/workspace/${extra.title}`,
     })),
   ];
   publishSnapshots();
@@ -655,6 +785,7 @@ export function installFakeEnvironment(
         authenticated: true,
         auth,
         scopes: AuthStandardClientScopes,
+        ...(options?.sessionScopes ? { permissions: options.sessionScopes() } : {}),
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
@@ -671,12 +802,96 @@ export function installFakeEnvironment(
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
       dispatched = [];
       acceptCommands = false;
+      rejectCommand = () => undefined;
       projects = [project];
       holdCommand = () => false;
       pendingDispatches = [];
       publishSnapshots();
     },
   };
+}
+
+export function publishFakeThread(thread: FakeThread, detail = false): void {
+  threads = [...threads.filter(({ id }) => id !== thread.id), thread];
+  if (shellSubscriber !== null)
+    Effect.runSync(
+      Queue.offer(shellSubscriber, {
+        kind: "thread.updated",
+        sequence: ++sequence,
+        location: "active",
+        thread: shellOf(thread),
+      }),
+    );
+  const subscriber = threadSubscribers.get(thread.id);
+  if (detail && subscriber !== undefined)
+    Effect.runSync(
+      Queue.offerAll(subscriber, [
+        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+        { kind: "synchronized" },
+      ]),
+    );
+}
+
+export function deleteFakeThread(thread: FakeThread): void {
+  const deleted: FakeThread = { ...thread, deleted: true };
+  threads = [...threads.filter(({ id }) => id !== thread.id), deleted];
+  if (shellSubscriber !== null)
+    Effect.runSync(
+      Queue.offer(shellSubscriber, {
+        kind: "thread.removed",
+        sequence: ++sequence,
+        location: "active",
+        threadId: thread.id,
+      }),
+    );
+  const subscriber = threadSubscribers.get(thread.id);
+  if (subscriber !== undefined)
+    Effect.runSync(
+      Queue.offerAll(subscriber, [
+        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(deleted) },
+        { kind: "synchronized" },
+      ]),
+    );
+}
+
+export function setFakeMcpGatewayEnabled(mcpGatewayEnabled: boolean): void {
+  baseServerConfig = {
+    ...baseServerConfig,
+    settings: { ...baseServerConfig.settings, mcpGatewayEnabled },
+  };
+  for (const subscriber of configSubscribers)
+    Effect.runSync(Queue.offer(subscriber, configSnapshot()));
+}
+
+export function setFakeBotsEnabled(botsEnabled: boolean): void {
+  baseServerConfig = { ...baseServerConfig, botsEnabled };
+  for (const subscriber of configSubscribers)
+    Effect.runSync(Queue.offer(subscriber, configSnapshot()));
+}
+
+/** Make a committed thread available to detail readers without releasing its shell frames. */
+export function stageFakeThread(thread: FakeThread): void {
+  threads = [...threads, thread];
+}
+
+export function publishFakeProject(
+  input: Pick<OrchestrationProjectShell, "id" | "title"> &
+    Partial<Pick<OrchestrationProjectShell, "archivedAt">>,
+): void {
+  if (shellSubscriber === null) throw new Error("No connected shell subscriber");
+  const existing = projects.find(({ id }) => id === input.id);
+  const created = {
+    ...(existing ?? { ...project, workspaceRoot: `/workspace/${input.id}` }),
+    ...input,
+  };
+  projects = [...projects.filter(({ id }) => id !== input.id), created];
+  Effect.runSync(
+    Queue.offer(shellSubscriber, {
+      kind: "project.updated",
+      sequence: ++sequence,
+      project: created,
+    }),
+  );
 }
 
 /** Answers the oldest unanswered command with the server's rejection. */

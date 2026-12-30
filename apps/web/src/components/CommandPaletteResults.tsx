@@ -275,7 +275,11 @@ function DisabledCommandPaletteResultRow(props: {
   item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
 }) {
   return (
-    <div className="flex min-h-8 select-none items-center gap-2 rounded-sm px-2 py-1.5 text-base opacity-64 sm:min-h-7 sm:text-sm">
+    <div
+      role="option"
+      aria-disabled="true"
+      className="flex min-h-8 select-none items-center gap-2 rounded-sm px-2 py-1.5 text-base opacity-64 sm:min-h-7 sm:text-sm"
+    >
       {/* A disabled row's description says why; keep all of it. */}
       <CommandPaletteResultContent item={props.item} descriptionBelow />
       {props.item.titleTrailingContent}

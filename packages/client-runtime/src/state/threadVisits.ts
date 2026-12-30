@@ -75,10 +75,10 @@ interface ThreadVisitTrackerHooks {
   readonly shell: () => VisitedShell | null;
   readonly sessionGeneration: () => number;
   readonly viewing: () => boolean;
-  /** Sends the visit; `done` hears whether the server accepted it. */
+  /** Sends the visit; `done` distinguishes terminal refusals from retryable failures. */
   readonly send: (
     target: { readonly environmentId: EnvironmentId; readonly input: VisitThreadInput },
-    done: (accepted: boolean) => void,
+    done: (outcome: "accepted" | "retry" | "deleted") => void,
     onInvoked?: (generation: number) => void,
     onCancelled?: () => void,
   ) => void;
@@ -102,6 +102,7 @@ function startThreadVisitTracker(hooks: ThreadVisitTrackerHooks) {
   let lastDispatchedUpdatedAt: string | null = null;
   let lastAcceptedUpdatedAt: string | null = null;
   let retryPending = false;
+  let deleted = false;
   let pendingOpenConfirmation: {
     readonly openedAtBefore: number | null;
     readonly alreadySeenBefore: boolean;
@@ -179,9 +180,14 @@ function startThreadVisitTracker(hooks: ThreadVisitTrackerHooks) {
           ...(opened ? { opened: true } : {}),
         },
       },
-      (accepted) => {
-        if (!active) return;
-        if (accepted) {
+      (outcome) => {
+        if (!active || deleted) return;
+        if (outcome === "deleted") {
+          deleted = true;
+          clearTimer();
+          return;
+        }
+        if (outcome === "accepted") {
           accept(requestVisitedAt);
           return;
         }
@@ -221,7 +227,7 @@ function startThreadVisitTracker(hooks: ThreadVisitTrackerHooks) {
 
   const onShell = (shell: VisitedShell | null) => {
     clearTimer();
-    if (shell === null) return;
+    if (deleted || shell === null) return;
     if (!hooks.viewing()) return;
 
     const shellUpdatedAtMs = Date.parse(shell.updatedAt);
@@ -367,7 +373,14 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         viewing: () => viewingAtom === undefined || registry.get(viewingAtom),
         send: (target, done) => {
           void runAtomCommand(registry, options.visit, target, { reportFailure: false }).then(
-            (result) => done(!AsyncResult.isFailure(result)),
+            (result) =>
+              done(
+                AsyncResult.isFailure(result)
+                  ? "retry"
+                  : result._tag === "Success" && result.value === "deleted"
+                    ? "deleted"
+                    : "accepted",
+              ),
           );
         },
         markLocalVisit: options.markLocalVisit,
@@ -466,7 +479,15 @@ const make = Effect.gen(function* () {
                   runSent(
                     registry.run(target.environmentId, visitThread(target.input)).pipe(
                       Effect.exit,
-                      Effect.map((exit) => done(Exit.isSuccess(exit))),
+                      Effect.map((exit) =>
+                        done(
+                          Exit.isSuccess(exit)
+                            ? exit.value === "deleted"
+                              ? "deleted"
+                              : "accepted"
+                            : "retry",
+                        ),
+                      ),
                     ),
                   );
                 }),

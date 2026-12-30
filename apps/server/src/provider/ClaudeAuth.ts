@@ -1,4 +1,5 @@
 import {
+  type BotProviderAuthState,
   type ProviderAuthMethod,
   type ProviderInstanceId,
   ProviderSetupError,
@@ -109,6 +110,8 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
   readonly binaryPath: string;
   /** The instance's Claude environment, including CLAUDE_CONFIG_DIR when it has its own home. */
   readonly environment: NodeJS.ProcessEnv;
+  /** Environment for the read-only status command, not for sign-in or sign-out. */
+  readonly statusEnvironment?: NodeJS.ProcessEnv;
   /** Re-probes the provider after its sign-in changed. */
   readonly onChanged: Effect.Effect<void>;
 }) {
@@ -143,32 +146,47 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     );
   });
 
-  /** Runs a short `claude auth` command to the end and returns its exit code and stdout. */
-  const runAuthCommand = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
+  /** Runs a short `claude auth` command and bounds the returned output. */
+  const runAuthCommand = Effect.fnUntraced(function* (
+    args: ReadonlyArray<string>,
+    env = options.environment,
+  ) {
     return yield* Effect.gen(function* () {
-      const child = yield* spawnClaude(args, options.environment, home);
-      const [stdout, , exitCode] = yield* Effect.all(
+      const child = yield* spawnClaude(args, env, home);
+      const [stdout, stderr, exitCode] = yield* Effect.all(
         [
           collectUint8StreamText({ stream: child.stdout, maxBytes: 64 * 1024 }),
-          Stream.runDrain(child.stderr),
+          collectUint8StreamText({ stream: child.stderr, maxBytes: 64 * 1024 }),
           child.exitCode,
         ],
         { concurrency: "unbounded" },
       );
-      return { exitCode: Number(exitCode), stdout: stdout.text };
+      return { exitCode: Number(exitCode), stdout: stdout.text, stderr: stderr.text };
     }).pipe(Effect.scoped, Effect.timeoutOption(STATUS_TIMEOUT), Effect.map(Option.getOrUndefined));
   });
 
-  const isSignedIn = runAuthCommand(["auth", "status", "--json"]).pipe(
-    Effect.map(
-      (result) =>
-        result !== undefined &&
-        result.exitCode === 0 &&
-        Option.exists(decodeAuthStatus(result.stdout), (status) => status.loggedIn),
-    ),
-    Effect.orElseSucceed(() => false),
+  const status = runAuthCommand(["auth", "status", "--json"], options.statusEnvironment).pipe(
+    Effect.map((result): BotProviderAuthState => {
+      if (result === undefined) return "network_error";
+      const decoded = decodeAuthStatus(result.stdout);
+      if (result.exitCode === 0 && Option.exists(decoded, ({ loggedIn }) => loggedIn))
+        return "authenticated";
+      if (
+        /(?:ENOTFOUND|EAI_AGAIN|ECONN(?:REFUSED|RESET|ABORTED)|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network (?:error|failure|unreachable)|timed? out|timeout|unable to connect|failed to connect|fetch failed)/iu.test(
+          `${result.stdout}\n${result.stderr}`,
+        )
+      )
+        return "network_error";
+      return Option.exists(decoded, ({ loggedIn }) => !loggedIn) ? "unauthenticated" : "unknown";
+    }),
+    Effect.orElseSucceed((): BotProviderAuthState => "unknown"),
   );
 
+  const [cachedStatus, invalidateStatus] = yield* Effect.cachedInvalidateWithTTL(
+    status,
+    "2 seconds",
+  );
+  const onChanged = invalidateStatus.pipe(Effect.andThen(options.onChanged));
   const authenticate = Effect.fn("ClaudeAuth.authenticate")(function* (
     methodId: string,
     context: ProviderAuthFlow.ProviderAuthFlowContext,
@@ -242,7 +260,7 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     const reportChange = Effect.suspend(() => {
       if (!changePending) return Effect.void;
       changePending = false;
-      return options.onChanged;
+      return onChanged;
     });
     // Added before the spawn, so closing the scope stops the CLI first.
     yield* Effect.addFinalizer(() => reportChange);
@@ -356,7 +374,7 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     if (exitCode !== 0) {
       return yield* failure("start", "Claude Code could not finish sign-in. Start sign-in again.");
     }
-    if (!(yield* isSignedIn)) {
+    if ((yield* status) !== "authenticated") {
       return yield* failure(
         "start",
         "Claude Code did not report a signed-in account. Start sign-in again.",
@@ -368,7 +386,7 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     const result = yield* runAuthCommand(["auth", "logout"]).pipe(
       Effect.mapError((cause) => failure("logout", "Could not sign out of Claude Code.", cause)),
     );
-    yield* options.onChanged;
+    yield* onChanged;
     if (result?.exitCode !== 0) {
       return yield* failure("logout", "Could not sign out of Claude Code.");
     }
@@ -383,5 +401,5 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     authenticate,
     logout,
   });
-  return controller;
+  return { controller, status: cachedStatus };
 });

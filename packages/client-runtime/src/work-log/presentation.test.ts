@@ -13,6 +13,7 @@ import {
   type WorkLogPresentationEntry,
   workEntryIndicatesToolFailure,
   workEntryDisplayIndicatesToolFailure,
+  workEntryHiddenByToolCallVisibility,
   workEntriesViewedImages,
 } from "./presentation.js";
 
@@ -148,6 +149,38 @@ describe("workEntryIndicatesToolFailure", () => {
 });
 
 describe("resolveWorkEntryToolPresentation", () => {
+  it.each([
+    "y3_bot_read_referenced_thread",
+    "y3_bot_deliver_acceptance",
+    "y3_bot_get_acceptance_status",
+    "y3_bot_start_job",
+    "y3_bot_send_job_message",
+    "y3_bot_cancel_job",
+    "y3_bot_archive_job",
+    "y3_bot_list_projects",
+    "y3_bot_list_jobs",
+    "y3_bot_get_job_status",
+    "t3_thread_read",
+  ])("keeps completed %s refusals visible when successful calls are hidden", (toolName) => {
+    const entry: WorkLogPresentationEntry = {
+      id: "refusal",
+      createdAt: "2026-09-19T00:00:00.000Z",
+      tone: "tool",
+      label: `mcp__t3-bot__${toolName}`,
+      itemType: "dynamic_tool",
+      toolLifecycleStatus: "completed",
+      toolData: {
+        output: {
+          result: { ok: false, error: true, reason: "grant_expired", message: "-32602 stack" },
+        },
+      },
+    };
+    expect(resolveWorkEntryToolPresentation(entry)?.displayName).toMatch(/^Failed to /);
+    expect(workEntryDisplayIndicatesToolFailure(entry)).toBe(true);
+    expect(workEntryHiddenByToolCallVisibility(entry, "hideSuccessful")).toBe(false);
+    expect(summarizeToolGroup([entry]).hasFailure).toBe(true);
+  });
+
   it("shows returned MCP errors as failures even in the live activity row", () => {
     const entry: WorkLogPresentationEntry = {
       id: "clone",

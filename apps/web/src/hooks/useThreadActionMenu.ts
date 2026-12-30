@@ -33,7 +33,7 @@ import {
   type ThreadActionMenuId,
   type ThreadActionMenuState,
 } from "../components/threadActionMenu.logic";
-import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
+import { useThreadTitleRegeneration } from "../components/useThreadTitleRegeneration";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
@@ -43,8 +43,7 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
-import { threadEnvironment } from "../state/threads";
-import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+import { threadTriagePermitted } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
@@ -67,6 +66,22 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
+
+import { botBlocksThreadAction, unassignFirstLabel } from "../lib/chatThreadActions";
+import {
+  botThreadMenuItems,
+  openBotThreadAssignment,
+  createAssignedModelMenu,
+} from "../y3-bots/BotThreadAssignmentDialog";
+import {
+  applyGenericThreadDeletePolicy,
+  readBotControlledThread,
+  readGenericThreadDeleteBlock,
+  retryBotDeleteCheck,
+  subscribeGenericThreadDeleteBlock,
+  readBotThreadAuthority,
+  readCanRegenerateThreadTitle,
+} from "../y3-bots/state";
 
 function failureToast(title: string, error: unknown, m: M) {
   toastManager.add(
@@ -107,9 +122,7 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
-  const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
-    reportFailure: false,
-  });
+  const titleRegeneration = useThreadTitleRegeneration(threadRef);
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -131,10 +144,16 @@ export function useThreadActionMenu(input: {
   });
 
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
-  const readMenu = (shortcutLabel?: ThreadActionMenuState["shortcutLabel"]) => {
+  const readMenu = (
+    shortcutLabel?: ThreadActionMenuState["shortcutLabel"],
+    reactiveDeleteBlock?: ReturnType<typeof readGenericThreadDeleteBlock>,
+    canOperate?: boolean,
+    assignedModelMenu?: ReturnType<typeof createAssignedModelMenu>,
+  ) => {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
+    const modelMenu = assignedModelMenu ?? createAssignedModelMenu(threadRef);
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
     const supports = {
@@ -142,47 +161,91 @@ export function useThreadActionMenu(input: {
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
       snooze: configLoaded,
       pinning: configLoaded,
-      titleRegeneration: configLoaded,
+      titleRegeneration: configLoaded && readCanRegenerateThreadTitle(thread),
     };
-    const isRegeneratingTitle = thread.titleRegeneration != null;
+    const isRegeneratingTitle = titleRegeneration.isPending || thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
     const groups = joinableGroups([thread]);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
-    const items = buildThreadActionMenuItems(
-      {
-        canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
-        canTriage: threadTriagePermitted(threadRef.environmentId),
-        canFind: onFind !== undefined,
-        // With Labs off, an open window still offers its way back.
-        canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
-        isPoppedOut: wasPoppedOut,
-        canRename: onStartRename !== undefined,
-        ...(groups ? { grouped: !!thread.group, groups } : {}),
-        branch: thread.branch ?? null,
-        isPinned: thread.pinnedAt != null,
-        isSettled: supports.settlement && thread.settledOverride === "settled",
-        autoSettleEnabled: thread.autoSettleDisabledAt == null,
-        isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
-        canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
-        isRegeneratingTitle,
-        isRunning: !threadRuntimeCanArchive(thread.runtime),
-        hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
-        supports,
-        snoozePresets,
-        canShareWithGuest,
-        canMoveWorkspace:
-          thread.lineage.relationshipToParent !== "subagent" &&
-          threadCanStartHandoff(thread.handoff) &&
-          readCanMoveThreadWorkspace(threadRef.environmentId),
-        canContinueElsewhere:
-          threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
-        canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-        ...(shortcutLabel ? { shortcutLabel } : {}),
-      },
-      m,
-    );
+    const botControlled = readBotControlledThread(threadRef, thread);
+    const deleteBlock =
+      reactiveDeleteBlock === undefined
+        ? readGenericThreadDeleteBlock(threadRef, thread)
+        : reactiveDeleteBlock;
+    const items = [
+      ...applyGenericThreadDeletePolicy(
+        buildThreadActionMenuItems(
+          {
+            canOperate:
+              canOperate ??
+              readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+            canTriage: threadTriagePermitted(threadRef.environmentId),
+            canFind: onFind !== undefined,
+            // With Labs off, an open window still offers its way back.
+            canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+            isPoppedOut: wasPoppedOut,
+            canRename: onStartRename !== undefined,
+            ...(groups ? { grouped: !!thread.group, groups } : {}),
+            branch: thread.branch ?? null,
+            isPinned: thread.pinnedAt != null,
+            isSettled: supports.settlement && thread.settledOverride === "settled",
+            autoSettleEnabled: thread.autoSettleDisabledAt == null,
+            isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
+            canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
+            isRegeneratingTitle,
+            isRunning: !threadRuntimeCanArchive(thread.runtime),
+            hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
+            supports,
+            snoozePresets,
+            canShareWithGuest,
+            canMoveWorkspace:
+              thread.lineage.relationshipToParent !== "subagent" &&
+              threadCanStartHandoff(thread.handoff) &&
+              readCanMoveThreadWorkspace(threadRef.environmentId),
+            canContinueElsewhere:
+              threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+            canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+            ...(shortcutLabel ? { shortcutLabel } : {}),
+          },
+          m,
+        ),
+        deleteBlock,
+        m,
+      ).map((item) =>
+        botControlled && (botBlocksThreadAction(item.id) || item.id === "hand-off")
+          ? { ...item, disabled: true, detail: m(unassignFirstLabel) }
+          : item,
+      ),
+      ...botThreadMenuItems(threadRef, thread, m, modelMenu),
+    ];
     const run = async (action: ThreadActionMenuId) => {
+      if (action === "retry-bot-delete-check") {
+        retryBotDeleteCheck(threadRef.environmentId);
+        return;
+      }
+      if (action === "bot-switch-model" || action === "bot-sync-model") {
+        await modelMenu.run(action, m);
+        return;
+      }
+      if (action === "bot-assign" || action === "bot-transfer" || action === "bot-unassign") {
+        openBotThreadAssignment(threadRef, action);
+        return;
+      }
+      if (action === "bot-open") {
+        const botId = readBotThreadAuthority(threadRef)?.assignment?.botId;
+        if (botId)
+          void router.navigate({
+            to: "/bots/$environmentId/$botId",
+            params: { environmentId: threadRef.environmentId, botId },
+          });
+        return;
+      }
+      if (action === "delete" && readGenericThreadDeleteBlock(threadRef)) return;
+      if (botBlocksThreadAction(action) && readBotControlledThread(threadRef)) {
+        failureToast(m(msg("Thread action unavailable")), new Error(m(unassignFirstLabel)), m);
+        return;
+      }
       const api = readLocalApi();
       if (!api) return;
       if (
@@ -320,17 +383,14 @@ export function useThreadActionMenu(input: {
           onStartRename?.();
           return;
         case "regenerate-title": {
-          if (isRegeneratingTitle) return;
-          const toast = titleRegenerationToast(
-            [
-              await regenerateThreadTitle({
-                environmentId: threadRef.environmentId,
-                input: { threadId: threadRef.threadId },
-              }),
-            ],
-            m,
-          );
-          if (toast) toastManager.add(toast);
+          const current = readThreadShell(threadRef);
+          if (
+            !current ||
+            current.titleRegeneration != null ||
+            !readCanRegenerateThreadTitle(current)
+          )
+            return;
+          await titleRegeneration.regenerate();
           return;
         }
         case "mark-unread":
@@ -449,7 +509,9 @@ export function useThreadActionMenu(input: {
     void (async () => {
       const api = readLocalApi();
       if (!api || threadRef === null) return;
-      const menu = readMenu(shortcutLabel);
+      const modelMenu = createAssignedModelMenu(threadRef);
+      const read = () => readMenu(shortcutLabel, undefined, undefined, modelMenu);
+      const menu = read();
       if (!menu) {
         failureToast(
           m(msg("Thread actions unavailable")),
@@ -458,7 +520,28 @@ export function useThreadActionMenu(input: {
         );
         return;
       }
-      const clicked = await settlePromise(() => api.contextMenu.show(menu.items, position, source));
+      const clicked = await settlePromise(() =>
+        modelMenu.choose(
+          () =>
+            api.contextMenu.show(menu.items, position, source, {
+              watchItems: {
+                read: () => read()?.items ?? [],
+                subscribe: (refresh) => {
+                  const unsubscribeDeleteBlock = subscribeGenericThreadDeleteBlock(
+                    [threadRef],
+                    refresh,
+                  );
+                  const unsubscribeModel = modelMenu.subscribe(refresh);
+                  return () => {
+                    unsubscribeDeleteBlock();
+                    unsubscribeModel();
+                  };
+                },
+              },
+            }),
+          m,
+        ),
+      );
       if (clicked._tag === "Failure" || clicked.value === null) return;
       await menu.run(clicked.value);
     })();

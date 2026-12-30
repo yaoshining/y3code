@@ -1,12 +1,25 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { ContextMenuSource } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, type ContextMenuSource } from "@t3tools/contracts";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import {
+  applyGenericThreadDeletePolicy,
+  genericThreadDeleteBlockLabel,
+  readGenericThreadDeleteBlock,
+  retryBotDeleteCheck,
+  retryBotDeleteCheckLabel,
+  subscribeGenericThreadDeleteBlock,
+  useGenericThreadDeleteBlock,
+} from "../../y3-bots/state";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { Spinner } from "~/components/ui/spinner";
 import { ArchiveIcon, ArchiveX, CheckCheckIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  presentThreadShell,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search";
 import {
   foldSearchQuery,
@@ -22,7 +35,10 @@ import {
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { readLocalApi } from "../../localApi";
-import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
+import {
+  subscribeArchivedThreads,
+  useArchivedThreadSnapshots,
+} from "../../lib/archivedThreadsState";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
@@ -60,6 +76,53 @@ const ARCHIVE_ACTIONS = [
   },
 ] as const;
 type ArchiveAction = (typeof ARCHIVE_ACTIONS)[number]["action"];
+
+function ArchivedThreadControls({
+  thread,
+  pending,
+  onAction,
+}: {
+  thread: EnvironmentThreadShell;
+  pending: boolean;
+  onAction: (action: ArchiveAction) => void;
+}) {
+  const m = useMessages();
+  const ref = scopeThreadRef(thread.environmentId, thread.id);
+  const block = useGenericThreadDeleteBlock(ref, thread);
+  const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  const reason = block === null ? undefined : genericThreadDeleteBlockLabel(block, m);
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {reason && <span className="text-xs text-muted-foreground">{reason}</span>}
+      {block === "error" && (
+        <Button size="xs" variant="ghost" onClick={() => retryBotDeleteCheck(thread.environmentId)}>
+          {m(retryBotDeleteCheckLabel)}
+        </Button>
+      )}
+      {ARCHIVE_ACTIONS.filter(({ action }) => action !== "delete" || block !== "bot-chat").map(
+        ({ action, label, threadLabel, Icon }) => (
+          <SharedTooltipTrigger
+            key={action}
+            render={
+              <Button
+                type="button"
+                variant={action === "delete" ? "destructive-outline" : "outline"}
+                size="icon-sm"
+                aria-label={m(threadLabel({ title: thread.title }))}
+                aria-description={action === "delete" ? reason : undefined}
+                disabled={pending || !canOperate || (action === "delete" && block !== null)}
+                onClick={() => onAction(action)}
+              />
+            }
+            label={action === "delete" && reason ? reason : m(label)}
+          >
+            <Icon className="size-3.5" />
+          </SharedTooltipTrigger>
+        ),
+      )}
+    </div>
+  );
+}
 
 const ARCHIVED_ROW_CHUNK_SIZE = 50;
 const ESTIMATED_ARCHIVED_ROW_PX = 67;
@@ -314,15 +377,47 @@ export function ArchivedThreadsPanel() {
     const pending = pendingActionsRef.current;
     if (pending.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)))) return;
     const result = await settlePromise(async () => {
-      const clicked = await readLocalApi()?.contextMenu.show(
-        ARCHIVE_ACTIONS.map(({ action, label }) => ({
-          id: action,
-          label: m(label),
-          destructive: action === "delete",
-        })),
-        position,
-        source,
-      );
+      const ref = scopeThreadRef(thread.environmentId, thread.id);
+      const readItems = () => {
+        const block = readGenericThreadDeleteBlock(ref);
+        const canOperate = readEnvironmentScope(
+          thread.environmentId,
+          AuthOrchestrationOperateScope,
+        );
+        return applyGenericThreadDeletePolicy(
+          ARCHIVE_ACTIONS.map(({ action, label }) =>
+            action === "delete" && block === "bot-chat"
+              ? {
+                  id: "manage-bot-chats" as const,
+                  label: genericThreadDeleteBlockLabel(block, m),
+                  disabled: true,
+                }
+              : {
+                  id: action,
+                  label: m(label),
+                  destructive: action === "delete",
+                  disabled: !canOperate,
+                },
+          ),
+          block,
+          m,
+          false,
+        );
+      };
+      const clicked = await readLocalApi()?.contextMenu.show(readItems(), position, source, {
+        watchItems: {
+          read: readItems,
+          subscribe: (refresh) => {
+            const unsubscribePolicy = subscribeGenericThreadDeleteBlock([ref], refresh);
+            const unsubscribeArchive = subscribeArchivedThreads(ref.environmentId, refresh);
+            return () => {
+              unsubscribePolicy();
+              unsubscribeArchive();
+            };
+          },
+        },
+      });
+      if (clicked === "retry-bot-delete-check") retryBotDeleteCheck(thread.environmentId);
       if (clicked === "unarchive" || clicked === "delete")
         await handleThreadAction(clicked, thread);
     });
@@ -360,26 +455,11 @@ export function ArchivedThreadsPanel() {
           </span>
         }
         control={
-          <div className="flex shrink-0 items-center gap-2">
-            {ARCHIVE_ACTIONS.map(({ action, label, threadLabel, Icon }) => (
-              <SharedTooltipTrigger
-                key={action}
-                render={
-                  <Button
-                    type="button"
-                    variant={action === "delete" ? "destructive-outline" : "outline"}
-                    size="icon-sm"
-                    aria-label={m(threadLabel({ title: thread.title }))}
-                    disabled={pendingKeys.has(threadKey)}
-                    onClick={() => void handleThreadAction(action, thread)}
-                  />
-                }
-                label={m(label)}
-              >
-                <Icon className="size-3.5" />
-              </SharedTooltipTrigger>
-            ))}
-          </div>
+          <ArchivedThreadControls
+            thread={thread}
+            pending={pendingKeys.has(threadKey)}
+            onAction={(action) => void handleThreadAction(action, thread)}
+          />
         }
       />
     );

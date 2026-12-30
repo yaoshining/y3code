@@ -13,9 +13,11 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
+import { BotExecutionBridge, isBotThread } from "../y3-bots/BotExecutionBridge.ts";
 
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
@@ -28,7 +30,10 @@ import {
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import {
+  collectComposerContextReferences,
+  replaceComposerContextReferences,
+} from "@t3tools/shared/composerContextReferences";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
 import type { ProjectionStoreV2Shape, ProviderSwitchHistoryItem } from "./ProjectionStore.ts";
@@ -430,7 +435,20 @@ function escapeHandoffJson(value: Record<string, string>): string {
     .replaceAll(">", "\\u003e");
 }
 
-function withContextSources(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+function withContextSources(item: OrchestrationV2TurnItem, home: boolean): OrchestrationV2TurnItem {
+  if (home && item.type === "user_message") {
+    const privateContextIds = new Set(
+      item.context?.records.flatMap(({ kind, contextId }) =>
+        kind === "thread" || kind === "response" ? [contextId] : [],
+      ),
+    );
+    const text = replaceComposerContextReferences(item.text, ({ kind, contextId, source }) =>
+      kind === "thread" || kind === "response" || privateContextIds.has(contextId)
+        ? "[reference omitted]"
+        : source,
+    ).replace(/t3-context:\/\/v1\/(?:thread|response)\/[a-z0-9_-]+/gi, "[reference omitted]");
+    return text === item.text ? item : { ...item, text };
+  }
   if (
     item.type !== "user_message" ||
     !item.context?.records.some((record) => record.kind === "response" || record.kind === "thread")
@@ -468,6 +486,12 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
   function* () {
     const observe = yield* HistoryReads.HistoryReads;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const bots = Option.getOrUndefined(yield* Effect.serviceOption(BotExecutionBridge));
+    const isHome = (threadId: ThreadId) =>
+      isBotThread(threadId)
+        ? (bots?.isHomeChat(threadId).pipe(Effect.orElseSucceed(() => true)) ??
+          Effect.succeed(true))
+        : Effect.succeed(false);
     const historyBudget = handoffByteCap(
       yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
     );
@@ -499,9 +523,13 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
                 }),
             ),
           );
+        const home = yield* isHome(input.threadId);
+        const items = home
+          ? input.items.map((item) => withContextSources(item, true))
+          : input.items;
         const coverage = handoffCoverage({ ...input, coveredRunOrdinals: { from: 1, to: 1 } });
         const selected = selectHistory({
-          messages: input.items.flatMap((item) => {
+          messages: items.flatMap((item) => {
             const message = historicalMessage(limitCommandOutput(item));
             return message === null ? [] : [message];
           }),
@@ -520,7 +548,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           strategy: "manual_context",
           status: "ready",
           summaryMessageId: null,
-          summaryText: makeLegacyImportSummary(input.items),
+          summaryText: makeLegacyImportSummary(items),
           history: {
             messages: selected.messages,
             coverage,
@@ -571,9 +599,15 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           coveredRunOrdinals: input.coveredRunOrdinals,
           items: input.deltaItems,
         });
+        const home = (yield* isHome(input.sourceThreadId)) || (yield* isHome(input.targetThreadId));
+        const deltaItems = home
+          ? input.deltaItems.map((item) => withContextSources(item, true))
+          : input.deltaItems;
         const selected = selectHistory({
-          messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(withContextSources(item)));
+          messages: deltaItems.flatMap((item) => {
+            const message = historicalMessage(
+              limitCommandOutput(home ? item : withContextSources(item, false)),
+            );
             return message === null ? [] : [message];
           }),
           coverage,
@@ -591,7 +625,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           strategy: "fork_delta_summary",
           status: "ready",
           summaryMessageId: null,
-          summaryText: makeForkDeltaSummary(input),
+          summaryText: makeForkDeltaSummary({ ...input, deltaItems }),
           history: {
             messages: selected.messages,
             coverage,
@@ -648,10 +682,15 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         ...input,
         threadId: input.sourceThreadId ?? input.threadId,
       });
+      const home =
+        (yield* isHome(input.threadId)) ||
+        (input.sourceThreadId !== undefined &&
+          input.sourceThreadId !== input.threadId &&
+          (yield* isHome(input.sourceThreadId)));
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
           if ("skipped" in item) return [];
-          const message = historicalMessage(limitCommandOutput(withContextSources(item)));
+          const message = historicalMessage(limitCommandOutput(withContextSources(item, home)));
           if (message === null) return [];
           const run = item.runId === null ? undefined : runsById.get(item.runId);
           if (!run) return [message];

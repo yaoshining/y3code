@@ -64,6 +64,16 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **Bot tool authorization follows the thread, not discovery.** Bot chats and their worktree
+  workers keep their Bot policy on local and remote clients. Y3 Code checks its MCP calls at
+  invocation and rechecks a routed upstream before forwarding it; hiding a tool is not a grant.
+  A read-only Bot can start only on a provider with a verified read-only policy here. A Bot
+  worktree does not run the project's layout or setup commands. Home is private; authorization
+  to use an external project is an explicit, revocable per-Bot grant. Workers cannot switch
+  to another project, even if the same Bot has access there. Host workspace guards verify the
+  thread, current grant, and checkout before allowing project operations. Permanent deletion
+  fences Bot-owned execution and resumes reclamation from a durable job. Ordinary project
+  files and threads are not Bot-owned; shared or unsafe worktrees are retained and reported.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.

@@ -137,6 +137,7 @@ const PULL_REQUEST_STATE_LABELS = {
 export function buildComposerSlashCommandItems(
   input: {
     readonly query: string;
+    readonly botControlled?: boolean;
     readonly atMessageStart: boolean;
     readonly hasThread: boolean;
     readonly hasCompactableConversation?: boolean;
@@ -151,17 +152,18 @@ export function buildComposerSlashCommandItems(
 ): ComposerCommandItem[] {
   const query = input.query.toLowerCase();
   const nfcQuery = query.normalize("NFC");
-  const items: ComposerCommandItem[] = "model".includes(query)
-    ? [
-        {
-          id: "cmd:model",
-          type: "slash-command",
-          command: "model",
-          label: "/model",
-          description: resolve(msg("Switch model")),
-        },
-      ]
-    : [];
+  const items: ComposerCommandItem[] =
+    !input.botControlled && "model".includes(query)
+      ? [
+          {
+            id: "cmd:model",
+            type: "slash-command",
+            command: "model",
+            label: "/model",
+            description: resolve(msg("Switch model")),
+          },
+        ]
+      : [];
 
   // Only the model picker works inside a message.
   if (!input.atMessageStart) return items;
@@ -189,7 +191,7 @@ export function buildComposerSlashCommandItems(
       description: resolve(msg("Fork from the last response")),
     });
   }
-  if (input.offersFreshSession && "clear".includes(query)) {
+  if (!input.botControlled && input.offersFreshSession && "clear".includes(query)) {
     items.push({
       id: "cmd:clear",
       type: "slash-command",
@@ -202,7 +204,8 @@ export function buildComposerSlashCommandItems(
     const name = command.name.toLowerCase();
     if (!name.includes(query) && !name.normalize("NFC").includes(nfcQuery)) continue;
     if (name === "fork") continue;
-    if (command.name === "clear" && input.offersFreshSession) continue;
+    if (command.name === "clear" && (input.botControlled || input.offersFreshSession)) continue;
+    if (command.name === "model" && input.botControlled) continue;
     if (command.name === "compact" && !input.hasCompactableConversation) continue;
     if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
       continue;
@@ -312,6 +315,8 @@ export function useComposerCommandMenu({
   onChangeDraftMessage,
   onUsageLimits,
   onOpenModelPicker,
+  botControlled,
+  readBotAuthority,
   modelOptions,
   modelProviders,
   onFreshSession,
@@ -341,6 +346,8 @@ export function useComposerCommandMenu({
   readonly onUsageLimits?: () => void;
   /** `/model` opens this picker instead of inserting text. */
   readonly onOpenModelPicker: () => void;
+  readonly botControlled?: boolean;
+  readonly readBotAuthority?: () => boolean;
   readonly modelOptions?: ReadonlyArray<ModelOption>;
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
@@ -455,6 +462,7 @@ export function useComposerCommandMenu({
           hasCompactableConversation,
           offersUsageLimits,
           offersFork: onForkLatest !== undefined,
+          botControlled: botControlled === true,
           offersFreshSession: onFreshSession !== undefined,
           offersSideChat,
           selectedProviderStatus: selectedProviderStatus
@@ -835,6 +843,17 @@ export function useComposerCommandMenu({
       onChangeDraftMessage(cleared.text);
       return true;
     };
+    const commandName =
+      item.type === "slash-command"
+        ? item.command
+        : item.type === "provider-slash-command"
+          ? item.command.name
+          : null;
+    if (
+      (commandName === "model" || commandName === "clear") &&
+      (botControlled || readBotAuthority?.())
+    )
+      return;
     if (item.type === "slash-command" && item.command === "model") {
       clearTrigger();
       onOpenModelPicker();
@@ -846,7 +865,8 @@ export function useComposerCommandMenu({
       );
       return;
     }
-    if (item.type === "slash-command" && item.command === "clear" && onFreshSession) {
+    if (item.type === "slash-command" && item.command === "clear") {
+      if (!onFreshSession) return;
       clearTrigger();
       onFreshSession();
       return;

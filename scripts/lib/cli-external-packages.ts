@@ -20,6 +20,11 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   // The dictation cleanup worker requires it from disk and it loads per-platform binaries.
   "onnxruntime-node",
   "onnxruntime-common",
+  "sharp",
+  "@img/sharp",
+  "@img/colour",
+  "detect-libc",
+  "semver",
   // The local speech worker imports it from disk to encode MP3 off the server's thread.
   "@breezystack/lamejs",
   // Speech Rule Engine reads its rule files from beside its module, and requires these.

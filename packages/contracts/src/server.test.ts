@@ -924,9 +924,9 @@ describe("sparse ServerSettings wire encoding", () => {
     });
     expect(emptySparse.type).toBe("compactSnapshot");
     if (emptySparse.type === "compactSnapshot") {
-      expect(expandCompactServerConfig(emptySparse.config).settings).toEqual(
-        DEFAULT_SERVER_SETTINGS,
-      );
+      const expanded = expandCompactServerConfig(emptySparse.config);
+      expect(expanded.settings).toEqual(DEFAULT_SERVER_SETTINGS);
+      expect(expanded.botsEnabled).toBeUndefined();
     }
 
     const fullSettings = decodeServerConfigStreamEvent({
@@ -934,6 +934,7 @@ describe("sparse ServerSettings wire encoding", () => {
       type: "compactSnapshot",
       config: {
         ...baseCompactConfig,
+        botsEnabled: true,
         settings: encodeServerSettingsJson({
           ...DEFAULT_SERVER_SETTINGS,
           defaultAutoPull: true,
@@ -942,7 +943,9 @@ describe("sparse ServerSettings wire encoding", () => {
     });
     expect(fullSettings.type).toBe("compactSnapshot");
     if (fullSettings.type === "compactSnapshot") {
-      expect(expandCompactServerConfig(fullSettings.config).settings.defaultAutoPull).toBe(true);
+      const expanded = expandCompactServerConfig(fullSettings.config);
+      expect(expanded.settings.defaultAutoPull).toBe(true);
+      expect(expanded.botsEnabled).toBe(true);
     }
   });
 });

@@ -645,7 +645,7 @@ export class GitVcsDriver extends Context.Service<
         readonly expiresAtMs: number;
         readonly baseStillMatches: Effect.Effect<boolean>;
       };
-    }) => Effect.Effect<"removed" | "stale", GitCommandError>;
+    }) => Effect.Effect<"removed" | "stale" | "dirty", GitCommandError>;
     readonly deleteLocalBranch: (
       input: GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;

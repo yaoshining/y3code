@@ -1,4 +1,5 @@
 import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/server";
+import { createY3BotsEnvironmentAtoms } from "@t3tools/client-runtime/state/y3Bots";
 import {
   createOutdatedServerDescriptionCommand,
   createOutdatedServerUpdateCommand,
@@ -13,6 +14,10 @@ export const serverEnvironment = createServerEnvironmentAtoms(connectionAtomRunt
   initialConfigValueAtom: environmentSession.initialConfigValueAtom,
   omitRefreshedProviders: true,
 });
+export const y3Bots = createY3BotsEnvironmentAtoms(
+  connectionAtomRuntime,
+  serverEnvironment.configValueAtom,
+);
 export const describeOutdatedServer = createOutdatedServerDescriptionCommand(connectionAtomRuntime);
 export const updateOutdatedServer = createOutdatedServerUpdateCommand(connectionAtomRuntime);
 export const environmentServerConfigsAtom = createEnvironmentServerConfigsAtom({

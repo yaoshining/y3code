@@ -34,6 +34,35 @@ describe("href codec", () => {
   });
 });
 
+it("projects Home thread chips with opaque locators and hides all unverified thread metadata", () => {
+  const environmentId = EnvironmentId.make("env-private");
+  const known = threadContextRecord(
+    { environmentId, threadId: ThreadId.make("known-thread") },
+    "Client A",
+  );
+  const denied = threadContextRecord(
+    { environmentId, threadId: ThreadId.make("denied-thread") },
+    "Private title",
+  );
+  const text = `[Client A](${formatComposerContextHref(known.kind, known.contextId)}) and [Private title](${formatComposerContextHref(denied.kind, denied.contextId)})`;
+  const input = { text, records: [known, denied] };
+  const ordinary = projectComposerContextForProvider(input);
+  expect(ordinary).toContain(
+    't3_thread_read({"threadId":"known-thread","environmentId":"env-private"})',
+  );
+  const home = projectComposerContextForProvider({
+    ...input,
+    botThreadReferences: new Map([
+      [known.contextId, 'Read with y3_bot_read_referenced_thread({"referenceId":"opaque"})'],
+    ]),
+  });
+  expect(home).toContain('y3_bot_read_referenced_thread({"referenceId":"opaque"})');
+  expect(home).toContain("No verified reference is available");
+  expect(home).not.toMatch(
+    /known-thread|denied-thread|Private title|Client A|env-private|t3_thread_read\(/,
+  );
+});
+
 describe("labels and reference links", () => {
   it("collects occurrences in document order with offsets, sharing a payload", () => {
     const text =

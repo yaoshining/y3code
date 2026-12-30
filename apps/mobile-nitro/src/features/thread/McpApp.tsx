@@ -29,6 +29,7 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { type EdgeInsets, Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrlState } from "../../state/assets.ts";
@@ -62,11 +63,8 @@ const newDocumentIdentity = () => ({ id: randomUUID(), relaySecret: randomUUID()
 const commandFailure = (result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
 }) => {
-  const error = squashAtomCommandFailure(result);
-  return new McpAppHostRefusal({
-    message:
-      error instanceof Error && error.message.trim() !== "" ? error.message : "Request failed.",
-  });
+  const message = thrownErrorMessage(squashAtomCommandFailure(result), mNow);
+  return new McpAppHostRefusal({ message: message?.trim() ? message : "Request failed." });
 };
 
 const confirm = (title: string, message: string, confirmTitle: string) =>

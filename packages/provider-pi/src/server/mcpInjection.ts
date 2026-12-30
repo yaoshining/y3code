@@ -285,6 +285,17 @@ export const materializePiT3McpExtension = Effect.fn("materializePiT3McpExtensio
   return dest;
 });
 
+export function withoutPiMcpEnvironment(input: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const environment = { ...input };
+  // MCP credentials belong to this Y3 Code session, not its parent process.
+  delete environment[T3_MCP_URL_ENV];
+  delete environment[T3_MCP_BEARER_ENV];
+  delete environment[T3_CODEY_MCP_GATEWAY_SERVERS_ENV];
+  delete environment[T3_MCP_BROWSER_TOOLS_ENV];
+  delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
+  return environment;
+}
+
 export function buildPiRpcLaunch(input: {
   readonly launchArgs: ReadonlyArray<string>;
   readonly environment: NodeJS.ProcessEnv;
@@ -334,13 +345,7 @@ export function buildPiRpcLaunch(input: {
   ) {
     args.push("--extension", input.extensionPath);
   }
-  const environment = { ...input.environment };
-  // MCP credentials belong to this T3 session; discard inherited server/parent credentials.
-  delete environment[T3_MCP_URL_ENV];
-  delete environment[T3_MCP_BEARER_ENV];
-  delete environment[T3_CODEY_MCP_GATEWAY_SERVERS_ENV];
-  delete environment[T3_MCP_BROWSER_TOOLS_ENV];
-  delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
+  const environment = withoutPiMcpEnvironment(input.environment);
   delete environment[CODEY_TASK_LIST_ENV];
   delete environment[CODEY_NATIVE_QUESTION_ENV];
   delete environment[T3_PI_PROVIDER_FAMILY_ENV];

@@ -711,6 +711,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly attempt: OrchestrationV2RunAttempt;
   readonly attemptId: RunAttemptId;
+  readonly providerThreadUpdatesIf?: Effect.Effect<boolean> | undefined;
   /** Waits for a baseline started with `forkBaseline`; without it the run captures one itself. */
   readonly baseline?: Effect.Effect<void>;
   readonly providerTurnOrdinal: number;
@@ -845,6 +846,7 @@ export const layer: Layer.Layer<
         readonly checkpointScope: OrchestrationV2CheckpointScope;
         readonly providerThread: OrchestrationV2ProviderThread;
         readonly attempt: OrchestrationV2RunAttempt;
+        readonly providerThreadUpdatesIf: Effect.Effect<boolean> | undefined;
         readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
         readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
         readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
@@ -993,6 +995,7 @@ export const layer: Layer.Layer<
         );
         // Every settled run, failed or stopped included, captures a rollback point for the next message; enqueue before later starts on this effect lane.
         const finalization = {
+          providerThreadUpdatesIf: input.providerThreadUpdatesIf,
           // Stored usage is never older than this run's snapshot, and a report that arrived
           // after the turn settled may only be in the store.
           keepStoredContextUsage: true,
@@ -1177,6 +1180,7 @@ export const layer: Layer.Layer<
               : {}),
             events: finalization.events,
             effects: finalization.effects,
+            providerThreadUpdatesIf: finalization.providerThreadUpdatesIf,
             // A failed attempt can leave a steer waiting forever ahead of its checkpoint.
             ...(persistedStatus === "failed"
               ? {
@@ -1313,6 +1317,7 @@ export const layer: Layer.Layer<
                 checkpointScope: input.checkpointScope,
                 providerThread: input.providerThread,
                 attempt: input.attempt,
+                providerThreadUpdatesIf: input.providerThreadUpdatesIf,
                 terminal: makeFailedTerminalEvent(
                   makeProviderFailure({
                     cause: Cause.squash(cause),
@@ -1466,6 +1471,7 @@ export const layer: Layer.Layer<
                 checkpointScope: input.checkpointScope,
                 providerThread,
                 attempt: input.attempt,
+                providerThreadUpdatesIf: input.providerThreadUpdatesIf,
                 ...(input.shouldFinalizeRun === undefined
                   ? {}
                   : {
@@ -2010,6 +2016,10 @@ export const layer: Layer.Layer<
             runId: input.run.id,
             nodeId: input.rootNode.id,
             event: deliveredEvent,
+            ...(event.type === "provider_thread.updated" &&
+            input.providerThreadUpdatesIf !== undefined
+              ? { onlyIf: input.providerThreadUpdatesIf }
+              : {}),
             ...(isRootProviderThreadUpdate
               ? rootTerminalAlreadySeen
                 ? {
@@ -2526,6 +2536,7 @@ export const layer: Layer.Layer<
                       checkpointScope: input.checkpointScope,
                       providerThread,
                       attempt: input.attempt,
+                      providerThreadUpdatesIf: input.providerThreadUpdatesIf,
                       writeIfRunCurrent: {
                         activeAttemptId: input.attempt.id,
                         expectedStatus: "running",
@@ -2741,6 +2752,7 @@ export const layer: Layer.Layer<
                           checkpointScope: input.checkpointScope,
                           providerThread,
                           attempt: input.attempt,
+                          providerThreadUpdatesIf: input.providerThreadUpdatesIf,
                           writeIfRunCurrent: {
                             activeAttemptId: input.attempt.id,
                             expectedStatus: "running",

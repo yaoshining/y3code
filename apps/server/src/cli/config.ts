@@ -41,6 +41,10 @@ export const traceMaxFilesConfig = Config.Int("T3CODE_TRACE_MAX_FILES").pipe(
 );
 
 const EnvServerConfig = Config.all({
+  botsEnabled: Config.String("Y3_BOTS_ENABLED").pipe(
+    Config.withDefault("true"),
+    Config.map((value) => !["0", "false"].includes(value.trim().toLowerCase())),
+  ),
   logLevel: Config.LogLevel("T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
   traceMinLevel: Config.LogLevel("T3CODE_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
   traceTimingEnabled: Config.Boolean("T3CODE_TRACE_TIMING_ENABLED").pipe(Config.withDefault(true)),
@@ -458,6 +462,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     port,
     cwd,
     baseDir,
+    botsEnabled: env.botsEnabled,
     ...derivedPaths,
     serverTracePath,
     host,

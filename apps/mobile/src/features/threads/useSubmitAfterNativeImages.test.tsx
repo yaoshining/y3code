@@ -1,4 +1,6 @@
 import { act, useLayoutEffect } from "react";
+import { BotId } from "@t3tools/contracts";
+import { captureBotHomeSendAuthorization } from "@t3tools/client-runtime/state/y3Bots";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import { useSubmitAfterNativeImages } from "./useSubmitAfterNativeImages";
@@ -17,8 +19,8 @@ function setup() {
       readResetGeneration: () => generation,
       blocked,
       onPasteImages,
-      onSubmit: (action) => {
-        if (!blocked) onSubmit(action);
+      onSubmit: (action, submittedHome) => {
+        if (!blocked) onSubmit(action, submittedHome);
       },
     });
     useLayoutEffect(() => {
@@ -93,12 +95,15 @@ it("keeps the draft unsent when an accepted paste fails", async () => {
 
 it("sends once when dictation and pastes finish on the original draft", async () => {
   using state = setup();
-  const release = state.queue.afterDictation("steer");
+  const bot = { id: BotId.make("atlas"), accessScopeEpoch: 7 };
+  const thread = { authorityEpoch: 2, interactionMode: "plan" as "plan" | "default" };
+  const submittedHome = { authorization: captureBotHomeSendAuthorization(bot, thread) };
+  const release = state.queue.afterDictation("steer", submittedHome);
   const finishContext = state.queue.beginContextPaste();
   act(release);
   expect(state.onSubmit).not.toHaveBeenCalled();
   act(() => finishContext(true));
-  expect(state.onSubmit).toHaveBeenCalledExactlyOnceWith("steer");
+  expect(state.onSubmit).toHaveBeenCalledExactlyOnceWith("steer", submittedHome);
   state.onSubmit.mockClear();
   const stale = state.queue.afterDictation();
   const finishStale = state.queue.beginContextPaste();
@@ -114,7 +119,9 @@ it("sends once when dictation and pastes finish on the original draft", async ()
   expect(state.queue.deferSend("queue")).toBe(true);
   const first = state.queue.pasteImages(["first"]);
   const second = state.queue.pasteImages(["second"]);
-  state.queue.deferSend("steer");
+  state.queue.deferSend("steer", submittedHome);
+  bot.accessScopeEpoch = 8;
+  thread.interactionMode = "default";
   await state.finish(true);
   act(() => state.queue.imagesPending(-2));
   expect(state.onSubmit).not.toHaveBeenCalled();
@@ -123,7 +130,14 @@ it("sends once when dictation and pastes finish on the original draft", async ()
   await Promise.all([first, second]);
   expect(state.onSubmit).not.toHaveBeenCalled();
   state.setBlocked(false);
-  expect(state.onSubmit).toHaveBeenCalledExactlyOnceWith("steer");
+  expect(state.onSubmit).toHaveBeenCalledExactlyOnceWith("steer", {
+    authorization: {
+      botId: "atlas",
+      expectedAuthorityEpoch: 2,
+      expectedAccessScopeEpoch: 7,
+      expectedInteractionMode: "plan",
+    },
+  });
   state.setBlocked(true);
   state.setBlocked(false);
   expect(state.onSubmit).toHaveBeenCalledOnce();

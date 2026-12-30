@@ -4,12 +4,14 @@ import {
   fileAttachmentTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import {
+  BotId,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EnvironmentId,
   IsoDateTime,
   MessageId,
   ModelSelection,
+  NonNegativeInt,
   OrchestrationMessageContext,
   ProjectId,
   ProviderInteractionMode,
@@ -27,6 +29,7 @@ import {
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
 import * as Schema from "effect/Schema";
+import type { BotHomeSendAuthorization } from "@t3tools/client-runtime/state/y3Bots";
 import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
 
 export {
@@ -74,6 +77,17 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
+  botHomeAuthorization: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        botId: BotId,
+        expectedAuthorityEpoch: NonNegativeInt,
+        expectedAccessScopeEpoch: NonNegativeInt,
+        expectedInteractionMode: ProviderInteractionMode,
+      }),
+    ),
+  ),
+  homeAuthorizationRejected: Schema.optionalKey(Schema.Literal(true)),
   creation: Schema.optional(QueuedThreadCreationSchema),
   createdAt: IsoDateTime,
 });
@@ -96,6 +110,14 @@ export interface QueuedThreadCreation {
   readonly startsFromRepositoryDefaults?: boolean;
 }
 
+export function botHomeOutboxFields(
+  botControlled: boolean,
+  authorization: BotHomeSendAuthorization | undefined,
+): Pick<QueuedThreadMessage, "botHomeAuthorization"> {
+  // An explicit null distinguishes a non-Home Bot thread from an old entry without a snapshot.
+  return botControlled ? { botHomeAuthorization: authorization ?? null } : {};
+}
+
 export interface QueuedThreadMessage {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -114,6 +136,8 @@ export interface QueuedThreadMessage {
   readonly compactBeforeSend?: boolean;
   /** Starts a new provider session (`/clear`). */
   readonly freshContext?: boolean;
+  readonly botHomeAuthorization?: BotHomeSendAuthorization | null;
+  readonly homeAuthorizationRejected?: true;
   readonly creation?: QueuedThreadCreation;
   readonly createdAt: string;
 }

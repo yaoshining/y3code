@@ -80,6 +80,7 @@ interface ChatTerminalActionsInput {
   readonly activeTerminalLabelsById: ReadonlyMap<string, string>;
   readonly panelTerminalIds: ReadonlySet<string>;
   readonly canReuseTerminal: boolean;
+  readonly workspaceAllowsTerminal: boolean;
   readonly gitCwd: string | null;
   readonly setTerminalUiLaunchContext: Dispatch<SetStateAction<TerminalLaunchContext | null>>;
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
@@ -106,6 +107,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     activeTerminalLabelsById,
     panelTerminalIds,
     canReuseTerminal,
+    workspaceAllowsTerminal,
     gitCwd,
     setTerminalUiLaunchContext,
     setThreadError,
@@ -113,7 +115,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
 
   const hasTerminalWriteAccess = () =>
-    readEnvironmentScope(environmentId, AuthTerminalOperateScope);
+    workspaceAllowsTerminal && readEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  const hasTerminalWriteAccessStable = useStableCallback(hasTerminalWriteAccess);
   const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
     LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
     {},
@@ -143,13 +146,13 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   };
   const addTerminalContextToDraftStable = useStableCallback(addTerminalContextToDraft);
   const setTerminalOpen = (open: boolean) => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || (open && !workspaceAllowsTerminal)) return;
     storeSetTerminalOpen(activeThreadRef, open);
     focusActiveDrawerTerminal(activeThreadRef);
   };
   const setTerminalOpenStable = useStableCallback(setTerminalOpen);
   const toggleTerminalVisibility = () => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || !workspaceAllowsTerminal) return;
     const nextOpen = !terminalUiState.terminalOpen;
     if (
       nextOpen &&
@@ -180,7 +183,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   };
   const toggleTerminalVisibilityStable = useStableCallback(toggleTerminalVisibility);
   const splitTerminal = (direction: "horizontal" | "vertical" = "horizontal") => {
-    if (!activeThreadRef || hasReachedSplitLimit) return;
+    if (!activeThreadRef || !hasTerminalWriteAccess() || hasReachedSplitLimit) return;
     const launched = terminalActions.launchTerminal({
       place: (terminalId) =>
         direction === "vertical"
@@ -193,7 +196,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   };
   const splitTerminalStable = useStableCallback(splitTerminal);
   const createNewTerminal = () => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || !hasTerminalWriteAccess()) return;
     const launched = terminalActions.launchTerminal({
       place: (terminalId) => storeNewTerminal(activeThreadRef, terminalId),
     });
@@ -284,6 +287,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       return;
     }
 
+    if (!hasTerminalWriteAccessStable()) return;
     const writeResult = await terminalActions.writeToTerminal(
       targetTerminalId,
       options?.shellHistory === "preserve"
@@ -339,7 +343,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   };
   const runShellCommandStable = useStableCallback(runShellCommand);
   const addTerminalSurface = () => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || !hasTerminalWriteAccess()) return;
     const launched = terminalActions.launchTerminal({
       place: (terminalId) =>
         useRightPanelStore.getState().openTerminal(activeThreadRef, terminalId),
@@ -352,6 +356,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const splitPanelTerminal = (direction: "horizontal" | "vertical" = "horizontal") => {
     if (
       !activeThreadRef ||
+      !hasTerminalWriteAccess() ||
       activeRightPanelSurface?.kind !== "terminal" ||
       activeRightPanelSurface.terminalIds.length >= MAX_TERMINALS_PER_GROUP
     ) {
@@ -420,6 +425,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   // A focused right-panel terminal takes the split/new/close chords; otherwise they act on the drawer.
   const shortcuts = {
     "terminal.toggle": () => {
+      if (!workspaceAllowsTerminal) return false;
       if (
         !terminalUiState.terminalOpen &&
         !readEnvironmentScope(environmentId, AuthTerminalReadScope) &&
@@ -429,11 +435,11 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       toggleTerminalVisibility();
     },
     "terminal.previous": ({ terminalFocusOwner }) => {
-      if (!activeThreadRef || !terminalFocusOwner) return false;
+      if (!workspaceAllowsTerminal || !activeThreadRef || !terminalFocusOwner) return false;
       return cycleThreadTerminal(activeThreadRef, terminalFocusOwner, "previous");
     },
     "terminal.next": ({ terminalFocusOwner }) => {
-      if (!activeThreadRef || !terminalFocusOwner) return false;
+      if (!workspaceAllowsTerminal || !activeThreadRef || !terminalFocusOwner) return false;
       return cycleThreadTerminal(activeThreadRef, terminalFocusOwner, "next");
     },
     "terminal.split": ({ terminalFocusOwner }) => {

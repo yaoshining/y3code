@@ -1755,7 +1755,22 @@ it.layer(
                 );
               }
 
-              yield* registry.refreshInstance(instance.instanceId);
+              if (!restarted) {
+                const awaitingCheck = yield* registry
+                  .getCheckedProvider(instance)
+                  .pipe(Effect.forkChild({ startImmediately: true }));
+                assert.isUndefined(awaitingCheck.pollUnsafe());
+                yield* Ref.set(currentProvider, refreshedProvider);
+                const awaitingPublication = yield* registry
+                  .getCheckedProvider(instance)
+                  .pipe(Effect.forkChild({ startImmediately: true }));
+                assert.isUndefined(awaitingPublication.pollUnsafe());
+                yield* registry.refreshInstance(instance.instanceId);
+                assert.strictEqual((yield* Fiber.join(awaitingCheck))?.status, "ready");
+                assert.strictEqual((yield* Fiber.join(awaitingPublication))?.status, "ready");
+              } else {
+                yield* registry.refreshInstance(instance.instanceId);
+              }
               assert.deepStrictEqual(
                 (yield* readProviderStatusCache(filePath))?.models,
                 restarted ? retainedModels : refreshedProvider.models,

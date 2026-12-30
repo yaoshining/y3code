@@ -3,6 +3,10 @@ import {
   type AssetCreateUrlResult,
   type AssetImageDimensions,
   type AssetResource,
+  type BotAvatarAssetId,
+  type BotAvatarAssetResource,
+  type BotAvatarProposalId,
+  type BotId,
   EnvironmentId,
   type ProjectCloneSnapshot,
 } from "@t3tools/contracts";
@@ -57,6 +61,16 @@ export type AssetUrlState =
       readonly fileRevision?: string;
       readonly mcpAppDocumentProof?: string;
     };
+
+export function botAvatarResource(
+  botId: BotId | null,
+  assetId: BotAvatarAssetId,
+  proposalId?: BotAvatarProposalId,
+): BotAvatarAssetResource {
+  return proposalId === undefined
+    ? { _tag: "bot_avatar", botId, assetId }
+    : { _tag: "bot_avatar_candidate", botId, proposalId, assetId };
+}
 
 export function blockedAssetUrlState(
   resource: AssetResource | null,

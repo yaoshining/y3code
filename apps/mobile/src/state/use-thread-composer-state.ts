@@ -110,6 +110,8 @@ import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/co
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   compactionBlocksSteering,
+  hasBotExecutionAuthority,
+  isBotOriginatedThread,
   resolveComposerDispatchMode,
   type ActiveTurnComposerAction,
 } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -119,7 +121,7 @@ import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
 import { mobilePreferencesAtom } from "./preferences";
-import { environmentThreadDetails } from "./threads";
+import { environmentThreadDetails, isBotComposerThread } from "./threads";
 import {
   endQueuedRunEdit,
   getQueuedRunEdit,
@@ -141,11 +143,19 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import { botHomeOutboxFields } from "./thread-outbox-model";
+import {
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  captureBotHomeSendAuthorization,
+  type SubmittedBotHomeAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
+import { y3Bots } from "./server";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
 
+const emptyBotHome = Atom.make(undefined);
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
   Atom.withLabel("mobile-thread-queue-workflow:empty"),
 );
@@ -248,6 +258,12 @@ export function useThreadComposerState(input: {
     selectedEnvironmentRuntime,
   } = useThreadSelection();
   const resolve = useMessages();
+  const home = useAtomValue(
+    selectedThreadShell && isBotOriginatedThread(selectedThreadShell.id)
+      ? y3Bots.homeForThread(selectedThreadShell.environmentId)(selectedThreadShell.id)
+      : emptyBotHome,
+  );
+  const botHomeAuthorization = captureBotHomeSendAuthorization(home, selectedThreadShell);
   const selectedThreadProjection = useSelectedQuietThreadStructure();
   const selectedThreadVisibleTurnItems = useSelectedQuietVisibleTurnItems();
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
@@ -339,19 +355,30 @@ export function useThreadComposerState(input: {
   const selectedThreadQueueCount = selectedThreadQueuedMessages.length;
   const selectedThread = selectedThreadShell;
   const serverConfig = selectedEnvironmentRuntime?.serverConfig;
+  const botControlled =
+    selectedThread !== null &&
+    hasBotExecutionAuthority(selectedThread.id, selectedThread.botAssigned === true);
   const threadModelSelection = selectedThread
-    ? resolveThreadModelSelection(serverConfig, selectedThread)
+    ? botControlled
+      ? selectedThread.modelSelection
+      : resolveThreadModelSelection(serverConfig, selectedThread)
     : null;
-  const modelSelection = selectedDraft.modelSelection ?? threadModelSelection;
+  const modelSelection = botControlled
+    ? threadModelSelection
+    : (selectedDraft.modelSelection ?? threadModelSelection);
+  const freshSessionPending = !botControlled && selectedDraft.freshContext === true;
   const pendingHandoff = resolvePendingHandoff(
     selectedThreadProjection?.projection,
     isModelSelectionUnavailable(serverConfig, modelSelection, selectedThread?.projectId ?? null)
       ? null
       : modelSelection,
     serverConfig?.providers ?? [],
-    selectedDraft.freshContext === true,
+    freshSessionPending,
   );
-  const runtimeMode = threadDraftSettings.runtimeMode ?? selectedThread?.runtimeMode ?? null;
+  const runtimeMode =
+    (botControlled ? undefined : threadDraftSettings.runtimeMode) ??
+    selectedThread?.runtimeMode ??
+    null;
   // Plan mode is not offered to users; every send runs in build mode.
   const interactionMode = selectedThread ? DEFAULT_PROVIDER_INTERACTION_MODE : null;
   const canSwitchThreadProvider = threadAllowsProviderSwitch({
@@ -438,6 +465,7 @@ export function useThreadComposerState(input: {
     messages: selectedThreadMessages,
   });
   const canSteerActiveTurn =
+    !botControlled &&
     queueWorkflow?.canPromoteToSteer === true &&
     !compactionBlocksSteer &&
     !runStopRequested(selectedThreadProjection?.projection, activeRunId);
@@ -447,9 +475,11 @@ export function useThreadComposerState(input: {
   const resumableRunId = selectedThreadProjection
     ? deriveResumableRunId(selectedThreadProjection.projection, selectedThreadRuntime)
     : null;
-  const canResume = selectedThreadProjection
-    ? canResumeThread(selectedThreadProjection.projection, resumableRunId, queueHeld)
-    : queueHeld;
+  const canResume =
+    !botControlled &&
+    (selectedThreadProjection
+      ? canResumeThread(selectedThreadProjection.projection, resumableRunId, queueHeld)
+      : queueHeld);
 
   const runlessWorkStartedAt = selectedThreadProjection
     ? deriveRunlessWorkStartedAt(selectedThreadProjection.projection)
@@ -510,7 +540,7 @@ export function useThreadComposerState(input: {
     selectedThreadPendingAcknowledgedMessages.length > 0 ||
     isCompacting ||
     queuedRunEdit !== null ||
-    selectedDraft.freshContext === true
+    freshSessionPending
       ? null
       : (offeredPromptSuggestion(
           promptSuggestionQuery.data,
@@ -519,7 +549,7 @@ export function useThreadComposerState(input: {
         )?.text ?? null);
   const nowMinuteMs = useNowMinuteMs();
   const compactTokens =
-    selectedDraft.freshContext === true
+    botControlled || selectedDraft.freshContext === true
       ? null
       : resumeCompactionTokens(modelSelection, "", new Date(nowMinuteMs).toISOString());
   const fullHistoryThreadKeys = useAtomValue(fullHistoryThreadKeysAtom);
@@ -545,6 +575,16 @@ export function useThreadComposerState(input: {
     const threadKey = scopedThreadKey(thread.environmentId, thread.id);
     const edit = getQueuedRunEdit(threadKey);
     if (edit === null) return;
+    const ref = { environmentId: thread.environmentId, threadId: thread.id };
+    const editBlockedByBot = () => {
+      if (!botControlled && !isBotComposerThread(ref)) return false;
+      Dialog.alert(
+        resolve(msg("Could not save the queued message")),
+        resolve(msg("Your edit is still in the composer.")),
+      );
+      return true;
+    };
+    if (editBlockedByBot()) return;
     const draftKey = queuedEditDraftKey(threadKey, edit.runId);
     if (hasComposerDraftOperations(draftKey)) {
       Dialog.alert(
@@ -615,6 +655,12 @@ export function useThreadComposerState(input: {
       finishSave(false);
       return;
     }
+    if (editBlockedByBot()) {
+      savingQueuedEditRef.current = false;
+      setIsSavingQueuedEdit(false);
+      finishSave(false);
+      return;
+    }
     const payload = resolveQueuedEditPayload({
       edit,
       draftContext: draft.context,
@@ -664,6 +710,7 @@ export function useThreadComposerState(input: {
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
     onWillEnqueue?: () => void,
+    submittedHome?: SubmittedBotHomeAuthorization,
   ) => {
     if (
       selectedThreadShell &&
@@ -692,6 +739,9 @@ export function useThreadComposerState(input: {
     const draft = getComposerDraftSnapshot(threadKey);
     if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return null;
     const thread = selectedThreadShell;
+    const sendBotControlled =
+      botControlled ||
+      isBotComposerThread({ environmentId: thread.environmentId, threadId: thread.id });
     const text = trimMessageText(draft.text);
     const attachments = draft.attachments;
     if (
@@ -711,9 +761,11 @@ export function useThreadComposerState(input: {
       return null;
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
-    const modelSelection =
-      draft.modelSelection ?? resolveThreadModelSelection(serverConfig, thread);
+    const modelSelection = sendBotControlled
+      ? thread.modelSelection
+      : (draft.modelSelection ?? resolveThreadModelSelection(serverConfig, thread));
     const modelUnavailable =
+      !sendBotControlled &&
       selectedEnvironmentRuntime?.connectionState === "connected" &&
       isModelSelectionUnavailable(serverConfig, modelSelection, thread.projectId);
     const alertModelUnavailable = () => {
@@ -826,6 +878,7 @@ export function useThreadComposerState(input: {
     }
     // A redirect's text answers its approval, so /clear there is that text, not the command.
     if (
+      !sendBotControlled &&
       beforeDispatch === undefined &&
       selectedEnvironmentRuntime?.serverConfig?.environment.capabilities.freshContext === true &&
       thread.latestRun != null &&
@@ -891,6 +944,11 @@ export function useThreadComposerState(input: {
       return null;
     }
 
+    const homeAuthorization = submittedHome ? submittedHome.authorization : botHomeAuthorization;
+    if (homeAuthorization === null) {
+      setThreadComposerError(threadKey, resolve(BOT_HOME_AUTHORIZATION_SYNCING));
+      return null;
+    }
     if (beforeDispatch !== undefined) {
       const response = await beforeDispatch(
         text,
@@ -928,18 +986,21 @@ export function useThreadComposerState(input: {
     const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(
       (status) => status === "preparing" || status === "starting",
     );
-    const followUpDispatchMode = setupRunning
-      ? "queue"
-      : followUpAction === "auto"
-        ? null
-        : followUpAction;
+    const followUpDispatchMode =
+      sendBotControlled || setupRunning
+        ? "queue"
+        : followUpAction === "auto"
+          ? null
+          : followUpAction;
 
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
-    const freshContext = beforeDispatch === undefined && isFreshSessionPending(threadKey);
+    const freshContext =
+      !sendBotControlled && beforeDispatch === undefined && isFreshSessionPending(threadKey);
     const metadata = makeQueuedMessageMetadata();
     // A fresh session drops the context a compaction would summarize. Only a send the notice
     // announced compacts, since the notice's minute clock can trail the exact deadline.
     const compactBeforeSend =
+      !sendBotControlled &&
       compactTokens !== null &&
       !freshContext &&
       followUpDispatchMode === null &&
@@ -956,9 +1017,14 @@ export function useThreadComposerState(input: {
       text,
       attachments,
       context: draft.context,
-      modelSelection,
-      runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      ...botHomeOutboxFields(sendBotControlled, homeAuthorization),
+      ...(sendBotControlled
+        ? {}
+        : {
+            modelSelection,
+            runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          }),
       ...(compactBeforeSend
         ? { compactBeforeSend, dispatchMode: "queue" as const }
         : followUpDispatchMode === null
@@ -1034,6 +1100,14 @@ export function useThreadComposerState(input: {
       return null;
     }
     const thread = selectedThreadShell;
+    const homeAuthorization = captureBotHomeSendAuthorization(home, thread);
+    if (homeAuthorization === null) {
+      setThreadComposerError(
+        scopedThreadKey(thread.environmentId, thread.id),
+        resolve(BOT_HOME_AUTHORIZATION_SYNCING),
+      );
+      return null;
+    }
     // Goal commands belong to the thread itself, not the model or modes picked in the draft.
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
     const modelSelection = resolveThreadModelSelection(serverConfig, thread);
@@ -1058,7 +1132,10 @@ export function useThreadComposerState(input: {
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text,
-      restoreToDraft: false,
+      ...(homeAuthorization ? {} : { restoreToDraft: false }),
+      ...(hasBotExecutionAuthority(thread.id, thread.botAssigned === true)
+        ? { botHomeAuthorization: homeAuthorization ?? null }
+        : {}),
       attachments: [],
       modelSelection,
       runtimeMode: thread.runtimeMode,
@@ -1155,6 +1232,7 @@ export function useThreadComposerState(input: {
     },
     onNativePasteText,
     onRemoveDraftImage,
+    botHomeAuthorization,
     onSendMessage,
     onSendCommand,
     sideChatUnavailableReason,
