@@ -54,7 +54,9 @@ jobs:
       - name: Verify and recover only the seven immutable CI artifact archives
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node recovery-tool/scripts/y3-recover-v0.1.0.ts
+        run: |
+          cp recovery-tool/scripts/y3-recover-v0.1.0.ts scripts/y3-recover-v0.1.0.ts
+          node scripts/y3-recover-v0.1.0.ts
       - name: Stage original artifacts using the reviewed corrected collector
         shell: bash
         run: |
