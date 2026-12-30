@@ -183,10 +183,12 @@ export async function collectAssets(input, output, identity) {
       );
     }
     const files = (await assetFiles(dir)).filter((file) => file !== "BUILD.json");
+    // Published AppImages deliberately have no version in their filename so
+    // electron-updater can replace the existing file in place. Their version
+    // and source remain bound by BUILD.json, versioned release URL and feed.
     const canonical =
       "Y3-Code-" +
-      identity.version +
-      "-" +
+      (extension === "AppImage" ? "" : identity.version + "-") +
       (id === "android" ? id : id.split("-")[1]) +
       "." +
       extension;

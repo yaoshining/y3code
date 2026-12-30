@@ -177,7 +177,8 @@ NodeTest.test(
         NodePath.join(dir, "BUILD.json"),
         JSON.stringify({ ...identity, target: id, signing: fixtureSigning(id) }),
       );
-      await NodeFSP.writeFile(NodePath.join(dir, "Y3-Code-0.1.0-" + arch + "." + extension), id);
+      const prefix = extension === "AppImage" ? "Y3-Code-" : "Y3-Code-0.1.0-";
+      await NodeFSP.writeFile(NodePath.join(dir, prefix + arch + "." + extension), id);
     }
     await collectAssets(tmp, output, identity);
     for (const arch of ["arm64", "x64"]) {
@@ -186,7 +187,7 @@ NodeTest.test(
     async function feed(name, suffixes) {
       const records = [];
       for (const suffix of suffixes) {
-        const file = "Y3-Code-0.1.0-" + suffix;
+        const file = (suffix.endsWith(".AppImage") ? "Y3-Code-" : "Y3-Code-0.1.0-") + suffix;
         const data = await NodeFSP.readFile(NodePath.join(output, file));
         records.push({
           url: file,
@@ -244,6 +245,29 @@ NodeTest.test(
     NodeAssert.match(
       await NodeFSP.readFile(NodePath.join(output, "SHA256SUMS"), "utf8"),
       / {2}version\.json\n$/u,
+    );
+    for (const arch of ["x64", "arm64"]) {
+      NodeAssert.ok(
+        manifest.assets.some(
+          ({ name, target, url }) =>
+            name === "Y3-Code-" + arch + ".AppImage" &&
+            target === "linux-" + arch &&
+            url.endsWith("/v0.1.0/Y3-Code-" + arch + ".AppImage"),
+        ),
+      );
+    }
+    const linuxDir = NodePath.join(tmp, "y3-release-linux-arm64");
+    await NodeFSP.rename(
+      NodePath.join(linuxDir, "Y3-Code-arm64.AppImage"),
+      NodePath.join(linuxDir, "Y3-Code-0.1.0-arm64.AppImage"),
+    );
+    await NodeAssert.rejects(
+      collectAssets(tmp, NodePath.join(tmp, "out-versioned-appimage"), identity),
+      /canonical installer for linux-arm64/,
+    );
+    await NodeFSP.rename(
+      NodePath.join(linuxDir, "Y3-Code-0.1.0-arm64.AppImage"),
+      NodePath.join(linuxDir, "Y3-Code-arm64.AppImage"),
     );
     const winMeta = NodePath.join(tmp, "y3-release-windows-x64", "BUILD.json");
     await NodeFSP.writeFile(
