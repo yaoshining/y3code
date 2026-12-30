@@ -90,15 +90,18 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppTextInput: ({
     accessibilityLabel,
+    placeholder,
     value,
     onChangeText,
   }: {
     accessibilityLabel: string;
+    placeholder?: string;
     value: string;
     onChangeText: (value: string) => void;
   }) => (
     <input
       aria-label={accessibilityLabel}
+      placeholder={placeholder}
       value={value}
       onChange={(event) => onChangeText(event.currentTarget.value)}
     />
@@ -326,6 +329,8 @@ it("splits a pasted pairing link and preserves the code during address edits", (
     act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
     const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
     const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]')!;
+    expect(address.placeholder).toBe("host.example:3773");
+    expect(address.value).toBe("");
     const enter = (input: HTMLInputElement, value: string) => {
       act(() => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
