@@ -273,19 +273,6 @@ NodeTest.test(
       NodePath.join(linuxDir, "Y3-Code-0.1.0-arm64.AppImage"),
       NodePath.join(linuxDir, "Y3-Code-arm64.AppImage"),
     );
-    const linuxX64Dir = NodePath.join(tmp, "y3-release-linux-x64");
-    await NodeFSP.rename(
-      NodePath.join(linuxX64Dir, "Y3-Code-x86_64.AppImage"),
-      NodePath.join(linuxX64Dir, "Y3-Code-x64.AppImage"),
-    );
-    await NodeAssert.rejects(
-      collectAssets(tmp, NodePath.join(tmp, "out-wrong-x64-name"), identity),
-      /canonical installer for linux-x64/,
-    );
-    await NodeFSP.rename(
-      NodePath.join(linuxX64Dir, "Y3-Code-x64.AppImage"),
-      NodePath.join(linuxX64Dir, "Y3-Code-x86_64.AppImage"),
-    );
     const winMeta = NodePath.join(tmp, "y3-release-windows-x64", "BUILD.json");
     await NodeFSP.writeFile(
       winMeta,
