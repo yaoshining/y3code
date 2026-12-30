@@ -492,12 +492,15 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       }),
     ),
   );
-  const invalidation = Atom.family((_environmentId: EnvironmentId) =>
-    Atom.family((_botId: BotId | null) => Atom.make<number>(0)),
-  );
-  const deletionInvalidation = Atom.family((_environmentId: EnvironmentId) =>
-    Atom.family((_botId: BotId) => Atom.make<number>(0)),
-  );
+  const botKey = (environmentId: EnvironmentId, botId: BotId | null) =>
+    JSON.stringify([environmentId, botId]);
+  // A mounted query retains its signal, not an intermediate weak family.
+  const invalidationByKey = Atom.family((_key: string) => Atom.make(0));
+  const invalidation = (environmentId: EnvironmentId, botId: BotId | null) =>
+    invalidationByKey(botKey(environmentId, botId));
+  const deletionInvalidationByKey = Atom.family((_key: string) => Atom.make(0));
+  const deletionInvalidation = (environmentId: EnvironmentId, botId: BotId) =>
+    deletionInvalidationByKey(botKey(environmentId, botId));
   const visibleBot = Atom.family((environmentId: EnvironmentId) =>
     Atom.family((botId: BotId) =>
       Atom.make((get) =>
@@ -515,8 +518,6 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       }),
     ),
   );
-  const botKey = (environmentId: EnvironmentId, botId: BotId) =>
-    JSON.stringify([environmentId, botId]);
   const avatarWriteReceipt = Atom.family((_key: string) =>
     Atom.make<string | undefined>(undefined),
   );
@@ -634,7 +635,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             get(availabilityVersion(environmentId)),
             get(featureInvalidation(environmentId, tag)),
             authority === null ? undefined : get(authority),
-            botId ? get(invalidation(environmentId)(botId)) : undefined,
+            botId ? get(invalidation(environmentId, botId)) : undefined,
           ]);
         }
         if (tag === methods.checkMcpCompatibility) {
@@ -662,7 +663,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         ) {
           const botId = input.botId;
           return Atom.make((get) => [
-            get(deletionInvalidation(environmentId)(botId)),
+            get(deletionInvalidation(environmentId, botId)),
             get(
               (tag === methods.getMemoryRevision ? botRemovalVersion : botChangeVersion)(
                 environmentId,
@@ -676,7 +677,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             const bot = get(visibleBot(environmentId)(botId));
             return [
               get(featureInvalidation(environmentId, tag)),
-              get(deletionInvalidation(environmentId)(botId)),
+              get(deletionInvalidation(environmentId, botId)),
               get(botRemovalVersion(environmentId)(botId)),
               bot?.status,
               bot?.avatar,
@@ -698,7 +699,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
               ? botDetailVersion(environmentId, botId)
               : botChangeVersion(environmentId)(botId);
         return Atom.make((get) => [
-          get(invalidation(environmentId)(botId)),
+          get(invalidation(environmentId, botId)),
           get(botVersion),
           tag === methods.list || tag === methods.get
             ? get(availabilityVersion(environmentId))
@@ -852,12 +853,37 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     ) => void,
   ) {
     const changesHostAccess = tag === methods.grantHostAccess || tag === methods.revokeHostAccess;
-    const rpc = createEnvironmentRpcCommand(runtime, {
+    const changesJobBoundary =
+      tag === methods.pauseJob ||
+      tag === methods.resumeJob ||
+      tag === methods.cancelJob ||
+      tag === methods.reopenJob ||
+      tag === methods.archiveChat ||
+      tag === methods.restoreChat ||
+      tag === methods.confirmJobHostAccess ||
+      tag === methods.denyJobHostAccess ||
+      tag === methods.revokeJobHostAccess;
+    const rpc = createEnvironmentRpcCommand<R, E, Tag>(runtime, {
       label: tag,
       tag,
       unavailable,
+      ...(changesJobBoundary && {
+        concurrency: {
+          mode: "singleFlight",
+          key: ({ environmentId, input }) => JSON.stringify([tag, environmentId, input]),
+        },
+      }),
       onSettled: ({ environmentId, input }, registry, exit) =>
         Effect.sync(() => {
+          if (
+            changesJobBoundary &&
+            registry.get(canReadAtom(environmentId)) &&
+            "botId" in input &&
+            input.botId != null
+          ) {
+            // A teardown failure can still commit a fence; the live index has its own deltas.
+            registry.update(invalidation(environmentId, input.botId), (value) => value + 1);
+          }
           if (
             (changesHostAccess || tag === methods.setChatInteractionMode) &&
             Exit.isFailure(exit) &&
@@ -866,9 +892,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             input.botId != null
           ) {
             // A failed teardown can still change the persisted access boundary.
-            registry.update(invalidation(environmentId)(input.botId), (value) => value + 1);
+            registry.update(invalidation(environmentId, input.botId), (value) => value + 1);
             if (changesHostAccess) {
-              registry.update(invalidation(environmentId)(null), (value) => value + 1);
+              registry.update(invalidation(environmentId, null), (value) => value + 1);
             }
           }
           if (
@@ -902,6 +928,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         Effect.sync(() => {
           const { environmentId, input } = target;
           if (
+            changesJobBoundary ||
             tag === methods.markChatRead ||
             tag === methods.getCreateReceipt ||
             tag === methods.listCreateProposals
@@ -973,7 +1000,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             tag === methods.restore ||
             tag === methods.delete
           ) {
-            registry.update(invalidation(environmentId)(null), (value) => value + 1);
+            registry.update(invalidation(environmentId, null), (value) => value + 1);
           }
           if (tag === methods.delete) {
             registry.update(
@@ -982,10 +1009,10 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             );
           }
           if ("botId" in input) {
-            registry.update(invalidation(environmentId)(input.botId ?? null), (value) => value + 1);
+            registry.update(invalidation(environmentId, input.botId ?? null), (value) => value + 1);
             if (tag === methods.delete && input.botId != null) {
               registry.update(
-                deletionInvalidation(environmentId)(input.botId),
+                deletionInvalidation(environmentId, input.botId),
                 (value) => value + 1,
               );
             }
@@ -1025,7 +1052,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     ) => {
       if (!registry.get(canReadAtom(environmentId))) return;
       if (botId !== undefined)
-        registry.update(invalidation(environmentId)(botId), (value) => value + 1);
+        registry.update(invalidation(environmentId, botId), (value) => value + 1);
       registry.refresh(rawIndex({ environmentId, input: emptyInput }));
     },
     deleteIndexReadiness,
@@ -1084,6 +1111,13 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     getChatDeletionReportPermissionAtom: queryPermission(methods.getChatDeletionReport),
     archiveChat: command(methods.archiveChat),
     restoreChat: command(methods.restoreChat),
+    pauseJob: command(methods.pauseJob),
+    resumeJob: command(methods.resumeJob),
+    cancelJob: command(methods.cancelJob),
+    reopenJob: command(methods.reopenJob),
+    confirmJobHostAccess: command(methods.confirmJobHostAccess),
+    denyJobHostAccess: command(methods.denyJobHostAccess),
+    revokeJobHostAccess: command(methods.revokeJobHostAccess),
     markChatRead: command(methods.markChatRead),
     sendChatMessage: command(methods.sendChatMessage),
     migrateChatRuntime: command(methods.migrateChatRuntime),

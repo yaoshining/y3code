@@ -2,6 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   AuthSettingsWriteScope,
   AuthStandardClientScopes,
+  BOT_BACKING_PROJECT_PREFIX,
   BotAutomationId,
   BotChatId,
   BotId,
@@ -9,6 +10,8 @@ import {
   BotRunId,
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
   Y3BotsError,
   Y3_BOTS_WS_METHODS as methods,
   type BotAutomation,
@@ -17,6 +20,8 @@ import {
   type BotChatDeletionReport,
   type BotDeleteChatInput,
   type BotDetail,
+  type BotJobSessionSummary,
+  type BotJobHostGrantSummary,
   type BotGetChatDeletionReportInput,
   type BotIndexEvent,
   type BotMigrateChatRuntimeInput,
@@ -35,6 +40,7 @@ import { AsyncResult } from "effect/reactivity";
 import { mSource } from "gt-react";
 import { createAssignedModelMenu } from "./BotThreadAssignmentDialog";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { deadlineStore } from "@t3tools/client-runtime/clock";
 import {
   BearerConnectionRegistration,
   BearerConnectionTarget,
@@ -52,7 +58,7 @@ import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentSession } from "~/state/session";
 import { useComposerDraftStore } from "~/composerDraftStore";
-import { readThreadShell } from "~/state/entities";
+import { readProjects, readThreadShell } from "~/state/entities";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { refreshArchivedThreadsForEnvironment } from "~/lib/archivedThreadsState";
 import { useThreadSelectionStore } from "~/threadSelectionStore";
@@ -92,11 +98,11 @@ const runId = BotRunId.make("lifecycle-run");
 const route = `/bots/${ENVIRONMENT_ID}/${botId}`;
 const worktreePath = "/workspace/render/.worktrees/job";
 const homeThread = { ...threadWithHistory(`y3-bot-${homeId}`, 0), title: "Home Chat" };
-const jobThread = {
+const jobThreadWithoutWorktree = {
   ...threadWithHistory(`y3-bot-${jobId}`, 0),
   title: "Inbox triage",
-  worktreePath,
 };
+const jobThread = { ...jobThreadWithoutWorktree, worktreePath };
 const assignedThread = {
   ...threadWithHistory("lifecycle-ordinary", 0),
   title: "Ordinary project thread",
@@ -136,14 +142,57 @@ const heading = (name: string) => page.getByRole("heading", { name, exact: true,
 const history = page.getByRole("dialog", { name: "Chat history" });
 const includes = (pattern: string) => page.getByText(pattern, { exact: true });
 
+const codey = {
+  ...CODEX_PROVIDER,
+  instanceId: ProviderInstanceId.make("job-codey"),
+  driver: "codey",
+  displayName: "Codey",
+  botCapabilities: {
+    readOnlySandbox: "supported",
+    mcpIsolation: "gateway_only",
+    skillsIsolation: "allowlist_only",
+    strictHostAccess: {
+      protocolVersion: 4,
+      accessScope: "host",
+      permissionSemantics: "host_full_access",
+      mcpIsolation: "gateway_only",
+      skillsIsolation: "allowlist_only",
+      status: "supported",
+      platform: "darwin",
+      backend: "darwin-host-managed",
+      runtimeModes: ["full-access"],
+      hostNetwork: "allow",
+      localDevices: "allow",
+      reasons: [],
+    },
+  },
+} as const;
+const jobCodeyModel = { instanceId: codey.instanceId, model: CODEX_PROVIDER.models[0]!.slug };
+
 async function setup(
   stack: AsyncDisposableStack,
-  start: "home" | "job" | "cold-assigned" | "cold-ordinary" | "cold-archive",
+  start: "home" | "job" | "direct-job" | "cold-assigned" | "cold-ordinary" | "cold-archive",
   withReports = false,
   differentDefault = false,
-  options: { secondJob?: boolean; detailReady?: Promise<void>; hostScope?: boolean } = {},
+  options: {
+    secondJob?: boolean;
+    detailReady?: Promise<void>;
+    hostScope?: boolean;
+    jobHostProvider?: "supported" | "offline";
+    privateJob?: boolean;
+    unrelatedBot?: boolean;
+  } = {},
 ) {
   const coldStart = start.startsWith("cold-");
+  const backingProjectId = options.privateJob
+    ? ProjectId.make(`${BOT_BACKING_PROJECT_PREFIX}${botId}`)
+    : undefined;
+  const jobFixture = {
+    ...(backingProjectId
+      ? { ...jobThreadWithoutWorktree, projectId: backingProjectId }
+      : jobThread),
+    ...(options.jobHostProvider ? { modelSelection: jobCodeyModel } : {}),
+  };
   let settingsWrite = true;
   const { innerWidth, innerHeight } = window;
   stack.defer(() => page.viewport(innerWidth, innerHeight));
@@ -158,7 +207,7 @@ async function setup(
     installFakeEnvironment(
       [
         homeThread,
-        jobThread,
+        jobFixture,
         ...(options.secondJob ? [secondJobThread] : []),
         start === "cold-assigned" ? { ...assignedThread, botAssigned: false } : assignedThread,
         ordinary,
@@ -170,6 +219,10 @@ async function setup(
       {
         botsEnabled: true,
         acceptCommands: true,
+        ...(backingProjectId
+          ? { extraProjects: [{ id: backingProjectId, title: "Lifecycle private workspace" }] }
+          : {}),
+        ...(options.jobHostProvider ? { settings: { mcpGatewayEnabled: true } } : {}),
         sessionScopes: () =>
           AuthStandardClientScopes.filter(
             (scope) => settingsWrite || scope !== AuthSettingsWriteScope,
@@ -183,6 +236,16 @@ async function setup(
               skillsIsolation: "allowlist_only",
             },
           },
+          ...(options.jobHostProvider
+            ? [
+                {
+                  ...codey,
+                  ...(options.jobHostProvider === "offline"
+                    ? { status: "error" as const, installed: false }
+                    : {}),
+                },
+              ]
+            : []),
         ],
       },
     ),
@@ -211,8 +274,17 @@ async function setup(
     kind: "job",
     title: jobThread.title,
     threadId: jobThread.id,
-    projectId: PROJECT_ID,
-    workspaceLabel: "render",
+    projectId: backingProjectId ?? PROJECT_ID,
+    workspaceLabel: options.privateJob ? "Bot Home" : "render",
+    ...(options.jobHostProvider
+      ? {
+          frozenModelSelection: {
+            providerInstanceId: jobCodeyModel.instanceId,
+            model: jobCodeyModel.model,
+          },
+          permissionCeiling: "full-access" as const,
+        }
+      : {}),
   };
   const assigned: BotChat = {
     ...job,
@@ -262,6 +334,7 @@ async function setup(
     bot: {
       id: botId,
       homeChatId: homeId,
+      ...(backingProjectId ? { backingProjectId } : {}),
       accessScope: options.hostScope ? "host" : "workspace",
       accessScopeEpoch: options.hostScope ? 1 : 0,
       effectiveAccessScope: options.hostScope ? "unsupported" : "workspace",
@@ -276,7 +349,7 @@ async function setup(
       role: "",
       enabledSkills: [],
       enabledMcpServers: [],
-      permissionCeiling: "read-only",
+      permissionCeiling: options.jobHostProvider ? "full-access" : "read-only",
       authVersion: 0,
       createdAt: at,
       updatedAt: at,
@@ -286,7 +359,16 @@ async function setup(
       job,
       assigned,
       ...(options.secondJob
-        ? [{ ...job, id: secondJobId, threadId: secondJobThread.id, title: secondJobThread.title }]
+        ? [
+            {
+              ...job,
+              id: secondJobId,
+              threadId: secondJobThread.id,
+              title: secondJobThread.title,
+              projectId: PROJECT_ID,
+              workspaceLabel: "render",
+            },
+          ]
         : []),
     ],
     authorizedProjectIds: [PROJECT_ID],
@@ -316,7 +398,7 @@ async function setup(
         }
       : {}),
   };
-  const summary = {
+  let summary = {
     ...detail.bot,
     authorizedProjectIds: [PROJECT_ID],
     latestMessagePreview: null,
@@ -326,6 +408,15 @@ async function setup(
     activeRunCount: 0,
     runState: "idle" as const,
   };
+  const unrelatedBot = {
+    ...summary,
+    id: BotId.make("unrelated-bot"),
+    name: "Unrelated Bot",
+    homeChatId: BotChatId.make("unrelated-home"),
+    backingProjectId: ProjectId.make(`${BOT_BACKING_PROJECT_PREFIX}unrelated-bot`),
+    authorizedProjectIds: [ProjectId.make("unrelated-project")],
+  };
+  const summaries = () => (options.unrelatedBot ? [unrelatedBot, summary] : [summary]);
   let revision = 0;
   let emit: ((event: BotIndexEvent) => void) | undefined;
   let failIndex: (() => void) | undefined;
@@ -336,7 +427,7 @@ async function setup(
     emit?.({
       type: "snapshot",
       revision,
-      bots: [summary],
+      bots: summaries(),
       assignments: [
         { ...assignedRef, authorityEpoch: 1, botId, botName: summary.name, chatId: assignedId },
         ...(additional ? [additional] : []),
@@ -364,7 +455,7 @@ async function setup(
   const rename = vi.fn((input: BotRenameChatInput): Effect.Effect<BotChat, Y3BotsError> =>
     Effect.sync(() => {
       const renamed = updateJob({ title: input.title });
-      publishFakeThread({ ...jobThread, title: input.title });
+      publishFakeThread({ ...jobFixture, title: input.title });
       return renamed;
     }),
   );
@@ -465,7 +556,7 @@ async function setup(
       publish();
       publishMigratedShell = () =>
         publishFakeThread({
-          ...(next.kind === "assigned" ? assignedThread : jobThread),
+          ...(next.kind === "assigned" ? assignedThread : jobFixture),
           modelSelection: {
             instanceId: selection.providerInstanceId,
             model: selection.model,
@@ -475,17 +566,29 @@ async function setup(
       return next;
     }),
   );
+  let detailHold: Promise<void> | undefined = options.detailReady;
+  function updateSessions(jobSessions: readonly BotJobSessionSummary[], publishChange = true) {
+    detail = { ...detail, jobSessions };
+    if (publishChange) publish();
+  }
   const send = vi.fn(() => Effect.die("A passive report must not send a prompt"));
   stack.use(answerRpc(methods.migrateChatRuntime, migrate));
-  stack.use(
-    answerRpc(methods.get, () =>
-      Effect.promise(async () => {
-        await options.detailReady;
-        return detail;
-      }),
-    ),
+  const getDetail = vi.fn(({ botId: requestedBotId }: { botId: BotId }) =>
+    Effect.promise(async () => {
+      if (options.unrelatedBot && requestedBotId === unrelatedBot.id) {
+        return {
+          ...detail,
+          bot: unrelatedBot,
+          chats: [],
+          authorizedProjectIds: unrelatedBot.authorizedProjectIds,
+        };
+      }
+      await detailHold;
+      return detail;
+    }),
   );
-  stack.use(answerRpc(methods.list, () => Effect.succeed({ revision, bots: [summary] })));
+  stack.use(answerRpc(methods.get, getDetail));
+  stack.use(answerRpc(methods.list, () => Effect.succeed({ revision, bots: summaries() })));
   stack.use(answerRpc(methods.listRuns, () => Effect.succeed({ items: [], nextCursor: null })));
   stack.use(
     answerRpc(methods.listTasks, () =>
@@ -520,9 +623,11 @@ async function setup(
             ? `/${ENVIRONMENT_ID}/${ordinary.id}`
             : start === "cold-archive"
               ? `/settings/archived?machine=${ENVIRONMENT_ID}`
-              : start === "job"
-                ? `${route}?chat=${jobId}`
-                : route,
+              : start === "direct-job"
+                ? `/${ENVIRONMENT_ID}/${jobThread.id}`
+                : start === "job"
+                  ? `${route}?chat=${jobId}`
+                  : route,
       ],
     }),
   );
@@ -535,8 +640,19 @@ async function setup(
     readReport,
     send,
     report,
+    getDetail,
     deleteJob,
     updateJob,
+    updateSessions,
+    updateBot(patch: Partial<BotDetail["bot"]>) {
+      detail = { ...detail, bot: { ...detail.bot, ...patch } };
+      summary = { ...summary, ...patch };
+      publish();
+    },
+    job,
+    holdDetail(value: Promise<void> | undefined) {
+      detailHold = value;
+    },
     replaceAssignment(patch: Partial<BotChat>) {
       const next = { ...detail.chats.find(({ kind }) => kind === "assigned")!, ...patch };
       detail = {
@@ -588,6 +704,544 @@ async function jobAction(name: string, fromHistory = false) {
   await (fromHistory ? history : page).getByRole("button", { name: "Job Chat actions" }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
+
+function jobSession(chat: BotChat, patch?: Partial<BotJobSessionSummary>): BotJobSessionSummary {
+  return {
+    chatId: chat.id,
+    threadId: chat.threadId,
+    title: chat.title,
+    workspaceMode: "bot_workspace",
+    controlState: "open",
+    controlGeneration: 2,
+    drainPending: false,
+    status: "idle",
+    pendingRequestCount: 0,
+    activeWorkerCount: 0,
+    totalWorkerCount: 0,
+    permissions: {
+      botPermissionCeiling: "full-access",
+      chatPermissionCeiling: "full-access",
+      effectiveExecutionPermission: "full-access",
+      interactionMode: "default",
+      effectiveAccessScope: "workspace",
+    },
+    updatedAt: at,
+    archivedAt: null,
+    ...patch,
+  };
+}
+
+it("shows private and project task activity on Home, with explicit lifecycle transitions and archived history", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, updateSessions, updateJob, job } = await setup(stack, "home", true, false, {
+    secondJob: true,
+    privateJob: true,
+  });
+  let current = jobSession(job, {
+    status: "running",
+    latestProgress: { text: "Checking the inbox", at },
+    pendingRequestCount: 2,
+    activeWorkerCount: 1,
+    totalWorkerCount: 3,
+  });
+  const project = jobSession(
+    { ...job, id: secondJobId, threadId: secondJobThread.id, title: secondJobThread.title },
+    {
+      workspaceMode: "project",
+      projectId: PROJECT_ID,
+      projectName: "render",
+      status: "completed",
+      latestResult: { status: "completed", summary: "A finished project result", at },
+    },
+  );
+  const update = (patch: Partial<BotJobSessionSummary>) => {
+    current = { ...current, ...patch };
+    updateSessions([current, project]);
+    return current;
+  };
+  update({});
+  const pause = vi.fn(() =>
+    Effect.sync(() => update({ controlState: "paused", status: "paused", controlGeneration: 3 })),
+  );
+  const resume = vi.fn(() =>
+    Effect.sync(() => update({ controlState: "open", status: "queued", controlGeneration: 4 })),
+  );
+  const cancel = vi.fn(() =>
+    Effect.sync(() =>
+      update({ controlState: "cancelled", status: "cancelled", controlGeneration: 5 }),
+    ),
+  );
+  const reopen = vi.fn(() =>
+    Effect.sync(() => {
+      updateJob({ status: "active", archivedAt: null });
+      return update({
+        controlState: "open",
+        status: "idle",
+        controlGeneration: current.controlGeneration + 1,
+        archivedAt: null,
+      });
+    }),
+  );
+  stack.use(answerRpc(methods.pauseJob, pause));
+  stack.use(answerRpc(methods.resumeJob, resume));
+  stack.use(answerRpc(methods.cancelJob, cancel));
+  stack.use(answerRpc(methods.reopenJob, reopen));
+  stack.use(
+    answerRpc(methods.archiveChat, () =>
+      Effect.sync(() => {
+        update({ status: "archived", archivedAt: at, controlGeneration: 7 });
+        return updateJob({ status: "archived", archivedAt: at });
+      }),
+    ),
+  );
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  const task = page.getByRole("listitem", { name: job.title });
+  const other = page.getByRole("listitem", { name: project.title });
+  await expect.element(task.getByText("Bot workspace", { exact: true })).toBeVisible();
+  await expect
+    .element(
+      page
+        .getByRole("article")
+        .filter({ hasText: "Job digest done" })
+        .getByText("Bot workspace", { exact: true }),
+    )
+    .toBeVisible();
+  expect(task.element().textContent).not.toContain(BOT_BACKING_PROJECT_PREFIX);
+  await expect.element(task.getByText("Checking the inbox", { exact: true })).toBeVisible();
+  await expect.element(task.getByText("Pending requests: 2")).toBeVisible();
+  await expect.element(task.getByText("Workers: 1 active / 3 total")).toBeVisible();
+  await expect.element(other.getByText("render", { exact: true })).toBeVisible();
+  await expect.element(other.getByText("A finished project result", { exact: true })).toBeVisible();
+  await task.getByRole("button", { name: "Pause", exact: true }).click();
+  expect(pause).toHaveBeenCalledExactlyOnceWith({ botId, chatId: jobId, expectedGeneration: 2 });
+  await task.getByRole("button", { name: "Open Job Chat" }).click();
+  await expect.element(heading(job.title)).toBeVisible();
+  await expect.element(includes("Bot workspace").first()).toBeVisible();
+  await expect
+    .element(includes("This Job is paused. Use Resume to give it a new instruction."))
+    .toBeVisible();
+  const composer = page.getByTestId("composer-editor");
+  await userEvent.fill(composer, "Should not send");
+  const form = page.elementLocator(composer.element().closest("form")!);
+  await expect
+    .element(
+      form.getByRole("button", {
+        name: "This Job is paused. Use Resume to give it a new instruction.",
+      }),
+    )
+    .toBeDisabled();
+  expect(
+    dispatchedCommands().find((command) => command.type === "message.dispatch"),
+  ).toBeUndefined();
+  await jobAction("Resume");
+  const dialog = page.getByRole("dialog", { name: "Resume Job" });
+  await expect.element(dialog.getByRole("button", { name: "Resume Job" })).toBeDisabled();
+  await dialog
+    .getByRole("textbox", { name: "Resume instruction" })
+    .fill("Continue from the latest report");
+  await dialog.getByRole("button", { name: "Resume Job" }).click();
+  expect(resume).toHaveBeenCalledExactlyOnceWith({
+    botId,
+    chatId: jobId,
+    expectedGeneration: 3,
+    text: "Continue from the latest report",
+    idempotencyKey: expect.any(String),
+  });
+  await expect.element(dialog).not.toBeInTheDocument();
+  await jobAction("Cancel Job");
+  await expect
+    .element(includes("This Job is cancelled. Reopen it to continue chatting."))
+    .toBeVisible();
+  expect(cancel).toHaveBeenCalledExactlyOnceWith({ botId, chatId: jobId, expectedGeneration: 4 });
+  await jobAction("Reopen Job");
+  await expect
+    .element(includes("This Job is cancelled. Reopen it to continue chatting."))
+    .not.toBeInTheDocument();
+  await jobAction("Archive Job Chat");
+  await expect.element(heading("Home Chat")).toBeVisible();
+  await expect.element(task).not.toBeInTheDocument();
+  await button("Archived").click();
+  await task.getByRole("button", { name: "Reopen Job" }).click();
+  await expect.element(task).not.toBeInTheDocument();
+  expect(reopen.mock.calls).toEqual([
+    [{ botId, chatId: jobId, expectedGeneration: 5 }],
+    [{ botId, chatId: jobId, expectedGeneration: 7 }],
+  ]);
+});
+
+it.each(["project", "bot_workspace"] as const)(
+  "blocks sends on a direct %s Job thread without reading an unrelated Bot's detail",
+  async (workspaceMode) => {
+    await using stack = new AsyncDisposableStack();
+    const { router, job, updateSessions, send, getDetail } = await setup(
+      stack,
+      "direct-job",
+      false,
+      false,
+      { unrelatedBot: true, privateJob: workspaceMode === "bot_workspace" },
+    );
+    const paused = jobSession(job, {
+      ...(workspaceMode === "project" ? { workspaceMode, projectId: PROJECT_ID } : {}),
+      controlState: "paused",
+      status: "paused",
+    });
+    updateSessions([paused]);
+    await using _screen = await render(<AppRoot router={router} />, {
+      router: false,
+      locale: false,
+    });
+    const composer = page.getByTestId("composer-editor");
+    await userEvent.fill(composer, "Do not submit this draft");
+    const form = page.elementLocator(composer.element().closest("form")!);
+    await expect
+      .element(
+        form.getByRole("button", {
+          name: "This Job is paused. Use Resume to give it a new instruction.",
+        }),
+      )
+      .toBeDisabled();
+    if (workspaceMode === "bot_workspace") {
+      expect(readThreadShell(jobRef)?.projectId).toBe(`${BOT_BACKING_PROJECT_PREFIX}${botId}`);
+      expect(readProjects().map(({ id }) => id)).not.toContain(job.projectId);
+      await button("Toggle thread details panel").click();
+      await expect
+        .element(page.getByRole("heading", { name: "Bot Private Directory" }))
+        .toBeVisible();
+      await expect
+        .element(page.getByRole("heading", { name: "Project Workspace" }))
+        .not.toBeInTheDocument();
+      await expect
+        .element(includes("This project workspace is unavailable."))
+        .not.toBeInTheDocument();
+    }
+    await act(() =>
+      updateSessions([{ ...paused, activeHostGrant: jobRequest({ state: "revoking" }) }]),
+    );
+    await expect
+      .element(
+        form.getByRole("button", {
+          name: "This Job is blocked until Host access is revoked.",
+        }),
+      )
+      .toBeDisabled();
+    await composer.click();
+    await userEvent.keyboard("{Enter}");
+    expect(send).not.toHaveBeenCalled();
+    expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${jobThread.id}`);
+    const requestedBotIds = getDetail.mock.calls.map(([input]) => input.botId);
+    expect(new Set(requestedBotIds)).toEqual(new Set([botId]));
+  },
+);
+
+it("discards a Resume instruction from history when browser Back changes the selected chat", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, job, updateSessions } = await setup(stack, "home");
+  updateSessions([jobSession(job, { controlState: "paused", status: "paused" })]);
+  const resume = vi.fn(() => Effect.succeed(jobSession(job)));
+  stack.use(answerRpc(methods.resumeJob, resume));
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  await router.navigate({
+    to: "/bots/$environmentId/$botId",
+    params: { environmentId: ENVIRONMENT_ID, botId },
+    search: { chat: job.id },
+  });
+  await button("Chat history").first().click();
+  await jobAction("Resume", true);
+  const dialog = page.getByRole("dialog", { name: "Resume Job" });
+  const instruction = dialog.getByRole("textbox", { name: "Resume instruction" });
+  await instruction.fill("A draft for the previous route");
+  await expect.element(dialog.getByRole("button", { name: "Resume Job" })).toBeEnabled();
+  router.history.back();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(router.state.location.search).toEqual({});
+  await jobAction("Resume", true);
+  await expect.element(instruction).toHaveValue("");
+  expect(resume).not.toHaveBeenCalled();
+});
+
+const jobRequest = (patch?: Partial<BotJobHostGrantSummary>): BotJobHostGrantSummary => ({
+  requestId: "review-local-log",
+  botId,
+  chatId: jobId,
+  state: "requested",
+  reason: "Read the host-only log",
+  intentSummary: "Read a log",
+  taskPrompt: "Summarize the log without editing files.",
+  expectedJobGeneration: 2,
+  scopeEpoch: 7,
+  requestedAt: at,
+  expiresAt: "2099-07-10T00:00:00.000Z",
+  teardownUnconfirmed: false,
+  ...patch,
+});
+const confirmJobHost = () => button("Confirm & Run with Host Access");
+
+it("keeps an explicit Host confirmation stable through refresh and sends its exact fences", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, job, updateSessions, holdDetail } = await setup(stack, "home", false, false, {
+    jobHostProvider: "supported",
+  });
+  const grant = jobRequest();
+  const initial = jobSession(job, { activeHostGrant: grant });
+  updateSessions([initial]);
+  const confirm = vi.fn(() =>
+    Effect.sync(() => {
+      const granted = { ...grant, state: "granted" as const };
+      updateSessions([{ ...initial, activeHostGrant: granted }]);
+      return granted;
+    }),
+  );
+  stack.use(answerRpc(methods.confirmJobHostAccess, confirm));
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  const card = page.getByRole("alert").filter({ hasText: "Task Host access request" });
+  await expect.element(card.getByText("Summarize the log without editing files.")).toBeVisible();
+  await expect.element(card.getByText("Read the host-only log")).toBeVisible();
+  await expect.element(card.getByText("Lifecycle Bot")).toBeVisible();
+  await expect.element(confirmJobHost()).toBeEnabled();
+  const original = card.element();
+  const refresh = Promise.withResolvers<void>();
+  await act(() => {
+    holdDetail(refresh.promise);
+    updateSessions([initial]);
+  });
+  await expect.element(confirmJobHost()).toBeDisabled();
+  expect(card.element()).toBe(original);
+  const updatedAt = "2026-01-01T00:00:01.000Z";
+  await act(() => {
+    updateSessions([{ ...initial, updatedAt }]);
+    holdDetail(undefined);
+    refresh.resolve();
+  });
+  await expect.element(confirmJobHost()).toBeEnabled();
+  expect(card.element()).toBe(original);
+  const task = page.getByRole("listitem", { name: job.title });
+  await task.getByRole("button", { name: "Open Job Chat" }).click();
+  await expect.element(confirmJobHost()).toBeEnabled();
+  await confirmJobHost().click();
+  await expect.element(includes("Host (Single run)")).toBeVisible();
+  expect(confirm).toHaveBeenCalledExactlyOnceWith({
+    botId,
+    chatId: jobId,
+    requestId: grant.requestId,
+    expectedScopeEpoch: 7,
+    expectedJobGeneration: 2,
+    expectedUpdatedAt: updatedAt,
+  });
+});
+
+it("blocks Host confirmation and narrows the displayed permission when the live Bot ceiling drops", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, job, updateSessions, updateBot } = await setup(stack, "job", false, false, {
+    jobHostProvider: "supported",
+  });
+  const grant = jobRequest();
+  updateSessions([jobSession(job, { activeHostGrant: grant })]);
+  const confirm = vi.fn(() => Effect.succeed(grant));
+  stack.use(answerRpc(methods.confirmJobHostAccess, confirm));
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  const session = async () =>
+    page.elementLocator((await includes("Session permission").findElement()).closest("div")!);
+  await expect.element((await session()).getByText("Full access", { exact: true })).toBeVisible();
+  await expect.element(confirmJobHost()).toBeEnabled();
+  await act(() => updateBot({ permissionCeiling: "read-only" }));
+  await expect
+    .element(includes("This task needs Full access before it can run on the host."))
+    .toBeVisible();
+  await expect.element((await session()).getByText("Read-only", { exact: true })).toBeVisible();
+  await expect.element(confirmJobHost()).toBeDisabled();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it("gates Job Host confirmation on Plan, permission, exact intent and a live expiry; denial remains available", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, job, updateSessions } = await setup(stack, "job", false, false, {
+    jobHostProvider: "supported",
+  });
+  const grant = jobRequest();
+  const initial = jobSession(job, { activeHostGrant: grant });
+  updateSessions([
+    { ...initial, permissions: { ...initial.permissions, interactionMode: "plan" } },
+  ]);
+  const deny = vi.fn(() =>
+    Effect.sync(() => {
+      updateSessions([jobSession(job)]);
+      return { ...grant, state: "closed" as const };
+    }),
+  );
+  stack.use(answerRpc(methods.denyJobHostAccess, deny));
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  await expect.element(includes("Bot ceiling")).toBeVisible();
+  const session = includes("Session permission (Plan)");
+  await expect.element(session).toBeVisible();
+  await expect
+    .element(
+      page
+        .elementLocator(session.element().closest("div")!)
+        .getByText("Read-only", { exact: true }),
+    )
+    .toBeVisible();
+  await expect.element(includes("Access scope")).toBeVisible();
+  await expect.element(includes("Host access is not available in Plan mode.")).toBeVisible();
+  await expect.element(confirmJobHost()).toBeDisabled();
+  await act(() =>
+    updateSessions([
+      {
+        ...initial,
+        permissions: { ...initial.permissions, effectiveExecutionPermission: "read-only" },
+      },
+    ]),
+  );
+  await expect
+    .element(includes("This task needs Full access before it can run on the host."))
+    .toBeVisible();
+  const { taskPrompt: _prompt, ...noPrompt } = grant;
+  await act(() => updateSessions([{ ...initial, activeHostGrant: noPrompt }]));
+  await expect.element(page.getByText(/The host did not provide the task prompt/)).toBeVisible();
+  await act(() => updateSessions([initial]));
+  await expect.element(confirmJobHost()).toBeEnabled();
+  const expiry = Date.parse(grant.expiresAt);
+  const expiryStore = deadlineStore(expiry);
+  using clock = vi.spyOn(Date, "now");
+  await act(() => {
+    clock.mockReturnValueOnce(expiry);
+    expiryStore.refresh();
+  });
+  await expect.element(includes("This request has expired.")).toBeVisible();
+  await expect.element(confirmJobHost()).toBeDisabled();
+  await button("Deny").click();
+  await expect.element(confirmJobHost()).not.toBeInTheDocument();
+  expect(deny).toHaveBeenCalledExactlyOnceWith({
+    botId,
+    chatId: jobId,
+    requestId: grant.requestId,
+    expectedJobGeneration: 2,
+  });
+});
+
+it("revokes without a working provider probe and retries an unconfirmed teardown without sending", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, job, updateSessions } = await setup(stack, "job", false, false, {
+    jobHostProvider: "offline",
+  });
+  const grant = jobRequest();
+  const initial = jobSession(job, { activeHostGrant: grant });
+  updateSessions([initial]);
+  const revoke = vi
+    .fn((): Effect.Effect<BotJobHostGrantSummary | null, Y3BotsError> => Effect.succeed(null))
+    .mockImplementationOnce(() =>
+      Effect.suspend(() => {
+        // No index event: the guarded command has to refresh the read after the rejection.
+        updateSessions(
+          [
+            {
+              ...initial,
+              status: "blocked",
+              drainPending: true,
+              activeHostGrant: { ...grant, state: "revoking", teardownUnconfirmed: true },
+            },
+          ],
+          false,
+        );
+        return Effect.fail(
+          new Y3BotsError({
+            code: "unavailable",
+            reason: "host_access_teardown_unconfirmed",
+            detail: "private teardown path",
+          }),
+        );
+      }),
+    )
+    .mockImplementationOnce(() =>
+      Effect.sync(() => {
+        updateSessions([jobSession(job)]);
+        return null;
+      }),
+    );
+  stack.use(answerRpc(methods.revokeJobHostAccess, revoke));
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  await expect
+    .element(includes("The saved task model must support Codey strict ACP v4 Host access."))
+    .toBeVisible();
+  await expect.element(confirmJobHost()).toBeDisabled();
+  await act(() =>
+    updateSessions([{ ...initial, activeHostGrant: { ...grant, state: "granted" } }]),
+  );
+  await button("Revoke").click();
+  await expect.element(button("Retry revoke")).toBeEnabled();
+  expect(page.getByText(/private teardown path/).query()).toBeNull();
+  await expect.element(includes("This Job is blocked until Host access is revoked.")).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.fill(editor, "This must remain a draft");
+  await expect
+    .element(
+      page
+        .elementLocator(editor.element().closest("form")!)
+        .getByRole("button", { name: "This Job is blocked until Host access is revoked." }),
+    )
+    .toBeDisabled();
+  await button("Retry revoke").click();
+  await expect.element(button("Retry revoke")).not.toBeInTheDocument();
+  const revokeInput = { botId, chatId: jobId, requestId: grant.requestId };
+  expect(revoke).toHaveBeenCalledTimes(2);
+  expect(revoke).toHaveBeenNthCalledWith(1, revokeInput);
+  expect(revoke).toHaveBeenNthCalledWith(2, revokeInput);
+  expect(
+    dispatchedCommands().find((command) => command.type === "message.dispatch"),
+  ).toBeUndefined();
+});
+
+it("keeps task Host controls and permission labels within a narrow German Home", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, job, updateSessions } = await setup(stack, "home", false, false, {
+    jobHostProvider: "supported",
+    privateJob: true,
+  });
+  await page.viewport(360, 780);
+  updateSessions([jobSession(job, { activeHostGrant: jobRequest() })]);
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: "de" });
+  const scope = includes("Zugriffsbereich");
+  const action = button("Bestätigen und auf Host ausführen");
+  await expect.element(scope).toBeVisible();
+  await expect.element(action).toBeEnabled();
+  const permissions = scope.element().closest("dl")!;
+  expect(permissions.scrollWidth).toBeLessThanOrEqual(permissions.clientWidth);
+  const task = page.getByRole("listitem", { name: job.title });
+  const row = task.element();
+  const rowBounds = row.getBoundingClientRect();
+  const actionBounds = action.element().getBoundingClientRect();
+  expect(actionBounds.left).toBeGreaterThanOrEqual(rowBounds.left);
+  expect(actionBounds.right).toBeLessThanOrEqual(rowBounds.right);
+  expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+});
+
+it("keeps the Home composer and timeline reachable with tasks expanded and an alert on a short viewport", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { router, job, updateSessions, updateBot } = await setup(stack, "home", true);
+  await page.viewport(360, 420);
+  updateBot({ status: "paused" });
+  updateSessions([jobSession(job, { activeHostGrant: jobRequest() })]);
+  await using _screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+  await expect.element(includes("Bot paused").first()).toBeInTheDocument();
+  const task = page.getByRole("listitem", { name: job.title });
+  await expect.element(task).toBeVisible();
+  expect(task.element().closest("details")?.open).toBe(true);
+  const report = includes("Job digest done");
+  await expect.element(report).toBeVisible();
+  const expand = button("Expand composer");
+  await expect.element(expand).toBeVisible();
+  function expectReachable(element: Element) {
+    const bounds = element.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThan(report.element().getBoundingClientRect().top);
+    expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(element.contains(document.elementFromPoint(bounds.left + 5, bounds.top + 5))).toBe(true);
+  }
+  expectReachable(expand.element());
+  await expand.click();
+  const composer = page.getByTestId("composer-editor");
+  await expect.element(composer).toBeVisible();
+  expectReachable(composer.element());
+});
 
 it("renders passive Home reports in timeline order and opens their Job Chat without sending a prompt", async () => {
   await using stack = new AsyncDisposableStack();

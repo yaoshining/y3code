@@ -316,6 +316,7 @@ export interface ProviderSessionManagerV2Shape {
     readonly initialNativeThreadId?: string;
     readonly initialProviderItemIdentityVersion?: 2;
     readonly botPermissionEpoch?: number;
+    readonly jobHostRunId?: RunId;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterSessionRuntime, ProviderSessionManagerV2Error>;
   /** Refuses, before any workspace change, a session `open` would refuse for its driver. */
   readonly checkCompatible: (input: {
@@ -1039,6 +1040,7 @@ export const layerWithOptions = (
           readonly modelSelection: ModelSelection;
           readonly cwd: string | null;
           readonly botPermissionEpoch?: number;
+          readonly jobHostRunId?: RunId;
         }) {
           const denied = (cause: unknown) =>
             new ProviderSessionOpenError({
@@ -1066,6 +1068,8 @@ export const layerWithOptions = (
           )
             return yield* denied("Bot policy unavailable.");
           const { botPolicy: policy, botBuiltinMcp } = access;
+          if (policy.jobHostRunId !== input.jobHostRunId)
+            return yield* denied("Job Host Access does not match this provider run.");
           const strictProtocol = yield* bots
             .requireCapability({
               model: input.modelSelection,
@@ -1177,6 +1181,7 @@ export const layerWithOptions = (
             },
             fingerprint,
             permissionEpoch,
+            jobHostExpiresAt: policy.jobHostExpiresAt,
             writableCodey,
             runtimeMode: policy.runtimeMode,
             interactionMode: policy.readOnly ? ("plan" as const) : policy.interactionMode,
@@ -2310,9 +2315,9 @@ export const layerWithOptions = (
         function* (threadId: ThreadId) {
           const previous = yield* bots.codeyProcess(threadId);
           if (previous === undefined) return true;
-          // Only a launch inherited across restart lacks a child exit handle.
-          if (localCodeyLaunches.has(previous.launchId) || !detachedAcpGroupExited(previous.pgid))
-            return false;
+          if (localCodeyLaunches.has(previous.launchId)) return false;
+          // A persisted group number can be reused between any identity check and a signal.
+          if (!detachedAcpGroupExited(previous.pgid)) return false;
           yield* bots.forgetCodeyProcess(threadId, previous.launchId);
           return true;
         },
@@ -3459,19 +3464,28 @@ export const layerWithOptions = (
         readyCompactions: LiveSessionEntry["readyCompactions"],
         authorizeApproval?: Effect.Effect<boolean>,
         permissionEpoch?: number,
+        jobHostRunId?: RunId,
+        pendingCodeyDeliveries?: Set<Effect.Effect<void, Y3BotsError>>,
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
-        const dispatch = <A, E>(
+        const dispatch = Effect.fn("ProviderSessionManager.dispatchBotTurn")(<A, E>(
           input: Pick<
             ProviderAdapter.ProviderAdapterTurnInput,
             "threadId" | "providerThread" | "runId"
-          >,
+          > &
+            Partial<Pick<ProviderAdapter.ProviderAdapterTurnInput, "message">>,
           send: Effect.Effect<A, E>,
         ) => {
           if (permissionEpoch === undefined) return send;
+          const messageId = input.message?.messageId;
+          const checkDelivery =
+            messageId === undefined
+              ? Effect.void
+              : bots.assertMessageDeliveryAuthority(input.threadId, messageId);
           const check = bots.permissionEpoch(input.threadId).pipe(
             Effect.orElseSucceed(() => -1),
             Effect.flatMap((current) =>
-              current === permissionEpoch
+              current === permissionEpoch &&
+              (jobHostRunId === undefined || jobHostRunId === input.runId)
                 ? Effect.void
                 : new ProviderAdapter.ProviderAdapterTurnStartError({
                     driver: runtime.driver,
@@ -3481,12 +3495,44 @@ export const layerWithOptions = (
                     cause: "Bot permissions changed before dispatch.",
                   }),
             ),
+            Effect.andThen(
+              checkDelivery.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: runtime.driver,
+                      threadId: input.threadId,
+                      providerThreadId: input.providerThread.id,
+                      runId: input.runId,
+                      cause,
+                    }),
+                ),
+              ),
+            ),
           );
-          // Codey acquires the same fence at actual process spawn and ACP stdin write.
-          return runtime.driver === "codey"
-            ? bots.withAuthorizationCommit(check).pipe(Effect.andThen(send))
-            : bots.withAuthorizationCommit(check.pipe(Effect.andThen(send)));
-        };
+          const deliver = send.pipe(
+            Effect.tap(() =>
+              (messageId === undefined ? Effect.void : bots.markMessageDelivered(messageId)).pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Could not record Home wakeup delivery", { cause }),
+                ),
+              ),
+            ),
+          );
+          if (pendingCodeyDeliveries === undefined)
+            return bots.withAuthorizationCommit(check.pipe(Effect.andThen(deliver)));
+          // The ACP stdin fence also checks delivery authority after asynchronous adapter preparation.
+          return Effect.acquireUseRelease(
+            Effect.sync(() => {
+              pendingCodeyDeliveries.add(checkDelivery);
+            }),
+            () => bots.withAuthorizationCommit(check).pipe(Effect.andThen(deliver)),
+            () =>
+              Effect.sync(() => {
+                pendingCodeyDeliveries.delete(checkDelivery);
+              }),
+          );
+        });
         const providerSessionId = runtime.providerSessionId;
         const prepareCompaction = runtime.prepareCompaction;
         const applyPreparedCompaction = runtime.applyPreparedCompaction;
@@ -3766,7 +3812,12 @@ export const layerWithOptions = (
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(prepareTextCache(input.message.attachments)),
-              Effect.andThen(runtime.steerTurn(input).pipe(turnMetrics("steer"))),
+              Effect.andThen(
+                (input.message.messageId.startsWith("async-answer:")
+                  ? dispatch(input, runtime.steerTurn(input))
+                  : runtime.steerTurn(input)
+                ).pipe(turnMetrics("steer")),
+              ),
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>
@@ -4340,81 +4391,127 @@ export const layerWithOptions = (
           Effect.map((owned) => owned || isBotThread(threadId)),
           Effect.flatMap((owned) => (owned ? botSessionOpen.withLock(threadId, effect) : effect)),
         );
+      const recreateBotSession = Effect.fn("ProviderSessionManager.recreateBotSession")(
+        (threadId: ThreadId, options?: { readonly retry?: boolean }) =>
+          botSessionOpen.withLock(
+            threadId,
+            Effect.gen(function* () {
+              const failure = (cause: unknown) =>
+                new ProviderSessionCloseError({
+                  providerSessionId: ProviderSessionId.make(`bot-policy:${threadId}`),
+                  cause,
+                });
+              yield* mcpSessionRegistry.revokeThread(threadId);
+              const cleared = yield* Effect.exit(
+                mcpSessions.clear(threadId).pipe(Effect.mapError(failure)),
+              );
+              if (Option.isSome(mcpGateway)) {
+                const cleanup = yield* mcpGateway.value.fenceThread(threadId);
+                yield* FiberSet.run(releaseCleanups, cleanup);
+              }
+              const entries = [...(yield* Ref.get(sessions)).values()].filter(
+                (entry) =>
+                  entry.botTeardown?.threadId === threadId || entry.attachedThreadIds.has(threadId),
+              );
+              const released = yield* Effect.forEach(entries, (entry) =>
+                Effect.exit(
+                  Effect.gen(function* () {
+                    if (entry.attachedThreadIds.size > 1)
+                      return yield* new ProviderSessionCloseError({
+                        providerSessionId: entry.runtime.providerSessionId,
+                        cause: "Bot session is not dedicated.",
+                      });
+                    yield* releaseEntry({
+                      providerSessionId: entry.runtime.providerSessionId,
+                      reason: "manual_shutdown",
+                      detail: "Bot execution policy changed.",
+                    });
+                  }),
+                ),
+              );
+              const confirmed = yield* awaitBotTeardown(threadId, options?.retry);
+              // A failed exit check leaves the policy blocked, not the old native resume identifier.
+              yield* threadCommands
+                .withLock(
+                  threadId,
+                  Effect.gen(function* () {
+                    if ((yield* projectionStore.findThread(threadId)) === null) return;
+                    const { providerThreads } = yield* projectionStore.getThreadRecords(threadId, [
+                      "providerThreads",
+                    ]);
+                    const at = yield* DateTime.now;
+                    const events = yield* Effect.forEach(
+                      providerThreads.filter((thread) => thread.nativeThreadRef !== null),
+                      Effect.fnUntraced(function* ({ nativeMetadata: _oldMetadata, ...thread }) {
+                        return {
+                          id: yield* idAllocator.allocate.event({ threadId }),
+                          type: "provider-thread.updated",
+                          threadId,
+                          driver: thread.driver,
+                          providerInstanceId: thread.providerInstanceId,
+                          occurredAt: at,
+                          payload: { ...thread, nativeThreadRef: null, updatedAt: at },
+                        } satisfies OrchestrationV2DomainEvent;
+                      }),
+                    );
+                    if (events.length > 0) yield* eventSink.write({ events });
+                  }),
+                )
+                .pipe(Effect.mapError(failure));
+              if (
+                !confirmed ||
+                !(yield* confirmRecordedCodeyExit(threadId).pipe(Effect.mapError(failure)))
+              )
+                return yield* failure("Bot process teardown could not be confirmed.");
+              yield* Exit.asVoidAll([...released, cleared]);
+            }),
+          ),
+      );
+      const expireJobHostSession = Effect.fn("ProviderSessionManager.expireJobHostSession")(
+        function* (
+          entry: LiveSessionEntry,
+          threadId: ThreadId,
+          runId: RunId,
+          expiresAt: string,
+          sessionClosed: Deferred.Deferred<void>,
+        ) {
+          const providerSessionId = entry.runtime.providerSessionId;
+          const delay = Math.max(0, Date.parse(expiresAt) - (yield* Clock.currentTimeMillis));
+          yield* Deferred.await(sessionClosed).pipe(
+            Effect.as(false),
+            Effect.timeoutOrElse({ duration: delay, orElse: () => Effect.succeed(true) }),
+            Effect.flatMap((expired) =>
+              !expired
+                ? Effect.void
+                : Effect.gen(function* () {
+                    if (
+                      (yield* Ref.get(sessions)).get(sessionKey(providerSessionId))?.runtime !==
+                      entry.runtime
+                    )
+                      return;
+                    yield* bots.expireJobHostGrant(threadId, runId).pipe(
+                      Effect.catch((cause) =>
+                        Effect.logError("Could not persist Job Host expiry fence", {
+                          threadId,
+                          cause,
+                        }),
+                      ),
+                    );
+                    yield* mcpSessionRegistry.revokeThread(threadId);
+                    if (Option.isSome(mcpGateway)) {
+                      const cleanup = yield* mcpGateway.value.fenceThread(threadId);
+                      yield* FiberSet.run(releaseCleanups, cleanup);
+                    }
+                    yield* recreateBotSession(threadId);
+                  }).pipe(logReleaseFailure(providerSessionId)),
+            ),
+            Effect.forkIn(layerScope),
+          );
+        },
+      );
       return ProviderSessionManagerV2.of({
         shutdown,
-        recreateBotSession: Effect.fn("ProviderSessionManager.recreateBotSession")(
-          (threadId, options) =>
-            botSessionOpen.withLock(
-              threadId,
-              Effect.gen(function* () {
-                const failure = (cause: unknown) =>
-                  new ProviderSessionCloseError({
-                    providerSessionId: ProviderSessionId.make(`bot-policy:${threadId}`),
-                    cause,
-                  });
-                const cleared = yield* Effect.exit(
-                  clearMcpSession(threadId).pipe(Effect.mapError(failure)),
-                );
-                const entries = [...(yield* Ref.get(sessions)).values()].filter(
-                  (entry) =>
-                    entry.botTeardown?.threadId === threadId ||
-                    entry.attachedThreadIds.has(threadId),
-                );
-                const released = yield* Effect.forEach(entries, (entry) =>
-                  Effect.exit(
-                    Effect.gen(function* () {
-                      if (entry.attachedThreadIds.size > 1)
-                        return yield* new ProviderSessionCloseError({
-                          providerSessionId: entry.runtime.providerSessionId,
-                          cause: "Bot session is not dedicated.",
-                        });
-                      yield* releaseEntry({
-                        providerSessionId: entry.runtime.providerSessionId,
-                        reason: "manual_shutdown",
-                        detail: "Bot execution policy changed.",
-                      });
-                    }),
-                  ),
-                );
-                const confirmed = yield* awaitBotTeardown(threadId, options?.retry);
-                // A failed exit check leaves the policy blocked, not the old native resume identifier.
-                yield* threadCommands
-                  .withLock(
-                    threadId,
-                    Effect.gen(function* () {
-                      if ((yield* projectionStore.findThread(threadId)) === null) return;
-                      const { providerThreads } = yield* projectionStore.getThreadRecords(
-                        threadId,
-                        ["providerThreads"],
-                      );
-                      const at = yield* DateTime.now;
-                      const events = yield* Effect.forEach(
-                        providerThreads.filter((thread) => thread.nativeThreadRef !== null),
-                        Effect.fnUntraced(function* ({ nativeMetadata: _oldMetadata, ...thread }) {
-                          return {
-                            id: yield* idAllocator.allocate.event({ threadId }),
-                            type: "provider-thread.updated",
-                            threadId,
-                            driver: thread.driver,
-                            providerInstanceId: thread.providerInstanceId,
-                            occurredAt: at,
-                            payload: { ...thread, nativeThreadRef: null, updatedAt: at },
-                          } satisfies OrchestrationV2DomainEvent;
-                        }),
-                      );
-                      if (events.length > 0) yield* eventSink.write({ events });
-                    }),
-                  )
-                  .pipe(Effect.mapError(failure));
-                if (
-                  !confirmed ||
-                  !(yield* confirmRecordedCodeyExit(threadId).pipe(Effect.mapError(failure)))
-                )
-                  return yield* failure("Bot process teardown could not be confirmed.");
-                yield* Exit.asVoidAll([...released, cleared]);
-              }),
-            ),
-        ),
+        recreateBotSession,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
           yield* checkDriver(input, live?.runtime.driver ?? (yield* lookupAdapter(input)).driver);
@@ -4490,10 +4587,16 @@ export const layerWithOptions = (
               const guardBotEpoch =
                 botAccess === undefined
                   ? Effect.void
-                  : bots.permissionEpoch(input.threadId).pipe(
-                      Effect.orElseSucceed(() => -1),
+                  : Effect.gen(function* () {
+                      const epoch = yield* bots.permissionEpoch(input.threadId);
+                      if (epoch !== botAccess.permissionEpoch) return false;
+                      if (input.jobHostRunId === undefined) return true;
+                      const current = yield* bots.tools(input.threadId, "full-access", true);
+                      return current?.jobHostRunId === input.jobHostRunId;
+                    }).pipe(
+                      Effect.orElseSucceed(() => false),
                       Effect.flatMap((current) =>
-                        current === botAccess.permissionEpoch
+                        current
                           ? Effect.void
                           : new ProviderSessionOpenError({
                               ...target,
@@ -4667,8 +4770,12 @@ export const layerWithOptions = (
                       Effect.orElseSucceed(() => false),
                     )
                   : undefined;
-              const guardedOpen = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              const pendingCodeyDeliveries =
                 adapter.driver === "codey" && botAccess !== undefined
+                  ? new Set<Effect.Effect<void, Y3BotsError>>()
+                  : undefined;
+              const guardedOpen = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                pendingCodeyDeliveries !== undefined
                   ? withBotEpoch(Effect.void).pipe(
                       Effect.andThen(
                         effect.pipe(
@@ -4676,6 +4783,13 @@ export const layerWithOptions = (
                             bots.authorizeApprovalSend(
                               scope,
                               guardBotEpoch.pipe(
+                                Effect.andThen(
+                                  Effect.suspend(() =>
+                                    Effect.forEach(pendingCodeyDeliveries, (check) => check, {
+                                      discard: true,
+                                    }),
+                                  ),
+                                ),
                                 Effect.as(true),
                                 Effect.orElseSucceed(() => false),
                               ),
@@ -4686,8 +4800,9 @@ export const layerWithOptions = (
                     )
                   : withBotEpoch(effect);
               const resumeMatchesBotPolicy =
-                botAccess === undefined ||
-                input.resumeFromSession?.botPolicyFingerprint === botAccess.fingerprint;
+                input.jobHostRunId === undefined &&
+                (botAccess === undefined ||
+                  input.resumeFromSession?.botPolicyFingerprint === botAccess.fingerprint);
               const allowNativeHistory = resumeMatchesBotPolicy;
               const botTeardown =
                 botAccess === undefined ? undefined : yield* makeBotTeardown(sessionScope, input);
@@ -4813,6 +4928,8 @@ export const layerWithOptions = (
                 readyCompactions,
                 authorizeApproval,
                 botAccess?.permissionEpoch,
+                input.jobHostRunId,
+                pendingCodeyDeliveries,
               );
               const shared =
                 runtime.providerSession.capabilities.sessions
@@ -4863,6 +4980,14 @@ export const layerWithOptions = (
               ).pipe(
                 Effect.onExitIf(Exit.isFailure, () => cleanupFailedOpen().pipe(Effect.ignore)),
               );
+              if (botAccess?.jobHostExpiresAt !== undefined && input.jobHostRunId !== undefined)
+                yield* expireJobHostSession(
+                  entry,
+                  input.threadId,
+                  input.jobHostRunId,
+                  botAccess.jobHostExpiresAt,
+                  sessionClosed,
+                );
               yield* dropReservation;
               // Deletion plans and commits under this lock: it either sees this attachment and
               // detaches it, or committed first and this open must not outlive the thread.

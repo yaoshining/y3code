@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { BotChatScope } from "./BotChatScope";
+import { BotHomeTasksPanel } from "./BotHomeTasksPanel";
 import { Link } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { buildThreadRouteParams } from "../threadRoutes";
@@ -129,12 +130,14 @@ function TaskSource({ item, chat }: { item: BotTaskItem; chat: BotChat | undefin
 export function BotTasksTab({
   environmentId,
   detail,
+  fresh = true,
   panel,
   onChat,
   onWorker,
 }: {
   environmentId: EnvironmentId;
   detail: BotDetail;
+  fresh?: boolean;
   panel: BotPanel;
   onChat: (chat: BotChat) => void;
   onWorker: (worker: BotWorker) => void;
@@ -172,6 +175,12 @@ export function BotTasksTab({
       }
       main={
         <BotPageBody>
+          <BotHomeTasksPanel
+            environmentId={environmentId}
+            detail={detail}
+            fresh={fresh}
+            onChat={onChat}
+          />
           <header>
             <h2 className="text-xl font-semibold">
               <T>All tasks</T>

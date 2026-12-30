@@ -10,7 +10,8 @@ import { BotStatusBadge } from "./BotStatusAlerts";
 export function botHomeJobReportItems(
   detail: BotDetail,
   chat: BotChat,
-  projectLabel: (id: ProjectId | undefined) => string,
+  jobReportLabel: (id: ProjectId | undefined) => string,
+  chatLabel: (chat: BotChat) => string,
   onOpen: (chat: BotChat) => void,
 ): readonly ExtraTimelineItem[] {
   if (chat.kind !== "home" || !detail.homeJobReports?.length) return [];
@@ -44,7 +45,9 @@ export function botHomeJobReportItems(
               </div>
               <div className="min-w-0">
                 <h3 className="break-words font-semibold">{job?.title ?? report.jobTitle}</h3>
-                <p className="text-xs text-muted-foreground">{projectLabel(report.projectId)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {job ? chatLabel(job) : jobReportLabel(report.projectId)}
+                </p>
               </div>
               {report.summary && (
                 <p className="whitespace-pre-wrap break-words">{report.summary}</p>

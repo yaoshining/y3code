@@ -23,6 +23,8 @@ import {
   ProjectId,
   Y3BotsError,
   type BotIndexEvent,
+  type BotJobHostGrantSummary,
+  type BotJobSessionSummary,
   type BotMcpCompatibilityReport,
   type BotSkillCompatibilityReport,
   type BotSummary,
@@ -417,7 +419,14 @@ type TestBotRpc =
   | typeof methods.recordAcceptanceVerdict
   | typeof methods.setChatInteractionMode
   | typeof methods.grantHostAccess
-  | typeof methods.revokeHostAccess;
+  | typeof methods.revokeHostAccess
+  | typeof methods.pauseJob
+  | typeof methods.resumeJob
+  | typeof methods.cancelJob
+  | typeof methods.reopenJob
+  | typeof methods.confirmJobHostAccess
+  | typeof methods.denyJobHostAccess
+  | typeof methods.revokeJobHostAccess;
 type TestBotClient = {
   [Tag in TestBotRpc]?: (
     input: EnvironmentRpcInput<Tag>,
@@ -1184,6 +1193,16 @@ effectIt.effect("converges Job Chat lifecycle changes across two connected clien
     };
     const a = yield* Queue.unbounded<BotIndexEvent>();
     const b = yield* Queue.unbounded<BotIndexEvent>();
+    const subscribe = (events: typeof a) => {
+      const snapshot = { type: "snapshot", revision, bots: [atlas] } as const;
+      return Stream.make(snapshot).pipe(
+        Stream.concat(
+          Stream.fromQueue(events).pipe(
+            Stream.filter((event) => event.revision > snapshot.revision),
+          ),
+        ),
+      );
+    };
     const publish = () => {
       const event = {
         type: "delta",
@@ -1211,7 +1230,7 @@ effectIt.effect("converges Job Chat lifecycle changes across two connected clien
         automations: [],
       }));
     const one = yield* mountBotClient(environmentId, {
-      [methods.subscribeIndex]: () => Stream.fromQueue(a),
+      [methods.subscribeIndex]: () => subscribe(a),
       [methods.get]: get,
       [methods.renameChat]: ({ title }) => update({ title }),
       [methods.archiveChat]: () => update({ status: "archived", archivedAt: atlas.updatedAt }),
@@ -1236,14 +1255,11 @@ effectIt.effect("converges Job Chat lifecycle changes across two connected clien
         }),
     });
     const two = yield* mountBotClient(environmentId, {
-      [methods.subscribeIndex]: () => Stream.fromQueue(b),
+      [methods.subscribeIndex]: () => subscribe(b),
       [methods.get]: get,
       [methods.getChatDeletionReport]: ({ deletionId }) =>
         Effect.succeed(deletionId === report.deletionId ? report : null),
     });
-    const snapshot = { type: "snapshot", revision, bots: [atlas] } as const;
-    yield* Queue.offer(a, snapshot);
-    yield* Queue.offer(b, snapshot);
     const clients = [one, two].map((client) => ({
       ...client,
       detail: client.bots.get({ environmentId, input: { botId: atlas.id } }),
@@ -1726,166 +1742,425 @@ effectIt.effect("does not send Job Chat lifecycle RPCs from a read-only connecti
   }),
 );
 
-effectIt.effect("issues zero Bot RPCs with botsEnabled false", () =>
-  Effect.gen(function* () {
-    const environmentId = EnvironmentId.make("disabled");
-    const calls = vi.fn(() => {
-      throw new Error("Unexpected RPC");
-    });
-    const transport = EnvironmentRegistry.of({
-      followStream: calls,
-      run: calls,
-    } as unknown as EnvironmentRegistry["Service"]);
-    const runtime = Atom.runtime(Layer.succeed(EnvironmentRegistry, transport));
-    const config = Atom.make({ botsEnabled: false } as ServerConfig);
-    const bots = createY3BotsEnvironmentAtoms(runtime, () => config);
-    const registry = AtomRegistry.make();
-    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
-    const index = bots.index(environmentId);
-    const list = bots.list({ environmentId, input: {} });
-    const detail = bots.get({ environmentId, input: { botId: BotId.make("Atlas") } });
-    registry.mount(index);
-    registry.mount(list);
-    registry.mount(detail);
-    const target = { environmentId, input: {} };
-    const threadId = ThreadId.make("disabled-thread");
-    const botId = BotId.make("Atlas");
-    const authority = {
-      threadId,
-      expectedAuthorityEpoch: 0,
-      clientRequestId: BotClientRequestId.make("disabled"),
-    };
-    const expectedChatId = BotChatId.make("disabled-chat");
-    const job = { environmentId, input: { botId, chatId: expectedChatId } };
-    const expectedConfirmationVersion = "disabled-policy";
-    const projectId = ProjectId.make("blocked-project");
-    const extensionQueries: ReadonlyArray<Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>> = [
-      bots.listEligibleBotsForProject({ environmentId, input: { threadId } }),
-      bots.previewThreadAssignment({ environmentId, input: { threadId } }),
-      bots.previewDeleteChat(job),
-      bots.getChatDeletionReport({ ...job, input: { ...job.input, deletionId: "report" } }),
-      bots.getDeletionReport({ environmentId, input: { jobId: "report" } }),
-      bots.listDeletionReports(target),
-      bots.listRolePresets(target),
-      bots.getAvatarCapabilities(target),
-      bots.listAvatarProposals(target),
-      bots.listCreateProposals(target),
-      bots.checkMcpCompatibility({ environmentId, input: { selectedServers: ["docs"] } }),
-      bots.checkSkillCompatibility({ environmentId, input: { selectedSkills: ["review"] } }),
-    ];
-    for (const atom of extensionQueries) registry.mount(atom);
-    bots.retryIndex(environmentId, registry);
-    const denied = yield* Effect.flip(
-      bots.delete.run(registry, {
+const jobMutations = (
+  bots: ReturnType<typeof createY3BotsEnvironmentAtoms<never, never>>,
+  registry: AtomRegistry.AtomRegistry,
+  bot: BotSummary,
+) => {
+  const environmentId = bot.hostEnvironmentId;
+  const input = { botId: bot.id, chatId: BotChatId.make("job"), expectedGeneration: 2 };
+  const target = { environmentId, input };
+  const grant = { botId: bot.id, chatId: input.chatId, requestId: "request" };
+  const permission = (
+    command:
+      | typeof bots.pauseJob
+      | typeof bots.confirmJobHostAccess
+      | typeof bots.denyJobHostAccess
+      | typeof bots.revokeJobHostAccess
+      | typeof bots.resumeJob,
+  ) => registry.get(command.permissionAtom(environmentId));
+  return [
+    [methods.pauseJob, input, permission(bots.pauseJob), bots.pauseJob.run(registry, target)],
+    [
+      methods.resumeJob,
+      { ...input, text: "Continue from the report" },
+      permission(bots.resumeJob),
+      bots.resumeJob.run(registry, {
         environmentId,
-        input: { botId: BotId.make("Atlas"), confirmName: "Atlas" },
+        input: { ...input, text: "Continue from the report" },
       }),
-    );
-    const blocked = yield* Effect.all([
-      Effect.flip(
-        bots.renameChat.run(registry, {
-          ...job,
-          input: { ...job.input, title: "Renamed", clientRequestId: authority.clientRequestId },
+    ],
+    [methods.cancelJob, input, permission(bots.cancelJob), bots.cancelJob.run(registry, target)],
+    [methods.reopenJob, input, permission(bots.reopenJob), bots.reopenJob.run(registry, target)],
+    [
+      methods.confirmJobHostAccess,
+      {
+        ...grant,
+        expectedScopeEpoch: 1,
+        expectedJobGeneration: 2,
+        expectedUpdatedAt: bot.updatedAt,
+      },
+      permission(bots.confirmJobHostAccess),
+      bots.confirmJobHostAccess.run(registry, {
+        environmentId,
+        input: {
+          ...grant,
+          expectedScopeEpoch: 1,
+          expectedJobGeneration: 2,
+          expectedUpdatedAt: bot.updatedAt,
+        },
+      }),
+    ],
+    [
+      methods.denyJobHostAccess,
+      { ...grant, expectedJobGeneration: 2 },
+      permission(bots.denyJobHostAccess),
+      bots.denyJobHostAccess.run(registry, {
+        environmentId,
+        input: { ...grant, expectedJobGeneration: 2 },
+      }),
+    ],
+    [
+      methods.revokeJobHostAccess,
+      grant,
+      permission(bots.revokeJobHostAccess),
+      bots.revokeJobHostAccess.run(registry, { environmentId, input: grant }),
+    ],
+  ] as const;
+};
+
+type JobMutation = ReturnType<typeof jobMutations>[number][3];
+type JobMutationEffect = Effect.Effect<Effect.Success<JobMutation>, Effect.Error<JobMutation>>;
+
+effectIt.effect.each(["success", "teardown failure"] as const)(
+  "refreshes only the affected Bot detail after each coordination command: %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const atlas = bot("Atlas");
+      const beacon = bot("Beacon");
+      const environmentId = atlas.hostEnvironmentId;
+      const events = yield* Queue.unbounded<BotIndexEvent>();
+      let revision = 0;
+      const snapshot = () => ({ ...atlas, accessScopeEpoch: revision });
+      const job = (): BotJobSessionSummary => ({
+        chatId: BotChatId.make("job"),
+        threadId: ThreadId.make("job-thread"),
+        title: "Job",
+        workspaceMode: "bot_workspace",
+        controlState: "open",
+        controlGeneration: revision,
+        drainPending: outcome === "teardown failure" && revision > 0,
+        status: "blocked",
+        pendingRequestCount: 0,
+        activeWorkerCount: 0,
+        totalWorkerCount: 0,
+        permissions: {
+          botPermissionCeiling: "read-only",
+          chatPermissionCeiling: "read-only",
+          effectiveExecutionPermission: "read-only",
+          interactionMode: "default",
+          effectiveAccessScope: "workspace",
+        },
+        updatedAt: atlas.updatedAt,
+        archivedAt: null,
+      });
+      const grant = (): BotJobHostGrantSummary => ({
+        botId: atlas.id,
+        chatId: job().chatId,
+        requestId: "request",
+        reason: "Review",
+        state: "closed",
+        expectedJobGeneration: 2,
+        scopeEpoch: 1,
+        requestedAt: atlas.updatedAt,
+        expiresAt: atlas.updatedAt,
+        teardownUnconfirmed: false,
+      });
+      const failure = new Y3BotsError({
+        code: "unavailable",
+        reason: "host_access_teardown_unconfirmed",
+      });
+      const settle = <A>(value: () => A) =>
+        vi.fn((_input: unknown) =>
+          Effect.suspend(() => {
+            revision++;
+            return outcome === "success" ? Effect.succeed(value()) : Effect.fail(failure);
+          }),
+        );
+      const calls = {
+        [methods.pauseJob]: settle(job),
+        [methods.resumeJob]: settle(job),
+        [methods.cancelJob]: settle(job),
+        [methods.reopenJob]: settle(job),
+        [methods.confirmJobHostAccess]: settle(grant),
+        [methods.denyJobHostAccess]: settle(grant),
+        [methods.revokeJobHostAccess]: settle(grant),
+      };
+      const subscribeIndex = vi.fn(() =>
+        Stream.make({ type: "snapshot", revision, bots: [snapshot(), beacon] } as const).pipe(
+          Stream.concat(Stream.fromQueue(events)),
+        ),
+      );
+      const getBeacon = vi.fn(() =>
+        Effect.succeed({
+          bot: beacon,
+          chats: [],
+          items: [],
+          workers: [],
+          memoryFiles: [],
+          automations: [],
         }),
-      ),
-      Effect.flip(bots.archiveChat.run(registry, job)),
-      Effect.flip(bots.restoreChat.run(registry, job)),
-      Effect.flip(
-        bots.deleteChat.run(registry, {
-          ...job,
-          input: {
-            ...job.input,
-            impactVersion: "impact",
-            clientRequestId: authority.clientRequestId,
-          },
-        }),
-      ),
-      Effect.flip(
-        bots.authorizeProject.run(registry, {
+      );
+      const { bots, registry } = yield* mountBotClient(environmentId, {
+        ...calls,
+        [methods.subscribeIndex]: subscribeIndex,
+        [methods.get]: ({ botId }: { botId: BotId }) =>
+          botId === beacon.id
+            ? getBeacon()
+            : Effect.succeed({
+                bot: snapshot(),
+                chats: [],
+                items: [],
+                workers: [],
+                memoryFiles: [],
+                automations: [],
+                jobSessions: [job()],
+              }),
+      });
+      const index = bots.index(environmentId);
+      const detail = bots.get({ environmentId, input: { botId: atlas.id } });
+      const unrelated = bots.get({ environmentId, input: { botId: beacon.id } });
+      registry.mount(index);
+      registry.mount(detail);
+      registry.mount(unrelated);
+      const readDetail = AtomRegistry.getResult(registry, detail, { suspendOnWaiting: true });
+      const readIndex = (revision: number) =>
+        AtomRegistry.getResult(
+          registry,
+          Atom.map(index, (value) =>
+            AsyncResult.isSuccess(value) && value.value.revision === revision
+              ? value
+              : AsyncResult.initial(true),
+          ),
+        );
+      expect((yield* readDetail).jobSessions?.[0]?.controlGeneration).toBe(0);
+      expect((yield* readIndex(0)).revision).toBe(0);
+      const readUnrelated = AtomRegistry.getResult(registry, unrelated, { suspendOnWaiting: true });
+      yield* readUnrelated;
+      getBeacon.mockClear();
+      for (const [method, input, allowed, effect] of jobMutations(bots, registry, atlas)) {
+        const command: JobMutationEffect = effect;
+        expect(allowed).toBe(true);
+        const result = yield* Effect.result(command);
+        if (outcome === "success") expect(result._tag).toBe("Success");
+        else expect(result).toMatchObject({ _tag: "Failure", failure });
+        expect(calls[method]).toHaveBeenCalledExactlyOnceWith(input);
+        expect((yield* readDetail).jobSessions?.[0]).toMatchObject({
+          controlGeneration: revision,
+          drainPending: outcome === "teardown failure",
+        });
+        expect(subscribeIndex).toHaveBeenCalledTimes(1);
+        yield* Queue.offer(events, {
+          type: "delta",
+          fromRevision: revision - 1,
+          revision,
+          upserted: [snapshot()],
+          removed: [],
+        });
+        expect((yield* readIndex(revision)).revision).toBe(revision);
+        yield* readUnrelated;
+        expect(getBeacon).not.toHaveBeenCalled();
+      }
+    }),
+);
+
+effectIt.effect(
+  "does not dispatch Job lifecycle or Host grant commands from a read-only connection",
+  () =>
+    Effect.gen(function* () {
+      const atlas = bot("Atlas");
+      const rpc = vi.fn(() => Effect.die("Unexpected Job mutation"));
+      const { bots, registry } = yield* mountBotClient(
+        atlas.hostEnvironmentId,
+        {
+          [methods.subscribeIndex]: () => Stream.never,
+          [methods.pauseJob]: rpc,
+          [methods.resumeJob]: rpc,
+          [methods.cancelJob]: rpc,
+          [methods.reopenJob]: rpc,
+          [methods.confirmJobHostAccess]: rpc,
+          [methods.denyJobHostAccess]: rpc,
+          [methods.revokeJobHostAccess]: rpc,
+        },
+        [AuthOrchestrationReadScope],
+      );
+      for (const [, , allowed, effect] of jobMutations(bots, registry, atlas)) {
+        expect(allowed).toBe(false);
+        const command: JobMutationEffect = effect;
+        expect(yield* Effect.flip(command)).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+        });
+      }
+      expect(rpc).not.toHaveBeenCalled();
+    }),
+);
+
+effectIt.effect.each([false, undefined] as const)(
+  "issues zero Bot RPCs with botsEnabled %s",
+  (botsEnabled) =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("disabled");
+      const calls = vi.fn(() => {
+        throw new Error("Unexpected RPC");
+      });
+      const transport = EnvironmentRegistry.of({
+        followStream: calls,
+        run: calls,
+      } as unknown as EnvironmentRegistry["Service"]);
+      const runtime = Atom.runtime(Layer.succeed(EnvironmentRegistry, transport));
+      const config = Atom.make((botsEnabled === undefined ? {} : { botsEnabled }) as ServerConfig);
+      const bots = createY3BotsEnvironmentAtoms(runtime, () => config);
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const index = bots.index(environmentId);
+      const list = bots.list({ environmentId, input: {} });
+      const detail = bots.get({ environmentId, input: { botId: BotId.make("Atlas") } });
+      registry.mount(index);
+      registry.mount(list);
+      registry.mount(detail);
+      const target = { environmentId, input: {} };
+      const threadId = ThreadId.make("disabled-thread");
+      const botId = BotId.make("Atlas");
+      const authority = {
+        threadId,
+        expectedAuthorityEpoch: 0,
+        clientRequestId: BotClientRequestId.make("disabled"),
+      };
+      const expectedChatId = BotChatId.make("disabled-chat");
+      const job = { environmentId, input: { botId, chatId: expectedChatId } };
+      const expectedConfirmationVersion = "disabled-policy";
+      const projectId = ProjectId.make("blocked-project");
+      const extensionQueries: ReadonlyArray<Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>> =
+        [
+          bots.listEligibleBotsForProject({ environmentId, input: { threadId } }),
+          bots.previewThreadAssignment({ environmentId, input: { threadId } }),
+          bots.previewDeleteChat(job),
+          bots.getChatDeletionReport({ ...job, input: { ...job.input, deletionId: "report" } }),
+          bots.getDeletionReport({ environmentId, input: { jobId: "report" } }),
+          bots.listDeletionReports(target),
+          bots.listRolePresets(target),
+          bots.getAvatarCapabilities(target),
+          bots.listAvatarProposals(target),
+          bots.listCreateProposals(target),
+          bots.checkMcpCompatibility({ environmentId, input: { selectedServers: ["docs"] } }),
+          bots.checkSkillCompatibility({ environmentId, input: { selectedSkills: ["review"] } }),
+        ];
+      for (const atom of extensionQueries) registry.mount(atom);
+      bots.retryIndex(environmentId, registry);
+      const denied = yield* Effect.flip(
+        bots.delete.run(registry, {
           environmentId,
-          input: { botId, projectId, confirmed: true },
+          input: { botId: BotId.make("Atlas"), confirmName: "Atlas" },
         }),
-      ),
-      Effect.flip(
-        bots.revokeProjectAuthorization.run(registry, {
-          environmentId,
-          input: { botId, projectId },
-        }),
-      ),
-      Effect.flip(
-        bots.getCreateReceipt.run(registry, {
-          environmentId,
-          input: { clientRequestId: authority.clientRequestId },
-        }),
-      ),
-      Effect.flip(
-        bots.assignThread.run(registry, {
-          environmentId,
-          input: { ...authority, botId, expectedConfirmationVersion },
-        }),
-      ),
-      Effect.flip(
-        bots.transferThread.run(registry, {
-          environmentId,
-          input: { ...authority, expectedChatId, expectedConfirmationVersion, targetBotId: botId },
-        }),
-      ),
-      Effect.flip(
-        bots.unassignThread.run(registry, {
-          environmentId,
-          input: { ...authority, expectedChatId },
-        }),
-      ),
-      Effect.flip(
-        bots.generateAvatarCandidates.run(registry, {
-          environmentId,
-          input: { prompt: "Robot", source: "harness", requestId: authority.clientRequestId },
-        }),
-      ),
-      Effect.flip(
-        bots.cancelAvatarGeneration.run(registry, {
-          environmentId,
-          input: { requestId: authority.clientRequestId },
-        }),
-      ),
-    ]);
-    expect([denied, ...blocked].map(({ _tag }) => _tag)).toEqual(
-      Array(13).fill("EnvironmentRpcUnavailableError"),
-    );
-    yield* TestClock.adjust(0);
-    for (const { command, effect } of homeMutations(bots, registry, environmentId, botId)) {
-      expect(registry.get(command.permissionAtom(environmentId))).toBe(false);
-      expect(yield* Effect.flip(effect)).toMatchObject({
+      );
+      const blocked = yield* Effect.all([
+        Effect.flip(
+          bots.renameChat.run(registry, {
+            ...job,
+            input: { ...job.input, title: "Renamed", clientRequestId: authority.clientRequestId },
+          }),
+        ),
+        Effect.flip(bots.archiveChat.run(registry, job)),
+        Effect.flip(bots.restoreChat.run(registry, job)),
+        Effect.flip(
+          bots.deleteChat.run(registry, {
+            ...job,
+            input: {
+              ...job.input,
+              impactVersion: "impact",
+              clientRequestId: authority.clientRequestId,
+            },
+          }),
+        ),
+        Effect.flip(
+          bots.authorizeProject.run(registry, {
+            environmentId,
+            input: { botId, projectId, confirmed: true },
+          }),
+        ),
+        Effect.flip(
+          bots.revokeProjectAuthorization.run(registry, {
+            environmentId,
+            input: { botId, projectId },
+          }),
+        ),
+        Effect.flip(
+          bots.getCreateReceipt.run(registry, {
+            environmentId,
+            input: { clientRequestId: authority.clientRequestId },
+          }),
+        ),
+        Effect.flip(
+          bots.assignThread.run(registry, {
+            environmentId,
+            input: { ...authority, botId, expectedConfirmationVersion },
+          }),
+        ),
+        Effect.flip(
+          bots.transferThread.run(registry, {
+            environmentId,
+            input: {
+              ...authority,
+              expectedChatId,
+              expectedConfirmationVersion,
+              targetBotId: botId,
+            },
+          }),
+        ),
+        Effect.flip(
+          bots.unassignThread.run(registry, {
+            environmentId,
+            input: { ...authority, expectedChatId },
+          }),
+        ),
+        Effect.flip(
+          bots.generateAvatarCandidates.run(registry, {
+            environmentId,
+            input: { prompt: "Robot", source: "harness", requestId: authority.clientRequestId },
+          }),
+        ),
+        Effect.flip(
+          bots.cancelAvatarGeneration.run(registry, {
+            environmentId,
+            input: { requestId: authority.clientRequestId },
+          }),
+        ),
+      ]);
+      expect([denied, ...blocked].map(({ _tag }) => _tag)).toEqual(
+        Array(13).fill("EnvironmentRpcUnavailableError"),
+      );
+      yield* TestClock.adjust(0);
+      for (const { command, effect } of homeMutations(bots, registry, environmentId, botId)) {
+        expect(registry.get(command.permissionAtom(environmentId))).toBe(false);
+        expect(yield* Effect.flip(effect)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+      }
+      const atlas = { ...bot("Atlas"), hostEnvironmentId: environmentId };
+      for (const [, , allowed, effect] of jobMutations(bots, registry, atlas)) {
+        expect(allowed).toBe(false);
+        const command: JobMutationEffect = effect;
+        expect(yield* Effect.flip(command)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+      }
+      const accessTarget = hostAccessTarget(atlas, environmentId);
+      expect(registry.get(bots.grantHostAccess.permissionAtom(environmentId))).toBe(false);
+      expect(registry.get(bots.revokeHostAccess.permissionAtom(environmentId))).toBe(false);
+      expect(
+        yield* Effect.flip(
+          bots.grantHostAccess.run(registry, {
+            ...accessTarget,
+            input: { ...accessTarget.input, confirmed: true },
+          }),
+        ),
+      ).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+      expect(yield* Effect.flip(bots.revokeHostAccess.run(registry, accessTarget))).toMatchObject({
         _tag: "EnvironmentRpcUnavailableError",
       });
-    }
-    const accessTarget = hostAccessTarget(bot("Atlas"), environmentId);
-    expect(registry.get(bots.grantHostAccess.permissionAtom(environmentId))).toBe(false);
-    expect(registry.get(bots.revokeHostAccess.permissionAtom(environmentId))).toBe(false);
-    expect(
-      yield* Effect.flip(
-        bots.grantHostAccess.run(registry, {
-          ...accessTarget,
-          input: { ...accessTarget.input, confirmed: true },
-        }),
-      ),
-    ).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
-    expect(yield* Effect.flip(bots.revokeHostAccess.run(registry, accessTarget))).toMatchObject({
-      _tag: "EnvironmentRpcUnavailableError",
-    });
-    expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
-    expect(registry.get(bots.create.permissionAtom(environmentId))).toBe(false);
-    expect(registry.get(bots.getCreateReceipt.permissionAtom(environmentId))).toBe(false);
-    expect(registry.get(bots.generateAvatarCandidates.permissionAtom(environmentId))).toBe(false);
-    expect(registry.get(bots.cancelAvatarGeneration.permissionAtom(environmentId))).toBe(false);
-    expect(AsyncResult.isInitial(registry.get(index))).toBe(true);
-    expect(AsyncResult.isInitial(registry.get(list))).toBe(true);
-    expect(AsyncResult.isInitial(registry.get(detail))).toBe(true);
-    expect(
-      extensionQueries.map((atom) =>
-        AsyncResult.isInitial(registry.get<AsyncResult.AsyncResult<unknown, unknown>>(atom)),
-      ),
-    ).toEqual(Array(extensionQueries.length).fill(true));
-    expect(calls).not.toHaveBeenCalled();
-  }),
+      expect(registry.get(bots.enabledAtom(environmentId))).toBe(false);
+      expect(registry.get(bots.create.permissionAtom(environmentId))).toBe(false);
+      expect(registry.get(bots.getCreateReceipt.permissionAtom(environmentId))).toBe(false);
+      expect(registry.get(bots.generateAvatarCandidates.permissionAtom(environmentId))).toBe(false);
+      expect(registry.get(bots.cancelAvatarGeneration.permissionAtom(environmentId))).toBe(false);
+      expect(AsyncResult.isInitial(registry.get(index))).toBe(true);
+      expect(AsyncResult.isInitial(registry.get(list))).toBe(true);
+      expect(AsyncResult.isInitial(registry.get(detail))).toBe(true);
+      expect(
+        extensionQueries.map((atom) =>
+          AsyncResult.isInitial(registry.get<AsyncResult.AsyncResult<unknown, unknown>>(atom)),
+        ),
+      ).toEqual(Array(extensionQueries.length).fill(true));
+      expect(calls).not.toHaveBeenCalled();
+    }),
 );

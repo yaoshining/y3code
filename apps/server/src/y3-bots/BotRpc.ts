@@ -1,4 +1,5 @@
 import {
+  type AuthEnvironmentScope,
   type AuthSessionId,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
@@ -7,6 +8,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
+import { requiredScopeForRpcMethod } from "../auth/RpcAuthorization.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as ServerConfig from "../config.ts";
 import * as BotService from "./BotService.ts";
@@ -14,6 +16,7 @@ import * as BotService from "./BotService.ts";
 const layerHandlers = (
   sessionId: AuthSessionId,
   botsEnabled: boolean,
+  includeHostReview: boolean,
   mcp?: OrchestratorMcpService.OrchestratorMcpService["Service"],
 ) =>
   Y3BotsRpcGroup.toLayer(
@@ -26,11 +29,14 @@ const layerHandlers = (
         [methods.list]: service?.list ?? unavailable,
         [methods.checkMcpCompatibility]: service?.checkMcpCompatibility ?? unavailable,
         [methods.checkSkillCompatibility]: service?.checkSkillCompatibility ?? unavailable,
-        [methods.get]: service?.get ?? unavailable,
+        [methods.get]: (input) => service?.get(input, includeHostReview) ?? unavailable(),
         [methods.create]: service?.create ?? unavailable,
         [methods.getCreateReceipt]: service?.getCreateReceipt ?? unavailable,
         [methods.update]: service?.update ?? unavailable,
         [methods.grantHostAccess]: service?.grantHostAccess ?? unavailable,
+        [methods.confirmJobHostAccess]: service?.confirmJobHostAccess ?? unavailable,
+        [methods.denyJobHostAccess]: service?.denyJobHostAccess ?? unavailable,
+        [methods.revokeJobHostAccess]: service?.revokeJobHostAccess ?? unavailable,
         [methods.revokeHostAccess]: service?.revokeHostAccess ?? unavailable,
         [methods.pause]: service?.pause ?? unavailable,
         [methods.resume]: service?.resume ?? unavailable,
@@ -52,6 +58,10 @@ const layerHandlers = (
         [methods.deleteChat]: service?.deleteChat ?? unavailable,
         [methods.getChatDeletionReport]: service?.getChatDeletionReport ?? unavailable,
         [methods.archiveChat]: service?.archiveChat ?? unavailable,
+        [methods.pauseJob]: service?.pauseJob ?? unavailable,
+        [methods.resumeJob]: service?.resumeJob ?? unavailable,
+        [methods.cancelJob]: service?.cancelJob ?? unavailable,
+        [methods.reopenJob]: service?.reopenJob ?? unavailable,
         [methods.restoreChat]: service?.restoreChat ?? unavailable,
         [methods.markChatRead]: service?.markChatRead ?? unavailable,
         [methods.migrateChatRuntime]: service?.migrateChatRuntime ?? unavailable,
@@ -107,15 +117,20 @@ const layerHandlers = (
     }),
   );
 
-export const layer = (sessionId: AuthSessionId) =>
+export const layer = (sessionId: AuthSessionId, scopes: readonly AuthEnvironmentScope[]) =>
   Layer.unwrap(
     Effect.map(ServerConfig.ServerConfig, ({ botsEnabled }) =>
       botsEnabled
         ? Layer.unwrap(
             Effect.map(OrchestratorMcpService.OrchestratorMcpService, (mcp) =>
-              layerHandlers(sessionId, true, mcp),
+              layerHandlers(
+                sessionId,
+                true,
+                scopes.includes(requiredScopeForRpcMethod(methods.confirmJobHostAccess)),
+                mcp,
+              ),
             ),
           ).pipe(Layer.provide(OrchestratorMcpService.layerLocal))
-        : layerHandlers(sessionId, false),
+        : layerHandlers(sessionId, false, false),
     ),
   );

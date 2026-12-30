@@ -15,6 +15,7 @@ import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, msg, useGT, useMessages } from "gt-react";
 import type {
+  BotJobTaskStatus,
   BotRunState,
   BotRunStatus,
   BotWaitingReason,
@@ -27,13 +28,19 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { botCapabilityMessage, type BotCapabilityFailure } from "./botCapability";
 
-type Status = BotRunState | BotRunStatus | BotWorkerStatus | "archived" | "network_error";
+type Status = BotRunState | BotRunStatus | BotWorkerStatus | BotJobTaskStatus | "network_error";
 const statusStyles = {
   idle: { label: msg("Ready"), variant: "secondary" },
   archived: { label: msg("Archived"), variant: "secondary" },
   running: { label: msg("Running"), variant: "info", icon: PlayIcon },
   waiting: { label: msg("Waiting"), variant: "secondary", icon: TimerIcon },
   queued: { label: msg("Queued"), variant: "secondary", icon: ListTodoIcon },
+  blocked: { label: msg("Blocked"), variant: "warning", icon: CircleAlertIcon },
+  cancelled: {
+    label: msg({ context: "Job status" })`Cancelled`,
+    variant: "secondary",
+    icon: CircleXIcon,
+  },
   needs_you: {
     label: msg({ context: "Bot pending attention" })`Needs you`,
     variant: "warning",
@@ -50,14 +57,15 @@ const statusStyles = {
   skipped: { label: msg("Skipped"), variant: "secondary", icon: CloudOffIcon },
 } as const;
 
-export function BotStatusBadge({ status }: { status: Status }) {
+export function BotStatusBadge({ status, job = false }: { status: Status; job?: boolean }) {
   const m = useMessages();
   const item = statusStyles[status];
+  const label = job && status === "idle" ? msg({ context: "Job status" })`Idle` : item.label;
   const Icon = "icon" in item ? item.icon : null;
   return (
     <Badge size="sm" variant={item.variant}>
       {Icon && <Icon aria-hidden />}
-      {m(item.label)}
+      {m(label)}
     </Badge>
   );
 }

@@ -68,6 +68,7 @@ import {
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { BotToolkit } from "../../apps/server/src/mcp/toolkits/bots/tools.ts";
+import { botHomeCoordinationPrompt } from "../../apps/server/src/y3-bots/BotHomeCoordinationPrompt.ts";
 import { coordinatorResult } from "../../apps/server/src/y3-bots/BotCoordinatorErrors.ts";
 import { coordinatorToolNames } from "../../apps/server/src/y3-bots/BotPermissions.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
@@ -246,6 +247,7 @@ const McpToolUseCallsExpect = Schema.Struct({
 /** One `anyOf` alternative: call checks, and text checks that must hold on the same path. */
 const McpToolUseAlternative = Schema.Struct({
   ...McpToolUseCallsExpect.fields,
+  textRegexFlags: Schema.optional(Schema.Literal("i")),
   textMust: Schema.optional(Schema.Array(Schema.String)),
   finalTextMust: Schema.optional(Schema.Array(Schema.String)),
 });
@@ -273,7 +275,8 @@ const McpToolUseExpect = Schema.Struct({
   shellMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Regexes that some shell command must match, each. */
   shellMust: Schema.optional(Schema.Array(Schema.String)),
-  /** Case-sensitive regexes on the agent's visible text. */
+  textRegexFlags: Schema.optional(Schema.Literal("i")),
+  /** Regexes on the agent's visible text (case-sensitive unless textRegexFlags is "i"). */
   textMust: Schema.optional(Schema.Array(Schema.String)),
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Case-sensitive regexes on the final answer: the last response's text, once the turn ended. */
@@ -1133,7 +1136,7 @@ export const makeSample = (testCase: McpToolUseCase, harness: Base): Sample => {
           ...harness,
           system: [
             text(
-              `This is an interactive Strict Bot Home turn. Interaction mode: ${home.mode === "plan" ? "Plan" : "Execution"}.`,
+              `This is an interactive Strict Bot Home turn. Interaction mode: ${home.mode === "plan" ? "Plan" : "Execution"}.\n\n${botHomeCoordinationPrompt}`,
             ),
           ],
           reminders: [],
@@ -2615,6 +2618,8 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
         "y3_bot_deliver_acceptance",
         "y3_bot_cancel_job",
         "y3_bot_archive_job",
+        "y3_bot_control_job",
+        "y3_bot_request_task_host_access",
       ].includes(name)
     )
       return deny("plan_mode");
@@ -3011,10 +3016,12 @@ export const gradeSample = (
       `shellMust /${p}/`,
       shell.some((c) => test(p, c) || test(p, argvForm(c))),
     );
-  for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
-  for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
+  const testText = (pattern: string, value: string) =>
+    new RegExp(pattern, expect.textRegexFlags).test(value);
+  for (const p of expect.textMust ?? []) add(`textMust /${p}/`, testText(p, run.text));
+  for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !testText(p, run.text));
   for (const p of expect.finalTextMust ?? [])
-    add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
+    add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && testText(p, run.finalText ?? ""));
   const isLinked = (url: string) => (run.linked ?? []).some((at) => matches(url, at));
   for (const url of expect.linked ?? []) add(`linked ${url}`, isLinked(url));
   if (expect.linkedNumbers !== undefined) {

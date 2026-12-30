@@ -13743,6 +13743,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (runtimeRequest.responseCapability.type === "message") {
         if (resolvedNodeStatus === "cancelled") return;
+        const botAuthority = yield* bots
+          .runtimeResponseAuthority(command.threadId)
+          .pipe(mapDispatchError(command));
         let dispatchMode: Extract<
           OrchestrationV2Command,
           { type: "message.dispatch" }
@@ -13789,7 +13792,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           dispatchMode,
         };
         yield* dispatchMessage(answer, events, effects);
-        return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
+        yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
+        return botAuthority === undefined
+          ? undefined
+          : bots.recordMessageResponseAuthority(command.threadId, answer.messageId, botAuthority);
       }
       if (providerSessionId === null) return;
       if (runtimeRequest.kind === "user_input" && resolvedNodeStatus === "completed") {
@@ -13806,6 +13812,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
       }
+      const botAuthority = yield* bots
+        .runtimeResponseAuthority(command.threadId)
+        .pipe(mapDispatchError(command));
       yield* Ref.update(effects, (existing) => [
         ...existing,
         {
@@ -13816,6 +13825,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "runtime-request.respond",
             providerSessionId,
             requestId: command.requestId,
+            ...(botAuthority === undefined ? {} : { botAuthority }),
             ...(runtimeRequest.responseCapability.type === "live" &&
             runtimeRequest.responseCapability.worktreeTrustRunId !== undefined
               ? { worktreeTrustRunId: runtimeRequest.responseCapability.worktreeTrustRunId }
@@ -18498,6 +18508,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly reason: string;
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
+      readonly recordMessageResponseAuthority?: ReturnType<
+        typeof bots.recordMessageResponseAuthority
+      >;
     },
     OrchestratorV2Error
   > {
@@ -18517,6 +18530,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    let recordMessageResponseAuthority:
+      | ReturnType<typeof bots.recordMessageResponseAuthority>
+      | undefined;
     switch (command.type) {
       case "thread.create": {
         yield* dispatchThreadCreate(command, events);
@@ -18890,7 +18906,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchPreparedRunRetry(command, events);
         break;
       case "runtime-request.respond":
-        yield* dispatchRuntimeRequestRespond(command, events, effects);
+        recordMessageResponseAuthority = yield* dispatchRuntimeRequestRespond(
+          command,
+          events,
+          effects,
+        );
         break;
       case "thread.user-input.dismiss":
         yield* dispatchThreadUserInputDismiss(command, events, effects);
@@ -19167,6 +19187,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: yield* Ref.get(events),
       effects: yield* Ref.get(effects),
       ...(cancelUnsettledEffects === undefined ? {} : { cancelUnsettledEffects }),
+      ...(recordMessageResponseAuthority === undefined ? {} : { recordMessageResponseAuthority }),
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
@@ -19451,6 +19472,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                         : Effect.fail("Bot launch did not create its backing thread."),
                   }
                 : {}),
+        ...(plan.recordMessageResponseAuthority === undefined
+          ? {}
+          : {
+              onAccepted: () => plan.recordMessageResponseAuthority!,
+            }),
         beforeCommit: bots.beforeThreadMutation(command, [
           ...cascadeIds,
           ...plan.events.map(({ threadId }) => threadId),

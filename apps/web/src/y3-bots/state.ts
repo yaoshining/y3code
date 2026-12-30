@@ -6,6 +6,7 @@ import {
   isBotBackingProjectId,
   type BotChat,
   type BotDetail,
+  type BotId,
   type BotSummary,
   type ContextMenuItem,
   type EnvironmentId,
@@ -21,6 +22,9 @@ import {
   isOrdinaryProject,
 } from "@t3tools/client-runtime/state/y3Bots";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, type M } from "gt-react";
 import { environmentThreadShells } from "../state/threads";
@@ -50,6 +54,75 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../state/server
 export { y3Bots };
 
 const emptyAuthority = Atom.make(undefined);
+const directJobCandidates = Atom.family((environmentId: EnvironmentId) =>
+  Atom.family((projectId: ProjectId) =>
+    Atom.make((get) => {
+      const index = AsyncResult.getOrElse(get(y3Bots.index(environmentId)), () => null);
+      if (!index) return null;
+      const ids = index.bots
+        .filter(
+          (bot) =>
+            bot.hostEnvironmentId === environmentId &&
+            (isBotBackingProjectId(projectId)
+              ? bot.backingProjectId === projectId
+              : (bot.authorizedProjectIds?.includes(projectId) ??
+                bot.projectAuthorizations?.some(
+                  (grant) => grant.projectId === projectId && grant.revokedAt === undefined,
+                ) ??
+                bot.projectId === projectId)),
+        )
+        .map(({ id }) => id)
+        .sort();
+      const previous = Option.getOrUndefined(get.self<readonly BotId[] | null>());
+      return previous?.length === ids.length && ids.every((id, i) => id === previous[i])
+        ? previous
+        : ids;
+    }),
+  ),
+);
+
+const directJobSession = Atom.family((environmentId: EnvironmentId) =>
+  Atom.family((projectId: ProjectId) =>
+    Atom.family((threadId: ThreadId) => {
+      const detail = (botId: BotId) => y3Bots.get({ environmentId, input: { botId } });
+      const ownsJob = (bot: BotDetail) =>
+        bot.chats.some((chat) => chat.kind === "job" && chat.threadId === threadId);
+      // A project can be shared by several Bots. Probe its candidates once, then watch only the owner.
+      const owner = Atom.make((get) => {
+        const candidates = get(directJobCandidates(environmentId)(projectId));
+        const registry = get.registry;
+        return Effect.gen(function* () {
+          for (const botId of candidates ?? []) {
+            const result = yield* Effect.option(awaitAtomResult(registry, detail(botId)));
+            if (Option.isSome(result) && ownsJob(result.value)) return botId;
+          }
+          return null;
+        });
+      });
+      return Atom.make((get) => {
+        const botId = AsyncResult.getOrElse(get(owner), () => null);
+        if (!botId) return null;
+        const result = get(detail(botId));
+        if (!AsyncResult.isSuccess(result) || !ownsJob(result.value)) return null;
+        const job = result.value.jobSessions?.find((job) => job.threadId === threadId);
+        return job && { job, detail: result.value };
+      });
+    }),
+  ),
+);
+
+export function useDirectBotJob(ref: ScopedThreadRef | null, projectId: ProjectId | undefined) {
+  const isJobCandidate =
+    ref !== null &&
+    isBotOriginatedThread(ref.threadId) &&
+    !ref.threadId.startsWith("y3-bot-worker-");
+  const result = useAtomValue(
+    isJobCandidate && projectId !== undefined
+      ? directJobSession(ref.environmentId)(projectId)(ref.threadId)
+      : emptyAuthority,
+  );
+  return isJobCandidate && projectId === undefined ? null : result;
+}
 
 export function useBotHomeForThread(ref: ScopedThreadRef | null) {
   return useAtomValue(ref ? y3Bots.homeForThread(ref.environmentId)(ref.threadId) : emptyAuthority);

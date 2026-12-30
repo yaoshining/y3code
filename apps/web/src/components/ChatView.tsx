@@ -427,7 +427,13 @@ import {
   hasBotExecutionAuthority,
   resolveThreadExecutionAuthority,
 } from "@t3tools/client-runtime/state/composer-dispatch";
-import { useBotHomeForThread, useBotThreadAuthority, y3Bots } from "../y3-bots/state";
+import { botJobSendBlock } from "../y3-bots/botJobSendBlock";
+import {
+  useBotHomeForThread,
+  useBotThreadAuthority,
+  useDirectBotJob,
+  y3Bots,
+} from "../y3-bots/state";
 import {
   BOT_HOME_AUTHORIZATION_CHANGED,
   BOT_HOME_AUTHORIZATION_SYNCING,
@@ -747,6 +753,16 @@ export default function ChatView(props: ChatViewProps) {
           updatedAt: fallbackUpdatedAt,
           lastVisitedAt: fallbackLastVisitedAt,
         });
+  const directJob = useDirectBotJob(
+    routeKind === "server" && !workspace && botsEnabled && indexedBotHome === undefined
+      ? routeThreadRef
+      : null,
+    serverThread?.projectId,
+  );
+  const directJobBlock = botJobSendBlock(directJob?.job);
+  const sendBlock =
+    workspace?.sendBlock ??
+    (directJob === null ? gt`Checking Job status…` : directJobBlock && messages(directJobBlock));
   const execution = resolveThreadExecutionAuthority(
     serverThread?.source ?? null,
     botAuthority,
@@ -767,14 +783,17 @@ export default function ChatView(props: ChatViewProps) {
   const botOwned =
     routeKind === "server" &&
     (execution.syncing || hasBotExecutionAuthority(threadId, execution.botAssigned));
-  const assignedWorkspace = useBotWorkspaceContext({
+  const directPrivateJob = directJob?.job.workspaceMode === "bot_workspace" ? directJob : null;
+  const threadBotWorkspace = useBotWorkspaceContext({
     environmentId,
     thread: serverThread,
     projectId: serverThread?.projectId,
-    assignment,
+    ...(directPrivateJob
+      ? { privateScope: true, detail: directPrivateJob.detail }
+      : { assignment }),
     unresolved: botOwned && !workspace?.botWorkspace,
   });
-  const botWorkspace = workspace?.botWorkspace ?? assignedWorkspace;
+  const botWorkspace = workspace?.botWorkspace ?? threadBotWorkspace;
   const projectWorkspaceActions = !botWorkspace || botWorkspace.kind === "project";
   const workspaceFilesAvailable = botWorkspace?.kind !== "blocked";
   const promptRef = useRef("");
@@ -2449,7 +2468,7 @@ export default function ChatView(props: ChatViewProps) {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
     }
-    if (workspace?.sendBlock) throw new Error(workspace.sendBlock);
+    if (sendBlock) throw new Error(sendBlock);
     if (botHomeAuthorization === null) throw new Error(messages(BOT_HOME_AUTHORIZATION_SYNCING));
     const result = await startThreadTurn({
       environmentId,
@@ -3830,7 +3849,7 @@ export default function ChatView(props: ChatViewProps) {
     botModelSyncing,
     expectedAuthorityEpoch: isServerThread ? (execution.epoch ?? 0) : undefined,
     botHomeAuthorization,
-    sendBlock: workspace?.sendBlock,
+    sendBlock,
     botInteractionMode: botOwned ? serverThread?.interactionMode : undefined,
     isLocalDraftThread,
     isGitRepo,
@@ -4802,7 +4821,7 @@ export default function ChatView(props: ChatViewProps) {
                                     : ((execution.syncing
                                         ? messages(BOT_AUTHORITY_SYNCING)
                                         : null) ??
-                                      workspace?.sendBlock ??
+                                      sendBlock ??
                                       (botHomeAuthorization === null
                                         ? messages(BOT_HOME_AUTHORIZATION_SYNCING)
                                         : null) ??

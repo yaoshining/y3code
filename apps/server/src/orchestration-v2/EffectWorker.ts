@@ -552,6 +552,9 @@ export const layerExecutor: Layer.Layer<
                 threadId: effect.threadId,
                 providerSessionId: effect.request.providerSessionId,
                 requestId: effect.request.requestId,
+                ...(effect.request.botAuthority === undefined
+                  ? {}
+                  : { botAuthority: effect.request.botAuthority }),
                 ...(effect.request.decision === undefined
                   ? {}
                   : { decision: effect.request.decision }),

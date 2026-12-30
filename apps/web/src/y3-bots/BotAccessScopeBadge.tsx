@@ -14,9 +14,11 @@ const scopeLabels = {
 export function BotAccessScopeBadge({
   scope,
   explainRevoking = true,
+  singleRun = false,
 }: {
   scope: keyof typeof scopeLabels;
   explainRevoking?: boolean;
+  singleRun?: boolean;
 }) {
   const m = useMessages();
   const badge = (
@@ -24,7 +26,7 @@ export function BotAccessScopeBadge({
       data-testid="bot-access-scope"
       variant={scope === "host" || scope === "revoking" ? "warning" : "outline"}
     >
-      {m(scopeLabels[scope])}
+      {scope === "host" && singleRun ? <T>Host (Single run)</T> : m(scopeLabels[scope])}
     </Badge>
   );
   return scope === "revoking" && explainRevoking ? (

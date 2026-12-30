@@ -57,7 +57,7 @@ function useBotHomeAccessSupport(environmentId: EnvironmentId, detail: BotDetail
   return { home, support: botHostAccessSupport(provider) };
 }
 
-export function BotHomeAccessScope({
+export function BotHomeAccessScopeLink({
   environmentId,
   botId,
   scope,
@@ -70,7 +70,6 @@ export function BotHomeAccessScope({
   const resolve = useMessages();
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <BotAccessScopeBadge scope={scope} />
       <Button
         size="xs"
         variant="ghost"

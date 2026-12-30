@@ -35,6 +35,9 @@ import {
   BotDeleteInput,
   BotGetCreateReceiptInput,
   BotHomeJobReport,
+  BotJobWorkspaceTarget,
+  BotJobSessionSummary,
+  BotResumeJobInput,
   BotUpsertAutomationInput,
   Y3_BOTS_WS_METHODS,
 } from "./y3Bots.ts";
@@ -74,6 +77,51 @@ describe("WebSocket RPC contracts", () => {
         refusal: "bot_home_authorization_changed",
       }).refusal,
     ).toBe("bot_home_authorization_changed");
+  });
+
+  it("decodes standalone and project Job targets and rejects a workspace/project mismatch", () => {
+    const decode = Schema.decodeUnknownSync(BotJobWorkspaceTarget);
+    expect(decode({ workspaceMode: "bot_workspace" })).toEqual({ workspaceMode: "bot_workspace" });
+    expect(decode({ workspaceMode: "project", projectId: "project-a" })).toEqual({
+      workspaceMode: "project",
+      projectId: "project-a",
+    });
+    expect(() => decode({ workspaceMode: "bot_workspace", projectId: "project-a" })).toThrow();
+    expect(() => decode({ workspaceMode: "project" })).toThrow();
+  });
+
+  it("requires explicit nonempty resume instructions and keeps Plan execution separate from its ceilings", () => {
+    const resume = Schema.decodeUnknownSync(BotResumeJobInput);
+    const input = { botId: "bot", chatId: "job", text: "Continue", expectedGeneration: 2 };
+    expect(resume(input)).toEqual(input);
+    expect(() => resume({ ...input, text: " " })).toThrow();
+    expect(() => resume({ ...input, expectedGeneration: -1 })).toThrow();
+    const summary = Schema.decodeUnknownSync(BotJobSessionSummary);
+    const at = "2026-08-03T01:00:00.000Z";
+    const state = {
+      chatId: "job",
+      threadId: "thread",
+      title: "Job",
+      workspaceMode: "bot_workspace",
+      controlState: "paused",
+      controlGeneration: 2,
+      drainPending: true,
+      status: "blocked",
+      pendingRequestCount: 0,
+      activeWorkerCount: 0,
+      totalWorkerCount: 0,
+      permissions: {
+        botPermissionCeiling: "full-access",
+        chatPermissionCeiling: "approval-required",
+        effectiveExecutionPermission: "read-only",
+        interactionMode: "plan",
+        effectiveAccessScope: "workspace",
+      },
+      updatedAt: at,
+      archivedAt: null,
+    };
+    expect(summary(state)).toEqual(state);
+    expect(() => summary({ ...state, latestProgress: { text: "x".repeat(241), at } })).toThrow();
   });
 
   it("accepts Codey business refusals and legacy MCP errors, but only known Bot reasons", () => {
@@ -234,6 +282,10 @@ describe("WebSocket RPC contracts", () => {
         methods.createChat,
         methods.renameChat,
         methods.archiveChat,
+        methods.pauseJob,
+        methods.resumeJob,
+        methods.cancelJob,
+        methods.reopenJob,
         methods.restoreChat,
         methods.sendChatMessage,
         methods.grantThreadReferenceDelivery,
@@ -269,6 +321,9 @@ describe("WebSocket RPC contracts", () => {
         methods.confirmCreateProposal,
         methods.update,
         methods.grantHostAccess,
+        methods.confirmJobHostAccess,
+        methods.denyJobHostAccess,
+        methods.revokeJobHostAccess,
         methods.revokeHostAccess,
         methods.pause,
         methods.resume,
@@ -322,6 +377,60 @@ describe("WebSocket RPC contracts", () => {
         modelSelection: {},
       }),
     ).toEqual({ botId: "bot", chatId: "home", interactionMode: "plan" });
+  });
+
+  it("requires all Job Host confirmation fences and does not expose internal grant data", () => {
+    const { confirmJobHostAccess, denyJobHostAccess, revokeJobHostAccess } = Y3_BOTS_WS_METHODS;
+    const confirm = WsRpcGroup.requests.get(confirmJobHostAccess)!;
+    const deny = WsRpcGroup.requests.get(denyJobHostAccess)!;
+    const revoke = WsRpcGroup.requests.get(revokeJobHostAccess)!;
+    const decode = Schema.decodeUnknownExit(confirm.payloadSchema);
+    const decodeDeny = Schema.decodeExit(deny.payloadSchema);
+    const decodeRevoke = Schema.decodeExit(revoke.payloadSchema);
+    const decodeSummary = Schema.decodeSync(confirm.successSchema);
+    const at = "2026-01-01T00:00:00.000Z";
+    const target = { botId: "bot", chatId: "job", requestId: "grant" };
+    const fence = {
+      ...target,
+      expectedScopeEpoch: 1,
+      expectedJobGeneration: 0,
+      expectedUpdatedAt: at,
+    };
+    expect(Exit.isSuccess(decode(fence))).toBe(true);
+    for (const key of [
+      "requestId",
+      "expectedScopeEpoch",
+      "expectedJobGeneration",
+      "expectedUpdatedAt",
+    ] as const)
+      expect(Exit.isFailure(decode({ ...fence, [key]: undefined }))).toBe(true);
+    expect(Exit.isSuccess(decodeDeny(target))).toBe(true);
+    expect(Exit.isSuccess(decodeRevoke({ botId: "bot", chatId: "job" }))).toBe(true);
+    const summary = {
+      ...target,
+      reason: "Inspect the device",
+      state: "granted",
+      targetRunId: "bound-run",
+      expectedJobGeneration: 0,
+      scopeEpoch: 2,
+      requestedAt: at,
+      expiresAt: at,
+      teardownUnconfirmed: false,
+    } as const;
+    const withPrivate = {
+      ...summary,
+      serverBootId: "internal-boot",
+      authorizationHeader: "private",
+    };
+    expect(decodeSummary(withPrivate)).toEqual(summary);
+    const requested = {
+      ...summary,
+      state: "requested" as const,
+      intentSummary: "Device inventory",
+      taskPrompt: "x".repeat(12_000),
+    };
+    expect(decodeSummary(requested)).toEqual(requested);
+    expect(() => decodeSummary({ ...requested, taskPrompt: `${requested.taskPrompt}x` })).toThrow();
   });
 
   it("requires an impact version and request ID before accepting Job Chat deletion", () => {

@@ -88,6 +88,7 @@ import {
   BotFacts,
   BotHomeModelSyncNotice,
   BotModelDisplay,
+  BotPermissionDimensions,
   BotPermissionLabel,
   BotTime,
   HostIcon,
@@ -116,7 +117,13 @@ import { botChatProjectId } from "./botProjectScope";
 import { botWorkspaceGrant, useBotWorkspaceContext } from "./botWorkspaceContext";
 import { BotChatScope } from "./BotChatScope";
 import { BotAccessScopeBadge } from "./BotAccessScopeBadge";
-import { BotHomeAccessScope } from "./BotAccessScope";
+import { BotHomeAccessScopeLink } from "./BotAccessScope";
+import { BotHomeTasksPanel } from "./BotHomeTasksPanel";
+import { BotJobHostAccessCard } from "./BotJobHostAccessCard";
+import { BotJobLifecycle } from "./BotJobLifecycle";
+import { botJobSendBlock } from "./botJobSendBlock";
+import { useBotSessionPermissions } from "./useBotSessionPermissions";
+import { ComposerBanner } from "../components/chat/ComposerBanner";
 import { BOT_HOME_AUTHORIZATION_SYNCING } from "@t3tools/client-runtime/state/y3Bots";
 import { BotChatRegenerateTitleButton } from "./BotChatRegenerateTitleButton";
 import { useBotThreadAuthority, y3Bots } from "./state";
@@ -252,6 +259,7 @@ export function BotHomeView({
         </Empty>
       ) : (
         <BotHome
+          key={`${environmentId}:${botId}`}
           environmentId={environmentId}
           detail={detail}
           detailFresh={query.isSuccess && !query.isPending}
@@ -459,6 +467,8 @@ function BotHome({
                 chat={chat}
                 botActive={active}
                 modelControls={modelControls}
+                job={detail.jobSessions?.find(({ chatId }) => chatId === chat.id)}
+                fresh={detailFresh && connected}
                 onDialog={onJobDialog}
                 onArchived={onArchived}
               />
@@ -602,6 +612,7 @@ function BotHome({
         <BotTasksTab
           environmentId={environmentId}
           detail={detail}
+          fresh={detailFresh && connected}
           panel={panel}
           onChat={openChat}
           onWorker={openWorker}
@@ -632,6 +643,7 @@ function BotHome({
         <ChatHistoryDialog
           environmentId={environmentId}
           detail={detail}
+          fresh={detailFresh && connected}
           selected={chat}
           onOpen={openChat}
           onArchived={onArchived}
@@ -994,8 +1006,15 @@ function BotChatView({
     { environmentId, botId: bot.id, chatId: chat.id },
     activityStatus,
   );
-  const { projectLabel } = useBotProjectScope(environmentId, detail);
-  const reports = botHomeJobReportItems(detail, chat, projectLabel, onChat);
+  const { projectLabel, jobReportLabel, chatLabel, jobLabel } = useBotProjectScope(
+    environmentId,
+    detail,
+  );
+  const reports = botHomeJobReportItems(detail, chat, jobReportLabel, chatLabel, onChat);
+  const job =
+    chat.kind === "job" ? detail.jobSessions?.find(({ chatId }) => chatId === chat.id) : undefined;
+  const jobBlock = botJobSendBlock(job);
+  const sessionPermissions = chat.kind === "home" ? detail.homePermissions : job?.permissions;
   const extraTimelineItems = reports.length ? [...avatarItems, ...reports] : avatarItems;
   const managed = useManagedPolicy(environmentId);
   const ceiling = narrowCeiling(
@@ -1026,6 +1045,20 @@ function BotChatView({
         )
       : null;
   const homeRevoking = homeScope === "revoking";
+  const sessionPermission = useBotSessionPermissions(
+    environmentId,
+    bot,
+    chat.permissionCeiling,
+    shell,
+    sessionPermissions,
+  );
+  const permissionScope =
+    homeScope === "host"
+      ? (sessionPermissions?.effectiveAccessScope ?? homeScope)
+      : (homeScope ??
+        (job?.activeHostGrant?.state === "revoking" || job?.activeHostGrant?.teardownUnconfirmed
+          ? "revoking"
+          : (sessionPermissions?.effectiveAccessScope ?? "workspace")));
   const homeActionsActive =
     homeControlsReady &&
     connected &&
@@ -1062,29 +1095,32 @@ function BotChatView({
       : provider;
   const delegateReady =
     !homeRevoking &&
+    !jobBlock &&
     canDelegate &&
     botWorkspace?.kind === "project" &&
     runningParent &&
     ceiling !== "read-only";
-  const sendBlock = homeRevoking
-    ? botCapabilityMessage(resolve, "host_access_teardown_unconfirmed")
-    : bot.status === "archived"
-      ? gt`Restore the Bot to continue chatting.`
-      : bot.status === "paused"
-        ? gt`Resume the Bot to continue chatting.`
-        : chat.status === "archived"
-          ? gt`Restore this job chat from history to continue.`
-          : chat.kind === "job" && modelControls.syncing
-            ? gt`Syncing chat model…`
-            : chatProjectId && botWorkspace?.kind === "blocked"
-              ? botWorkspace.reason
-              : homeScope === "unsupported"
-                ? botCapabilityMessage(resolve, "host_access_unsupported")
-                : homeScope === "unverified"
-                  ? resolve(BOT_HOME_AUTHORIZATION_SYNCING)
-                  : connected && capability !== "supported"
-                    ? botCapabilityMessage(resolve, capability, provider?.driver)
-                    : undefined;
+  const sendBlock = jobBlock
+    ? resolve(jobBlock)
+    : homeRevoking
+      ? botCapabilityMessage(resolve, "host_access_teardown_unconfirmed")
+      : bot.status === "archived"
+        ? gt`Restore the Bot to continue chatting.`
+        : bot.status === "paused"
+          ? gt`Resume the Bot to continue chatting.`
+          : chat.status === "archived"
+            ? gt`Restore this job chat from history to continue.`
+            : chat.kind === "job" && modelControls.syncing
+              ? gt`Syncing chat model…`
+              : chatProjectId && botWorkspace?.kind === "blocked"
+                ? botWorkspace.reason
+                : homeScope === "unsupported"
+                  ? botCapabilityMessage(resolve, "host_access_unsupported")
+                  : homeScope === "unverified"
+                    ? resolve(BOT_HOME_AUTHORIZATION_SYNCING)
+                    : connected && capability !== "supported"
+                      ? botCapabilityMessage(resolve, capability, provider?.driver)
+                      : undefined;
   const isActiveWorker = (worker: BotWorker) =>
     worker.status === "running" || worker.status === "needs_you";
   const selectedWorkers = workers
@@ -1117,7 +1153,7 @@ function BotChatView({
                   {
                     id: "effective-ceiling",
                     label: <T>Effective permission ceiling</T>,
-                    value: <BotPermissionLabel mode={ceiling} />,
+                    value: <BotPermissionLabel mode={sessionPermission.execution} />,
                   },
                 ]}
               />
@@ -1129,7 +1165,7 @@ function BotChatView({
       scroll={false}
       main={
         <>
-          <div className="mx-auto grid w-full max-w-4xl shrink-0 gap-2 px-4 pt-3 sm:px-6 lg:px-10">
+          <div className="mx-auto grid max-h-[min(38dvh,45%)] w-full max-w-4xl shrink-0 content-start gap-2 overflow-auto overscroll-contain px-4 pt-3 pb-2 sm:px-6 lg:px-10">
             <div ref={detailsAnchor} className="flex flex-wrap items-center justify-between gap-2">
               <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                 <MessageSquareIcon className="size-3.5 shrink-0" />
@@ -1159,10 +1195,62 @@ function BotChatView({
                 </Button>
               </div>
             </div>
-            {homeScope !== null ? (
-              <BotHomeAccessScope environmentId={environmentId} botId={bot.id} scope={homeScope} />
-            ) : (
-              <BotAccessScopeBadge scope="workspace" />
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <BotPermissionDimensions
+                {...sessionPermission}
+                scope={
+                  permissionScope === "host" && sessionPermission.execution !== "full-access"
+                    ? "workspace"
+                    : permissionScope
+                }
+                job={chat.kind === "job"}
+              />
+              {homeScope !== null && (
+                <BotHomeAccessScopeLink
+                  environmentId={environmentId}
+                  botId={bot.id}
+                  scope={homeScope}
+                />
+              )}
+            </div>
+            {homeRevoking && (
+              <p className="text-xs wrap-anywhere text-muted-foreground" role="status">
+                <T>Home Chat is blocked until the previous session stops.</T>
+              </p>
+            )}
+            {jobBlock && (
+              <ComposerBanner.Root detached variant="warning" density="spacious">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p role="status" className="wrap-anywhere">
+                    {resolve(jobBlock)}
+                  </p>
+                  {job &&
+                    !job.drainPending &&
+                    (job.controlState === "paused" || job.controlState === "cancelled") && (
+                      <BotJobLifecycle
+                        key={chat.id}
+                        environmentId={environmentId}
+                        chat={chat}
+                        job={job}
+                        fresh={detailFresh && connected}
+                        botActive={bot.status === "active"}
+                        only={job.controlState === "paused" ? "resume" : "reopen"}
+                      />
+                    )}
+                </div>
+              </ComposerBanner.Root>
+            )}
+            {job?.activeHostGrant && (
+              <div className="min-w-0">
+                <BotJobHostAccessCard
+                  environmentId={environmentId}
+                  detail={detail}
+                  chat={chat}
+                  job={job}
+                  workspace={jobLabel(job)}
+                  fresh={detailFresh && connected}
+                />
+              </div>
             )}
             {bot.status === "paused" && (
               <BotStatusAlert
@@ -1185,6 +1273,13 @@ function BotChatView({
             )}
             {chat.kind === "home" && (
               <>
+                <BotHomeTasksPanel
+                  environmentId={environmentId}
+                  detail={detail}
+                  fresh={detailFresh && connected}
+                  onChat={onChat}
+                  compact
+                />
                 <BotHomeMode
                   key={`mode:${chat.id}`}
                   environmentId={environmentId}

@@ -84,7 +84,7 @@ export const layer = (bots: NonNullable<typeof BotService.Service>) =>
     y3_bot_list_projects: McpToolAccess.reads(() => withCoordinator(bots.coordinatorListProjects)),
     y3_bot_list_jobs: McpToolAccess.reads(() => withCoordinator(bots.coordinatorListJobs)),
     y3_bot_start_job: McpToolAccess.actsAsCallerWithDenial(
-      (input) => withCoordinator((caller) => bots.coordinatorDispatch(caller, input)),
+      (input) => withCoordinator((caller) => bots.coordinatorDispatch(caller, input, "start")),
       coordinatorDenial,
     ),
     y3_bot_send_job_message: McpToolAccess.actsAsCallerWithDenial(
@@ -101,6 +101,16 @@ export const layer = (bots: NonNullable<typeof BotService.Service>) =>
     y3_bot_archive_job: McpToolAccess.actsAsCallerWithDenial(
       ({ chatId }) => withCoordinator((caller) => bots.coordinatorArchiveJob(caller, chatId)),
       coordinatorDenial,
+    ),
+    y3_bot_control_job: McpToolAccess.actsAsCallerWithDenial(
+      (input) => withCoordinator((caller) => bots.coordinatorControlJob(caller, input)),
+      coordinatorDenial,
+    ),
+    y3_bot_request_task_host_access: McpToolAccess.actsAsCaller((input) =>
+      withCaller((caller) => bots.requestJobHostAccess(caller, input)),
+    ),
+    y3_bot_report_job_progress: McpToolAccess.actsAsCaller(({ summary }) =>
+      withCaller((caller) => bots.reportJobProgress(caller, summary)),
     ),
     y3_bot_read_referenced_thread: McpToolAccess.reads((input) =>
       withCoordinator((caller) => bots.coordinatorReadReferencedThread(caller, input)),

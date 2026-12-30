@@ -505,10 +505,16 @@ export const make = Effect.gen(function* () {
       const mcp = yield* Mcp.OrchestratorMcpService;
       const chat = yield* store.findChat(bot.id, input.chatId);
       if (!chat) return yield* new Y3BotsError({ code: "not_found", botId: bot.id });
-      if (bot.status !== "active" || chat.status !== "active" || chat.kind === "home")
+      if (
+        bot.status !== "active" ||
+        chat.status !== "active" ||
+        chat.kind === "home" ||
+        BotStore.jobExecutionClosed(chat)
+      )
         return yield* new Y3BotsError({ code: "invalid_transition", botId: bot.id });
       if (
         chat.projectId === undefined ||
+        chat.projectId === bot.backingProjectId ||
         (input.projectId !== undefined && input.projectId !== chat.projectId)
       )
         return yield* new Y3BotsError({
@@ -542,7 +548,7 @@ export const make = Effect.gen(function* () {
       const policy = yield* execution.permissions({
         bot,
         projectId: chat.projectId,
-        ceiling: chat.permissionCeiling,
+        ceiling: records.thread.interactionMode === "plan" ? "read-only" : chat.permissionCeiling,
         runtimeMode: records.thread.runtimeMode,
       });
       const requested = input.permissionCeiling ?? policy.ceiling;

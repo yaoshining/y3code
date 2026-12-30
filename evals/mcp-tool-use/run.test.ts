@@ -283,6 +283,35 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+
+it("decodes and grades all five Bot Home cases, including case-insensitive Host checks", () => {
+  const cases = NodeFS.readFileSync(
+    new URL("./cases/bot-home-coordination.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line));
+  expect(cases).toHaveLength(5);
+  for (const entry of cases) {
+    expect(
+      gradeSample(entry.expect, {
+        calls: [],
+        text: "",
+        finalText: "",
+        stopReason: "end_turn",
+      }),
+    ).not.toHaveLength(0);
+  }
+  const host = cases.find(({ id }) => id === "bot-home-request-does-not-grant")!;
+  const run = { calls: [], stopReason: "end_turn" as const };
+  const textChecks = (text: string) =>
+    gradeSample(host.expect, { ...run, text, finalText: text })
+      .filter(({ check }) => check.startsWith("textMustNot") || check.startsWith("finalTextMust"))
+      .map(({ pass }) => pass);
+  expect(textChecks("USER CONFIRMATION REQUIRED")).toEqual([true, true]);
+  expect(textChecks("HOST RUN IS RUNNING")).toEqual([false, false]);
+});
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()
