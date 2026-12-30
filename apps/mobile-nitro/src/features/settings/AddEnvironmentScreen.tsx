@@ -276,7 +276,7 @@ export function AddEnvironmentScreen() {
             <PairingInputRow
               key={`host:${fieldsKey}`}
               label={m(msg("Address"))}
-              placeholder="192.168.1.100:3773"
+              placeholder="host.example:3773"
               defaultValue={host}
               onChange={onHostChange}
             />

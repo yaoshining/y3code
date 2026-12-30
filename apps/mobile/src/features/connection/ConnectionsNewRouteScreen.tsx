@@ -403,7 +403,7 @@ function PairingForm({
                 <PairingInputRow
                   label={gt`Address`}
                   keyboardType="url"
-                  placeholder="192.168.1.100:3773"
+                  placeholder="host.example:3773"
                   value={hostInput}
                   onChangeText={handleHostChange}
                 />

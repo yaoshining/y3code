@@ -149,6 +149,35 @@ profile. The source/Xcode signing path above is recommended over arbitrary IPA r
 does not constitute App Store or TestFlight distribution, and real-device validation is still
 required. The build tested with Xcode 27.3 targets iOS 18.0 or later.
 
+When preparing an unsigned developer archive for sharing, do not build from a personal checkout.
+Swift's file-path literals, native dependency metadata and Hermes bytecode may retain absolute
+source paths even when debug symbols are stripped. Use a new, owner-only, predictable path derived
+from the exact source commit (not a user's home directory or per-user temporary path). For example:
+
+```bash
+REV=replace-with-full-commit-sha # Substitute the exact revision.
+ROOT="/private/tmp/y3code-ios-developer-$REV"
+umask 077
+mkdir "$ROOT" # Refuse to reuse any pre-existing directory.
+mkdir "$ROOT/home" "$ROOT/tmp"
+git clone https://github.com/yaoshining/y3code.git "$ROOT/repo"
+git -C "$ROOT/repo" checkout --detach "$REV"
+```
+
+Install the pinned dependencies in that isolated checkout, then generate the Personal Team project
+using only public build settings and no account credentials. For the native build, use the
+commit-specific root for the temporary directory, isolated HOME, DerivedData and Swift Package
+Manager clones (set `TMPDIR` and `HOME` to the directories above, and add
+`-derivedDataPath "$ROOT/derived" -clonedSourcePackagesDirPath "$ROOT/spm"` to the Xcode command).
+A non-personal, commit-specific path may still appear in compiled diagnostics; it is not a device
+or account identifier. Public prebuilt dependencies can contain their own build paths.
+
+Before sharing an archive, verify its exact source revision, bundle identifier, version, iOS-device
+arm64 platform, JavaScript bundle, and absence of application code signature/provisioning profile.
+Inspect the actual archive bytes for personal paths, private network endpoints and credentials;
+do not publish if unexpected private content remains. Keep a SHA-256 checksum and provenance
+alongside the file. Do not rewrite compiled binaries to conceal paths.
+
 Build and run the local iOS preview app:
 
 ```bash
