@@ -40,7 +40,7 @@ const RELEASE_EXT = /\.(?:dmg|zip|exe|AppImage|deb|apk|blockmap|yml)$/u;
 const REQUIRED_PLATFORM_FILES = {
   "latest.yml": ["x64.exe", "arm64.exe"],
   "latest-mac.yml": ["x64.zip", "arm64.zip"],
-  "latest-linux.yml": ["x64.AppImage"],
+  "latest-linux.yml": ["x86_64.AppImage"],
   "latest-linux-arm64.yml": ["arm64.AppImage"],
 };
 
@@ -149,6 +149,18 @@ export function parseAndroidSigningCertificate(output) {
   return [...hashes][0];
 }
 
+// Electron-builder expands the published AppImage x64 architecture to
+// x86_64; arm64 stays arm64. Published AppImages intentionally have no version
+// in their name for in-place updates. The release tag, BUILD.json and updater
+// feed still independently bind their source version.
+function installerName(id, extension, version) {
+  const arch = id === "android" ? id : id.split("-")[1];
+  const artifactArch = extension === "AppImage" && arch === "x64" ? "x86_64" : arch;
+  return (
+    "Y3-Code-" + (extension === "AppImage" ? "" : version + "-") + artifactArch + "." + extension
+  );
+}
+
 async function assetFiles(dir) {
   const entries = await NodeFSP.readdir(dir, { withFileTypes: true });
   if (!entries.length || entries.some((entry) => !entry.isFile() || !SAFE_NAME.test(entry.name))) {
@@ -183,15 +195,7 @@ export async function collectAssets(input, output, identity) {
       );
     }
     const files = (await assetFiles(dir)).filter((file) => file !== "BUILD.json");
-    // Published AppImages deliberately have no version in their filename so
-    // electron-updater can replace the existing file in place. Their version
-    // and source remain bound by BUILD.json, versioned release URL and feed.
-    const canonical =
-      "Y3-Code-" +
-      (extension === "AppImage" ? "" : identity.version + "-") +
-      (id === "android" ? id : id.split("-")[1]) +
-      "." +
-      extension;
+    const canonical = installerName(id, extension, identity.version);
     const installers = files.filter((file) => file.endsWith("." + extension));
     if (installers.length !== 1 || installers[0] !== canonical) {
       throw new Error("Expected one canonical installer for " + id);
@@ -260,8 +264,8 @@ export async function writeManifest(dir, identity, { notesMarkdown, publishedAt 
   const assets = [];
   for (const name of files) {
     if (!RELEASE_EXT.test(name)) throw new Error("Unexpected assets: " + name);
-    const target = TARGETS.find(({ arch, extension }) =>
-      name.endsWith("-" + arch + "." + extension),
+    const target = TARGETS.find(
+      ({ id, extension }) => name === installerName(id, extension, identity.version),
     )?.id;
     if (target && installed.has(target)) throw new Error("Duplicate installer for " + target);
     if (target) installed.add(target);
