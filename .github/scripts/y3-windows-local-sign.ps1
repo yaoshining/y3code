@@ -128,6 +128,40 @@ public static class Y3LocalWinTrust {
 }
 '@
 }
+# Get-AuthenticodeSignature may prefer a Microsoft catalog signature over
+# an embedded signature on copied OS binaries. Inspect the actual embedded
+# WIN_CERTIFICATE PKCS#7 signature instead and verify it cryptographically.
+function Get-EmbeddedSigner([string]$path) {
+  $bytes = [IO.File]::ReadAllBytes($path)
+  if ($bytes.Length -lt 256) { throw 'Invalid PE size.' }
+  $pe = [BitConverter]::ToUInt32($bytes, 60)
+  if ($pe -gt ($bytes.Length - 24) -or [BitConverter]::ToUInt32($bytes,[int]$pe) -ne 0x4550) {
+    throw 'Invalid PE signature.'
+  }
+  $optional = [int]$pe + 24
+  $optionalSize = [BitConverter]::ToUInt16($bytes,[int]$pe + 20)
+  $magic = [BitConverter]::ToUInt16($bytes,$optional)
+  $directoryOffset = if ($magic -eq 0x10b) { 96 } elseif ($magic -eq 0x20b) { 112 } else { throw 'Invalid PE optional header.' }
+  $security = $optional + $directoryOffset + 32
+  if ($optionalSize -lt ($directoryOffset + 40) -or $security -gt ($bytes.Length - 8)) { throw 'Missing PE certificate table.' }
+  $offset = [BitConverter]::ToUInt32($bytes,$security)
+  $size = [BitConverter]::ToUInt32($bytes,$security + 4)
+  if ($offset -eq 0 -or $size -lt 8 -or ([uint64]$offset + [uint64]$size) -gt $bytes.Length) {
+    throw 'Invalid embedded Authenticode certificate table.'
+  }
+  $length = [BitConverter]::ToUInt32($bytes,[int]$offset)
+  $type = [BitConverter]::ToUInt16($bytes,[int]$offset + 6)
+  if ($length -lt 8 -or $length -gt $size -or $type -ne 2 -or ([Math]::Ceiling($length / 8) * 8) -ne $size) {
+    throw 'Expected one embedded PKCS#7 Authenticode signature.'
+  }
+  $content = [byte[]]::new([int]$length - 8)
+  [Array]::Copy($bytes, [int]$offset + 8, $content, 0, $content.Length)
+  $cms = [System.Security.Cryptography.Pkcs.SignedCms]::new()
+  $cms.Decode($content)
+  if ($cms.SignerInfos.Count -ne 1) { throw 'Expected exactly one embedded Authenticode signer.' }
+  $cms.CheckSignature($true)
+  return $cms.SignerInfos[0].Certificate
+}
 # The Windows SIP recognizes PE .dll extensions; a Node addon is a PE DLL
 # with another suffix. Sign/verify identical bytes as a temporary .dll, then
 # copy back only after successful validation.
@@ -142,14 +176,14 @@ try {
     & $env:Y3_WINDOWS_SIGNTOOL sign /sha1 $certificate.Thumbprint /s My /fd SHA256 $working
     if ($LASTEXITCODE -ne 0) { throw 'Local Authenticode signing failed.' }
   }
-  $actual = Get-AuthenticodeSignature -LiteralPath $working
-  Require-Fingerprint $actual.SignerCertificate
+  $signer = Get-EmbeddedSigner $working
+  Require-Fingerprint $signer
   $result = [Y3LocalWinTrust]::Verify($working)
   if ($result -ne 0 -and $result -ne [uint32]2148204809) {
     throw ('Authenticode integrity verification failed: 0x{0:X8}' -f $result)
   }
   if ($addon -and $Action -eq 'Sign') { Copy-Item -LiteralPath $working -Destination $PePath -Force }
-  if ($Action -eq 'Verify') { Write-Output (Fingerprint $actual.SignerCertificate) }
+  if ($Action -eq 'Verify') { Write-Output (Fingerprint $signer) }
 } finally {
   if ($addon) { Remove-Item -LiteralPath $working -Force -ErrorAction SilentlyContinue }
 }
