@@ -45,7 +45,7 @@ jobs:
           path: recovery-tool
           sparse-checkout: |
             /.github/scripts/y3-release.mjs
-            /.github/scripts/y3-recover-v0.1.0.py
+            /scripts/y3-recover-v0.1.0.ts
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup-ci-deps
@@ -54,7 +54,7 @@ jobs:
       - name: Verify and recover only the seven immutable CI artifact archives
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 recovery-tool/.github/scripts/y3-recover-v0.1.0.py
+        run: node recovery-tool/scripts/y3-recover-v0.1.0.ts
       - name: Stage original artifacts using the reviewed corrected collector
         shell: bash
         run: |
