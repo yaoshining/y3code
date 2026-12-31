@@ -722,10 +722,9 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             ifRevisions: [fileContentRevision("one\n")],
           });
 
-        // The service writes through node:fs/promises, whose ESM exports follow this object.
-        const fsPromises: {
-          writeFile: (target: string, contents: string, ...rest: Array<never>) => Promise<void>;
-        } = NodeModule.createRequire(import.meta.url)("node:fs/promises");
+        // Patch the CommonJS binding so the service's ESM import sees the stalled disk.
+        const fsPromises: Pick<typeof import("node:fs/promises"), "writeFile"> =
+          NodeModule.createRequire(import.meta.url)("node:fs/promises");
         const { writeFile } = fsPromises;
         const writes: string[] = [];
         const started = Promise.withResolvers<void>();
@@ -733,8 +732,9 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             fsPromises.writeFile = async (target, contents, ...rest) => {
-              writes.push(contents);
-              if (contents === "first\n") {
+              const text = String(contents);
+              writes.push(text);
+              if (text === "first\n") {
                 started.resolve();
                 await disk.promise;
               }

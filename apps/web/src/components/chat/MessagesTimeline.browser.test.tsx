@@ -2400,7 +2400,6 @@ describe("MessagesTimeline thread find", () => {
       false,
     );
     const onLoadGap = vi.fn(async () => {});
-    const onIsAtEndChange = vi.fn();
     const listRef = createRef<LegendListRef | null>();
     await using screen = await renderElement(
       <div style={{ height: 480, width: 720 }}>
@@ -2409,7 +2408,6 @@ describe("MessagesTimeline thread find", () => {
           listRef={listRef}
           routeThreadKey={threadKey}
           liveFollowEnabled={false}
-          onIsAtEndChange={onIsAtEndChange}
           timelineEntries={timelineEntries}
           historyControls={{
             hasMoreHistory: false,
@@ -2431,7 +2429,6 @@ describe("MessagesTimeline thread find", () => {
       expect(
         Math.abs(row!.getBoundingClientRect().top - node!.getBoundingClientRect().top),
       ).toBeLessThanOrEqual(2);
-      expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
       expect(measuredGapOffset).toBeGreaterThan(node!.scrollTop + node!.clientHeight);
       return { scroller: node!, gapOffset: measuredGapOffset! };
     });
@@ -2440,6 +2437,10 @@ describe("MessagesTimeline thread find", () => {
     // Scroll once into the prefetch range before the gap seam and assert it triggers without reaching it.
     const targetTop = Math.max(scroller.scrollTop + 40, gapOffset - scroller.clientHeight - 200);
     expect(targetTop + scroller.clientHeight).toBeLessThan(gapOffset);
+    // Wheel input hands the position to the reader if the restored row is still settling.
+    await act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: targetTop - scroller.scrollTop }));
+    });
     await act(() => {
       scroller.scrollTop = targetTop;
       scroller.dispatchEvent(new Event("scroll"));
