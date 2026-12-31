@@ -1,6 +1,7 @@
 import type { GuestMessageId, GuestShareId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type MilestoneActor,
+  type MilestoneApprovalOutcome,
   type MilestoneEvent,
   type MilestoneInputKind,
   MilestoneId,
@@ -10,6 +11,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
+import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -17,7 +19,7 @@ import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as MilestoneHub from "./MilestoneHub.ts";
@@ -37,6 +39,25 @@ const inputKind = (kind: OrchestrationV2RuntimeRequest["kind"]): MilestoneInputK
   }
 };
 
+const approvalOutcomeOf = (
+  request: OrchestrationV2RuntimeRequest,
+): MilestoneApprovalOutcome | undefined => {
+  if (request.status === "expired") return "expired";
+  if (request.status === "cancelled") return "revoked";
+  switch (request.decision) {
+    case "accept":
+    case "acceptForSession":
+    case "acceptAlways":
+      return "approved";
+    case "decline":
+      return "rejected";
+    case "cancel":
+      return "revoked";
+    default:
+      return undefined;
+  }
+};
+
 /** Turns orchestration events into thread, guest and pull request watch milestones. */
 export class OrchestrationMilestones extends Context.Service<
   OrchestrationMilestones,
@@ -47,7 +68,7 @@ export class OrchestrationMilestones extends Context.Service<
 >()("t3/milestones/OrchestrationMilestones") {}
 
 const make = Effect.gen(function* () {
-  const engine = yield* Orchestrator.OrchestratorV2;
+  const eventSink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const hub = yield* MilestoneHub.MilestoneHub;
   // A record updated again after a restart is not news unless its change is from after it.
@@ -175,6 +196,7 @@ const make = Effect.gen(function* () {
             const at = request.resolvedAt ?? event.occurredAt;
             if (!isNew(at)) return;
             const thread = yield* projections.getThread(event.threadId);
+            const approvalOutcome = kind === "approval" ? approvalOutcomeOf(request) : undefined;
             out.push({
               ...envelope(`thread.input_resolved:${request.id}`, thread, at, {
                 type: request.status === "resolved" ? "user" : "system",
@@ -183,6 +205,7 @@ const make = Effect.gen(function* () {
               requestId: request.id,
               kind,
               resolution: request.status,
+              ...(approvalOutcome === undefined ? {} : { approvalOutcome }),
             });
           }
           break;
@@ -232,17 +255,20 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  const logStreamFailure = (cause: Cause.Cause<EventSink.EventSinkV2Error>) =>
+    Effect.logWarning("orchestration milestone stream failed", { cause });
   const start: OrchestrationMilestones["Service"]["start"] = Effect.fn(
     "OrchestrationMilestones.start",
   )(function* () {
+    // Take the watermark before activation: another worker may commit before we start reading.
+    const afterSequence = yield* eventSink.latestSequence();
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, handle).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("orchestration milestone stream failed", { cause }),
-        ),
+      eventSink.stream({ afterSequence }).pipe(
+        Stream.runForEach(({ event }) => handle(event)),
+        Effect.catchCause(logStreamFailure),
       ),
     );
-  });
+  }, Effect.catchCause(logStreamFailure));
 
   return OrchestrationMilestones.of({ start, handle });
 });

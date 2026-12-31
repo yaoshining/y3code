@@ -2,7 +2,13 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -310,20 +316,21 @@ const serve = Effect.gen(function* () {
   };
 });
 
+const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+  getEnvironmentId: Effect.succeed(environmentId),
+});
+
 const layerSessionStore = SessionStore.layer.pipe(
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(ServerSecretStore.layer),
-  Layer.provide(
-    Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-      getEnvironmentId: Effect.succeed(environmentId),
-    }),
-  ),
+  Layer.provide(layerEnvironment),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-milestone-events-test-" })),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 const layerTest = Layer.mergeAll(
   MilestoneHub.layer,
+  layerEnvironment,
   layerSessionStore,
   NodeHttpServer.layerTest,
   NodeCrypto.layerMac,
@@ -454,7 +461,15 @@ it.effect("streams live milestones after active, replays from a cursor and sends
       params: {
         eventId: expect.stringMatching(/^evt_[\w-]{22}$/),
         name: "thread.run_settled",
-        data: { id: "b", projectId: "project:b" },
+        timestamp: "1970-01-01T00:00:00.000Z",
+        data: {
+          id: "b",
+          environmentId,
+          threadId: "thread:b",
+          runId: "run:b",
+          outcome: "completed",
+          projectId: "project:b",
+        },
         _meta: { "io.modelcontextprotocol/subscriptionId": 7 },
       },
     });
@@ -561,7 +576,11 @@ it.effect("delivers one signed event at a time and advances the cursor once each
     yield* hub.publish(settled("a"));
     yield* hub.publish(settled("b"));
     const first = yield* Queue.take(deliveries);
-    expect(first.body).toMatchObject({ data: { id: "a" }, name: "thread.run_settled" });
+    expect(first.body).toMatchObject({
+      name: "thread.run_settled",
+      timestamp: "1970-01-01T00:00:00.000Z",
+      data: { id: "a", environmentId, threadId: "thread:a", runId: "run:a", outcome: "completed" },
+    });
     // TODO(#41158): drop with the bridge for clients predating SEP-3415. An event's webhook-id is its eventId.
     expect(first.body.eventId).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(first.headers["webhook-id"]).toBe(first.body.eventId);
@@ -609,6 +628,75 @@ it.effect("delivers one signed event at a time and advances the cursor once each
       })).cursor,
     ).toBe(second.body.cursor);
     yield* answer(third, 200);
+
+    // Recreating the subscription (as opposed to refreshing a live lease) replays from its cursor.
+    const rotatedDelivery = { ...subscribeParams().delivery, secret: rotated };
+    const removed = yield* call("events/unsubscribe", {
+      name: "thread.run_settled",
+      delivery: rotatedDelivery,
+    });
+    expect(removed.error).toBeUndefined();
+    const reconnected = yield* refresh({ delivery: rotatedDelivery, cursor: second.body.cursor });
+    expect(reconnected.id).toBe(subscribed.id);
+    const replayed = yield* Queue.take(deliveries);
+    expect(replayed.body).toEqual(third.body);
+    expect(replayed.headers["webhook-id"]).toBe(third.headers["webhook-id"]);
+    yield* answer(replayed, 200);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("delivers an approval notice before settlement, without the request contents", () =>
+  Effect.gen(function* () {
+    const hub = yield* MilestoneHub.MilestoneHub;
+    const { call, deliveries, answer, subscribe, subscribeParams } = yield* serve;
+    const threadId = ThreadId.make("thread:approval");
+    const requestId = RuntimeRequestId.make("request:approval");
+    const occurredAt = "1970-01-01T00:00:00.000Z";
+    const args = { arguments: { threadIds: [threadId] } };
+    const requested = yield* subscribe({ ...args, name: "thread.needs_input" });
+    const settled = yield* call(
+      "events/subscribe",
+      subscribeParams({ ...args, name: "thread.input_resolved" }),
+    );
+    expect(requested.response.result?.id).not.toBe(settled.result?.id);
+    expect(settled.result?.id).toMatch(/^sub_/);
+    const envelope = {
+      requestId,
+      threadId,
+      occurredAt,
+      projectId: ProjectId.make("project:approval"),
+      parentThreadId: null,
+      actor: { type: "agent" },
+      isSubagentChild: false,
+      kind: "approval",
+    } as const;
+    const pending = {
+      ...envelope,
+      id: MilestoneId.make(`thread.needs_input:${requestId}`),
+      type: "thread.needs_input",
+    } as const;
+    yield* hub.publish(pending);
+    const notice = yield* Queue.take(deliveries);
+    expect(notice.headers["x-mcp-subscription-id"]).toBe(requested.response.result!.id);
+    expect(notice.body.data).toEqual({ ...pending, environmentId });
+    expect(notice.body.timestamp).toBe(occurredAt);
+    yield* answer(notice, 200);
+
+    const resolved = {
+      ...envelope,
+      actor: { type: "user" },
+      id: MilestoneId.make(`thread.input_resolved:${requestId}`),
+      type: "thread.input_resolved",
+      resolution: "resolved",
+      approvalOutcome: "rejected",
+    } as const;
+    const withPrivateField = { ...resolved, feedback: "synthetic private feedback" };
+    yield* hub.publish(withPrivateField);
+    const result = yield* Queue.take(deliveries);
+    expect(result.headers["x-mcp-subscription-id"]).toBe(settled.result!.id);
+    expect(result.body.data).toEqual({ ...resolved, environmentId });
+    expect(result.body.timestamp).toBe(occurredAt);
+    yield* answer(result, 200);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 

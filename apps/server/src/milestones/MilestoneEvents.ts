@@ -1,5 +1,6 @@
 import {
   AuthSessionId,
+  EnvironmentId,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -19,12 +20,15 @@ import * as McpSchema from "effect/ai/McpSchema";
 import type * as McpServer from "effect/ai/McpServer";
 
 import * as SessionStore from "../auth/SessionStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as MilestoneHub from "./MilestoneHub.ts";
 
 // Matches the hub's buffer, so a poll can drain everything it keeps at once.
 const MAX_EVENTS = 1_000;
 const DEFAULT_EVENTS = 100;
+
+type EnvironmentMilestone = MilestoneEventValue & { readonly environmentId: EnvironmentId };
 
 const includeSubagentChildren = Schema.optional(
   Schema.Boolean.annotate({
@@ -76,6 +80,8 @@ const DESCRIPTIONS: Record<MilestoneEventValue["type"], string> = {
  */
 export const make = Effect.gen(function* () {
   const hub = yield* MilestoneHub.MilestoneHub;
+  const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
+    .getEnvironmentId;
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   // A webhook subscription outlives its request, so it ends itself when the client's session does.
   const untilRevoked = Effect.fnUntraced(function* <A>(items: Stream.Stream<A>) {
@@ -97,13 +103,13 @@ export const make = Effect.gen(function* () {
   });
   const digest = yield* Digest.Digest;
   // TODO(#41158): drop this bridge for clients predating SEP-3415 (ChatGPT, @ai-sdk/mcp).
-  // They take an event's eventId as its webhook-id, which allows only [A-Za-z0-9_-], so the
-  // eventId is a hash of the milestone id, the same in every delivery mode.
+  // They require webhook-safe event IDs. Poll and push share this ID; webhooks namespace it
+  // under the subscription. The original milestone ID is in data.id in every delivery mode.
   const occurrence = ({ event }: MilestoneHub.PositionedMilestone) =>
     Effect.map(digest.digest(Digest.sha256, new TextEncoder().encode(event.id)), (hash) => ({
       eventId: `evt_${Base64Url.encode(hash).slice(0, 22)}`,
       timestamp: event.occurredAt,
-      data: event,
+      data: { ...event, environmentId },
     }));
   const context = { hub, untilRevoked, occurrence };
   const isWorkflow = (payload: (typeof MilestoneEvent.members)[number]) =>
@@ -128,7 +134,7 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
     readonly occurrence: (milestone: MilestoneHub.PositionedMilestone) => Effect.Effect<{
       readonly eventId: string;
       readonly timestamp: string;
-      readonly data: MilestoneEventValue;
+      readonly data: EnvironmentMilestone;
     }>;
     readonly untilRevoked: <A>(
       items: Stream.Stream<A>,
@@ -138,12 +144,13 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
   parameters: P,
 ) => {
   const type = payload.fields.type.literal;
+  const eventPayload = Schema.Struct({ ...payload.fields, environmentId: EnvironmentId });
   const filterOf = (args: P["Type"]): MilestoneFilter => ({ ...args, types: [type] });
   return {
     name: type,
     description: DESCRIPTIONS[type],
     parameters,
-    payload,
+    payload: eventPayload,
     poll: (args, request) =>
       hub
         .read({
@@ -175,7 +182,7 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
         items: yield* untilRevoked(
           items.pipe(
             Stream.mapEffect(
-              (item): Effect.Effect<McpServer.EventStreamItem<MilestoneEventValue>> =>
+              (item): Effect.Effect<McpServer.EventStreamItem<EnvironmentMilestone>> =>
                 item._tag === "Milestone"
                   ? Effect.map(occurrence(item), (event) => ({
                       _tag: "Event" as const,
@@ -188,5 +195,5 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
         ),
       };
     }),
-  } satisfies McpServer.EventOptions<P, typeof payload, never>;
+  } satisfies McpServer.EventOptions<P, typeof eventPayload, never>;
 };

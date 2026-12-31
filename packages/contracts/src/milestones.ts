@@ -47,6 +47,9 @@ const MilestoneEnvelope = Schema.Struct({
 export const MilestoneInputKind = Schema.Literals(["user_input", "approval"]);
 export type MilestoneInputKind = typeof MilestoneInputKind.Type;
 
+const MilestoneApprovalOutcome = Schema.Literals(["approved", "rejected", "revoked", "expired"]);
+export type MilestoneApprovalOutcome = typeof MilestoneApprovalOutcome.Type;
+
 /** Which workflow run a workflow milestone is about. Its envelope names no project or thread. */
 const WorkflowRunFields = {
   workflowRunId: TrimmedNonEmptyString,
@@ -75,6 +78,8 @@ export const MilestoneEvent = Schema.Union([
     requestId: RuntimeRequestId,
     kind: MilestoneInputKind,
     resolution: Schema.Literals(["resolved", "expired", "cancelled"]),
+    /** Omitted for questions and approvals for which the provider reported no decision. */
+    approvalOutcome: Schema.optionalKey(MilestoneApprovalOutcome),
   }),
   Schema.Struct({
     ...MilestoneEnvelope.fields,
