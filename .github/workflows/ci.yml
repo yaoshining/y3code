@@ -316,10 +316,9 @@ jobs:
 
       # `changes` lists the affected packages, or nothing when all of them are.
       - name: Test
+        id: test
         env:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
-          T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
-          T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
         run: |
           set -o pipefail
           filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
@@ -333,6 +332,18 @@ jobs:
           for line in sys.stdin:
               sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
           '
+
+      # The cached package test task neither forwards the report paths nor restores runner-temp files.
+      - name: Measure client wire efficiency
+        if: >-
+          ${{ !cancelled() &&
+              (steps.test.outcome == 'success' || steps.test.outcome == 'failure') &&
+              (needs.changes.outputs.test_packages == '' || contains(needs.changes.outputs.test_packages, '@t3tools/client-runtime')) }}
+        working-directory: packages/client-runtime
+        env:
+          T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
+          T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
+        run: vp test run benchmarks/wireEfficiency.test.ts
 
       - name: Detect client wire benchmark report
         id: client_wire_benchmark
