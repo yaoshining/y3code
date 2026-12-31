@@ -178,6 +178,38 @@ export const MilestoneFilter = Schema.Struct({
 });
 export type MilestoneFilter = typeof MilestoneFilter.Type;
 
+export const PeerMilestoneType = Schema.Literals([
+  "thread.needs_input",
+  "thread.input_resolved",
+  "thread.run_settled",
+]);
+export type PeerMilestoneType = typeof PeerMilestoneType.Type;
+type PeerMilestone = Extract<MilestoneEvent, { readonly type: PeerMilestoneType }>;
+const isPeerMilestoneType = Schema.is(PeerMilestoneType);
+export const isPeerMilestone = (event: MilestoneEvent): event is PeerMilestone =>
+  isPeerMilestoneType(event.type);
+
+/** Linked notices do not reveal actor identity, the parent thread or an enclosing workflow. */
+export const peerMilestonePayload = ({
+  workflowRunId: _workflow,
+  ...event
+}: PeerMilestone): PeerMilestone => ({
+  ...event,
+  actor: { type: event.actor.type },
+  parentThreadId: null,
+});
+
+export const PeerMilestoneFilter = Schema.Struct({
+  threadIds: Schema.NonEmptyArray(ThreadId.check(Schema.isMaxLength(256))).check(
+    Schema.isMaxLength(8),
+  ),
+  projectIds: Schema.optional(
+    Schema.NonEmptyArray(ProjectId.check(Schema.isMaxLength(256))).check(Schema.isMaxLength(8)),
+  ),
+  includeSubagentChildren: Schema.optional(Schema.Boolean),
+});
+export type PeerMilestoneFilter = typeof PeerMilestoneFilter.Type;
+
 /** Whether `event` is one `filter` asks for. Each given list must contain the event's value. */
 export const milestoneMatches = (event: MilestoneEvent, filter: MilestoneFilter = {}): boolean =>
   (filter.includeSubagentChildren === true || !event.isSubagentChild) &&

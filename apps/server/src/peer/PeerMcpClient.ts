@@ -7,13 +7,24 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerLinks from "./PeerLinks.ts";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, IsoDateTime } from "@t3tools/contracts/baseSchemas";
+import {
+  MilestoneEvent,
+  PeerMilestoneType,
+  isPeerMilestone,
+  milestoneMatches,
+  peerMilestonePayload,
+  type PeerMilestoneFilter,
+} from "@t3tools/contracts/milestones";
 import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
@@ -21,6 +32,9 @@ import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/pr
 import { LINK_CLIENT_NAME_PREFIX } from "@t3tools/shared/peerClientLabel";
 
 const PROTOCOL_VERSION = "2025-06-18";
+const EVENTS_PROTOCOL_VERSION = "2026-07-28";
+const MAX_MILESTONE_PAGE = 32;
+const MAX_MILESTONE_RESPONSE_CHARS = 65_536;
 
 /** A title can be any length; the header carrying it stays well under HTTP header limits. */
 const SENDER_TITLE_MAX_LENGTH = 200;
@@ -52,6 +66,83 @@ export class PeerMcpClient extends Context.Service<
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
 >()("t3/peer/PeerMcpClient") {}
+
+interface PeerMilestonePollRequest {
+  readonly cursor: string | null;
+  readonly maxAgeMs: number;
+  readonly maxEvents: number;
+}
+
+interface PeerMilestoneOccurrence {
+  readonly eventId: string;
+  readonly timestamp: string;
+  readonly data: MilestoneEvent & { readonly environmentId: EnvironmentId };
+}
+
+interface PeerMilestonePage {
+  readonly events: ReadonlyArray<PeerMilestoneOccurrence>;
+  readonly cursor: string;
+  readonly truncated: boolean;
+  readonly hasMore: boolean;
+}
+
+/** The same resolved peer credential as tool calls, but only a stateless, read-only event poll. */
+export class PeerMilestoneClient extends Context.Service<
+  PeerMilestoneClient,
+  {
+    readonly open: (
+      target: {
+        readonly environmentId: EnvironmentId;
+        readonly name: PeerMilestoneType;
+        readonly filter: PeerMilestoneFilter;
+        readonly limits: PeerCallLimits;
+      },
+      request: PeerMilestonePollRequest,
+    ) => Effect.Effect<
+      {
+        readonly page: PeerMilestonePage;
+        /** Continues only while the same link grant is current. */
+        readonly poll: (
+          request: PeerMilestonePollRequest,
+        ) => Effect.Effect<PeerMilestonePage, OrchestratorMcpFailure>;
+      },
+      OrchestratorMcpFailure
+    >;
+  }
+>()("t3/peer/PeerMcpClient/PeerMilestoneClient") {}
+
+const MilestonePollResponse = Schema.Struct({
+  result: Schema.optional(
+    Schema.Struct({
+      events: Schema.Array(
+        Schema.Struct({
+          name: PeerMilestoneType,
+          eventId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+          timestamp: IsoDateTime,
+          data: Schema.StructWithRest(Schema.Struct({ environmentId: EnvironmentId }), [
+            Schema.Record(Schema.String, Schema.Unknown),
+          ]),
+        }),
+      ).check(Schema.isMaxLength(MAX_MILESTONE_PAGE)),
+      cursor: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+      truncated: Schema.Boolean,
+      hasMore: Schema.Boolean,
+    }),
+  ),
+  error: Schema.optional(Schema.Struct({ code: Schema.Number })),
+});
+const decodeMilestonePoll = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(MilestonePollResponse),
+);
+const decodeMilestone = Schema.decodeUnknownEffect(MilestoneEvent);
+const milestoneUnavailable = new OrchestratorMcpFailure({
+  code: "orchestration_error",
+  message: "The linked environment's event feed is unavailable.",
+});
+const milestoneRefused = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message: "The link or the requested thread scope no longer permits event reads.",
+});
 
 const ToolCallResponse = Schema.Struct({
   result: Schema.optional(
@@ -158,17 +249,22 @@ const make = Effect.gen(function* () {
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
-  const post = (url: string, token: string, body: unknown, headers: Record<string, string>) =>
-    httpClient.execute(
-      HttpClientRequest.post(`${url}/mcp`).pipe(
-        HttpClientRequest.setHeaders({
-          accept: "application/json, text/event-stream",
-          authorization: `Bearer ${token}`,
-          ...headers,
-        }),
-        HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
-      ),
+  const peerRequest = (
+    url: string,
+    token: string,
+    body: unknown,
+    headers: Record<string, string>,
+  ) =>
+    HttpClientRequest.post(`${url}/mcp`).pipe(
+      HttpClientRequest.setHeaders({
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+        ...headers,
+      }),
+      HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
     );
+  const post = (url: string, token: string, body: unknown, headers: Record<string, string>) =>
+    httpClient.execute(peerRequest(url, token, body, headers));
 
   // A peer that renews a used link says when it now ends; one that does not sends nothing.
   const recordLinkExpiry = (
@@ -403,7 +499,153 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return PeerMcpClient.of({ call });
+  const pollSlots = yield* Semaphore.make(16);
+  const withPollSlot = <A, E>(effect: Effect.Effect<A, E>) =>
+    pollSlots
+      .withPermitsIfAvailable(1)(effect)
+      .pipe(
+        Effect.flatMap((slot) =>
+          Effect.fromOption(slot).pipe(Effect.mapError(() => milestoneUnavailable)),
+        ),
+      );
+  const open: PeerMilestoneClient["Service"]["open"] = Effect.fn("PeerMilestoneClient.open")(
+    function* (target, request) {
+      const resolve = links
+        .resolve(target.environmentId)
+        .pipe(
+          Effect.mapError((error) =>
+            error.reason === "unknown_link" ||
+            error.reason === "disabled" ||
+            error.reason === "expired"
+              ? milestoneRefused
+              : milestoneUnavailable,
+          ),
+        );
+      const initial = yield* resolve;
+      const read = Effect.fn("PeerMilestoneClient.read")(
+        function* (resolved: PeerLinks.ResolvedPeerLink, input: PeerMilestonePollRequest) {
+          if (
+            resolved.token !== initial.token ||
+            !(yield* resolved.isCurrent.pipe(Effect.orElseSucceed(() => false)))
+          ) {
+            return yield* milestoneRefused;
+          }
+          if (resolved.capabilities.linkMilestonePoll !== true) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "The linked environment does not support scoped milestone polls. Update it before subscribing.",
+            });
+          }
+          const maxEvents = Math.min(input.maxEvents, MAX_MILESTONE_PAGE);
+          const pollRequest = peerRequest(
+            resolved.url,
+            resolved.token,
+            {
+              jsonrpc: "2.0",
+              id: 1,
+              method: "events/poll",
+              params: {
+                name: target.name,
+                arguments: { ...target.filter, environmentId: target.environmentId },
+                cursor: input.cursor,
+                maxAgeMs: input.maxAgeMs,
+                maxEvents,
+                _meta: {
+                  "io.modelcontextprotocol/protocolVersion": EVENTS_PROTOCOL_VERSION,
+                  "io.modelcontextprotocol/clientCapabilities": {
+                    extensions: { "io.modelcontextprotocol/events": {} },
+                  },
+                  "io.modelcontextprotocol/clientInfo": { name: "t3code-peer", version: "1" },
+                },
+              },
+            },
+            {
+              "mcp-method": "events/poll",
+              "mcp-name": target.name,
+              "mcp-protocol-version": EVENTS_PROTOCOL_VERSION,
+              [McpInvocationContext.MODE_LIMIT_HEADER]: `${target.limits.runtimeMode}/${target.limits.interactionMode}`,
+            },
+          );
+          const response = yield* HttpClient.withScope(httpClient)
+            .execute(pollRequest)
+            .pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }));
+          if (response.status === 401 || response.status === 403) return yield* milestoneRefused;
+          if ((response.status >= 300 && response.status < 400) || response.status >= 500) {
+            return yield* milestoneUnavailable;
+          }
+          const raw = yield* Stream.runFoldEffect(
+            response.stream.pipe(Stream.decodeText),
+            () => "",
+            (text, part) =>
+              text.length + part.length > MAX_MILESTONE_RESPONSE_CHARS
+                ? Effect.fail(milestoneUnavailable)
+                : Effect.succeed(text + part),
+          );
+          const answer = yield* decodeMilestonePoll(
+            responseJson(response.headers["content-type"], raw),
+          );
+          if (answer.error !== undefined) return yield* milestoneRefused;
+          const page = answer.result;
+          if (
+            response.status !== 200 ||
+            page === undefined ||
+            page.events.length > maxEvents ||
+            (page.hasMore && page.events.length === 0) ||
+            (input.cursor === null && page.events.length !== 0) ||
+            (page.events.length !== 0 && input.cursor === page.cursor)
+          ) {
+            return yield* milestoneUnavailable;
+          }
+          const events = yield* Effect.forEach(page.events, (event) =>
+            Effect.gen(function* () {
+              const data = yield* decodeMilestone(event.data);
+              if (
+                !isPeerMilestone(data) ||
+                event.data.environmentId !== target.environmentId ||
+                event.name !== target.name ||
+                event.timestamp !== data.occurredAt ||
+                !milestoneMatches(data, { ...target.filter, types: [target.name] })
+              ) {
+                return yield* milestoneUnavailable;
+              }
+              return {
+                eventId: event.eventId,
+                timestamp: event.timestamp,
+                data: { ...peerMilestonePayload(data), environmentId: target.environmentId },
+              };
+            }),
+          );
+          if (!(yield* resolved.isCurrent.pipe(Effect.orElseSucceed(() => false)))) {
+            return yield* milestoneRefused;
+          }
+          yield* recordLinkExpiry(resolved.link, response.headers);
+          return { ...page, events };
+        },
+        (effect, resolved) =>
+          effect.pipe(
+            Effect.scoped,
+            Effect.timeout(PeerLinks.probeTimeout(resolved.url)),
+            Effect.catchTags({
+              HttpClientError: () => Effect.fail(milestoneUnavailable),
+              SchemaError: () => Effect.fail(milestoneUnavailable),
+              TimeoutError: () => Effect.fail(milestoneUnavailable),
+            }),
+          ),
+      );
+      const page = yield* read(initial, request);
+      return {
+        page,
+        poll: (input: PeerMilestonePollRequest) =>
+          withPollSlot(resolve.pipe(Effect.flatMap((resolved) => read(resolved, input)))),
+      };
+    },
+    withPollSlot,
+  );
+
+  return Context.make(PeerMcpClient, PeerMcpClient.of({ call })).pipe(
+    Context.add(PeerMilestoneClient, PeerMilestoneClient.of({ open })),
+  );
 });
 
-export const layer = Layer.effect(PeerMcpClient, make);
+export const layer = Layer.effectContext(make);

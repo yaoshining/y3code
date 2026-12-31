@@ -12,13 +12,16 @@ import {
 import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
 import * as Mac from "effect/crypto/Mac";
 import * as Base64 from "effect/encoding/Base64";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpBody from "effect/http/HttpBody";
@@ -28,6 +31,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
+import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
@@ -37,6 +41,14 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpWebhookTransport from "../mcp/McpWebhookTransport.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import {
+  descriptorOf,
+  layerLinkingEnvironment,
+  linkTo,
+  servePeer,
+} from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as MilestoneHub from "./MilestoneHub.ts";
@@ -123,13 +135,15 @@ type JsonRpcResponse = {
 };
 
 const serve = Effect.gen(function* () {
+  const { getEnvironmentId } = yield* ServerEnvironment.ServerEnvironmentIdentity;
+  const localEnvironmentId = yield* getEnvironmentId;
   const sessions = yield* SessionStore.SessionStore;
   const clientSession = yield* sessions.issue({
     subject: "milestone-events-bot",
     client: { label: "Bot", deviceType: "bot" },
   });
   const clientScope: McpInvocationContext.McpInvocationScope = {
-    environmentId,
+    environmentId: localEnvironmentId,
     requestNamespace: clientSession.sessionId,
     thread: undefined,
     client: { sessionId: clientSession.sessionId, label: "Bot", access: "read-only" },
@@ -178,7 +192,11 @@ const serve = Effect.gen(function* () {
             authenticate: (request) => {
               const token = parseBearerToken(request);
               return Effect.succeed(
-                token === clientToken ? clientScope : token === hostToken ? hostScope : undefined,
+                token === clientToken
+                  ? clientScope
+                  : token === hostToken
+                    ? { ...hostScope, environmentId: localEnvironmentId }
+                    : undefined,
               );
             },
           }),
@@ -191,7 +209,7 @@ const serve = Effect.gen(function* () {
             issue: ({ threadId, providerInstanceId }) =>
               Effect.succeed({
                 config: {
-                  environmentId,
+                  environmentId: localEnvironmentId,
                   threadId,
                   providerSessionId: "provider-session",
                   providerInstanceId,
@@ -201,7 +219,11 @@ const serve = Effect.gen(function* () {
                 },
               }),
             resolve: (presented) =>
-              Effect.succeed(presented === threadToken ? threadScope : undefined),
+              Effect.succeed(
+                presented === threadToken
+                  ? { ...threadScope, environmentId: localEnvironmentId }
+                  : undefined,
+              ),
             touch: () => Effect.void,
             revokeProviderSession: () => Effect.void,
             revokeThread: () => Effect.void,
@@ -216,10 +238,15 @@ const serve = Effect.gen(function* () {
   const post = (
     method: string,
     params: Record<string, unknown>,
-    options: { readonly token?: string; readonly name?: string | null; readonly id?: number } = {},
+    options: {
+      readonly token?: string;
+      readonly name?: string | null;
+      readonly id?: number;
+      readonly http?: HttpClient.HttpClient;
+    } = {},
   ) => {
     const name = options.name === undefined ? params.name : options.name;
-    return http.post("/mcp", {
+    return (options.http ?? http).post("/mcp", {
       headers: {
         accept: "application/json, text/event-stream",
         authorization: `Bearer ${options.token ?? clientToken}`,
@@ -316,26 +343,28 @@ const serve = Effect.gen(function* () {
   };
 });
 
-const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-  getEnvironmentId: Effect.succeed(environmentId),
-});
+const layerTestFor = (id: EnvironmentId) => {
+  const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+    getEnvironmentId: Effect.succeed(id),
+  });
+  const layerSessionStore = SessionStore.layer.pipe(
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(layerEnvironment),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-milestone-events-test-" })),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  return Layer.mergeAll(
+    MilestoneHub.layer,
+    layerEnvironment,
+    layerSessionStore,
+    NodeHttpServer.layerTest,
+    NodeCrypto.layerMac,
+    NodeCrypto.layerDigest,
+  );
+};
 
-const layerSessionStore = SessionStore.layer.pipe(
-  Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(ServerSecretStore.layer),
-  Layer.provide(layerEnvironment),
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-milestone-events-test-" })),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
-
-const layerTest = Layer.mergeAll(
-  MilestoneHub.layer,
-  layerEnvironment,
-  layerSessionStore,
-  NodeHttpServer.layerTest,
-  NodeCrypto.layerMac,
-  NodeCrypto.layerDigest,
-);
+const layerTest = layerTestFor(environmentId);
 
 it.effect("polls from now, then pages forward and says when a cursor fell behind", () =>
   Effect.gen(function* () {
@@ -698,6 +727,277 @@ it.effect("delivers an approval notice before settlement, without the request co
     expect(result.body.timestamp).toBe(occurredAt);
     yield* answer(result, 200);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect(
+  "rejects a wrong event endpoint before verification and delivers only on the selected host",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const peerId = EnvironmentId.make("environment-milestone-events-peer");
+        const hereContext = yield* Layer.build(layerTest);
+        const peerContext = yield* Layer.build(layerTestFor(peerId));
+        const here = yield* serve.pipe(Effect.provideContext(hereContext));
+        const peer = yield* serve.pipe(Effect.provideContext(peerContext));
+        const hereHub = Context.get(hereContext, MilestoneHub.MilestoneHub);
+        const peerHub = Context.get(peerContext, MilestoneHub.MilestoneHub);
+        const threadId = ThreadId.make("thread:exact");
+        const projectId = ProjectId.make("project:exact");
+        const filter = { threadIds: [threadId], projectIds: [projectId] };
+        const targeted = { arguments: { ...filter, environmentId: peerId } };
+
+        const wrongHost = yield* here
+          .call("events/subscribe", here.subscribeParams(targeted))
+          .pipe(Effect.forkChild);
+        expect(
+          yield* Effect.raceFirst(
+            Effect.map(Fiber.join(wrongHost), (response) => ({ answered: response.error })),
+            Effect.map(Queue.take(here.deliveries), (delivery) => ({ posted: delivery.body.type })),
+          ),
+        ).toMatchObject({ answered: { code: -32602 } });
+        expect(
+          (yield* here.call("events/poll", { name: "thread.run_settled", ...targeted })).error,
+        ).toMatchObject({ code: -32602 });
+        const listed = yield* peer.call("events/list", {});
+        for (const name of ["thread.run_settled", "workflow.run_started"]) {
+          expect(listed.result?.events).toContainEqual(
+            expect.objectContaining({
+              name,
+              inputSchema: expect.objectContaining({
+                properties: expect.objectContaining({ environmentId: expect.any(Object) }),
+              }),
+            }),
+          );
+        }
+        const unsigned = yield* peer.post("events/subscribe", peer.subscribeParams(targeted), {
+          token: "not-signed-in",
+        });
+        expect(unsigned.status).toBe(401);
+
+        const defaultFilter = { arguments: filter };
+        const legacy = (yield* here.subscribe(defaultFilter)).response.result!;
+        const pending = yield* peer.subscribe({ ...targeted, name: "thread.needs_input" });
+        const cancelled = yield* peer.call(
+          "events/subscribe",
+          peer.subscribeParams({ ...targeted, name: "thread.input_resolved" }),
+        );
+        const interrupted = yield* peer.call("events/subscribe", peer.subscribeParams(targeted));
+        const requestId = RuntimeRequestId.make("request:exact");
+        const approval = {
+          id: MilestoneId.make("pending:exact"),
+          type: "thread.needs_input",
+          occurredAt: "1970-01-01T00:00:00.000Z",
+          projectId,
+          threadId,
+          parentThreadId: null,
+          actor: { type: "agent" },
+          isSubagentChild: false,
+          requestId,
+          kind: "approval",
+        } as const;
+        const cancelledApproval = {
+          ...approval,
+          id: MilestoneId.make("cancelled:exact"),
+          type: "thread.input_resolved",
+          resolution: "cancelled",
+        } as const;
+        const run = {
+          ...settled("interrupted:exact"),
+          type: "thread.run_settled",
+          runId: RunId.make("run:exact"),
+          projectId,
+          threadId,
+          outcome: "interrupted",
+        } as const;
+        yield* peerHub.publish({
+          ...approval,
+          id: MilestoneId.make("pending:other"),
+          threadId: ThreadId.make("thread:other"),
+        });
+        for (const [event, subscription] of [
+          [approval, pending.response.result],
+          [cancelledApproval, cancelled.result],
+          [run, interrupted.result],
+        ] as const) {
+          expect(subscription?.id).toMatch(/^sub_/);
+          yield* peerHub.publish(event);
+          const delivery = yield* Queue.take(peer.deliveries);
+          expect(delivery.headers["x-mcp-subscription-id"]).toBe(subscription!.id);
+          expect(delivery.body.data).toEqual({ ...event, environmentId: peerId });
+          yield* peer.answer(delivery, 200);
+        }
+        expect(yield* here.poll({ ...defaultFilter, cursor: legacy.cursor })).toMatchObject({
+          ids: [],
+        });
+        yield* peer.revoke;
+        for (let index = 0; index < 3; index++) {
+          const terminated = yield* Queue.take(peer.deliveries);
+          expect(terminated.body).toMatchObject({ type: "terminated", error: { code: -32024 } });
+          yield* peer.answer(terminated, 200);
+        }
+        yield* hereHub.publish(run);
+        const localDelivery = yield* Queue.take(here.deliveries);
+        expect(localDelivery.headers["x-mcp-subscription-id"]).toBe(legacy.id);
+        expect(localDelivery.body.data).toEqual({ ...run, environmentId });
+        yield* here.answer(localDelivery, 200);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layerMac)),
+);
+
+it.effect(
+  "relays the three thread milestones to a local webhook through a read-only peer link",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:remote-events");
+        const projectId = ProjectId.make("project:remote-events");
+        const requestId = RuntimeRequestId.make("request:remote-events");
+        const descriptor = descriptorOf("environment-linked-milestones", "Peer");
+        const peerId = descriptor.environmentId;
+        const capabilities = { ...descriptor.capabilities, linkMilestonePoll: true };
+        const capablePeer = { ...descriptor, capabilities };
+        const linksContext = yield* Layer.build(
+          layerLinkingEnvironment(descriptorOf(environmentId, "Here")),
+        );
+        const peerContext = yield* Layer.build(
+          Layer.mergeAll(
+            NodeHttpServer.layerTest,
+            MilestoneHub.layer,
+            ProjectionStore.layer.pipe(
+              Layer.provide(Layer.merge(SqlitePersistence.layerMemory, NodeCrypto.layerDigest)),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        );
+        const hub = Context.get(peerContext, MilestoneHub.MilestoneHub);
+        const projections = Context.get(peerContext, ProjectionStore.ProjectionStoreV2);
+        const thread = makeThread(threadId, yield* DateTime.now, { projectId });
+        yield* projections.apply(threadCreatedEvent("linked-milestones-thread", thread));
+        const peer = yield* servePeer(
+          capablePeer,
+          McpHttpServer.layerMilestoneEvents.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+                  getEnvironmentId: Effect.succeed(peerId),
+                }),
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
+                NodeCrypto.layerMac,
+                NodeCrypto.layerDigest,
+              ),
+            ),
+            Layer.provide(Layer.succeedContext(linksContext)),
+          ),
+        ).pipe(Effect.provideContext(peerContext));
+        const links = Context.get(linksContext, PeerLinks.PeerLinks);
+        yield* linkTo(links, peer, "read-only");
+        const hereContext = yield* Layer.build(layerTest);
+        const here = yield* serve.pipe(
+          Effect.provideContext(Context.merge(linksContext, hereContext)),
+        );
+        const args = { environmentId: peerId, threadIds: [threadId], projectIds: [projectId] };
+        const run = {
+          ...settled("remote-run"),
+          type: "thread.run_settled",
+          runId: RunId.make("run:remote-events"),
+          threadId,
+          projectId,
+          outcome: "interrupted",
+        } as const;
+        const needsInput = {
+          id: MilestoneId.make("remote-approval"),
+          type: "thread.needs_input",
+          occurredAt: run.occurredAt,
+          projectId,
+          threadId,
+          parentThreadId: null,
+          actor: { type: "agent" },
+          requestId,
+          kind: "approval",
+          isSubagentChild: false,
+        } as const;
+        const inputResolved = {
+          ...needsInput,
+          id: MilestoneId.make("remote-cancelled"),
+          type: "thread.input_resolved",
+          resolution: "cancelled",
+        } as const;
+        const poll = (args: Record<string, unknown>, cursor: string | null = null) =>
+          here.call("events/poll", { name: run.type, arguments: args, cursor });
+        const start = yield* poll(args);
+        expect(start.error).toBeUndefined();
+        expect(start.result).toMatchObject({ events: [], cursor: expect.any(String) });
+        const localFilter = { threadIds: [threadId] };
+        const localCursor = (yield* poll(localFilter)).result!.cursor as string;
+        yield* Ref.set(peer.descriptor, descriptor);
+        expect((yield* poll(args)).error?.code).toBe(-32602);
+        yield* Ref.set(peer.descriptor, capablePeer);
+        expect((yield* poll({ environmentId: peerId, projectIds: [projectId] })).error?.code).toBe(
+          -32602,
+        );
+        expect((yield* poll({ ...args, environmentId: "unknown-environment" })).error?.code).toBe(
+          -32024,
+        );
+        expect((yield* poll({ ...args, threadIds: ["unknown-thread"] })).error?.code).toBe(-32024);
+        expect((yield* poll({ ...args, projectIds: ["other-project"] })).error?.code).toBe(-32024);
+        expect(
+          (yield* poll(args, `peer:${JSON.stringify([environmentId, "0.0"])}`)).error?.code,
+        ).toBe(-32602);
+        const cursor = start.result!.cursor as string;
+        expect((yield* poll({ threadIds: [threadId] }, cursor)).error?.code).toBe(-32602);
+        const linkCaller = {
+          token: (yield* links.resolve(peerId)).token,
+          http: Context.get(peerContext, HttpClient.HttpClient),
+        };
+        for (const arguments_ of [{ ...args, environmentId }, { threadIds: [threadId] }]) {
+          const denied = yield* here.call(
+            "events/poll",
+            { name: run.type, arguments: arguments_ },
+            linkCaller,
+          );
+          expect(denied.error?.code).toBe(-32024);
+        }
+
+        yield* hub.publish({
+          ...needsInput,
+          id: MilestoneId.make("unrelated-approval"),
+          threadId: ThreadId.make("thread:unrelated"),
+        });
+        // Start each exact filter from the same peer cursor. The interrupted run arrives live.
+        for (const [index, event] of [needsInput, inputResolved, run].entries()) {
+          const live = event.type === run.type;
+          const publish = hub.publish({
+            ...event,
+            actor: { ...event.actor, label: "private label" },
+          });
+          if (!live) yield* publish;
+          const params = { name: event.type, arguments: args, cursor };
+          const subscribed =
+            index === 0
+              ? (yield* here.subscribe(params)).response
+              : yield* here.call("events/subscribe", here.subscribeParams(params));
+          expect(subscribed.result?.id).toMatch(/^sub_/);
+          if (live) {
+            yield* publish;
+            yield* TestClock.adjust("3 seconds");
+          }
+          const delivery = yield* Queue.take(here.deliveries);
+          expect(delivery.headers["x-mcp-subscription-id"]).toBe(subscribed.result!.id);
+          expect(delivery.body.data).toEqual({ ...event, environmentId: peerId });
+          yield* here.answer(delivery, 200);
+        }
+        expect((yield* poll(localFilter, localCursor)).result?.events).toEqual([]);
+
+        const [session] = yield* peer.linkedSessions;
+        expect(session).toBeDefined();
+        yield* peer.auth.revokeSession(session!.sessionId);
+        expect((yield* poll(args, cursor)).error?.code).toBe(-32024);
+        yield* TestClock.adjust("3 seconds");
+        const ended = yield* Queue.take(here.deliveries);
+        expect(ended.body).toMatchObject({ type: "terminated", error: { code: -32024 } });
+        yield* here.answer(ended, 200);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layerMac)),
 );
 
 it.effect("ends a webhook subscription with terminated when the client's session is revoked", () =>

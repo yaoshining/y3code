@@ -96,6 +96,8 @@ export interface ResolvedPeerLink {
   readonly token: string;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
+  /** Whether the exact grant resolved here has not since been removed or replaced. */
+  readonly isCurrent: Effect.Effect<boolean, PeerLinkError>;
 }
 
 /**
@@ -850,11 +852,17 @@ const make = Effect.gen(function* () {
           message: `${link.label} runs a Y3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
         });
       }
+      const secretName = row.value.secret_name;
       return {
         link: yield* withLabel(link, peer.label),
         url,
         token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
+        isCurrent: readRow(environmentId).pipe(
+          Effect.map((latest) =>
+            Option.exists(latest, (current) => current.secret_name === secretName),
+          ),
+        ),
       };
     },
   );

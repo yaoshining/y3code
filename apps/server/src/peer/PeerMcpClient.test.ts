@@ -77,6 +77,7 @@ const layerFixedPeerLink = (
           url: "https://peer.example",
           token: "fixture",
           capabilities: box.capabilities,
+          isCurrent: Effect.succeed(true),
         }),
       recordOutcome: () => Effect.void,
       recordExpiry: () => Effect.void,
