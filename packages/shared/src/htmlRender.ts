@@ -296,11 +296,11 @@ export const HTML_RENDER_THEME_GUIDE = [
 ].join(" ");
 
 export const HTML_RENDER_LAYOUT_GUIDE = [
-  `Frame width is reply width (${HTML_RENDER_COLUMN_WIDTH}px desktop, ~360px phones), on the thread background.`,
-  "Leave html, body, and the outer element with no background color, no outer card, border, banner title, or side padding. This wins over any rule that sets a page background.",
-  "T3 adds an overridable 8px html gutter for selection rings and shadows. Use fluid widths; wrap wide tables in overflow-x:auto divs.",
-  "A box that needs its own background gets 16px padding and var(--radius) corners. Give charts fixed pixel heights.",
-  "Let content set height; vh or height:100% on html/body is rejected or loops.",
+  `Reply-width frame (${HTML_RENDER_COLUMN_WIDTH}px desktop, ~360px phones) on the thread background.`,
+  "Keep html, body and outer element transparent: no outer card, border, banner title or side padding. Overrides page background rules.",
+  "Overridable 8px html gutter for selection rings/shadows. Use fluid widths; wrap wide tables in overflow-x:auto divs.",
+  "Boxes with their own background: 16px padding, var(--radius) corners. Fixed px heights for charts.",
+  "Size to content: vh or height:100% on html/body fails or loops.",
 ].join(" ");
 
 export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
