@@ -27,7 +27,6 @@ import {
   sendMessage,
 } from "../../state/threads.ts";
 import { buildIntentCatalog, type IntentCatalogSource } from "./intentCatalog.ts";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 const CATALOG_PUBLISH_DELAY_MS = 1_000;
 

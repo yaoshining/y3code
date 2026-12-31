@@ -1,5 +1,4 @@
 import {
-  type UsageSourceKind,
   usageSourceId,
   usageSourceKindLabel,
   usageSourceName,

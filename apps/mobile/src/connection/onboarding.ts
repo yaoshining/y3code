@@ -1,6 +1,6 @@
 import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,

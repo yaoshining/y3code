@@ -43,6 +43,9 @@
     "@effect/platform-node": "catalog:",
     "@effect/platform-node-shared": "catalog:",
     "@ff-labs/fff-node": "0.11.0",
+    "@github/copilot-sdk": "1.0.34",
+    "@microsoft/copilot-sdk": "2.0.16",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@muse-code/sdk": "1.4.6",
     "@t3tools/issue-tracker-jira": "workspace:*",
     "@t3tools/issue-tracker-linear": "workspace:*",
@@ -79,6 +82,7 @@
     "onnxruntime-node": "1.31.1",
     "playwright-core": "1.64.1",
     "proper-lockfile": "4.1.2",
+    "sharp": "0.35.5",
     "smol-toml": "1.9.1",
     "speech-rule-engine": "4.1.5",
     "stream-chain": "^4.2.5",
@@ -89,11 +93,7 @@
     "undici": "catalog:",
     "yaml": "catalog:",
     "yauzl": "^3.4.0",
-    "zod": "^4.6.5",
-    "@github/copilot-sdk": "1.0.34",
-    "@microsoft/copilot-sdk": "2.0.4",
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "sharp": "0.35.5"
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@effect/graphql-generator": "catalog:",

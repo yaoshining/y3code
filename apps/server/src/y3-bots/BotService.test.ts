@@ -6,7 +6,10 @@ import { BotMcpStdioTransport } from "../mcp/BotMcpStdioTransport.ts";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { detachedAcpGroupExited } from "../process/agentScope.ts";
-import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
@@ -113,11 +116,18 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
-import { HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpServer from "effect/http/HttpServer";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
-import { RpcClient, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as RpcServer from "effect/rpc/RpcServer";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -1374,7 +1384,7 @@ it.effect("upgrades live v9 chat children and preserves their cascade targets", 
       yield* BotStore.migrate();
       expect(
         yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version DESC LIMIT 1`,
-      ).toEqual([{ version: 23 }]);
+      ).toEqual([{ version: 24 }]);
       const plan = yield* sql<{ detail: string }>`EXPLAIN QUERY PLAN
         SELECT status, COALESCE(result_summary, error_message, status) AS summary,
           COALESCE(finished_at, updated_at) AS at FROM y3_bot_runs

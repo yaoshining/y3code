@@ -6,19 +6,39 @@ import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { Spinner } from "~/components/ui/spinner";
 import { ArchiveIcon, ArchiveX, CheckCheckIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { presentThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  presentThreadShell,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search";
-import { foldSearchQuery, projectSearchPathTerm, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
-import { type AtomCommandResult, isAtomCommandInterrupted, settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  foldSearchQuery,
+  projectSearchPathTerm,
+  scoreThreadSearch,
+} from "@t3tools/shared/paletteSearch";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { readLocalApi } from "../../localApi";
-import { useArchivedThreadSnapshots, subscribeArchivedThreads } from "../../lib/archivedThreadsState";
+import {
+  useArchivedThreadSnapshots,
+  subscribeArchivedThreads,
+} from "../../lib/archivedThreadsState";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { SettingsPageContainer, SettingsRow, SettingsSearchTarget, SettingsSection } from "./settingsLayout";
+import {
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSearchTarget,
+  SettingsSection,
+} from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../PageEmptyState";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -29,7 +49,15 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { textDirection } from "~/textDirection";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import { applyGenericThreadDeletePolicy, genericThreadDeleteBlockLabel, readGenericThreadDeleteBlock, retryBotDeleteCheck, retryBotDeleteCheckLabel, subscribeGenericThreadDeleteBlock, useGenericThreadDeleteBlock } from "../../y3-bots/state";
+import {
+  applyGenericThreadDeletePolicy,
+  genericThreadDeleteBlockLabel,
+  readGenericThreadDeleteBlock,
+  retryBotDeleteCheck,
+  retryBotDeleteCheckLabel,
+  subscribeGenericThreadDeleteBlock,
+  useGenericThreadDeleteBlock,
+} from "../../y3-bots/state";
 
 const ARCHIVE_ACTIONS = [
   {

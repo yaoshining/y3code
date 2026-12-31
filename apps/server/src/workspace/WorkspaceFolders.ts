@@ -17,8 +17,19 @@ import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { PROJECT_TRACKED_FOLDERS_MAX, type ProjectTrackedFolder } from "@t3tools/contracts/project";
-import { T3_PROJECT_FILE_NAME, LEGACY_T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
-import { type TaskFolder, type WorkspaceFolder, type WorkspaceListFoldersInput, type WorkspaceListFoldersResult, type WorkspaceScanFoldersInput, type WorkspaceScanFoldersResult, WorkspaceFoldersError } from "@t3tools/contracts/workspaceFolders";
+import {
+  T3_PROJECT_FILE_NAME,
+  LEGACY_T3_PROJECT_FILE_NAME,
+} from "@t3tools/contracts/t3ProjectFile";
+import {
+  type TaskFolder,
+  type WorkspaceFolder,
+  type WorkspaceListFoldersInput,
+  type WorkspaceListFoldersResult,
+  type WorkspaceScanFoldersInput,
+  type WorkspaceScanFoldersResult,
+  WorkspaceFoldersError,
+} from "@t3tools/contracts/workspaceFolders";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";

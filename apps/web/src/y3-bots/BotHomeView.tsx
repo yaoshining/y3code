@@ -24,7 +24,7 @@ import type { BotId } from "@t3tools/contracts/botIds";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { narrowerBotCeiling as narrowCeiling } from "@t3tools/y3-bots/permissions";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   ArrowLeftIcon,

@@ -9,7 +9,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as Path from "effect/Path";
-import { ExitCode } from "effect/process/ChildProcessSpawner";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { ProcessRunner } from "../processRunner.ts";
 import {
@@ -28,7 +28,7 @@ const instance = (name: string, running = true) => ({
   isRunning: running ? ("true" as const) : ("false" as const),
 });
 const output = (stdout: string) => ({
-  code: ExitCode(0),
+  code: ChildProcessSpawner.ExitCode(0),
   stdout,
   stderr: "",
   timedOut: false,

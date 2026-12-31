@@ -11,12 +11,21 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as AssetUrlMinter from "./assetUrlMinter.ts";
 import * as ProjectFaviconUrls from "./projectFaviconUrls.ts";
-import type { AssetCreateUrlInput, AssetCreateUrlResult, AssetImageDimensions, AssetResource, BotAvatarAssetResource } from "@t3tools/contracts/assets";
+import type {
+  AssetCreateUrlInput,
+  AssetCreateUrlResult,
+  AssetImageDimensions,
+  AssetResource,
+  BotAvatarAssetResource,
+} from "@t3tools/contracts/assets";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import { mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
-import { getProjectFaviconResourceKey, isProjectFaviconFallbackUrl } from "@t3tools/shared/projectFavicon";
+import {
+  getProjectFaviconResourceKey,
+  isProjectFaviconFallbackUrl,
+} from "@t3tools/shared/projectFavicon";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { ProjectFaviconCache, ProjectFaviconTarget } from "../projectFaviconCache.ts";
 import { resolveAssetUrl } from "./assetUrlMinter.ts";

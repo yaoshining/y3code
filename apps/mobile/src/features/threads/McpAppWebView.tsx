@@ -4,11 +4,30 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import Constants from "expo-constants";
 import { Button } from "../../components/ui/Button";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
-import { type EnvironmentId, type ThreadId, type TurnItemId, CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
-import { makeMcpAppHost, McpAppHostRefusal, mcpAppStyleVariables, mcpResourceBytes, type McpAppCallToolResult, type McpAppHost, type McpAppHostContext } from "@t3tools/client-runtime/mcp-apps";
+import {
+  type EnvironmentId,
+  type ThreadId,
+  type TurnItemId,
+  CommandId,
+  MessageId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  makeMcpAppHost,
+  McpAppHostRefusal,
+  mcpAppStyleVariables,
+  mcpResourceBytes,
+  type McpAppCallToolResult,
+  type McpAppHost,
+  type McpAppHostContext,
+} from "@t3tools/client-runtime/mcp-apps";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { mcpAppAllowAttribute, mcpAppFileName, mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
+import {
+  mcpAppAllowAttribute,
+  mcpAppFileName,
+  mcpAppReferencesEqual,
+  type McpAppReference,
+} from "@t3tools/shared/mcpApp";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { type M, msg, T, useGT, Var, useMessages } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
@@ -25,7 +44,11 @@ import { uuidv4 } from "../../lib/uuid";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 import { useAssetUrlState } from "../../state/assets";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { resolveThreadLink, useEnvironmentPreviewTunnelOff, useThreadShell } from "../../state/entities";
+import {
+  resolveThreadLink,
+  useEnvironmentPreviewTunnelOff,
+  useThreadShell,
+} from "../../state/entities";
 import { mcpAppEnvironment } from "../../state/mcpApps";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -38,7 +61,10 @@ import { mcpAppRelayDocument } from "./mcpAppRelayDocument";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { MCP_APP_INLINE_MAX_HEIGHT, mcpAppInlineHeight } from "./mcpAppSizing";
 import { isBotOriginatedThread } from "@t3tools/client-runtime/state/composer-dispatch";
-import { BOT_HOME_AUTHORIZATION_SYNCING, captureBotHomeSendAuthorization } from "@t3tools/client-runtime/state/y3Bots";
+import {
+  BOT_HOME_AUTHORIZATION_SYNCING,
+  captureBotHomeSendAuthorization,
+} from "@t3tools/client-runtime/state/y3Bots";
 import { y3Bots } from "../../state/server";
 import { composerThreadSourceAtom } from "../../state/threads";
 

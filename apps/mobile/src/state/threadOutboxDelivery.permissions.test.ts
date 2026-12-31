@@ -3,12 +3,24 @@ import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { CommandId, EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { threadOutboxRetryDelayMs, type QueuedThreadMessage, botHomeOutboxFields, decodeQueuedThreadMessage, encodeQueuedThreadMessage } from "./thread-outbox-model";
+import {
+  threadOutboxRetryDelayMs,
+  type QueuedThreadMessage,
+  botHomeOutboxFields,
+  decodeQueuedThreadMessage,
+  encodeQueuedThreadMessage,
+} from "./thread-outbox-model";
 import { usePendingTaskListActions } from "../features/home/usePendingTaskListActions";
 import { appAtomRegistry } from "./atom-registry";
 import { buildPendingNewTasks } from "./pending-new-tasks-model";
@@ -188,16 +200,7 @@ vi.mock("./use-composer-drafts", async () => {
   };
 });
 
-
-
-
-
-
-
-
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
-
-
 
 const message = (overrides: Partial<QueuedThreadMessage> = {}): QueuedThreadMessage => ({
   environmentId: EnvironmentId.make("secondary"),

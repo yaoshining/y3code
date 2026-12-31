@@ -11,10 +11,21 @@ import * as Atom from "effect/reactivity/Atom";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { trimMessageText } from "@t3tools/shared/model";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
-import { errorDisplayMessage, wasBotHomeAuthorizationChanged } from "@t3tools/client-runtime/errors";
+import {
+  errorDisplayMessage,
+  wasBotHomeAuthorizationChanged,
+} from "@t3tools/client-runtime/errors";
 import { isBackgroundWorkRefusal } from "@t3tools/client-runtime/state/thread-execution";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { type AtomCommand, type AtomCommandResult, awaitAtomResult, reportAtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import {
+  type AtomCommand,
+  type AtomCommandResult,
+  awaitAtomResult,
+  reportAtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import { threadFamilyRead, type ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { currentThreadGroup } from "@t3tools/client-runtime/state/thread-groups";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -22,7 +33,10 @@ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-label
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
-import { DEFAULT_PROVIDER_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "@t3tools/contracts/providerPolicy";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+} from "@t3tools/contracts/providerPolicy";
 import { type M, getMessages, msg, select } from "gt-react-native";
 import { createDebugLogger } from "../lib/debugLog";
 import type { DraftComposerAttachment } from "../lib/composerImages";
@@ -30,27 +44,75 @@ import { scopedThreadKey } from "../lib/scopedEntities";
 import { buildProjectThreadStartTurnInput } from "../lib/projectThreadStartTurn";
 import { serializeComposerMessageForServer, uploadedComposerContext } from "../lib/composerContext";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
-import { describeUnavailableModelSelection, isModelSelectionUnavailable } from "../lib/modelOptions";
-import { retainAcknowledgedThreadMessage, forgetAcknowledgedThreadMessage } from "./acknowledged-thread-messages";
+import {
+  describeUnavailableModelSelection,
+  isModelSelectionUnavailable,
+} from "../lib/modelOptions";
+import {
+  retainAcknowledgedThreadMessage,
+  forgetAcknowledgedThreadMessage,
+} from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
-import { clearPendingThreadCreationOutcome, pendingThreadCreationOutcomesAtom, recordPendingThreadCreationOutcome } from "./pending-thread-creation";
+import {
+  clearPendingThreadCreationOutcome,
+  pendingThreadCreationOutcomesAtom,
+  recordPendingThreadCreationOutcome,
+} from "./pending-thread-creation";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment, y3Bots } from "./server";
 import { uploadComposerAttachmentShared } from "./composer-attachment-uploads";
 import { gitEnvironment } from "./git";
 import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
-import { confirmThreadOutboxMessageQueued, threadOutboxManager, threadOutboxRevision, updateThreadOutboxMessage } from "./thread-outbox";
+import {
+  confirmThreadOutboxMessageQueued,
+  threadOutboxManager,
+  threadOutboxRevision,
+  updateThreadOutboxMessage,
+} from "./thread-outbox";
 import { removeThreadOutboxMessage } from "./thread-outbox-removal";
-import { isQueuedThreadCreationSendable, resolveThreadOutboxDeliveryAction, resolveThreadOutboxDispatchStep, resolveThreadOutboxFailureAction, resolveQueuedThreadSettings, shouldRetryThreadOutboxDelivery, threadOutboxRetryDelayMs, type QueuedThreadCreation, type QueuedThreadMessage, type ThreadOutboxCommandStage, type ThreadOutboxFailureAction } from "./thread-outbox-model";
+import {
+  isQueuedThreadCreationSendable,
+  resolveThreadOutboxDeliveryAction,
+  resolveThreadOutboxDispatchStep,
+  resolveThreadOutboxFailureAction,
+  resolveQueuedThreadSettings,
+  shouldRetryThreadOutboxDelivery,
+  threadOutboxRetryDelayMs,
+  type QueuedThreadCreation,
+  type QueuedThreadMessage,
+  type ThreadOutboxCommandStage,
+  type ThreadOutboxFailureAction,
+} from "./thread-outbox-model";
 import { environmentThreadShells, threadEnvironment, threadFamilies } from "./threads";
-import { appendComposerDraftAttachments, clearComposerDraft, composerDraftsAtom, flushComposerDrafts, type ComposerDraft, getComposerDraftSnapshot, mergeComposerDraftContent, replaceComposerDraftAttachments, removeDeliveredCloudQueuedMessage, undoComposerDraftMerge, updateComposerDraftSettings, waitForComposerDraftsLoaded } from "./use-composer-drafts";
-import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom, retryingQueuedMessageIdsAtom, threadOutboxShellStatusesAtom } from "./use-thread-outbox";
+import {
+  appendComposerDraftAttachments,
+  clearComposerDraft,
+  composerDraftsAtom,
+  flushComposerDrafts,
+  type ComposerDraft,
+  getComposerDraftSnapshot,
+  mergeComposerDraftContent,
+  replaceComposerDraftAttachments,
+  removeDeliveredCloudQueuedMessage,
+  undoComposerDraftMerge,
+  updateComposerDraftSettings,
+  waitForComposerDraftsLoaded,
+} from "./use-composer-drafts";
+import {
+  dispatchingQueuedMessageIdsAtom,
+  editingQueuedMessageIdsAtom,
+  retryingQueuedMessageIdsAtom,
+  threadOutboxShellStatusesAtom,
+} from "./use-thread-outbox";
 import { clearThreadComposerError, setThreadComposerError } from "./thread-composer-error";
 import { workspaceConnections } from "./workspace";
 import { BOT_HOME_AUTHORIZATION_CHANGED } from "@t3tools/client-runtime/state/y3Bots";
-import { hasBotExecutionAuthority, isBotOriginatedThread } from "@t3tools/client-runtime/state/composer-dispatch";
+import {
+  hasBotExecutionAuthority,
+  isBotOriginatedThread,
+} from "@t3tools/client-runtime/state/composer-dispatch";
 
 const threadOutboxDebug = createDebugLogger("thread-outbox");
 

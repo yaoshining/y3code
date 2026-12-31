@@ -1,5 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Cause from "effect/Cause";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";

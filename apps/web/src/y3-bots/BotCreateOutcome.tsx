@@ -12,7 +12,7 @@ import type {
 import type { BotId } from "@t3tools/contracts/botIds";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AlertAction, AlertDescription } from "../components/ui/alert";

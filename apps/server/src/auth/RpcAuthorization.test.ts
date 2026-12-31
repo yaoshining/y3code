@@ -3,8 +3,29 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as RpcAuthorization from "./RpcAuthorization.ts";
-import { AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope, AuthFilesystemReadScope, AuthProvidersManageScope, AuthSettingsWriteScope, AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthSourceControlWriteScope, AuthTerminalReadScope, AuthTerminalOperateScope, mcpClientScopes } from "@t3tools/contracts/auth";
-import { EnvironmentId, ProjectId, ThreadId, TurnItemId, CommandId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  AuthEnvironmentMaintainScope,
+  AuthDiagnosticsReadScope,
+  AuthFilesystemReadScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+  AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSourceControlWriteScope,
+  AuthTerminalReadScope,
+  AuthTerminalOperateScope,
+  mcpClientScopes,
+} from "@t3tools/contracts/auth";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  TurnItemId,
+  CommandId,
+  MessageId,
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -13,7 +34,11 @@ import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "@effect/vitest";
 import { projectCommandsForScopes } from "../ws.ts";
-import { RPC_REQUIRED_SCOPES, requiredScopeForRpcMethod, requiredScopeForDeviceList } from "./RpcAuthorization.ts";
+import {
+  RPC_REQUIRED_SCOPES,
+  requiredScopeForRpcMethod,
+  requiredScopeForDeviceList,
+} from "./RpcAuthorization.ts";
 import { BotId } from "@t3tools/contracts/botIds";
 import { BotChatId, Y3_BOTS_WS_METHODS, Y3BotsError } from "@t3tools/contracts/y3Bots";
 

@@ -26,16 +26,33 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { CommandId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
-import { PROJECT_TRACKED_FOLDERS_MAX, type Project, type ProjectCreatePayload, type ProjectTrackedFolder, type ProjectUpdatePayload, type ProjectSnapshot } from "@t3tools/contracts/project";
+import {
+  PROJECT_TRACKED_FOLDERS_MAX,
+  type Project,
+  type ProjectCreatePayload,
+  type ProjectTrackedFolder,
+  type ProjectUpdatePayload,
+  type ProjectSnapshot,
+} from "@t3tools/contracts/project";
 import { isWslSharePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { withCommandMetrics } from "../observability/Metrics.ts";
-import { decodeProjectCommandRejection, encodeProjectCommandRejection, planProjectCommand, type ProjectCommand } from "../orchestration-v2/ProjectCommands.ts";
+import {
+  decodeProjectCommandRejection,
+  encodeProjectCommandRejection,
+  planProjectCommand,
+  type ProjectCommand,
+} from "../orchestration-v2/ProjectCommands.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
-import { discoverFolders, mergeProjectFolders, projectFolders, sameProjectFolders } from "../workspace/WorkspaceFolders.ts";
+import {
+  discoverFolders,
+  mergeProjectFolders,
+  projectFolders,
+  sameProjectFolders,
+} from "../workspace/WorkspaceFolders.ts";
 import { isBotBackingProjectId } from "@t3tools/contracts/y3Bots";
 
 export interface ProjectCreateInput extends ProjectCreatePayload {

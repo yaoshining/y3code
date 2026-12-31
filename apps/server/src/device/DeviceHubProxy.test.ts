@@ -22,8 +22,17 @@ import * as DeviceService from "./DeviceService.ts";
 import * as Stream from "effect/Stream";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { expect, it } from "@effect/vitest";
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
-import { DeviceHostId, DeviceId, LOCAL_DEVICE_HOST_ID, HARMONY_DEVICE_VIDEO_PATH } from "@t3tools/contracts/device";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
+import {
+  DeviceHostId,
+  DeviceId,
+  LOCAL_DEVICE_HOST_ID,
+  HARMONY_DEVICE_VIDEO_PATH,
+} from "@t3tools/contracts/device";
 
 const pngChunk = (type: string, length: number) => [
   (length >>> 24) & 0xff,

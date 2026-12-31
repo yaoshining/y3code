@@ -107,7 +107,7 @@ export class PullRequestThreadRequiredError extends Schema.TaggedError<PullReque
         : "Pass threadId explicitly for calls to a linked environment.";
     }
     return this.acceptsThreadId === false
-      ? "This tool requires a T3 thread: this MCP client is not running inside one."
+      ? "This tool requires a Y3 Code thread: this MCP client is not running inside one."
       : "Pass threadId: this MCP client is not running inside a Y3 Code thread.";
   }
 }

@@ -6,8 +6,16 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { ProviderAdapterCapabilitiesError, ProviderAdapterOpenSessionError, ProviderAdapter, type ProviderAdapterError } from "./ProviderAdapter.ts";
-import type { ProviderSelectionTransitionInput, ProviderSelectionTransitionPlan } from "./selectionTransition.ts";
+import {
+  ProviderAdapterCapabilitiesError,
+  ProviderAdapterOpenSessionError,
+  ProviderAdapter,
+  type ProviderAdapterError,
+} from "./ProviderAdapter.ts";
+import type {
+  ProviderSelectionTransitionInput,
+  ProviderSelectionTransitionPlan,
+} from "./selectionTransition.ts";
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 
 const isTextGenerationError = Schema.is(TextGenerationError);

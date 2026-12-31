@@ -8,7 +8,12 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { DeviceBootError, DeviceOperationError, type DeviceHostId, StreamingDevicePlatform } from "@t3tools/contracts/device";
+import {
+  DeviceBootError,
+  DeviceOperationError,
+  type DeviceHostId,
+  StreamingDevicePlatform,
+} from "@t3tools/contracts/device";
 import type { DeviceHostReady, DeviceOperations, HostDevice } from "./DeviceHost.ts";
 
 const BOOT_TIMEOUT = Duration.minutes(3);

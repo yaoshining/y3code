@@ -1,6 +1,10 @@
 /** Sets an existing thread's pick on the thread, so any next turn runs on it. */
 import * as Dialog from "../components/ui/Dialog";
-import { isAtomCommandInterrupted, runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -11,7 +15,10 @@ import { appAtomRegistry } from "./atom-registry";
 import { activeComposerDraftKey, getQueuedRunEdit, isQueuedRunEditSaving } from "./queued-run-edit";
 import { readEnvironmentScope } from "./session";
 import { threadEnvironment, composerThreadSourceAtom } from "./threads";
-import { releaseComposerDraftModelSelection, updateComposerDraftSettings } from "./use-composer-drafts";
+import {
+  releaseComposerDraftModelSelection,
+  updateComposerDraftSettings,
+} from "./use-composer-drafts";
 import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
 
 export function selectThreadModel(

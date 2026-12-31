@@ -1,7 +1,10 @@
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
-import { resolveSelectableProviderInstanceEntry, type ProviderInstanceEntry } from "../../providerInstances";
+import {
+  resolveSelectableProviderInstanceEntry,
+  type ProviderInstanceEntry,
+} from "../../providerInstances";
 import { resolveProviderSlashCommandsForCwd } from "@t3tools/client-runtime/providerSkills";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 

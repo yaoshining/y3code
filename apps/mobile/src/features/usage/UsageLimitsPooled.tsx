@@ -4,8 +4,22 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { providerClients, quotaProviderBrand } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { collectHttpQuotaSources, displayLimitWindows, paceRemainingPercent, remainingPercent, usageLimitDisplayPercent, type LimitAccount, type LimitPoolWindow, collectDashboardLimitPools, quotaAccountBrand } from "@t3tools/shared/usageLimits";
-import { collectExternalUsageLinks, collectLimitNotices, cursorUsageWindowDetails } from "@t3tools/shared/usageLimitsCopy";
+import {
+  collectHttpQuotaSources,
+  displayLimitWindows,
+  paceRemainingPercent,
+  remainingPercent,
+  usageLimitDisplayPercent,
+  type LimitAccount,
+  type LimitPoolWindow,
+  collectDashboardLimitPools,
+  quotaAccountBrand,
+} from "@t3tools/shared/usageLimits";
+import {
+  collectExternalUsageLinks,
+  collectLimitNotices,
+  cursorUsageWindowDetails,
+} from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { type ReactNode, use, useId, useState } from "react";
 import { Pressable, View } from "react-native";

@@ -250,6 +250,7 @@ function isMcpToolError(result: unknown): boolean {
   );
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Pi's standalone extension has no Effect runtime.
 class McpSessionExpired extends Error {}
 
 type McpConnection = { sessionId?: string };
@@ -289,7 +290,12 @@ function createMcpClient(endpoint: string, token: string, gateway = false) {
     });
     const body = await response.text();
     if (!response.ok) {
-      if (gateway && method === "tools/call" && sessionId !== undefined && response.status === 404) {
+      if (
+        gateway &&
+        method === "tools/call" &&
+        sessionId !== undefined &&
+        response.status === 404
+      ) {
         // A late 404 from a parallel call must not discard a replacement session.
         if (active === connection && active?.sessionId === sessionId) connection = undefined;
         throw new McpSessionExpired("MCP session expired");
@@ -373,10 +379,15 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   pi.on("before_agent_start", (_event, ctx) => {
     if (projectTrustChecked) return;
     projectTrustChecked = true;
-    if (ctx.isProjectTrusted() || process.argv.some((arg) => arg === "--no-approve" || arg === "-na")) return;
-    const message = env(piMcpConfig.PROVIDER_FAMILY_ENV) === "codey"
-      ? `Codey did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for ${ctx.cwd} because the folder is not trusted. To trust this folder, open the configured Codey binary there with the same agent directory (~/.codey/agent by default, or CODEY_CODING_AGENT_DIR if set), choose Trust for this folder in /trust, then start a new Y3 Code thread in this worktree.`
-      : `Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for ${ctx.cwd} because the folder is not trusted. To load them, run the configured Pi binary there with the same PI_CODING_AGENT_DIR (if set), trust the folder or its parent with /trust, then start a new thread in that same worktree. To trust every project, add --approve to Pi's launch arguments in Y3 Code settings; to keep them off without this notice, add --no-approve.`;
+    if (
+      ctx.isProjectTrusted() ||
+      process.argv.some((arg) => arg === "--no-approve" || arg === "-na")
+    )
+      return;
+    const message =
+      env(piMcpConfig.PROVIDER_FAMILY_ENV) === "codey"
+        ? `Codey did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for ${ctx.cwd} because the folder is not trusted. To trust this folder, open the configured Codey binary there with the same agent directory (~/.codey/agent by default, or CODEY_CODING_AGENT_DIR if set), choose Trust for this folder in /trust, then start a new Y3 Code thread in this worktree.`
+        : `Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for ${ctx.cwd} because the folder is not trusted. To load them, run the configured Pi binary there with the same PI_CODING_AGENT_DIR (if set), trust the folder or its parent with /trust, then start a new thread in that same worktree. To trust every project, add --approve to Pi's launch arguments in Y3 Code settings; to keep them off without this notice, add --no-approve.`;
     ctx.ui.notify(message, "warning");
   });
 
@@ -633,12 +644,23 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   const isBuiltinTaskList = () =>
     env(piMcpConfig.TASK_LIST_ENV) === "1" &&
     typeof pi.getAllTools === "function" &&
-    pi.getAllTools().some((tool) => tool.name === taskListTool &&
-      (tool.sourceInfo?.path === taskListSource || tool.sourceInfo?.path === "<" + taskListSource + ">"));
+    pi
+      .getAllTools()
+      .some(
+        (tool) =>
+          tool.name === taskListTool &&
+          (tool.sourceInfo?.path === taskListSource ||
+            tool.sourceInfo?.path === "<" + taskListSource + ">"),
+      );
 
   pi.on("tool_result", (event) => {
-    if (env(piMcpConfig.TASK_LIST_ENV) !== "1" ||
-      event.toolName !== taskListTool || event.isError || event.parentToolCallId !== undefined) return;
+    if (
+      env(piMcpConfig.TASK_LIST_ENV) !== "1" ||
+      event.toolName !== taskListTool ||
+      event.isError ||
+      event.parentToolCallId !== undefined
+    )
+      return;
     const details = event.details;
     if (details === null || typeof details !== "object" || Array.isArray(details)) return;
     const { [taskListSourceField]: _previous, ...rest } = details as Record<string, unknown>;
@@ -710,7 +732,12 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   // A private card is the only safe way to ask for a secret. Keep its exact
   // schema visible on every turn, including retries, without relying on search.
   const secretRequestName = "request_secret";
-  const directTools = new Set(["orchestrator_capabilities", "delegate_task", "task_status", secretRequestName]);
+  const directTools = new Set([
+    "orchestrator_capabilities",
+    "delegate_task",
+    "task_status",
+    secretRequestName,
+  ]);
   const ALIAS_PREFIX = "mcp__t3_code__";
   let deferOptionalTools = supportsExposure;
   const isDeferred = (name: string) => deferOptionalTools && !directTools.has(name);
@@ -825,8 +852,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     try {
       const value: unknown = JSON.parse(env(piMcpConfig.GATEWAY_SERVERS_ENV) ?? "[]");
       return Array.isArray(value)
-        ? [...new Set(value.filter((name): name is string =>
-            typeof name === "string" && /^[a-z][a-z0-9_-]{0,47}$/.test(name)))]
+        ? [
+            ...new Set(
+              value.filter(
+                (name): name is string =>
+                  typeof name === "string" && /^[a-z][a-z0-9_-]{0,47}$/.test(name),
+              ),
+            ),
+          ]
         : [];
     } catch {
       return [];
@@ -834,24 +867,30 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   })();
   // A slow or broken upstream must not prevent the other servers or the Y3
   // orchestration tools from being registered. Keep raw errors out of notices.
-  const gatewayCatalogs = await Promise.all(gatewayNames.map(async (server) => {
-    const gateway = createMcpClient(endpoint + "/up/" + server, token, true);
-    try {
-      const signal = AbortSignal.timeout(5_000);
-      await gateway.connect(signal);
-      return { server, gateway, tools: await gateway.listTools(signal) };
-    } catch {
-      unavailableGatewayServers.add(server);
-      return undefined;
-    }
-  }));
+  const gatewayCatalogs = await Promise.all(
+    gatewayNames.map(async (server) => {
+      const gateway = createMcpClient(endpoint + "/up/" + server, token, true);
+      try {
+        const signal = AbortSignal.timeout(5_000);
+        await gateway.connect(signal);
+        return { server, gateway, tools: await gateway.listTools(signal) };
+      } catch {
+        unavailableGatewayServers.add(server);
+        return undefined;
+      }
+    }),
+  );
   for (const entry of gatewayCatalogs) {
     if (entry === undefined) continue;
     const { server, gateway, tools } = entry;
     for (const tool of tools) {
       if (typeof tool?.name !== "string" || tool.name.length === 0) continue;
-      const slug = (name: string, length: number) => name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, length);
-      const hash = NodeCrypto.createHash("sha256").update(JSON.stringify([server, tool.name])).digest("hex").slice(0, 12);
+      const slug = (name: string, length: number) =>
+        name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, length);
+      const hash = NodeCrypto.createHash("sha256")
+        .update(JSON.stringify([server, tool.name]))
+        .digest("hex")
+        .slice(0, 12);
       const name = "mcp__y3_" + slug(server, 16) + "__" + slug(tool.name, 24) + "_" + hash;
       // Do not trust third-party readOnlyHint to bypass Y3's approval hook.
       pi.registerTool({
@@ -862,7 +901,11 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
         ...(supportsExposure ? { outputSchema: mcpOutputSchema(tool) } : {}),
         async execute(_toolCallId, params, signal) {
           try {
-            const result = await gateway.callTool(tool.name, (params ?? {}) as Record<string, unknown>, signal);
+            const result = await gateway.callTool(
+              tool.name,
+              (params ?? {}) as Record<string, unknown>,
+              signal,
+            );
             return {
               content: mcpModelContent(result),
               structuredContent: mcpScriptResult(result ?? null),
@@ -872,7 +915,15 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
           } catch (error) {
             if (signal?.aborted) throw error;
             return {
-              content: [{ type: "text", text: "Y3 MCP call failed for " + server + ". Check Settings → Tools and reopen the session if the server changed." }],
+              content: [
+                {
+                  type: "text",
+                  text:
+                    "Y3 MCP call failed for " +
+                    server +
+                    ". Check Settings → Tools and reopen the session if the server changed.",
+                },
+              ],
               details: { server, tool: tool.name },
               isError: true,
             };
@@ -897,9 +948,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     const required = [
       ...(hasToolSearch ? ["tool_search"] : []),
       ...catalog.flatMap((tool) =>
-        eagerSchemas || tool.name === secretRequestName
-          ? ["mcp__t3-code__" + tool.name]
-          : [],
+        eagerSchemas || tool.name === secretRequestName ? ["mcp__t3-code__" + tool.name] : [],
       ),
     ];
     const current = pi.getActiveTools();
@@ -965,7 +1014,12 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     }
     if (!showedGatewayNotice && unavailableGatewayServers.size > 0) {
       showedGatewayNotice = true;
-      ctx.ui.notify("Y3 MCP unavailable: " + [...unavailableGatewayServers].join(", ") + ". Check Settings → Tools and reopen the session.", "warning");
+      ctx.ui.notify(
+        "Y3 MCP unavailable: " +
+          [...unavailableGatewayServers].join(", ") +
+          ". Check Settings → Tools and reopen the session.",
+        "warning",
+      );
     }
     reconcileDiscovery(ctx);
     const orchestration = pi.getActiveTools().includes("subagent")

@@ -71,6 +71,7 @@ import {
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
+  answerEnvironmentRpc,
   answerRpc,
   dispatchedCommands,
   installFakeEnvironment,
@@ -315,22 +316,27 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
   });
   let busy = other;
   let reading: Promise<unknown> = Promise.resolve();
-  using _resources = answerRpc(WS_METHODS.serverGetHostResources, (_input, environmentId) =>
-    Effect.promise(() => reading).pipe(
-      Effect.as({
-        sampledAt: 0,
-        cpuUtilization: environmentId === busy ? 0.9 : 0.1,
-        cpuCount: 8,
-        availableMemoryBytes: 8_000,
-        totalMemoryBytes: 16_000,
-      }),
-    ),
+  using _resources = answerEnvironmentRpc(
+    WS_METHODS.serverGetHostResources,
+    (_input, environmentId) =>
+      Effect.promise(() => reading).pipe(
+        Effect.as({
+          sampledAt: 0,
+          cpuUtilization: environmentId === busy ? 0.9 : 0.1,
+          cpuCount: 8,
+          availableMemoryBytes: 8_000,
+          totalMemoryBytes: 16_000,
+        }),
+      ),
   );
   const launchedOn: EnvironmentId[] = [];
-  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (_input, environmentId) => {
-    launchedOn.push(environmentId);
-    return Effect.never;
-  });
+  using _launch = answerEnvironmentRpc(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    (_input, environmentId) => {
+      launchedOn.push(environmentId);
+      return Effect.never;
+    },
+  );
   const draftId = DraftId.make("draft-auto-moves");
   useComposerDraftStore
     .getState()
@@ -406,7 +412,7 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
     const listRefs = vi.fn((_input: never, _environmentId: EnvironmentId) =>
       Effect.promise(() => loaded.promise).pipe(Effect.as({ refs: [] })),
     );
-    using _refs = answerRpc(WS_METHODS.vcsListRefs, listRefs);
+    using _refs = answerEnvironmentRpc(WS_METHODS.vcsListRefs, listRefs);
     if (wait === "pick") reading = loaded.promise;
     await app.router.navigate({ to: "/draft/$draftId", params: { draftId: switched } });
     await expect.element(editor).toHaveTextContent("");
@@ -910,9 +916,9 @@ it.each([
   },
 );
 
-it("shows the empty state in an ordinary thread when Bots are disabled", async () => {
+it("shows the ordinary empty state when the host has not enabled Bots", async () => {
   const thread = threadWithHistory("empty-ordinary-thread", 0);
-  using _environment = installFakeEnvironment([thread], { botsEnabled: false });
+  using _environment = installFakeEnvironment([thread]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-06-01T12:00:00.000Z",

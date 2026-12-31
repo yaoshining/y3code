@@ -14,18 +14,45 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import { resolveProviderProbeTimeoutMs, buildServerProvider, DEFAULT_TIMEOUT_MS, isCommandMissingCause, parseCliVersionResult, providerModelsFromSettings, providerProbeEnvironment, spawnAndCollect, type ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
+import {
+  resolveProviderProbeTimeoutMs,
+  buildServerProvider,
+  DEFAULT_TIMEOUT_MS,
+  isCommandMissingCause,
+  parseCliVersionResult,
+  providerModelsFromSettings,
+  providerProbeEnvironment,
+  spawnAndCollect,
+  type ServerProviderDraft,
+} from "@t3tools/provider-core/server/snapshotProbe";
 import type { CustomModelSetting } from "@t3tools/contracts/model";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import type { PiSettings } from "../settings.ts";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import { resolveSpawnCommand, SpawnExecutableResolution } from "@t3tools/shared/shell";
-import { brokenVersionDetail, noCompatibilityPolicy, type ProviderCompatibilityLookup } from "@t3tools/provider-core/server/compatibility";
+import {
+  brokenVersionDetail,
+  noCompatibilityPolicy,
+  type ProviderCompatibilityLookup,
+} from "@t3tools/provider-core/server/compatibility";
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
-import { makePiRpcConnection, PiRpcError, PiRpcTimeoutError, piRecordField as recordField, piRecordString as recordString } from "./rpc.ts";
-import { enrichProviderSnapshotWithVersionAdvisory, type ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  makePiRpcConnection,
+  PiRpcError,
+  PiRpcTimeoutError,
+  piRecordField as recordField,
+  piRecordString as recordString,
+} from "./rpc.ts";
+import {
+  enrichProviderSnapshotWithVersionAdvisory,
+  type ProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import { EMPTY_PI_MODEL_CAPABILITIES, piModelCapabilities } from "./modelCapabilities.ts";
-import { parsePiDiscoveredCommands, withPiBuiltinSlashCommands, type PiDiscoveredCommands } from "./commands.ts";
+import {
+  parsePiDiscoveredCommands,
+  withPiBuiltinSlashCommands,
+  type PiDiscoveredCommands,
+} from "./commands.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { PositiveInt } from "@t3tools/contracts/baseSchemas";
 import { PI_FAMILY, type PiFamily } from "./family.ts";

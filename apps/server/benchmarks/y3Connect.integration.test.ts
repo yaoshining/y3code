@@ -28,7 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { HttpServer } from "effect/http";
+import * as HttpServer from "effect/http/HttpServer";
 import { request } from "undici";
 import { vi } from "vite-plus/test";
 import { parseRoutes } from "../../../infra/y3-connect/src/config.ts";

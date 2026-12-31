@@ -10,10 +10,23 @@ import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { routineSpan } from "@t3tools/shared/routineSpan";
 import { msg } from "gt-i18n";
-import { MarkedText, markedTextEnglish, messageFromError, translatableMessage, withI18nMessage } from "../errors/translatable.ts";
-import { EnvironmentAuthorizationError, authScopeRequiredResponse, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import {
+  MarkedText,
+  markedTextEnglish,
+  messageFromError,
+  translatableMessage,
+  withI18nMessage,
+} from "../errors/translatable.ts";
+import {
+  EnvironmentAuthorizationError,
+  authScopeRequiredResponse,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { clientRpcRequiredScopes, type ClientGuardedRpcTag } from "@t3tools/contracts/clientRpcPermissions";
+import {
+  clientRpcRequiredScopes,
+  type ClientGuardedRpcTag,
+} from "@t3tools/contracts/clientRpcPermissions";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";

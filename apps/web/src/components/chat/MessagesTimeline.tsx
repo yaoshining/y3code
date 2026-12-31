@@ -937,6 +937,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // must land before paint, after LegendList's own layout effects applied the
   // new data. A citation request that arrives mid-restore takes over.
   const { findOpenAtOpening } = identityChanged ? { findOpenAtOpening: findOpen } : listState;
+  const findOwnsOpening = findOpenAtOpening && activeFindMatch !== null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores LegendList's scroll position for the shown thread before paint, after the list's own layout
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -951,6 +952,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       anchorLastUserMessage,
       citationPending: citationRequest !== null,
       releaseForFind: findOpenAtOpening,
+      findOwnsOpening,
       onLeftEnd: reportLeftEnd,
       onAnchored: (target) => setHeldOpeningTarget({ identity: listIdentityKey, target }),
       onAligned: () => setAlignedThreadKey(listIdentityKey),
@@ -961,6 +963,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     attachedViewport,
     citationRequest,
     findOpenAtOpening,
+    findOwnsOpening,
     listIdentityKey,
     listOpenedOn,
     listRef,

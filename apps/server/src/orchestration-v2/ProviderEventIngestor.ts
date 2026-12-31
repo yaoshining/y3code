@@ -1079,21 +1079,16 @@ export const layer: Layer.Layer<
               return yield* eventSink
                 .write({
                   ...(compareAtCommit && { skipUnchangedNode: true }),
-                  onlyIf: eventSink
-                    .providerBindingIsCurrent(input.threadId, input.providerSessionId)
-                    .pipe(
-                      Effect.flatMap((bound) =>
-                        bound ? (input.onlyIf ?? Effect.succeed(true)) : Effect.succeed(false),
-                      ),
-                      Effect.flatMap((allowed) =>
-                        allowed && input.keepLaterEnd === true
-                          ? endedAfterSnapshot(input).pipe(
-                              Effect.map((ended) => !ended),
-                              Effect.orDie,
-                            )
-                          : Effect.succeed(allowed),
-                      ),
-                    ),
+                  onlyIf: Effect.gen(function* () {
+                    const bound = yield* eventSink.providerBindingIsCurrent(
+                      input.threadId,
+                      input.providerSessionId,
+                    );
+                    if (!bound) return false;
+                    const allowed = yield* input.onlyIf ?? Effect.succeed(true);
+                    if (!allowed || input.keepLaterEnd !== true) return allowed;
+                    return !(yield* endedAfterSnapshot(input).pipe(Effect.orDie));
+                  }),
                   ...(events.every((event) => decodedEvents.has(event)) && { decoded: true }),
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),

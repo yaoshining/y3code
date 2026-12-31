@@ -1,4 +1,3 @@
-import { CopilotClient } from "@microsoft/copilot-sdk";
 import { assert, describe, it, vi } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -22,6 +21,7 @@ import {
   CopilotSdk,
   copilotEnvironmentProvider,
   copilotInstanceEnvironment,
+  loadCopilotSdk,
   type CopilotMessageOptions,
 } from "./sdk.ts";
 
@@ -924,7 +924,7 @@ describe("CopilotAdapter", () => {
               { provider: "gateway", id: "small" },
             ],
           };
-          const client = CopilotClient.prototype;
+          const client = loadCopilotSdk().CopilotClient.prototype;
           const spies = [
             vi.spyOn(client, "start").mockResolvedValue(undefined),
             vi.spyOn(client, "stop").mockResolvedValue(undefined as never),

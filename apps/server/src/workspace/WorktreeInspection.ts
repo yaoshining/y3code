@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import type { PlatformError } from "effect/PlatformError";
+import type * as PlatformError from "effect/PlatformError";
 
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -40,7 +40,7 @@ export const makeWorktreeInspection = Effect.gen(function* () {
     const relative = path.relative(key(root), key(target));
     return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
   };
-  const location = (target: string): Effect.Effect<string, PlatformError> =>
+  const location = (target: string): Effect.Effect<string, PlatformError.PlatformError> =>
     fs.realPath(target).pipe(
       Effect.catchReason("PlatformError", "NotFound", () => {
         const parent = path.dirname(target);

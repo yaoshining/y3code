@@ -1,8 +1,17 @@
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import { trimAsciiWhitespace } from "@t3tools/contracts/baseSchemas";
-import type { VcsRef, VcsStatusLocalResult, VcsStatusRemoteResult, VcsStatusResult, VcsStatusStreamEvent } from "@t3tools/contracts/git";
-import { type BranchNamingOptions, DEFAULT_WORKTREE_BRANCH_PREFIX } from "@t3tools/contracts/settings";
+import type {
+  VcsRef,
+  VcsStatusLocalResult,
+  VcsStatusRemoteResult,
+  VcsStatusResult,
+  VcsStatusStreamEvent,
+} from "@t3tools/contracts/git";
+import {
+  type BranchNamingOptions,
+  DEFAULT_WORKTREE_BRANCH_PREFIX,
+} from "@t3tools/contracts/settings";
 import { foldLatinDiacritics, foldSearchText } from "./path.ts";
 
 export const WORKTREE_BRANCH_PREFIX = DEFAULT_WORKTREE_BRANCH_PREFIX;

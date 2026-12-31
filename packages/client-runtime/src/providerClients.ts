@@ -23,7 +23,6 @@ export const openRouterIcon: ProviderIcon = {
 };
 
 const copilotQuotaBrand: { readonly label: string; readonly icon: ProviderIcon } = {
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- GitHub Copilot is a product name.
   label: "GitHub Copilot",
   icon: {
     viewBox: "0 0 16 16",

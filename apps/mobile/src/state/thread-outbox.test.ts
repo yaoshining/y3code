@@ -6,12 +6,28 @@ import { EnvironmentNotRegisteredError } from "@t3tools/client-runtime/connectio
 import { isTransportConnectionErrorMessage } from "@t3tools/client-runtime/errors";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
-import { CommandId, EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource } from "gt-react-native";
 import { onTestFinished, vi } from "vite-plus/test";
-import { decodeQueuedThreadMessage, encodeQueuedThreadMessage, isQueuedThreadCreationSendable, resolveThreadOutboxDeliveryAction, resolveThreadOutboxDispatchStep, resolveThreadOutboxFailureAction, resolveQueuedThreadSettings, shouldRetryThreadOutboxDelivery, type QueuedThreadMessage } from "./thread-outbox-model";
+import {
+  decodeQueuedThreadMessage,
+  encodeQueuedThreadMessage,
+  isQueuedThreadCreationSendable,
+  resolveThreadOutboxDeliveryAction,
+  resolveThreadOutboxDispatchStep,
+  resolveThreadOutboxFailureAction,
+  resolveQueuedThreadSettings,
+  shouldRetryThreadOutboxDelivery,
+  type QueuedThreadMessage,
+} from "./thread-outbox-model";
 import { createThreadOutboxManager, ThreadOutboxManagerError } from "./thread-outbox-manager";
 import { expoThreadOutboxStorage, type ThreadOutboxStorage } from "./thread-outbox-storage";
 import { Y3BotsError } from "@t3tools/contracts/y3Bots";
@@ -72,10 +88,6 @@ vi.mock("expo-file-system", () => {
     Paths: { document: "/documents" },
   };
 });
-
-
-
-
 
 function queuedMessage(input: {
   readonly environmentId?: string;

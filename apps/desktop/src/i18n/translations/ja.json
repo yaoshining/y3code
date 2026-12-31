@@ -156,11 +156,29 @@
   "08208662f9e81dcb": "今回の起動では Windows バックエンドを使用し、次回アプリの起動時に WSL を再試行します。",
   "a35388a8da74e72b": "Y3 Code を開けるように Windows バックエンドに切り替えます。WSL ディストリビューションを修正したら、設定 > 共有とアクセスで WSL バックエンドを再度有効にしてください。",
   "c6111f8f07ada7c7": "バックグラウンドサービスなどの別の Y3 Code サーバーがこのデータディレクトリを使用しているか、古いバックグラウンドサービスがこのディレクトリ用に設定されています。そのサーバーを停止するか、`t3 update` を試してください。古いランチャーが更新できない場合は、`t3 service uninstall` を実行し、必要に応じて最新の CLI から `t3 service install` で再インストールしてください。`t3` がない、または古い場合は `npx t3@latest` を使い、各コマンドにサービスの T3 ホームを指定した `--base-dir` を渡してください。その後、Y3 Code を開き直してください。別の T3CODE_HOME を設定して、実行中のサーバーとペアリングすることもできます。",
-  "32e72751df8217aa": ["Another Y3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `", ["flag"], "` to each command. Then reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "32e72751df8217aa": [
+    "Another Y3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `",
+    ["flag"],
+    "` to each command. Then reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
+  ],
   "3041699faad9131f": ["The Y3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
   "ea72e745e1060ed0": ["The Y3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
-  "a7a6723a318b8a84": ["別の Y3 Code サーバー (`t3 serve` や SSH 経由で起動したものなど) がこの T3 ホームを使用しています (PID ", ["pid"], "、ポート ", ["port"], "、バージョン ", ["version"], ")。別のマシンの Y3 Code アプリが SSH 経由で起動した場合、そのアプリが再起動します。そのアプリで SSH 環境を削除するか切断するか、アプリを終了してください。その後サーバーを停止し、Y3 Code を開き直してください。別の T3CODE_HOME を設定して、実行中のサーバーとペアリングすることもできます。"],
-  "1fdb7dbbaecf10e8": ["別の Y3 Code サーバー (`t3 serve` や SSH 経由で起動したものなど) がこの T3 ホームを使用しています (PID ", ["pid"], "、ポート ", ["port"], ")。別のマシンの Y3 Code アプリが SSH 経由で起動した場合、そのアプリが再起動します。そのアプリで SSH 環境を削除するか切断するか、アプリを終了してください。その後サーバーを停止し、Y3 Code を開き直してください。別の T3CODE_HOME を設定して、実行中のサーバーとペアリングすることもできます。"],
+  "a7a6723a318b8a84": [
+    "別の Y3 Code サーバー (`t3 serve` や SSH 経由で起動したものなど) がこの T3 ホームを使用しています (PID ",
+    ["pid"],
+    "、ポート ",
+    ["port"],
+    "、バージョン ",
+    ["version"],
+    ")。別のマシンの Y3 Code アプリが SSH 経由で起動した場合、そのアプリが再起動します。そのアプリで SSH 環境を削除するか切断するか、アプリを終了してください。その後サーバーを停止し、Y3 Code を開き直してください。別の T3CODE_HOME を設定して、実行中のサーバーとペアリングすることもできます。"
+  ],
+  "1fdb7dbbaecf10e8": [
+    "別の Y3 Code サーバー (`t3 serve` や SSH 経由で起動したものなど) がこの T3 ホームを使用しています (PID ",
+    ["pid"],
+    "、ポート ",
+    ["port"],
+    ")。別のマシンの Y3 Code アプリが SSH 経由で起動した場合、そのアプリが再起動します。そのアプリで SSH 環境を削除するか切断するか、アプリを終了してください。その後サーバーを停止し、Y3 Code を開き直してください。別の T3CODE_HOME を設定して、実行中のサーバーとペアリングすることもできます。"
+  ],
   "c2a7b9fe901ef30e": "↑ Y3 Code を上のリストにドラッグしてください",
   "2eb62ad5c6e54bf4": "Y3 Code をシステム設定にドラッグするか、クリックして Finder で表示",
   "4ac2a16e5862133b": "macOS により Y3 Code のカメラとマイクの使用がブロックされました",

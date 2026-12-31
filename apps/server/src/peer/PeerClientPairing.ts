@@ -16,7 +16,14 @@ import { type AuthEnvironmentScope, AuthStandardClientScopes } from "@t3tools/co
 import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
-import { type PeerLinkClientPairingCredential, type PeerLinkClientPairingInput, type PeerLinkClientPairingRequest, type PeerLinkClientPairingResult, type PeerLinkLinkPairingInput, PeerLinkError } from "@t3tools/contracts/peerLink";
+import {
+  type PeerLinkClientPairingCredential,
+  type PeerLinkClientPairingInput,
+  type PeerLinkClientPairingRequest,
+  type PeerLinkClientPairingResult,
+  type PeerLinkLinkPairingInput,
+  PeerLinkError,
+} from "@t3tools/contracts/peerLink";
 import { linkedClientMachineLabel } from "@t3tools/shared/peerClientLabel";
 
 const CLIENT_PAIRING_TTL = Duration.minutes(3);

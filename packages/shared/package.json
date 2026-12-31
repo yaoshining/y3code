@@ -230,6 +230,7 @@
     }
   },
   "dependencies": {
+    "@effect/platform-node": "catalog:",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@t3tools/contracts": "workspace:*",
@@ -259,8 +260,7 @@
     "remark-rehype": "catalog:",
     "unicode-segmenter": "0.17.3",
     "unified": "catalog:",
-    "yaml": "catalog:",
-    "@effect/platform-node": "catalog:"
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

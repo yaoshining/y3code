@@ -1,19 +1,34 @@
 import * as Result from "effect/Result";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { managedCapabilityDenial, managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
+import {
+  managedCapabilityDenial,
+  managedRuntimeModeDenial,
+} from "@t3tools/client-runtime/contract-labels";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
-import { AuthAccessWriteScope, AuthMcpClientAccess, mcpClientScopes, sessionGrantsScope } from "@t3tools/contracts/auth";
+import {
+  AuthAccessWriteScope,
+  AuthMcpClientAccess,
+  mcpClientScopes,
+  sessionGrantsScope,
+} from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { type M, msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useState } from "react";
-import { isManagedTunnelActive } from "@t3tools/client-runtime/t3-connect-state";
 import { isElectron } from "~/env";
-import { namedClipboardTarget, useCopyToClipboard, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+import {
+  namedClipboardTarget,
+  useCopyToClipboard,
+  writeTextToClipboard,
+} from "~/hooks/useCopyToClipboard";
 import { useNowSecond } from "~/hooks/useNowSecond";
 import { readLocalApi } from "~/localApi";
-import { type EnvironmentPresentation, useEnvironmentIdentities, usePrimaryEnvironmentId } from "~/state/environments";
+import {
+  type EnvironmentPresentation,
+  useEnvironmentIdentities,
+  usePrimaryEnvironmentId,
+} from "~/state/environments";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { mintMcpApprovalCodeOn } from "~/state/peerPairingCode";
 import { peerLinkEnvironment } from "~/state/peerLinks";

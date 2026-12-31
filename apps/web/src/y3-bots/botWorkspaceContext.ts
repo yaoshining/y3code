@@ -9,7 +9,8 @@ import { useMessages, msg } from "gt-react";
 import { useProject } from "../state/entities";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { y3Bots } from "./rpc";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 const emptyIndex = Atom.make(AsyncResult.initial<never, never>());
 

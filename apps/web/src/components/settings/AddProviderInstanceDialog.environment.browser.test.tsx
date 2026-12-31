@@ -166,13 +166,14 @@ describe("AddProviderInstanceDialog environment routing", () => {
 
   it("saves Codey directory overrides to the selected environment without a sign-in step", async () => {
     setup();
-    await using screen = await render(dialog());
-    await screen.getByText("Codey", { exact: true }).click();
+    await using _screen = await render(dialog());
+    await choose("Codey");
     await click("Next");
-    await click("Next");
+    expect(signInStep()).toBeNull();
+    await click("Advanced");
     await type("#add-provider-codey-homePath", "~/codey-work");
     await type("#add-provider-codey-sessionDir", "~/codey-work-sessions");
-    await click("Add instance");
+    await click("Add provider");
 
     expect(settingsHooks.useMutation).toHaveBeenCalledWith(remoteEnvironmentId);
     expect(settingsHooks.mutate).toHaveBeenCalledWith({

@@ -25,33 +25,85 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
-import { ProviderDriverKind, defaultInstanceIdForDriver } from "@t3tools/contracts/providerInstance";
+import {
+  ProviderDriverKind,
+  defaultInstanceIdForDriver,
+} from "@t3tools/contracts/providerInstance";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { type ProviderInstallState, ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { AntigravitySettings } from "@t3tools/contracts/settings";
 import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
-import { createProviderVersionAdvisory, homebrewOwnershipFromCommandPath, isNixStoreCommandPath, makeManualOnlyProviderMaintenanceCapabilities, makeProviderMaintenanceCapabilities, normalizeCommandPath, type ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  createProviderVersionAdvisory,
+  homebrewOwnershipFromCommandPath,
+  isNixStoreCommandPath,
+  makeManualOnlyProviderMaintenanceCapabilities,
+  makeProviderMaintenanceCapabilities,
+  normalizeCommandPath,
+  type ProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import type { ProviderMaintenanceManagedAction } from "@t3tools/provider-core/server/maintenance";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { NodeRuntimeUnavailableError, nodeRuntimeUnavailableMessage, resolveNodeExecutable, resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import {
+  NodeRuntimeUnavailableError,
+  nodeRuntimeUnavailableMessage,
+  resolveNodeExecutable,
+  resolveSelfInvocation,
+} from "@t3tools/shared/nodeRuntime";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import { makeLazyProviderAdapter, makeLazyProviderTextGeneration } from "@t3tools/provider-core/server/lazyAdapter";
+import {
+  makeLazyProviderAdapter,
+  makeLazyProviderTextGeneration,
+} from "@t3tools/provider-core/server/lazyAdapter";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import { antigravityExpandsSkillsConfigHome, antigravityModelOptions, AntigravityProviderCapabilities, antigravityServesT3Code, antigravitySessionMode, isAntigravityTextGenerationAvailable, legacyAntigravityFamily, OPEN_MODEL_ACCESS_RELEASE } from "../acp/AntigravityConfig.ts";
+import {
+  antigravityExpandsSkillsConfigHome,
+  antigravityModelOptions,
+  AntigravityProviderCapabilities,
+  antigravityServesT3Code,
+  antigravitySessionMode,
+  isAntigravityTextGenerationAvailable,
+  legacyAntigravityFamily,
+  OPEN_MODEL_ACCESS_RELEASE,
+} from "../acp/AntigravityConfig.ts";
 import { makeAntigravityAuth, type AntigravityAuth } from "../AntigravityAuth.ts";
 import { isLauncherExecutable } from "../localBinaryProbe.ts";
 import { brokenRuntimeError } from "../providerCompatibility.ts";
-import { ANTIGRAVITY_HELPER_RESOURCE_MESSAGE, AntigravityHelperResourceError, antigravityAuthConfigIssue, antigravityAuthLabel, antigravityAuthUsesBrowser, buildAntigravityAcpSpawnInput, isAntigravitySignInRequiredError, prepareAntigravityProfile, resolveAntigravityInstanceDirectories, type AntigravityAuthConfig } from "../antigravityAuthSupport.ts";
+import {
+  ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,
+  AntigravityHelperResourceError,
+  antigravityAuthConfigIssue,
+  antigravityAuthLabel,
+  antigravityAuthUsesBrowser,
+  buildAntigravityAcpSpawnInput,
+  isAntigravitySignInRequiredError,
+  prepareAntigravityProfile,
+  resolveAntigravityInstanceDirectories,
+  type AntigravityAuthConfig,
+} from "../antigravityAuthSupport.ts";
 import type { AntigravityAcpRuntimeInput } from "../acp/AntigravityAcpSupport.ts";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
-import { removeAntigravitySessionFiles, retireAntigravityRuntimeTempDirs } from "../acp/AntigravitySessionFiles.ts";
+import {
+  removeAntigravitySessionFiles,
+  retireAntigravityRuntimeTempDirs,
+} from "../acp/AntigravitySessionFiles.ts";
 import type { AntigravityAdapterRuntimeInput } from "../../orchestration-v2/Adapters/AntigravityAdapter.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { AntigravityProbeIncompatibility, makeAntigravityProvider } from "../AntigravityProvider.ts";
+import {
+  AntigravityProbeIncompatibility,
+  makeAntigravityProvider,
+} from "../AntigravityProvider.ts";
 import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
-import { defaultProviderContinuationIdentity, type ProviderDriver, type ProviderInstance } from "@t3tools/provider-core/server/driver";
-import { mergeProviderInstanceEnvironment, withVendorCliInstallPath } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  defaultProviderContinuationIdentity,
+  type ProviderDriver,
+  type ProviderInstance,
+} from "@t3tools/provider-core/server/driver";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import { DeferringFailedCheck } from "@t3tools/provider-core/server/managedProvider";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";

@@ -156,11 +156,29 @@
   "08208662f9e81dcb": "Y3 Code använder Windows-backend för den här starten och försöker med WSL igen nästa gång appen startar.",
   "a35388a8da74e72b": "Faller tillbaka på Windows-backend så att Y3 Code kan öppnas. Aktivera WSL-backend igen i Inställningar > Delning och åtkomst när WSL-distributionen är åtgärdad.",
   "c6111f8f07ada7c7": "En annan Y3 Code-server, till exempel bakgrundstjänsten, använder den här datakatalogen, eller så är en äldre bakgrundstjänst konfigurerad för den. Stoppa den servern eller prova `t3 update`. Om den äldre startaren inte kan uppdatera kör du `t3 service uninstall` och installerar eventuellt om med `t3 service install` från ett aktuellt CLI. Använd `npx t3@latest` om `t3` saknas eller är inaktuellt, och skicka med `--base-dir` med tjänstens T3-hemkatalog till varje kommando. Öppna sedan Y3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs.",
-  "32e72751df8217aa": ["Another Y3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `", ["flag"], "` to each command. Then reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "32e72751df8217aa": [
+    "Another Y3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `",
+    ["flag"],
+    "` to each command. Then reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
+  ],
   "3041699faad9131f": ["The Y3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
   "ea72e745e1060ed0": ["The Y3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
-  "a7a6723a318b8a84": ["En annan Y3 Code-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Om en Y3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna Y3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."],
-  "1fdb7dbbaecf10e8": ["En annan Y3 Code-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ", ["pid"], ", port ", ["port"], "). Om en Y3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna Y3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."],
+  "a7a6723a318b8a84": [
+    "En annan Y3 Code-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    ", version ",
+    ["version"],
+    "). Om en Y3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna Y3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+  ],
+  "1fdb7dbbaecf10e8": [
+    "En annan Y3 Code-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    "). Om en Y3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna Y3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+  ],
   "c2a7b9fe901ef30e": "↑ Dra Y3 Code till listan ovan",
   "2eb62ad5c6e54bf4": "Dra Y3 Code till Systeminställningar eller klicka för att visa i Finder",
   "4ac2a16e5862133b": "macOS har blockerat Y3 Code från att använda din kamera och mikrofon",

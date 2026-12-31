@@ -35,8 +35,20 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import { writeClipboardPng } from "../electron/ElectronClipboard.ts";
 import { getDesktopOrigin, getDesktopUrl } from "../electron/ElectronProtocol.ts";
-import { MENU_ACTION_CHANNEL, QUIT_SHORTCUT_CHANNEL, SNAP_SHOT_EVENT_CHANNEL, SYSTEM_RESUME_CHANNEL, TRACKPAD_SCROLL_BEGIN_CHANNEL, TRACKPAD_SCROLL_END_CHANNEL, WINDOW_FULLSCREEN_STATE_CHANNEL, WINDOW_HIDDEN_STATE_CHANNEL } from "../ipc/channels.ts";
-import { PASSKEY_BRIDGE_ARGUMENT, PRIMARY_PASTE_DISABLED_ARGUMENT } from "../preview/GuestProtocol.ts";
+import {
+  MENU_ACTION_CHANNEL,
+  QUIT_SHORTCUT_CHANNEL,
+  SNAP_SHOT_EVENT_CHANNEL,
+  SYSTEM_RESUME_CHANNEL,
+  TRACKPAD_SCROLL_BEGIN_CHANNEL,
+  TRACKPAD_SCROLL_END_CHANNEL,
+  WINDOW_FULLSCREEN_STATE_CHANNEL,
+  WINDOW_HIDDEN_STATE_CHANNEL,
+} from "../ipc/channels.ts";
+import {
+  PASSKEY_BRIDGE_ARGUMENT,
+  PRIMARY_PASTE_DISABLED_ARGUMENT,
+} from "../preview/GuestProtocol.ts";
 import { trackHostComposition } from "../preview/GuestInput.ts";
 import { m } from "../i18n/messages.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";

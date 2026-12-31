@@ -1,4 +1,5 @@
 import * as NodeBuffer from "node:buffer";
+// oxlint-disable effecttsgo/node-builtin-import -- index swaps hold Git's lock, review copies need ctime, and checkout defaults read host CPU parallelism
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as Cache from "effect/Cache";
@@ -93,7 +94,6 @@ import {
 } from "./strictWorktreeFiles.ts";
 import { hasNestedMount, removeBotPath } from "../y3-bots/BotDeletionPaths.ts";
 
-// oxlint-disable effecttsgo/node-builtin-import -- index swaps hold Git's lock, review copies need ctime, and checkout defaults read host CPU parallelism
 const CHECKPOINT_REFS_PREFIX_SLASH = `${CHECKPOINT_REFS_PREFIX}/`;
 
 function filterPrivateCheckpointRefs(stdout: string): string {

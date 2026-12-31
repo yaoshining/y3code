@@ -1,4 +1,5 @@
 import * as NodeEvents from "node:events";
+// oxlint-disable effecttsgo/node-builtin-import -- workflow fixtures use files and the fake Claude CLI uses Node streams
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
@@ -130,7 +131,6 @@ import {
   strictClaudeBotOptions,
 } from "../../y3-bots/ClaudeBotIsolation.ts";
 
-// oxlint-disable effecttsgo/node-builtin-import -- workflow fixtures use files and the fake Claude CLI uses Node streams
 const layerAdapterTest = AdapterHarness.testLayer();
 
 const DEFAULT_CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({});
@@ -1498,7 +1498,12 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
                       errors: strict ? { "t3-code": "injected failure" } : {},
                     }
                   : frame.request.subtype === "initialize" && strict
-                    ? { commands: [], hooks_applied: true, hook_on_failure_supported: true }
+                    ? {
+                        commands: [],
+                        hooks_applied: true,
+                        hook_on_failure_supported: true,
+                        mcp_servers_applied: true,
+                      }
                     : frame.request.subtype === "get_settings"
                       ? {
                           effective: { ...strictOptions.settings, sandbox: strictOptions.sandbox },
@@ -1569,12 +1574,12 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         }
         assert.deepInclude(controlRequests, {
           subtype: "mcp_set_servers",
-          servers: { "t3-code": t3McpServer },
+          servers: { "t3-code": t3McpServer, ...(strict ? { tracker: retry } : {}) },
         });
-        assert.deepInclude(
-          controlRequests.find((r) => Reflect.get(r, "subtype") === "initialize"),
-          { title: "Existing T3 title", mcpServers: { tracker: retry } },
-        );
+        const initialize = controlRequests.find((r) => Reflect.get(r, "subtype") === "initialize");
+        assert.deepInclude(initialize, { title: "Existing T3 title" });
+        if (strict) assert.notProperty(initialize, "mcpServers");
+        else assert.deepInclude(initialize, { mcpServers: { tracker: retry } });
         const spawned = encodeJsonString(spawns);
         assert.notInclude(spawned, "--title");
         assert.notInclude(spawned, "--mcp-config");

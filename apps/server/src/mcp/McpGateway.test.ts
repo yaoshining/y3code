@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the upstream MCP server is a plain node:http server the gateway reaches over a real socket
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -47,7 +48,6 @@ import { connectStdio, makeStdioRoute } from "./StdioMcp.ts";
 import { spawnNative } from "../process/launchedChild.ts";
 import { agentTools } from "./resolveAgentTools.ts";
 
-// oxlint-disable effecttsgo/node-builtin-import -- the upstream MCP server is a plain node:http server the gateway reaches over a real socket
 // Live clock throughout: the sign-in's expiry and the handler's refresh check must agree.
 
 interface UpstreamHit {
@@ -394,6 +394,7 @@ const handlerFor = (
       if (!("port" in address)) return yield* Effect.die("expected TCP address");
       return {
         handler: (request: Request) =>
+          // oxlint-disable-next-line effecttsgo/global-fetch -- Forward the fixture's Web Request over the loopback socket.
           fetch(
             new Request(
               `http://127.0.0.1:${address.port}${new URL(request.url).pathname}`,

@@ -3,19 +3,54 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { OrchestrationV2ConversationMessage, OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { runAtomCommand } from "./runtime.ts";
 import type { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
-import { canForkFromRun, canForkProjectedAssistantItem, deriveThreadQueueWorkflowState, getUserQueuedThreadRuns, resolveActiveThreadRun, runStopRequested, type ThreadQueueWorkflowState } from "./threadWorkflows.ts";
+import {
+  canForkFromRun,
+  canForkProjectedAssistantItem,
+  deriveThreadQueueWorkflowState,
+  getUserQueuedThreadRuns,
+  resolveActiveThreadRun,
+  runStopRequested,
+  type ThreadQueueWorkflowState,
+} from "./threadWorkflows.ts";
 import { deriveThreadTurnSubagents, type ThreadTurnSubagents } from "./threadSubagents.ts";
-import { deriveUsageLimitNoticeRows, presentRunStop, withoutUsageLimitNoticeRows, type RunStopPresentation, type UsageLimitNoticeRows } from "./threadExecution.ts";
-import { deriveThreadCheckpointSummaries, type ThreadCheckpointSummary } from "./threadCheckpoints.ts";
-import type { EnvironmentThread, EnvironmentThreadOutline, EnvironmentThreadStructure, ThreadStructure, ThreadStructureThread, ThreadStructureTurnItem, ThreadStructureVisibleTurnItem } from "./models.ts";
+import {
+  deriveUsageLimitNoticeRows,
+  presentRunStop,
+  withoutUsageLimitNoticeRows,
+  type RunStopPresentation,
+  type UsageLimitNoticeRows,
+} from "./threadExecution.ts";
+import {
+  deriveThreadCheckpointSummaries,
+  type ThreadCheckpointSummary,
+} from "./threadCheckpoints.ts";
+import type {
+  EnvironmentThread,
+  EnvironmentThreadOutline,
+  EnvironmentThreadStructure,
+  ThreadStructure,
+  ThreadStructureThread,
+  ThreadStructureTurnItem,
+  ThreadStructureVisibleTurnItem,
+} from "./models.ts";
 import { EMPTY_ENVIRONMENT_THREAD_STATE, type EnvironmentThreadState } from "./threadState.ts";
-import { createQuestionHistoryProjector, derivePendingThreadRequests, type PendingThreadRequests } from "./threadRequests.ts";
+import {
+  createQuestionHistoryProjector,
+  derivePendingThreadRequests,
+  type PendingThreadRequests,
+} from "./threadRequests.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
-import { getProjectionArrayReplacementIndex, replaceProjectionArrayItem } from "./orchestrationV2Projection.ts";
+import {
+  getProjectionArrayReplacementIndex,
+  replaceProjectionArrayItem,
+} from "./orchestrationV2Projection.ts";
 import { RunId } from "@t3tools/contracts/baseSchemas";
 import { generationSpeedAtom } from "./generationSpeed.ts";
 

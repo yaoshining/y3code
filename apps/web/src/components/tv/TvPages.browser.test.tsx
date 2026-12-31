@@ -10,7 +10,7 @@ import type {
 } from "@t3tools/contracts/pullRequest";
 import type { ScopedThreadRef, RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { UsageSummaryInput } from "@t3tools/contracts/usage";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { useState } from "react";
 import { enumerateDays, formatTokens } from "@t3tools/shared/usageFormat";

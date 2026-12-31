@@ -1,3 +1,4 @@
+import * as NodeModule from "node:module";
 import type * as CopilotSdkModule from "@microsoft/copilot-sdk";
 import {
   ProviderDriverKind,
@@ -21,6 +22,11 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+// The SEA CLI loads the SDK and its adjacent files from its external runtime packages.
+const requireFromProvider = NodeModule.createRequire(import.meta.url);
+export const loadCopilotSdk = () =>
+  requireFromProvider("@microsoft/copilot-sdk") as typeof CopilotSdkModule;
 
 export const COPILOT_PROVIDER = ProviderDriverKind.make("githubCopilot");
 
@@ -394,7 +400,7 @@ export const copilotCall = <A>(operation: string, call: () => Promise<A>) =>
 
 /** Accepts Copilot's own review of a request, recorded as such rather than as the user's answer. */
 export const acceptAssistedApproval = async (): Promise<CopilotPermissionResult> =>
-  (await import("@microsoft/copilot-sdk")).acceptAssistedApproval();
+  loadCopilotSdk().acceptAssistedApproval();
 
 // The SDK gives up after a minute by default; callers here set their own limit.
 const COMPLETE_TIMEOUT_MS = 10 * 60_000;
@@ -744,7 +750,7 @@ const installedVersion = (executable: string, input: CopilotClientInput) =>
 
 const openClient = Effect.fn("CopilotSdk.open")(function* (input: CopilotClientInput) {
   const executable = yield* resolveCopilotExecutable(input.binaryPath, input.environment);
-  const sdk = yield* Effect.promise(() => import("@microsoft/copilot-sdk"));
+  const sdk = yield* Effect.sync(loadCopilotSdk);
   const agentScope = yield* AgentScope;
   const scope = yield* Scope.Scope;
   const { command, args, unit } = yield* agentScope.wrap({

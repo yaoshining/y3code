@@ -85,12 +85,27 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { PreviewAutomationError } from "@t3tools/contracts/previewAutomation";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
-import { type AgentThread, agentToolProperties, handoffSettings, MAX_REPORTED_DEPTH, toolOutcome } from "../telemetry/ProviderDimensions.ts";
+import {
+  type AgentThread,
+  agentToolProperties,
+  handoffSettings,
+  MAX_REPORTED_DEPTH,
+  toolOutcome,
+} from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
-import { compactT3McpToolOutput, MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, MAX_TOOL_OUTPUT_IMAGES } from "@t3tools/shared/toolOutput";
+import {
+  compactT3McpToolOutput,
+  MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
+  MAX_TOOL_OUTPUT_IMAGES,
+} from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId, type T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { CODEX_DIRECT_ONLY_T3_TOOL_SET, MCP_DIRECT_TOOLS_HEADER, MCP_TOOL_EXPOSURE_HEADER, parseMcpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import {
+  CODEX_DIRECT_ONLY_T3_TOOL_SET,
+  MCP_DIRECT_TOOLS_HEADER,
+  MCP_TOOL_EXPOSURE_HEADER,
+  parseMcpToolExposureMode,
+} from "@t3tools/provider-core/server/mcpSession";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
@@ -101,12 +116,20 @@ import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
-import { PreviewSnapshotTool, PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/preview/tools.ts";
+import {
+  PreviewSnapshotTool,
+  PreviewSnapshotToolkit,
+  PreviewStandardToolkit,
+} from "./toolkits/preview/tools.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
-import { DeviceScreenshotTool, DeviceScreenshotToolkit, DeviceStandardToolkit } from "./toolkits/device/tools.ts";
+import {
+  DeviceScreenshotTool,
+  DeviceScreenshotToolkit,
+  DeviceStandardToolkit,
+} from "./toolkits/device/tools.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
@@ -115,7 +138,13 @@ import { coordinatorResult } from "../y3-bots/BotCoordinatorErrors.ts";
 import { BotCoordinatorToolError } from "@t3tools/contracts/y3Bots";
 import { BotExecutionBridge } from "../y3-bots/BotExecutionBridge.ts";
 import { hasBotProposalToolGrant } from "@t3tools/y3-bots/permissions";
-import { botReadOnlyMcpTools, coordinatorToolNames, jobProgressToolName, jobHostRequestToolName, type BotCoordinatorTool } from "../y3-bots/BotPermissions.ts";
+import {
+  botReadOnlyMcpTools,
+  coordinatorToolNames,
+  jobProgressToolName,
+  jobHostRequestToolName,
+  type BotCoordinatorTool,
+} from "../y3-bots/BotPermissions.ts";
 import { BotService } from "../y3-bots/BotService.ts";
 import { BotToolkit } from "./toolkits/bots/tools.ts";
 import { publicBaseUrl } from "../requestUrl.ts";

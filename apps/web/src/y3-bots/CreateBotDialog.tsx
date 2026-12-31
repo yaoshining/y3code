@@ -7,7 +7,7 @@ import {
   type BotUpsertRolePresetInput,
 } from "@t3tools/contracts/y3Bots";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { Cause } from "effect/Cause";
+import type * as Cause from "effect/Cause";
 import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { create } from "zustand";
@@ -214,12 +214,14 @@ export function CreateBotDialog({
     capability === "supported" &&
     (ceiling === "read-only" || confirmedCeiling === ceiling);
 
-  const showCapabilityFailure = useStableCallback((cause: Cause<unknown>, submittedKey: string) => {
-    const reason = botCapabilityFailureReason(cause);
-    if (reason === null || submittedKey !== rejectionKey) return false;
-    setRejection({ key: rejectionKey, reason });
-    return true;
-  });
+  const showCapabilityFailure = useStableCallback(
+    (cause: Cause.Cause<unknown>, submittedKey: string) => {
+      const reason = botCapabilityFailureReason(cause);
+      if (reason === null || submittedKey !== rejectionKey) return false;
+      setRejection({ key: rejectionKey, reason });
+      return true;
+    },
+  );
 
   function edit<K extends keyof BotCreateDraft>(key: K, value: BotCreateDraft[K]) {
     createRequestId.current = null;

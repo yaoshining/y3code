@@ -908,7 +908,6 @@ export function publishFakeProject(
   );
 }
 
-/** Answers the oldest unanswered command with the server's rejection. */
 /** Delivers a live event to the open thread's subscription, as the server streams one. */
 export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
   const subscriber = threadSubscribers.get(event.threadId);
@@ -917,6 +916,7 @@ export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
   Effect.runSync(Queue.offer(subscriber, { kind: "event", sequence, event }));
 }
 
+/** Answers the oldest unanswered command with the server's rejection. */
 export async function rejectPendingCommand(message: string): Promise<void> {
   const pending = pendingDispatches.shift();
   if (!pending) throw new Error("No pending command");
@@ -937,8 +937,11 @@ export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
   return dispatched;
 }
 
-/** Answers one RPC method with `handler` until disposed. */
-export function answerRpc(method: string, handler: RpcHandler): Disposable {
+export function answerRpc(method: string, handler: (input: never) => unknown): Disposable {
+  return answerEnvironmentRpc(method, (input) => handler(input));
+}
+
+export function answerEnvironmentRpc(method: string, handler: RpcHandler): Disposable {
   const previous = handlers[method];
   handlers[method] = handler;
   return {

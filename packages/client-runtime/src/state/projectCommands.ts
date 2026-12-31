@@ -12,14 +12,29 @@ import { type EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { type EnvironmentRpcInput, type EnvironmentRpcSuccess, request, requestGuarded } from "../rpc/client.ts";
+import {
+  type EnvironmentRpcInput,
+  type EnvironmentRpcSuccess,
+  request,
+  requestGuarded,
+} from "../rpc/client.ts";
 import type { EnvironmentProject } from "./models.ts";
-import { createAtomCommandScheduler, createEnvironmentCommand, createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily, awaitAtomResult, createEnvironmentQueryAtomFamily } from "./runtime.ts";
+import {
+  createAtomCommandScheduler,
+  createEnvironmentCommand,
+  createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
+  awaitAtomResult,
+  createEnvironmentQueryAtomFamily,
+} from "./runtime.ts";
 import { createProject, deleteProject, updateProject } from "../operations/commands.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { createFileMetadataAtoms } from "./fileMetadata.ts";
 import { normalizeProjectPathForComparison, resolveWorkspaceFilePath } from "@t3tools/shared/path";
-import { LEGACY_T3_PROJECT_FILE_NAME, T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
+import {
+  LEGACY_T3_PROJECT_FILE_NAME,
+  T3_PROJECT_FILE_NAME,
+} from "@t3tools/contracts/t3ProjectFile";
 
 export type {
   CreateProjectInput,

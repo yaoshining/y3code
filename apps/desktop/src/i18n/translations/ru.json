@@ -156,11 +156,29 @@
   "08208662f9e81dcb": "Y3 Code использует бэкенд Windows при этом запуске и повторит попытку с WSL при следующем запуске приложения.",
   "a35388a8da74e72b": "Переключение на бэкенд Windows, чтобы Y3 Code мог открыться. Снова включите бэкенд WSL в Настройки > Общий доступ, когда дистрибутив WSL будет исправлен.",
   "c6111f8f07ada7c7": "Этот каталог данных использует другой сервер Y3 Code, например фоновая служба, или для него настроена старая фоновая служба. Остановите этот сервер или попробуйте `t3 update`. Если старый лаунчер не может обновиться, выполните `t3 service uninstall` и при необходимости переустановите командой `t3 service install` из актуального CLI. Используйте `npx t3@latest`, если `t3` отсутствует или устарел, и передавайте в каждую команду `--base-dir` с домашним каталогом T3 этой службы. Затем снова откройте Y3 Code. Также можно задать отдельный T3CODE_HOME и выполнить сопряжение с запущенным сервером.",
-  "32e72751df8217aa": ["Another Y3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `", ["flag"], "` to each command. Then reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "32e72751df8217aa": [
+    "Another Y3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `",
+    ["flag"],
+    "` to each command. Then reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
+  ],
   "3041699faad9131f": ["The Y3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
   "ea72e745e1060ed0": ["The Y3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
-  "a7a6723a318b8a84": ["Этот домашний каталог T3 использует другой сервер Y3 Code (например, `t3 serve` или запущенный через SSH) (PID ", ["pid"], ", порт ", ["port"], ", версия ", ["version"], "). Если его запустило через SSH приложение Y3 Code на другом компьютере, это приложение перезапустит его: удалите или отключите там это SSH-окружение либо закройте то приложение. Затем остановите сервер и снова откройте Y3 Code. Также можно задать отдельный T3CODE_HOME и выполнить сопряжение с запущенным сервером."],
-  "1fdb7dbbaecf10e8": ["Этот домашний каталог T3 использует другой сервер Y3 Code (например, `t3 serve` или запущенный через SSH) (PID ", ["pid"], ", порт ", ["port"], "). Если его запустило через SSH приложение Y3 Code на другом компьютере, это приложение перезапустит его: удалите или отключите там это SSH-окружение либо закройте то приложение. Затем остановите сервер и снова откройте Y3 Code. Также можно задать отдельный T3CODE_HOME и выполнить сопряжение с запущенным сервером."],
+  "a7a6723a318b8a84": [
+    "Этот домашний каталог T3 использует другой сервер Y3 Code (например, `t3 serve` или запущенный через SSH) (PID ",
+    ["pid"],
+    ", порт ",
+    ["port"],
+    ", версия ",
+    ["version"],
+    "). Если его запустило через SSH приложение Y3 Code на другом компьютере, это приложение перезапустит его: удалите или отключите там это SSH-окружение либо закройте то приложение. Затем остановите сервер и снова откройте Y3 Code. Также можно задать отдельный T3CODE_HOME и выполнить сопряжение с запущенным сервером."
+  ],
+  "1fdb7dbbaecf10e8": [
+    "Этот домашний каталог T3 использует другой сервер Y3 Code (например, `t3 serve` или запущенный через SSH) (PID ",
+    ["pid"],
+    ", порт ",
+    ["port"],
+    "). Если его запустило через SSH приложение Y3 Code на другом компьютере, это приложение перезапустит его: удалите или отключите там это SSH-окружение либо закройте то приложение. Затем остановите сервер и снова откройте Y3 Code. Также можно задать отдельный T3CODE_HOME и выполнить сопряжение с запущенным сервером."
+  ],
   "c2a7b9fe901ef30e": "↑ Перетащите Y3 Code в список выше",
   "2eb62ad5c6e54bf4": "Перетащите Y3 Code в Системные настройки или нажмите, чтобы показать в Finder",
   "4ac2a16e5862133b": "macOS запретила Y3 Code использовать камеру и микрофон",

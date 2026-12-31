@@ -2160,6 +2160,7 @@ export const makeClaudeQueryRunner = (
       const mcpServers = stdio?.servers ?? originalServers;
       // --sdk-url forces even initialize delivery onto argv, including credentials.
       const background =
+        !strictBotIsolation &&
         input.retryMcpInBackground &&
         !Object.hasOwn(options.extraArgs ?? {}, "sdk-url") &&
         !options.executableArgs?.some((arg) => arg.startsWith("--sdk-url"))

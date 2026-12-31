@@ -368,9 +368,12 @@ export const make = Effect.gen(function* () {
     yield* Stream.runForEach(changes, () => applySavedTier).pipe(Effect.forkScoped);
   }
 
-  const postEvents = (tier: SendingTier, events: ReadonlyArray<BufferedAnalyticsEvent>) => {
+  const postEvents = Effect.fn("AnalyticsService.postEvents")(function* (
+    tier: SendingTier,
+    events: ReadonlyArray<BufferedAnalyticsEvent>,
+  ) {
     const installId = events[0]?.installId ?? null;
-    if (!hasCollector) return Effect.void;
+    if (!hasCollector) return;
     // A key identifies the original Y3-compatible collector. Preserve its batch envelope, using
     // only the fields the current telemetry tier already permitted.
     const method = ingestKey === undefined ? "/v2/events" : "/batch/";
@@ -395,7 +398,7 @@ export const make = Effect.gen(function* () {
               },
             })),
           };
-    return HttpClientRequest.post(`${ingestHost}${method}`).pipe(
+    return yield* HttpClientRequest.post(`${ingestHost}${method}`).pipe(
       HttpClientRequest.bodyJson(
         legacy ?? {
           schemaVersion: 2,
@@ -414,7 +417,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.timeout(SEND_TIMEOUT),
     );
-  };
+  });
 
   // A batch holds one tier. Events without an install ID go out alone.
   const takeBatch = Ref.modify(bufferRef, (current) => {

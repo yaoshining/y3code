@@ -22,9 +22,20 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
-import { CommandId, GitRefName, MessageId, ThreadId, ProjectId, type EnvironmentId, type RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  GitRefName,
+  MessageId,
+  ThreadId,
+  ProjectId,
+  type EnvironmentId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { linkOriginIsFenced, type OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
+import {
+  linkOriginIsFenced,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { Project as ProjectRecord } from "@t3tools/contracts/project";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -35,12 +46,26 @@ import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
-import { resolveProjectFileBackedSetting, resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import {
+  resolveProjectFileBackedSetting,
+  resolveProjectSettings,
+} from "@t3tools/shared/projectSettings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { parseT3ProjectFile, readProjectConfigText } from "@t3tools/shared/t3ProjectFile";
-import { providerOptionDescriptors, refuseAgentModePick, resolveRuntimeMode } from "../../delegatedTaskModes.ts";
+import {
+  providerOptionDescriptors,
+  refuseAgentModePick,
+  resolveRuntimeMode,
+} from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
-import { launchCommandId, loadCaller, newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
+import {
+  launchCommandId,
+  loadCaller,
+  newCommandId,
+  readCaller,
+  resolveProjectId,
+  unavailable,
+} from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 

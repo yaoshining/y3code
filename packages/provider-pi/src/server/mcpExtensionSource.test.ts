@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Pi extensions run outside Effect; these tests exercise their native filesystem boundary.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -6,11 +7,21 @@ import * as NodeVM from "node:vm";
 import { assert, describe, it, expect } from "@effect/vitest";
 import { t3CodeOrchestrationSections } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
-import { PI_T3_COMPACTION_EXTENSION_SOURCE, PI_T3_COMPACTION_POINT_COMMAND, PI_T3_COMPACTION_POINT_STATUS, PI_T3_PREPARED_COMPACTION_COMMAND, PI_T3_SERVICE_TIER_COMMAND, T3_PI_PROVIDER_FAMILY_ENV } from "./mcpExtensionSource.ts";
+import {
+  PI_T3_COMPACTION_EXTENSION_SOURCE,
+  PI_T3_COMPACTION_POINT_COMMAND,
+  PI_T3_COMPACTION_POINT_STATUS,
+  PI_T3_PREPARED_COMPACTION_COMMAND,
+  PI_T3_SERVICE_TIER_COMMAND,
+  T3_PI_PROVIDER_FAMILY_ENV,
+} from "./mcpExtensionSource.ts";
 import { loadMcpBridge, mcpExtensionScript } from "./mcpBridge.testkit.ts";
-import { CODEY_TASK_LIST_ENV, CODEY_TASK_LIST_SOURCE, CODEY_TASK_LIST_SOURCE_FIELD } from "./codeyTaskList.ts";
+import {
+  CODEY_TASK_LIST_ENV,
+  CODEY_TASK_LIST_SOURCE,
+  CODEY_TASK_LIST_SOURCE_FIELD,
+} from "./codeyTaskList.ts";
 
-// oxlint-disable effecttsgo/node-builtin-import -- Pi extensions run outside Effect; these tests exercise their native filesystem boundary.
 type RequestHook = (
   event: { payload: unknown },
   ctx: {

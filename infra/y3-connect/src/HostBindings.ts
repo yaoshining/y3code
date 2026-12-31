@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 
 const CODE_LIFETIME_MS = 10 * 60 * 1_000;
 const decodeHost = Schema.decodeUnknownEffect(Y3ConnectHost);
@@ -19,13 +19,15 @@ class EnrollmentDenied extends Schema.TaggedError<
 export class HostBindings extends Context.Service<
   HostBindings,
   {
-    readonly issueCode: (route?: Y3ConnectHost) => Effect.Effect<string, SqlError>;
+    readonly issueCode: (route?: Y3ConnectHost) => Effect.Effect<string, SqlError.SqlError>;
     readonly bind: (
       input: Y3ConnectBindRequest,
       route?: Y3ConnectHost | null,
-    ) => Effect.Effect<Y3ConnectHost | null, SqlError>;
-    readonly findHost: (hostToken: string) => Effect.Effect<Y3ConnectHost | null, SqlError>;
-    readonly revokeHost: (environmentId: EnvironmentId) => Effect.Effect<void, SqlError>;
+    ) => Effect.Effect<Y3ConnectHost | null, SqlError.SqlError>;
+    readonly findHost: (
+      hostToken: string,
+    ) => Effect.Effect<Y3ConnectHost | null, SqlError.SqlError>;
+    readonly revokeHost: (environmentId: EnvironmentId) => Effect.Effect<void, SqlError.SqlError>;
   }
 >()("@t3tools/y3-connect/HostBindings") {}
 

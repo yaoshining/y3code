@@ -37,7 +37,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mSource } from "gt-react";
 import { createAssignedModelMenu } from "./BotThreadAssignmentDialog";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";

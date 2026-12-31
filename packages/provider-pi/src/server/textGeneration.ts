@@ -6,7 +6,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
-import { brokenVersionDetail, noCompatibilityPolicy, type ProviderCompatibilityLookup } from "@t3tools/provider-core/server/compatibility";
+import {
+  brokenVersionDetail,
+  noCompatibilityPolicy,
+  type ProviderCompatibilityLookup,
+} from "@t3tools/provider-core/server/compatibility";
 import { parseGenericCliVersion } from "@t3tools/provider-core/server/snapshotProbe";
 import type { PiSettings } from "../settings.ts";
 import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug } from "./rpc.ts";

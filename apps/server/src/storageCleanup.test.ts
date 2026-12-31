@@ -40,10 +40,27 @@ import * as DateTime from "effect/DateTime";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import * as WorktreeAudit from "./workspace/WorktreeAudit.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
-import { CheckpointScopeId, EventId, ProjectId, ProviderSessionId, RunId, RuntimeRequestId, ThreadId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2DomainEvent, OrchestrationV2ServerCommand, OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  CheckpointScopeId,
+  EventId,
+  ProjectId,
+  ProviderSessionId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  EnvironmentId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { DEFAULT_SERVER_SETTINGS, type WorktreeKeepWhen, type StorageCleanupSettings } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type WorktreeKeepWhen,
+  type StorageCleanupSettings,
+} from "@t3tools/contracts/settings";
 import type { TerminalSummary } from "@t3tools/contracts/terminal";
 import { approveLayoutCommands, layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import { ServerActivation } from "./serverActivation.ts";

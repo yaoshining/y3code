@@ -1,15 +1,26 @@
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import "~/index.css";
-import { AuthRelayReadScope, AuthRelayWriteScope, AuthAdministrativeClientScopes, AuthRelayConfigureScope } from "@t3tools/contracts/auth";
+import {
+  AuthRelayReadScope,
+  AuthRelayWriteScope,
+  AuthAdministrativeClientScopes,
+  AuthRelayConfigureScope,
+} from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
-import { RelayEnvironmentLinkLimitExceededError, type RelayManagedEndpointProviderKind } from "@t3tools/contracts/relay";
+import {
+  RelayEnvironmentLinkLimitExceededError,
+  type RelayManagedEndpointProviderKind,
+} from "@t3tools/contracts/relay";
 import { useLayoutEffect } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../test/render";
-import { CloudEnvironmentLinkError, type CloudLinkDesiredState } from "@t3tools/client-runtime/cloud-link";
+import {
+  CloudEnvironmentLinkError,
+  type CloudLinkDesiredState,
+} from "@t3tools/client-runtime/cloud-link";
 import { useCloudLinkController } from "./useCloudLinkController";
 import { CloudLinkRow } from "../components/settings/SavedEnvironmentRows";
 import { relayEnvironmentDiscovery } from "../state/relay";
@@ -107,11 +118,6 @@ vi.mock(import("./publicConfig"), async (original) => ({
   resolveRelayClerkTokenOptions: () => ({}) as never,
   hasCloudPublicConfig: () => true,
 }));
-
-
-
-
-
 
 const target = { environmentId: EnvironmentId.make("service") };
 const linkedState: EnvironmentCloudLinkStateResult = {

@@ -6,8 +6,18 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { assert, it } from "@effect/vitest";
-import { CommandAvailability, PosixProbeTimeoutError, WindowsShellEnvironment } from "@t3tools/shared/shell";
-import { fixPath, PosixAccountShell, PosixShellProbe, refreshWindowsPath, resolveBaseDir } from "./os-jank.ts";
+import {
+  CommandAvailability,
+  PosixProbeTimeoutError,
+  WindowsShellEnvironment,
+} from "@t3tools/shared/shell";
+import {
+  fixPath,
+  PosixAccountShell,
+  PosixShellProbe,
+  refreshWindowsPath,
+  resolveBaseDir,
+} from "./os-jank.ts";
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "keeps the event loop free while the login shell runs",

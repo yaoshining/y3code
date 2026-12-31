@@ -156,11 +156,29 @@
   "08208662f9e81dcb": "本次启动 Y3 Code 将使用 Windows 后端，并在下次启动应用时重试 WSL。",
   "a35388a8da74e72b": "正在回退到 Windows 后端，以便打开 Y3 Code。修复 WSL 发行版后，请在“设置 > 共享与访问”中重新启用 WSL 后端。",
   "c6111f8f07ada7c7": "另一个 Y3 Code 服务器（例如后台服务）正在使用此数据目录，或此目录已配置旧版后台服务。请停止该服务器，或尝试 `t3 update`。如果旧版启动器无法更新，请运行 `t3 service uninstall`，并可使用当前 CLI 运行 `t3 service install` 重新安装。如果 `t3` 缺失或过旧，请使用 `npx t3@latest`，并在每条命令中通过 `--base-dir` 指定该服务的 T3 主目录。然后重新打开 Y3 Code。你也可以设置单独的 T3CODE_HOME，并与正在运行的服务器配对。",
-  "32e72751df8217aa": ["Another Y3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `", ["flag"], "` to each command. Then reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "32e72751df8217aa": [
+    "Another Y3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `",
+    ["flag"],
+    "` to each command. Then reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
+  ],
   "3041699faad9131f": ["The Y3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
   "ea72e745e1060ed0": ["The Y3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen Y3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
-  "a7a6723a318b8a84": ["另一个 Y3 Code 服务器（例如 `t3 serve`，或通过 SSH 启动的服务器）正在使用此 T3 主目录（PID ", ["pid"], "，端口 ", ["port"], "，版本 ", ["version"], "）。如果是另一台机器上的 Y3 Code 应用通过 SSH 启动了它，该应用会重新启动它：请在那里移除或断开该 SSH 环境，或退出该应用。然后停止该服务器，并重新打开 Y3 Code。你也可以设置单独的 T3CODE_HOME 并与正在运行的服务器配对。"],
-  "1fdb7dbbaecf10e8": ["另一个 Y3 Code 服务器（例如 `t3 serve`，或通过 SSH 启动的服务器）正在使用此 T3 主目录（PID ", ["pid"], "，端口 ", ["port"], "）。如果是另一台机器上的 Y3 Code 应用通过 SSH 启动了它，该应用会重新启动它：请在那里移除或断开该 SSH 环境，或退出该应用。然后停止该服务器，并重新打开 Y3 Code。你也可以设置单独的 T3CODE_HOME 并与正在运行的服务器配对。"],
+  "a7a6723a318b8a84": [
+    "另一个 Y3 Code 服务器（例如 `t3 serve`，或通过 SSH 启动的服务器）正在使用此 T3 主目录（PID ",
+    ["pid"],
+    "，端口 ",
+    ["port"],
+    "，版本 ",
+    ["version"],
+    "）。如果是另一台机器上的 Y3 Code 应用通过 SSH 启动了它，该应用会重新启动它：请在那里移除或断开该 SSH 环境，或退出该应用。然后停止该服务器，并重新打开 Y3 Code。你也可以设置单独的 T3CODE_HOME 并与正在运行的服务器配对。"
+  ],
+  "1fdb7dbbaecf10e8": [
+    "另一个 Y3 Code 服务器（例如 `t3 serve`，或通过 SSH 启动的服务器）正在使用此 T3 主目录（PID ",
+    ["pid"],
+    "，端口 ",
+    ["port"],
+    "）。如果是另一台机器上的 Y3 Code 应用通过 SSH 启动了它，该应用会重新启动它：请在那里移除或断开该 SSH 环境，或退出该应用。然后停止该服务器，并重新打开 Y3 Code。你也可以设置单独的 T3CODE_HOME 并与正在运行的服务器配对。"
+  ],
   "c2a7b9fe901ef30e": "↑ 将 Y3 Code 拖入上方列表",
   "2eb62ad5c6e54bf4": "将 Y3 Code 拖入系统设置，或点击在 Finder 中显示",
   "4ac2a16e5862133b": "macOS 已阻止 Y3 Code 使用你的摄像头和麦克风",

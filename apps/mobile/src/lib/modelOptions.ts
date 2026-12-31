@@ -1,5 +1,10 @@
 /** The contracts `disallowedProviderMessage` English, as translatable sentences. */
-import { normalizeProviderAccentColor, resolveProviderInstanceDisplayName, resolveProviderInstanceInitials, shouldShowInstanceBadge } from "@t3tools/client-runtime/state/provider-instance-display";
+import {
+  normalizeProviderAccentColor,
+  resolveProviderInstanceDisplayName,
+  resolveProviderInstanceInitials,
+  shouldShowInstanceBadge,
+} from "@t3tools/client-runtime/state/provider-instance-display";
 import { msg, type M, mSource } from "gt-react-native";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { isManagedDriverAllowed } from "@t3tools/contracts/managedPolicy";

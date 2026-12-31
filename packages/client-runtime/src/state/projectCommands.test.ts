@@ -33,7 +33,7 @@ import { createProjectEnvironmentAtoms } from "./projectCommands.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
 import { AuthFilesystemWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
 import { vi } from "vite-plus/test";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("project-commands"),

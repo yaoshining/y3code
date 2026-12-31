@@ -4,10 +4,19 @@ import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 import { formatDateTimeTimestamp } from "../../timestampFormat";
 import type { AuthClientMetadata, ServerAuthPolicy } from "@t3tools/contracts/auth";
-import type { DesktopBridge, DesktopServerExposureState, DesktopSshEnvironmentTarget, DesktopUpdateState, DesktopWslState } from "@t3tools/contracts/ipc";
+import type {
+  DesktopBridge,
+  DesktopServerExposureState,
+  DesktopSshEnvironmentTarget,
+  DesktopUpdateState,
+  DesktopWslState,
+} from "@t3tools/contracts/ipc";
 import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
 import type { ServerDirectEndpoint } from "@t3tools/contracts/server";
-import { getDesktopUpdateDownloadedVersion, resolveDesktopUpdateButtonAction } from "../desktopUpdate.logic";
+import {
+  getDesktopUpdateDownloadedVersion,
+  resolveDesktopUpdateButtonAction,
+} from "../desktopUpdate.logic";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { environmentAddressKey } from "@t3tools/client-runtime/environment";
 

@@ -13,7 +13,7 @@ import { ThreadIssueLink } from "@t3tools/contracts/issue";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -227,18 +227,6 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
     },
   };
 });
-
-
-
-
-
-
-
-
-
-
-
-
 
 const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
@@ -493,7 +481,22 @@ it("drills into context and quota details without replacing the inspector's menu
   };
   await using screen = await render(<Panel fixture={fixture} usage={usage} />);
   const card = screen.getByRole("region", { name: "Thread details" });
-  await card.click({ button: "right" });
+  const openMenu = () =>
+    act(() => {
+      // The workspace row has a separate path context menu; target the card itself.
+      const surface = card.element().querySelector("[data-thread-details-card]")!;
+      const { right, top } = surface.getBoundingClientRect();
+      surface.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: right - 8,
+          clientY: top + 8,
+        }),
+      );
+    });
+  await openMenu();
   await expect.element(page.getByText("Show in thread details")).toBeVisible();
   await expect.element(page.getByRole("menuitemcheckbox", { name: "Agent tasks" })).toBeVisible();
   await page.getByRole("menuitemcheckbox", { name: "Context window" }).click();
@@ -525,7 +528,7 @@ it("drills into context and quota details without replacing the inspector's menu
   await expect.element(back).toBeVisible();
   await back.click();
   await expect.element(quotaRow).toHaveFocus();
-  await card.click({ button: "right" });
+  await openMenu();
   await page.getByRole("menuitem", { name: "Reset to default" }).click();
   await expect.element(contextRow).not.toBeInTheDocument();
   await expect.element(quotaRow).not.toBeInTheDocument();

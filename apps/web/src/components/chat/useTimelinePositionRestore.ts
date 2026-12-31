@@ -112,6 +112,7 @@ export function startTimelinePositionRestore({
   anchorLastUserMessage,
   citationPending,
   releaseForFind,
+  findOwnsOpening = false,
   onLeftEnd,
   onAnchored,
   onAligned,
@@ -136,14 +137,22 @@ export function startTimelinePositionRestore({
   readonly citationPending: boolean;
   /**
    * Find was open when the list started showing the thread. Opening find is
-   * navigation, so follow lets go; the thread still opens where it was left,
-   * and MessagesTimeline holds find's reveal until this reports it positioned.
+   * navigation, so follow lets go even if there is no match to reveal yet.
    */
   readonly releaseForFind: boolean;
+  readonly findOwnsOpening?: boolean;
   readonly onPositioned: (identity: string) => void;
 }): () => void {
   if (citationPending) {
     // The citation scroll owns positioning once the list has mounted.
+    onPositioned(listIdentityKey);
+    return () => {};
+  }
+  if (findOwnsOpening) {
+    // A remembered-row jump can still be settling when find starts its own jump.
+    viewport.navigate({ releasesFollow: true });
+    list.cancelScroll();
+    onAligned();
     onPositioned(listIdentityKey);
     return () => {};
   }

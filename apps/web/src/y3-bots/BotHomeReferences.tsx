@@ -15,8 +15,9 @@ import {
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { isBotCoordinatorToolId, resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
-import { Cause, Option } from "effect";
-import { AsyncResult } from "effect/reactivity";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useContext, useState } from "react";
 import { Alert, AlertDescription } from "../components/ui/alert";

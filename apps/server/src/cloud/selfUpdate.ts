@@ -22,17 +22,38 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap";
 import type { ServerSelfUpdateCapability } from "@t3tools/contracts/environment";
-import { ServerSelfUpdateError, type ServerSelfUpdateInput, type ServerSelfUpdateProgressEvent, type ServerSelfUpdateProgressStage, type ServerSelfUpdateResult } from "@t3tools/contracts/server";
-import { CLI_RELEASE_BASE_URL_ENV, cliReleaseChannelOf, crossesReleaseTrack } from "@t3tools/shared/cliRelease";
+import {
+  ServerSelfUpdateError,
+  type ServerSelfUpdateInput,
+  type ServerSelfUpdateProgressEvent,
+  type ServerSelfUpdateProgressStage,
+  type ServerSelfUpdateResult,
+} from "@t3tools/contracts/server";
+import {
+  CLI_RELEASE_BASE_URL_ENV,
+  cliReleaseChannelOf,
+  crossesReleaseTrack,
+} from "@t3tools/shared/cliRelease";
 import { resolveMirrorVersion, resolveNewestVersion } from "../cli/update.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
 import { forkParked } from "../serverActivation.ts";
-import { ensurePinnedRuntimeInstalled, isUnpublishedRelease, PinnedRuntimePreflightBlockedError, prunePinnedRuntimes, isVersionExecutable, pinnedRuntimeVersionsDir } from "./pinnedRuntime.ts";
+import {
+  ensurePinnedRuntimeInstalled,
+  isUnpublishedRelease,
+  PinnedRuntimePreflightBlockedError,
+  prunePinnedRuntimes,
+  isVersionExecutable,
+  pinnedRuntimeVersionsDir,
+} from "./pinnedRuntime.ts";
 import { readAlwaysOn } from "./alwaysOn.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
 import { runStagedServicePreflight } from "./servicePreflight.ts";
-import { compareExactServiceVersions, decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
+import {
+  compareExactServiceVersions,
+  decodeServiceUnit,
+  isExactServiceVersion,
+} from "./serviceProtocol.ts";
 
 const isPreflightBlocked = Schema.is(PinnedRuntimePreflightBlockedError);
 

@@ -1,11 +1,48 @@
-import { BotClientRequestId, BotOccurrenceId, BotRunId, BotWorkerId, BOT_BACKING_PROJECT_PREFIX, Y3BotsError, isBotBackingProjectId, type BotChat, type BotChatId, type BotModelSelection, type BotMcpRuntimeServerStatus, type BotPermissionCeiling, type BotRecord, type BotEffectiveAccessScope } from "@t3tools/contracts/y3Bots";
-import { type BotProviderAuthState, type BotProviderCapabilityReason, type BotProviderCapabilities, type CodeyBotProtocol, selectCodeyBotProtocol, supportsCodeyBotHostAccess } from "@t3tools/contracts/botProviderCapabilities";
+import {
+  BotClientRequestId,
+  BotOccurrenceId,
+  BotRunId,
+  BotWorkerId,
+  BOT_BACKING_PROJECT_PREFIX,
+  Y3BotsError,
+  isBotBackingProjectId,
+  type BotChat,
+  type BotChatId,
+  type BotModelSelection,
+  type BotMcpRuntimeServerStatus,
+  type BotPermissionCeiling,
+  type BotRecord,
+  type BotEffectiveAccessScope,
+} from "@t3tools/contracts/y3Bots";
+import {
+  type BotProviderAuthState,
+  type BotProviderCapabilityReason,
+  type BotProviderCapabilities,
+  type CodeyBotProtocol,
+  selectCodeyBotProtocol,
+  supportsCodeyBotHostAccess,
+} from "@t3tools/contracts/botProviderCapabilities";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { type ServerSettings as ServerSettingsValue, ServerSettingsError } from "@t3tools/contracts/settings";
-import { ThreadId, type CommandId, MessageId, type ProjectId, type RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  type ServerSettings as ServerSettingsValue,
+  ServerSettingsError,
+} from "@t3tools/contracts/settings";
+import {
+  ThreadId,
+  type CommandId,
+  MessageId,
+  type ProjectId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { OrchestrationV2ConversationMessage, OrchestrationV2Run, OrchestrationV2Subagent, OrchestrationV2ServerCommand, OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import {

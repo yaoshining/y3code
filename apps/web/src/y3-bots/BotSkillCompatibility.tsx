@@ -6,7 +6,7 @@ import type {
   BotSkillCompatibilityReason,
 } from "@t3tools/contracts/y3Bots";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { Cause } from "effect/Cause";
+import type * as Cause from "effect/Cause";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import { useState } from "react";
 import { Button } from "../components/ui/button";
@@ -47,7 +47,7 @@ export function useBotSkillCompatibility(
     issues: readonly BotSkillCompatibility[];
   } | null>(null);
   if (rejection && rejection.key !== key) setRejection(null);
-  const recordRejection = useStableCallback((cause: Cause<unknown>, submittedKey: string) => {
+  const recordRejection = useStableCallback((cause: Cause.Cause<unknown>, submittedKey: string) => {
     const issues = botSkillIssues(cause);
     if (issues.length === 0) return false;
     if (key === submittedKey) setRejection({ key, issues });
@@ -72,7 +72,7 @@ export function useBotSkillCompatibility(
     checking,
     failed,
     blocked: checking || failed || issues.size > 0,
-    showRejection: (cause: Cause<unknown>) => recordRejection(cause, key),
+    showRejection: (cause: Cause.Cause<unknown>) => recordRejection(cause, key),
     retry: () => {
       setRejection(null);
       refresh();

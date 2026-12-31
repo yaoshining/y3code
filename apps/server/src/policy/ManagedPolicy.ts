@@ -78,22 +78,22 @@ export function deniedBy(
 }
 
 /**
- * Settings since removed. A policy that locked one off still applies: links and the MCP gateway
- * become limits, and Simlock pools a locked empty list.
+ * Retired links and Simlock settings still apply. Y3 retains the gateway setting and also
+ * projects a locked-off gateway into the capability limit.
  */
 const withRetiredSettings = (document: ManagedPolicyDocument): ManagedPolicyDocument => {
   const {
     linkedEnvironmentsEnabled: links,
-    mcpGatewayEnabled: gateway,
     simlockDeviceHostsEnabled: simlock,
     ...settings
   } = document.settings ?? {};
+  const gateway = settings.mcpGatewayEnabled;
   if (links === undefined && gateway === undefined && simlock === undefined) return document;
   const lockedOff = (entry: typeof links) => entry?.locked === true && entry.value === false;
   const limits = {
     ...(lockedOff(links) ? { linkedEnvironments: false } : {}),
-    ...(lockedOff(gateway) ? { mcpGateway: false } : {}),
     ...document.limits,
+    ...(lockedOff(gateway) ? { mcpGateway: false } : {}),
   };
   return {
     ...document,

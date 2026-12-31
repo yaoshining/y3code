@@ -18,18 +18,53 @@ import * as ConnectionDriver from "../connection/driver.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as RpcSession from "../rpc/session.ts";
-import { CheckpointId, CheckpointRef, CheckpointScopeId, CommandId, EnvironmentId, MessageId, NodeId, ProjectId, ProviderSessionId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
-import { ORCHESTRATION_V2_WS_METHODS, type OrchestrationV2Command, type OrchestrationV2GetThreadProjectionInput, type OrchestrationV2ThreadLaunchInput, type OrchestrationV2ThreadProjection, OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
+import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderSessionId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+  type OrchestrationV2GetThreadProjectionInput,
+  type OrchestrationV2ThreadLaunchInput,
+  type OrchestrationV2ThreadProjection,
+  OrchestrationV2DispatchCommandError,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProjectMutation } from "@t3tools/contracts/project";
 import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { assert, describe, expect, it } from "@effect/vitest";
-import { AVAILABLE_CONNECTION_STATE, ConnectionTransientError, PrimaryConnectionTarget, type PreparedConnection, type SupervisorConnectionState } from "../connection/model.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  ConnectionTransientError,
+  PrimaryConnectionTarget,
+  type PreparedConnection,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
 import { isLostTransportCause } from "../rpc/client.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import { isAtomCommandOutcomeUnknown } from "../state/runtime.ts";
-import { confirmSideChatTurn, forkSideChat, interruptThreadTurn, promoteQueuedRun, revertThreadCheckpoint, resumeThreadQueue, startThreadTurn, stopThreadSession } from "./commands.ts";
+import {
+  confirmSideChatTurn,
+  forkSideChat,
+  interruptThreadTurn,
+  promoteQueuedRun,
+  revertThreadCheckpoint,
+  resumeThreadQueue,
+  startThreadTurn,
+  stopThreadSession,
+} from "./commands.ts";
 import { wasBotHomeAuthorizationChanged } from "../errors/orchestration.ts";
 
 const layerTestRandom = Layer.succeed(

@@ -6,6 +6,7 @@ import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 
 const settingsWith = (url: string, authorization: string) => ({
   ...DEFAULT_SERVER_SETTINGS,
+  mcpGatewayEnabled: true,
   mcpServers: {
     [McpServerName.make("notes")]: {
       enabled: true,
@@ -35,6 +36,13 @@ it("allows a route whose config is the configured one with its references expand
   );
   assert.isTrue(
     gatewayStillAllows(settingsWith("https://notes.example/mcp", "Bearer abc123"), thread, routed),
+  );
+  assert.isFalse(
+    gatewayStillAllows(
+      { ...settingsWith("${NOTES_URL}", "Bearer ${TOKEN}"), mcpGatewayEnabled: false },
+      thread,
+      routed,
+    ),
   );
   // A changed literal ends the route, as before.
   assert.isFalse(

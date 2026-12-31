@@ -13,9 +13,55 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
-import { OrchestrationV2StopWorkflowInput, OrchestrationV2ForceStopThreadResult } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpCapabilitiesInput, OrchestratorMcpCapabilitiesResult, OrchestratorMcpEnvironmentLinkInput, OrchestratorMcpEnvironmentLinkResult, OrchestratorMcpEnvironmentLinksResult, OrchestratorMcpEnvironmentUnlinkInput, OrchestratorMcpEnvironmentUnlinkResult, OrchestratorMcpThreadHandoffInput, OrchestratorMcpThreadHandoffResult, OrchestratorMcpCreateThreadsInput, OrchestratorMcpCreateThreadsResult, OrchestratorMcpDelegateTaskInput, OrchestratorMcpDelegateTaskResult, OrchestratorMcpDeleteScheduledTaskInput, OrchestratorMcpDeleteScheduledTaskResult, OrchestratorMcpEnvironmentTarget, OrchestratorMcpRequestSecretInput, OrchestratorMcpRequestSecretResult, OrchestratorMcpFailure, OrchestratorMcpListScheduledTasksInput, OrchestratorMcpListScheduledTasksResult, OrchestratorMcpSaveScheduledTaskInput, OrchestratorMcpScheduleTaskResult, OrchestratorMcpTaskCancelInput, OrchestratorMcpTaskCancelResult, OrchestratorMcpTaskStatusInput, OrchestratorMcpThreadForceStopInput, OrchestratorMcpThreadInterruptInput, OrchestratorMcpThreadInterruptResult, OrchestratorMcpThreadListInput, OrchestratorMcpThreadListResult, OrchestratorMcpThreadReadInput, OrchestratorMcpThreadReadPage, OrchestratorMcpThreadSendInput, OrchestratorMcpThreadSendResult, OrchestratorMcpThreadWaitInput, OrchestratorMcpThreadWaitResult, OrchestratorMcpListProviderModelsInput, OrchestratorMcpListProviderModelsResult } from "@t3tools/contracts/orchestratorMcp";
-import { ThreadMetadataMcpUpdateInput, ThreadMetadataMcpUpdateResult } from "@t3tools/contracts/threadMetadataMcp";
+import {
+  OrchestrationV2StopWorkflowInput,
+  OrchestrationV2ForceStopThreadResult,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpCapabilitiesInput,
+  OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpEnvironmentLinkInput,
+  OrchestratorMcpEnvironmentLinkResult,
+  OrchestratorMcpEnvironmentLinksResult,
+  OrchestratorMcpEnvironmentUnlinkInput,
+  OrchestratorMcpEnvironmentUnlinkResult,
+  OrchestratorMcpThreadHandoffInput,
+  OrchestratorMcpThreadHandoffResult,
+  OrchestratorMcpCreateThreadsInput,
+  OrchestratorMcpCreateThreadsResult,
+  OrchestratorMcpDelegateTaskInput,
+  OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpDeleteScheduledTaskInput,
+  OrchestratorMcpDeleteScheduledTaskResult,
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpRequestSecretInput,
+  OrchestratorMcpRequestSecretResult,
+  OrchestratorMcpFailure,
+  OrchestratorMcpListScheduledTasksInput,
+  OrchestratorMcpListScheduledTasksResult,
+  OrchestratorMcpSaveScheduledTaskInput,
+  OrchestratorMcpScheduleTaskResult,
+  OrchestratorMcpTaskCancelInput,
+  OrchestratorMcpTaskCancelResult,
+  OrchestratorMcpTaskStatusInput,
+  OrchestratorMcpThreadForceStopInput,
+  OrchestratorMcpThreadInterruptInput,
+  OrchestratorMcpThreadInterruptResult,
+  OrchestratorMcpThreadListInput,
+  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadReadInput,
+  OrchestratorMcpThreadReadPage,
+  OrchestratorMcpThreadSendInput,
+  OrchestratorMcpThreadSendResult,
+  OrchestratorMcpThreadWaitInput,
+  OrchestratorMcpThreadWaitResult,
+  OrchestratorMcpListProviderModelsInput,
+  OrchestratorMcpListProviderModelsResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
+  ThreadMetadataMcpUpdateInput,
+  ThreadMetadataMcpUpdateResult,
+} from "@t3tools/contracts/threadMetadataMcp";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,

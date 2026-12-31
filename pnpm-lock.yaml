@@ -1167,8 +1167,8 @@ importers:
         specifier: 1.0.34
         version: 1.0.34
       '@microsoft/copilot-sdk':
-        specifier: 2.0.4
-        version: 2.0.4
+        specifier: 2.0.16
+        version: 2.0.16(patch_hash=574004af7bf5ac3f41b5f6fec93d45c670e6415c02dcbbb0e31fb6a80e8288bc)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(supports-color@8.1.1)(zod@4.6.7)
@@ -6014,10 +6014,6 @@ packages:
 
   '@microsoft/copilot-sdk@2.0.16':
     resolution: {integrity: sha512-VykrSWFI4f9QJ+u8zR5MD5s4KRxMSz9VQvV9Hs6kBZu1GP+wFXbWEOC5h3qgp8pK6NGFlPHMGUYzeA7oTonxeQ==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-
-  '@microsoft/copilot-sdk@2.0.4':
-    resolution: {integrity: sha512-eDnL2Dxutjsvno13t8i89ShZu3M/hCuyCpzE5j09vJp1rwSkcusMdLUuJhKOyVgJXZwDqoFKrwMmKLtbuUtsxg==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@modelcontextprotocol/core@2.4.0':
@@ -19364,13 +19360,6 @@ snapshots:
       '@chevrotain/types': 13.2.0
 
   '@microsoft/copilot-sdk@2.0.16(patch_hash=574004af7bf5ac3f41b5f6fec93d45c670e6415c02dcbbb0e31fb6a80e8288bc)':
-    dependencies:
-      koffi: 3.3.8
-      lossless-json: 4.3.3
-      vscode-jsonrpc: 10.0.0
-      zod: 4.6.7
-
-  '@microsoft/copilot-sdk@2.0.4':
     dependencies:
       koffi: 3.3.8
       lossless-json: 4.3.3
