@@ -42,8 +42,8 @@ export const traceMaxFilesConfig = Config.Int("T3CODE_TRACE_MAX_FILES").pipe(
 
 const EnvServerConfig = Config.all({
   botsEnabled: Config.String("Y3_BOTS_ENABLED").pipe(
-    Config.withDefault("true"),
-    Config.map((value) => !["0", "false"].includes(value.trim().toLowerCase())),
+    Config.withDefault("false"),
+    Config.map((value) => ["1", "true"].includes(value.trim().toLowerCase())),
   ),
   logLevel: Config.LogLevel("T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
   traceMinLevel: Config.LogLevel("T3CODE_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
