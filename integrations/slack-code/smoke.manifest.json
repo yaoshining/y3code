@@ -1,0 +1,32 @@
+{
+  "display_information": {
+    "name": "Y3 Code Private Smoke"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "Y3 Code Private Smoke",
+      "always_online": false
+    },
+    "code_channels": {
+      "enabled": true
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "chat:write",
+        "code_channels:manage",
+        "groups:read",
+        "groups:history"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "bot_events": ["app_mention", "agent_session_stopped"]
+    },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": true
+  }
+}

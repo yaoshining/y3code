@@ -408,7 +408,7 @@ NodeTest.test(
   "native destination must remain private, internal and restricted to the verified audience",
   async (t) => {
     const f = fixture(t);
-    f.controls.code = { audienceRestricted: undefined };
+    f.controls.code = { audienceRestricted: undefined, syntheticAudienceOnly: true };
     const blocked = await f.adapter.receive(f.raw());
     NodeAssert.equal(blocked.phase, "paused");
     NodeAssert.equal(blocked.reason, "unsafe-destination");

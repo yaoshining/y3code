@@ -9,7 +9,10 @@ import {
   upstream,
   verifySlackRequest,
 } from "./protocol.js";
+import * as NodeTimersPromises from "node:timers/promises";
 import { checkedPage, checkedRun, checkedThread, project } from "./events.js";
+import { isCodeStop, SMOKE_PROMPT, SMOKE_REPLY, smokeTrigger } from "./smoke-slack.js";
+import { runSocket } from "./smoke-socket.js";
 
 export { AdapterError } from "./protocol.js";
 export { openState } from "./state.js";
@@ -41,29 +44,75 @@ function uniqueMap(entries, key) {
   return map;
 }
 
-export function createAdapter({ config, signingSecret, slack, y3, store, now = Date.now }) {
+export function createAdapter(options) {
+  return buildAdapter(options);
+}
+
+// The smoke path has no JSON ingress method. Only the authenticated WSS event listener holds dispatch.
+export function createSocketSmokeAdapter(options, socket) {
+  return buildAdapter(options, socket);
+}
+
+function buildAdapter({ config, signingSecret, slack, y3, store, now = Date.now }, smoke) {
   const { workspaceId, appId, botUserId } = config;
+  const smokeScope = smoke && config.origins[0];
+  const smokeOwner = smokeScope?.operatorIds[0];
+  if (smoke) {
+    requireThat(
+      config.origins.length === 1 &&
+        smokeScope.operatorIds.length === 1 &&
+        smokeScope.targetAliases.length === 1 &&
+        smokeScope.targetAliases[0] === "smoke" &&
+        config.targets.length === 1 &&
+        slackId(smokeOwner) &&
+        smokeOwner !== botUserId &&
+        store.ledger &&
+        smoke.signal,
+      "invalid-config",
+    );
+  }
   requireThat(
     [workspaceId, appId, botUserId].every(slackId) &&
-      Buffer.isBuffer(signingSecret) &&
-      signingSecret.length >= 16 &&
+      (smoke || (Buffer.isBuffer(signingSecret) && signingSecret.length >= 16)) &&
       ["inspectOrigin", "inspectCode", "createCode", "setStatus", "writeNotice"].every(
         (name) => typeof slack[name] === "function",
       ),
     "invalid-config",
   );
-  const secret = Buffer.from(signingSecret);
+  const secret = smoke ? null : Buffer.from(signingSecret);
+  const smokeStops = new Set();
+  const assertSmokeActive = (row) => {
+    if (!smoke) return;
+    requireThat(!smokeStops.has(row.channelId), "smoke-stopped");
+    requireThat(!smoke.signal.aborted, "smoke-ended");
+  };
   const scope = digest(["slack-code-v1", workspaceId, appId]);
   const targets = uniqueMap(
-    config.targets.map(({ alias, connectorId, homeEnvironmentId, environmentId, projectId }) => {
-      requireThat(
-        typeof alias === "string" &&
-          ALIAS.test(alias) &&
-          [connectorId, homeEnvironmentId, environmentId, projectId].every(boundedId),
-        "invalid-config",
-      );
-      return { alias, connectorId, homeEnvironmentId, environmentId, projectId };
-    }),
+    config.targets.map(
+      ({ alias, connectorId, homeEnvironmentId, environmentId, projectId, modelSelection }) => {
+        requireThat(
+          typeof alias === "string" &&
+            ALIAS.test(alias) &&
+            [connectorId, homeEnvironmentId, environmentId, projectId].every(boundedId),
+          "invalid-config",
+        );
+        if (smoke)
+          requireThat(
+            boundedId(modelSelection?.instanceId) && boundedId(modelSelection.model),
+            "invalid-config",
+          );
+        return {
+          alias,
+          connectorId,
+          homeEnvironmentId,
+          environmentId,
+          projectId,
+          ...(smoke && {
+            modelSelection: { instanceId: modelSelection.instanceId, model: modelSelection.model },
+          }),
+        };
+      },
+    ),
     "alias",
   );
   const origins = uniqueMap(
@@ -131,7 +180,8 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
         evidence.private === true &&
         evidence.internal === true &&
         evidence.active === true &&
-        evidence.audienceRestricted === true &&
+        (evidence.audienceRestricted === true ||
+          (smoke && evidence.syntheticAudienceOnly === true)) &&
         evidence.serviceAccess === true &&
         Array.isArray(evidence.memberIds) &&
         evidence.memberIds.includes(row.operatorId) &&
@@ -150,6 +200,13 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
         identity.environmentId === target.environmentId &&
         identity.runtimeModeCeiling === "approval-required" &&
         boundedId(identity.sessionBinding) &&
+        (!smoke ||
+          (identity.smokePolicy?.projectId === target.projectId &&
+            identity.smokePolicy.instanceId === target.modelSelection.instanceId &&
+            identity.smokePolicy.model === target.modelSelection.model &&
+            identity.smokePolicy.isolated === true &&
+            identity.smokePolicy.nonBillable === true &&
+            identity.smokePolicy.toolFree === true)) &&
         (!linked ||
           (boundedId(identity.peerBinding) && identity.peerAccess === "approval-required")),
       "access-revoked",
@@ -182,6 +239,7 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
     await verifyBinding(row);
     await authorizeOrigin(row);
     if (row.channelId === null) {
+      assertSmokeActive(row);
       const channelId = await upstream(() =>
         slack.createCode({
           originChannelId: row.origin.channelId,
@@ -221,6 +279,7 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
         store.put(row);
       }
       if (recovered === null) {
+        assertSmokeActive(row);
         const launched = await y3.launchIdle(row.binding, launchKey);
         requireThat(
           launched?.projectId === row.binding.projectId &&
@@ -249,6 +308,7 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
       await authorizeDestination(row);
       await verifyBinding(row);
       const thread = checkedThread(await y3.read(row.binding, row.threadId), row);
+      if (smoke) checkSmokeModel(row, thread);
       if (row.sendAt === null) {
         requireThat(
           thread.runCount === 0 && thread.activeRunId === null && thread.latestRunId === null,
@@ -258,6 +318,7 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
       } else {
         requireThat(withinRetryWindow(now() - row.sendAt), "reconciliation-required");
       }
+      assertSmokeActive(row);
       const sent = await y3.send(row.binding, row.threadId, `${row.key}:send`, prompt);
       requireThat(
         sent?.threadId === row.threadId &&
@@ -269,6 +330,14 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
       store.put(row);
     }
     return snapshot(row);
+  }
+
+  function checkSmokeModel(row, thread) {
+    requireThat(
+      thread.providerInstanceId === row.binding.modelSelection.instanceId &&
+        thread.model === row.binding.modelSelection.model,
+      "reconciliation-required",
+    );
   }
 
   function completeIfDelivered(row) {
@@ -288,19 +357,18 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
     return true;
   }
 
-  async function receive(request) {
-    const envelope = verifySlackRequest(request, secret, now());
-    requireThat(
-      envelope?.type === "event_callback" &&
-        envelope.team_id === workspaceId &&
-        envelope.api_app_id === appId &&
-        slackId(envelope.event_id),
-      "unauthenticated",
-    );
+  const scopedEnvelope = (envelope) =>
+    envelope?.type === "event_callback" &&
+    envelope.team_id === workspaceId &&
+    envelope.api_app_id === appId &&
+    slackId(envelope.event_id);
+
+  async function dispatch(envelope) {
+    requireThat(scopedEnvelope(envelope), "unauthenticated");
     const event = envelope.event;
     if (event?.type === "agent_session_stopped") {
       requireThat(typeof slack.identifyStopped === "function", "invalid-request");
-      const receipt = await upstream(() => slack.identifyStopped(event));
+      const receipt = await upstream(() => slack.identifyStopped(event, { workspaceId }));
       requireThat(
         receipt?.workspaceId === workspaceId && slackId(receipt.channelId),
         "invalid-request",
@@ -330,11 +398,12 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
     );
     const prefix = `<@${botUserId}> start `;
     if (!event.text.startsWith(prefix)) return { phase: "ignored" };
-    const [alias, prompt] =
-      event.text
-        .slice(prefix.length)
-        .match(/^([a-z0-9][a-z0-9_-]{0,39})\s+([\s\S]+)$/)
-        ?.slice(1) ?? [];
+    const [alias, prompt] = smoke
+      ? ["smoke", SMOKE_PROMPT]
+      : (event.text
+          .slice(prefix.length)
+          .match(/^([a-z0-9][a-z0-9_-]{0,39})\s+([\s\S]+)$/)
+          ?.slice(1) ?? []);
     requireThat(alias && prompt?.trim(), "invalid-request");
     const origin = {
       channelId: event.channel,
@@ -402,6 +471,32 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
       const read = await y3.read(row.binding, row.threadId);
       const thread = checkedThread(read, row);
       const run = checkedRun(read, row);
+      if (smoke) {
+        checkSmokeModel(row, thread);
+        requireThat(
+          run.providerInstanceId === row.binding.modelSelection.instanceId &&
+            run.model === row.binding.modelSelection.model,
+          "reconciliation-required",
+        );
+        if (run.status === "completed") {
+          const result =
+            Array.isArray(read.items) &&
+            read.items.find(
+              (item) =>
+                item?.type === "assistant_message" &&
+                item.createdBy === "agent" &&
+                item.visibility === "local" &&
+                item.sourceThreadId === row.threadId &&
+                item.runId === row.runId,
+            );
+          requireThat(
+            result?.status === "completed" &&
+              result.textTruncated === false &&
+              result.text?.trim() === SMOKE_REPLY,
+            "reconciliation-required",
+          );
+        }
+      }
       if (gap) {
         const exact = await y3.wait(row.binding, row.threadId, row.runId);
         requireThat(exact?.threadId === row.threadId && exact.runId === row.runId);
@@ -426,6 +521,7 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
         if (update.statusWritten) return;
         await authorizeDestination(row);
         await verifyBinding(row);
+        assertSmokeActive(row);
         update.statusUncertain = true;
         store.put(row);
         await upstream(() => slack.setStatus({ channelId: row.channelId, status: update.status }));
@@ -437,6 +533,7 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
       if (!update.noticeWritten) {
         await authorizeDestination(row);
         await verifyBinding(row);
+        assertSmokeActive(row);
         await upstream(() =>
           slack.writeNotice({
             workspaceId,
@@ -468,9 +565,110 @@ export function createAdapter({ config, signingSecret, slack, y3, store, now = D
     });
   }
 
-  // No listener or scheduler is started here. The host owns admission and bounded polling cadence.
+  if (smoke) {
+    let invoked = false;
+    return Object.freeze({
+      run: async () => {
+        requireThat(!invoked && !store.ledger.used(), "smoke-already-used");
+        invoked = true;
+        let key;
+        let driving;
+        const started = Math.floor(now() / 1000);
+        const fresh = (seconds) =>
+          Number.isSafeInteger(seconds) &&
+          seconds >= started &&
+          seconds <= Math.floor(now() / 1000) + 30;
+        const current = () => (key ? store.get(key) : null);
+        const unsettled = (reason) => {
+          const row = current();
+          if (row?.phase === "completed") return snapshot(row);
+          return { ...(row ? snapshot(row) : { phase: "not-started" }), reason };
+        };
+        async function track(envelope, finish) {
+          try {
+            let result = await serial(() => dispatch(envelope));
+            while (result.phase === "tracking" && !smoke.signal.aborted) {
+              await NodeTimersPromises.setTimeout(smoke.pollMs, undefined, {
+                signal: smoke.signal,
+              });
+              result = await serial(() => sync(key));
+              if (smokeStops.has(result.channelId)) return;
+              if (result.status === "suspended" && result.phase === "tracking") {
+                finish(unsettled("reconciliation-required"));
+                return;
+              }
+            }
+            if (!smoke.signal.aborted && !smokeStops.has(result.channelId)) finish(result);
+          } catch (error) {
+            if (smoke.signal.aborted || error?.code === "smoke-stopped") return;
+            const reason = HOLD.has(error?.code) ? error.code : "reconciliation-required";
+            finish(unsettled(reason));
+          }
+        }
+        try {
+          return await runSocket({
+            ...smoke,
+            onEnvelope(envelope, finish) {
+              if (!scopedEnvelope(envelope) || !fresh(envelope.event_time)) return;
+              const event = envelope.event;
+              if (
+                key &&
+                isCodeStop(event, smokeOwner) &&
+                fresh(Number(event.event_ts.split(".")[0]))
+              ) {
+                requireThat(
+                  smokeStops.size < 32 || smokeStops.has(event.channel),
+                  "invalid-socket-frame",
+                );
+                // Fence mutations synchronously; a previously queued reconciliation may be awaiting I/O.
+                smokeStops.add(event.channel);
+                void serial(() => dispatch(envelope)).then(
+                  (result) => {
+                    if (
+                      (result.phase === "stopped" || result.phase === "completed") &&
+                      result.key === key
+                    )
+                      finish(result);
+                  },
+                  () => finish(unsettled("reconciliation-required")),
+                );
+                return;
+              }
+              if (
+                key ||
+                event?.type !== "app_mention" ||
+                event.channel !== smokeScope.channelId ||
+                event.user !== smokeOwner ||
+                event.thread_ts !== undefined ||
+                event.text !== smokeTrigger(botUserId) ||
+                event.bot_id !== undefined ||
+                event.subtype !== undefined ||
+                event.is_ext_shared_channel === true ||
+                (event.team !== undefined && event.team !== workspaceId) ||
+                !slackTs(event.ts) ||
+                !fresh(Number(event.ts.split(".")[0]))
+              )
+                return;
+              requireThat(store.ledger.claim(envelope.event_id), "smoke-already-used");
+              key = digest([scope, envelope.event_id]);
+              driving = track(envelope, finish);
+            },
+          });
+        } catch (error) {
+          await tail;
+          if (!key) throw error;
+          return unsettled(
+            error?.code === "socket-ended" ? "socket-ended" : "reconciliation-required",
+          );
+        } finally {
+          await tail;
+          await driving;
+        }
+      },
+    });
+  }
   return Object.freeze({
-    receive: (request) => serial(() => receive(request)),
+    receive: (request) => serial(() => dispatch(verifySlackRequest(request, secret, now()))),
     sync: (key) => serial(() => sync(key)),
     reconcileStopped: (key) => serial(() => reconcileStopped(key)),
   });

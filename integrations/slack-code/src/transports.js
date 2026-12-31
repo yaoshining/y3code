@@ -7,6 +7,7 @@ const MCP_VERSION = "2026-07-28";
 export function slackTransport({
   fetch,
   botToken,
+  signal,
   inspectOrigin,
   inspectCode,
   writeNotice,
@@ -18,10 +19,11 @@ export function slackTransport({
   );
   const post = (method, payload) =>
     upstream(async () => {
+      const timeout = AbortSignal.timeout(10_000);
       const response = await fetch(`https://slack.com/api/${method}`, {
         method: "POST",
         redirect: "error",
-        signal: AbortSignal.timeout(10_000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         headers: { authorization: `Bearer ${botToken}`, "content-type": "application/json" },
         body: JSON.stringify(payload),
       });
@@ -127,6 +129,7 @@ export function y3Transport({ identity, request }) {
     launchIdle: (binding, key) =>
       tool(binding, "t3_thread_launch", {
         projectId: binding.projectId,
+        ...(binding.modelSelection && { modelSelection: binding.modelSelection }),
         title: "Slack Code request",
         runtimeMode: "approval-required",
         clientRequestId: key,
@@ -148,8 +151,9 @@ export function y3Transport({ identity, request }) {
       tool(binding, "t3_thread_read", {
         threadId,
         runLimit: 2,
-        limit: 1,
-        maxCharsPerItem: 1,
+        ...(binding.modelSelection
+          ? { view: "messages", limit: 4, maxCharsPerItem: 64 }
+          : { limit: 1, maxCharsPerItem: 1 }),
       }),
     wait: (binding, threadId, runId) =>
       tool(binding, "t3_thread_wait", { threadId, runId, timeoutMs: 1 }),
