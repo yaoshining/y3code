@@ -2,6 +2,7 @@ import {
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_SELECTION_SCRIPT,
+  htmlRenderShortcutsMessage,
   injectHtmlRenderBootstrap,
   readFilePreviewScroll,
 } from "@t3tools/shared/htmlRender";
@@ -50,9 +51,34 @@ const sizeChanged = (height: number) => ({
 
 describe("HtmlRenderDocument", () => {
   it("offers the same selection toolbar for preview text as for replies", async () => {
-    const html = injectHtmlRenderBootstrap(
-      '<!doctype html><html><body style="margin:0;height:1500px"><span style="position:absolute;top:276px">Revenue</span></body></html>',
+    const { method: shortcutsMethod } = htmlRenderShortcutsMessage([], []);
+    let contentWindow: Window | null = null;
+    let shortcutEnabled: boolean | undefined;
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      (event) => {
+        if (event.source === contentWindow && event.data?.type === "test:cite-shortcut") {
+          shortcutEnabled = event.data.enabled === true;
+        }
+      },
+      { signal: listener.signal },
     );
+    const html =
+      injectHtmlRenderBootstrap(`<!doctype html><html><body style="margin:0;height:1500px">
+      <span style="position:absolute;top:276px">Revenue</span>
+      <script>
+        window.addEventListener("message", ({ source, data }) => {
+          if (source !== parent || data?.method !== ${JSON.stringify(shortcutsMethod)}) return;
+          const enabled = data.params.shortcuts.some(
+            ({ key, ctrlKey, shiftKey, altKey, metaKey }) =>
+              key === "u" && ctrlKey && shiftKey && !altKey && !metaKey
+          );
+          parent.postMessage({ type: "test:cite-shortcut", enabled }, "*");
+        });
+      </script>
+    </body></html>`);
     const src = URL.createObjectURL(
       new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
     );
@@ -72,7 +98,16 @@ describe("HtmlRenderDocument", () => {
         </div>
       </div>,
     );
-    const revenue = page.frameLocator(screen.getByTitle("Chart")).getByText("Revenue");
+    const frame = screen.getByTitle("Chart");
+    contentWindow = (frame.element() as HTMLIFrameElement).contentWindow;
+    const revenue = page.frameLocator(frame).getByText("Revenue");
+    const selectForShortcut = async () => {
+      // The toolbar can render before its shortcut is delivered to the sandbox.
+      await vi.waitFor(() => expect(shortcutEnabled).toBe(false));
+      await revenue.dblClick();
+      await vi.waitFor(() => expect(shortcutEnabled).toBe(true));
+      await expect.element(frame).toHaveFocus();
+    };
     await revenue.dblClick();
     const cite = screen.getByRole("button", { name: "Cite selection in composer" });
     await expect.element(cite).toBeVisible();
@@ -93,7 +128,7 @@ describe("HtmlRenderDocument", () => {
     expect(onCite).toHaveBeenCalledWith("Revenue");
     await expect.element(cite).not.toBeInTheDocument();
 
-    await revenue.dblClick();
+    await selectForShortcut();
     await expect.element(cite).toBeVisible();
     const chord = { modifiers: 10, key: "U", code: "KeyU", windowsVirtualKeyCode: 85 };
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
@@ -103,7 +138,7 @@ describe("HtmlRenderDocument", () => {
     expect(onCite).toHaveBeenCalledTimes(1);
 
     await revenue.click();
-    await revenue.dblClick();
+    await selectForShortcut();
     await expect.element(cite).toBeVisible();
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
     await expect.element(menu).toHaveFocus();
@@ -111,7 +146,7 @@ describe("HtmlRenderDocument", () => {
     await vi.waitFor(() => expect(onCite).toHaveBeenCalledTimes(2));
     await expect.element(cite).not.toBeInTheDocument();
 
-    await revenue.dblClick();
+    await selectForShortcut();
     await expect.element(cite).toBeVisible();
     await userEvent.keyboard("{Control>}{Shift>}{u>}");
     await expect.element(menu).toHaveFocus();
