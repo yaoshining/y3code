@@ -222,6 +222,7 @@ const gatewayOffPolicy = {
 const withHarness = <A, E>(
   options: {
     readonly enabled: boolean;
+    readonly locallyDisabled?: boolean;
     /** T3's discovery finds no OAuth sign-in for the server. */
     readonly t3CantSignIn?: boolean;
     /** T3 refused where the server sends its sign-in. */
@@ -276,6 +277,7 @@ const withHarness = <A, E>(
   const layerSettings = ServerSettings.ServerSettingsService.layerTest(
     {
       providerInstances: { [claude]: { driver, enabled: true } },
+      mcpGatewayEnabled: options.locallyDisabled !== true,
       mcpServers: options.removed
         ? {}
         : {
@@ -431,7 +433,11 @@ it.effect(
   "keeps the agent's own sign-in when the gateway is off or T3 can't sign the server in",
   () =>
     Effect.gen(function* () {
-      for (const options of [{ enabled: false }, { enabled: true, t3CantSignIn: true }]) {
+      for (const options of [
+        { enabled: false },
+        { enabled: true, locallyDisabled: true },
+        { enabled: true, t3CantSignIn: true },
+      ]) {
         yield* withHarness(options, ({ service, calls }) =>
           Effect.gen(function* () {
             const started = yield* service.start(input);
@@ -528,6 +534,7 @@ it.effect("keeps a provider session another thread still works on", () =>
 const withToolsHarness = <A, E, R = never>(
   enabled: boolean,
   options: {
+    readonly locallyDisabled?: boolean;
     readonly signOutFails?: boolean;
     readonly extraServers?: Readonly<Record<string, McpServerConfig>>;
     readonly projectSettingsOverrides?: NonNullable<
@@ -557,6 +564,7 @@ const withToolsHarness = <A, E, R = never>(
   const layerSettings = ServerSettings.ServerSettingsService.layerTest(
     {
       providerInstances: { [claude]: { driver, enabled: true } },
+      mcpGatewayEnabled: options.locallyDisabled !== true,
       ...(options.projectSettingsOverrides === undefined
         ? {}
         : { projectSettingsOverrides: options.projectSettingsOverrides }),
@@ -765,6 +773,23 @@ it.effect("signs a server in and out from Settings, and only while T3 can serve 
         assert.strictEqual(
           (yield* off.gatewayServers({})).servers.find((s) => s.name === "logs")?.unavailable,
           "labs-off",
+        );
+      }),
+    );
+    yield* withToolsHarness(true, { locallyDisabled: true }, ({ service: off, calls }) =>
+      Effect.gen(function* () {
+        const listed = yield* off.gatewayServers({});
+        assert.isFalse(listed.enabled);
+        assert.strictEqual(listed.servers.find((s) => s.name === "logs")?.unavailable, "labs-off");
+        assert.include((yield* Effect.flip(off.gatewaySignInStart(logs))).detail, "MCP gateway");
+        assert.include(
+          (yield* Effect.flip(off.gatewaySignInComplete({ ...logs, callbackUrl }))).detail,
+          "MCP gateway",
+        );
+        yield* off.gatewaySignOut({ server: McpServerName.make("old") });
+        assert.deepStrictEqual(
+          calls.signedOut.map((server) => server.name),
+          ["old"],
         );
       }),
     );

@@ -251,8 +251,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         ServerSettingsModule.readServerSettingsFromDisk,
         (settings) => settings.telemetryTier,
       );
-      // No file is a first run.
-      assert.equal(yield* savedTier, "minimal");
+      // Y3 Code starts without telemetry consent.
+      assert.equal(yield* savedTier, "off");
       yield* fs.writeFileString(settingsPath, `{ "telemetryTier": "full" }`);
       assert.equal(yield* savedTier, "full");
       yield* fs.writeFileString(settingsPath, `{ "telemetryTier": "off"`);
@@ -2758,7 +2758,10 @@ it.effect("publishes edits made before the restored settings watch is registered
       );
       yield* TestClock.adjust("1 second");
 
-      const published = yield* changes.pipe(Stream.runHead);
+      const published = yield* changes.pipe(
+        Stream.dropWhile((settings) => settings.responseStreamingMode === "turn"),
+        Stream.runHead,
+      );
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

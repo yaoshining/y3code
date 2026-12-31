@@ -483,7 +483,12 @@ const make = Effect.gen(function* () {
     const summaries = new Map(
       saved.map((server) => [server.name, mcpServerTransportSummary(server.transport)] as const),
     );
-    return { enabled: gatewayDenial === undefined, servers, switchedOn, summaries };
+    return {
+      enabled: current.mcpGatewayEnabled && gatewayDenial === undefined,
+      servers,
+      switchedOn,
+      summaries,
+    };
   });
   const serversFor = ({ server, projectId }: McpGatewayServerInput) =>
     configuredServers(projectId).pipe(
@@ -619,8 +624,11 @@ const make = Effect.gen(function* () {
     if (server === undefined) return yield* notConfigured(input);
     const unavailable = unavailableReason(enabled, switchedOn, server);
     if (gatewayDenial !== undefined) return yield* fail(name, gatewayDenial);
+    if (unavailable === "labs-off") {
+      return yield* fail(name, "Turn on Labs → MCP gateway to sign servers in here.");
+    }
     if (unavailable !== undefined || Option.isNone(oauth)) {
-      return yield* fail(name, `T3 Code can't sign ${name} in for the gateway.`);
+      return yield* fail(name, `Y3 Code can't sign ${name} in for the gateway.`);
     }
     return { server, oauth: oauth.value };
   });
