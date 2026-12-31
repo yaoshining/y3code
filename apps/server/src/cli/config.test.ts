@@ -480,7 +480,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         desktopTelemetryControlFd: undefined,
         resourceMonitorPath: undefined,
         y3ConnectProxySecret: undefined,
-        botsEnabled: true,
+        botsEnabled: false,
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: false,
         tailscaleServeEnabled: false,
@@ -504,6 +504,32 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     tailscaleServePort: Option.none<number>(),
     lan: Option.none<boolean>(),
   });
+
+  it.effect("enables embedded Bots only for explicit true or 1", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "y3-cli-bots-flag-" });
+      for (const [value, expected] of [
+        [undefined, false],
+        ["true", true],
+        [" TRUE ", true],
+        ["1", true],
+        ["false", false],
+        ["0", false],
+        ["yes", false],
+        ["on", false],
+        ["", false],
+      ] as const) {
+        const env = value === undefined ? {} : { Y3_BOTS_ENABLED: value };
+        const config = yield* resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
+          Effect.provide(
+            Layer.mergeAll(ConfigProvider.layer(ConfigProvider.fromEnv({ env })), NetService.layer),
+          ),
+        );
+        expect(config.botsEnabled).toBe(expected);
+      }
+    }),
+  );
 
   it.effect("keeps implicit development state in the legacy dev directory", () =>
     Effect.gen(function* () {
