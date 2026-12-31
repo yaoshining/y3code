@@ -2803,6 +2803,11 @@ const make = Effect.gen(function* () {
         .detach({ threadId, providerSessionId: session.id, revokeMcpCredential: true })
         .pipe(Effect.mapError(failure));
       if (!owned) continue;
+      // Releasing the last attachment can already remove the session from this thread.
+      const remaining = yield* projection
+        .getThreadRecords(threadId, ["providerSessions"])
+        .pipe(Effect.mapError(failure));
+      if (!remaining.providerSessions.some(({ id }) => id === session.id)) continue;
       yield* orchestrator
         .dispatch({
           type: "provider-session.detach",

@@ -20,12 +20,16 @@ export function makeDarwinDeletionCalls() {
   const unlink = libc.func("unlinkat", "int", ["int", "str", "int"]);
   const rename = libc.func("renameatx_np", "int", ["int", "str", "int", "str", "uint32"]);
   const mkdir = libc.func("mkdirat", "int", ["int", "str", "uint16"]);
-  const fdopendir = libc.func("fdopendir", "void *", ["int"]);
-  const readdir = (() => {
+  const directoryCalls = (suffix: string) => ({
+    fdopendir: libc.func(`fdopendir${suffix}`, "void *", ["int"]),
+    readdir: libc.func(`readdir${suffix}`, "void *", ["void *"]),
+  });
+  // Intel Darwin's fdopendir selects the layout used even by readdir$INODE64.
+  const { fdopendir, readdir } = (() => {
     try {
-      return libc.func("readdir$INODE64", "void *", ["void *"]);
+      return directoryCalls("$INODE64");
     } catch {
-      return libc.func("readdir", "void *", ["void *"]);
+      return directoryCalls("");
     }
   })();
   const closedir = libc.func("closedir", "int", ["void *"]);

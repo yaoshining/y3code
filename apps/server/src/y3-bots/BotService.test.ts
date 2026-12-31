@@ -3346,7 +3346,10 @@ it.effect.each(["raised runtime ceiling", "revoked delivery grant"] as const)(
     Effect.gen(function* () {
       const config = yield* makeConfig;
       const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
-      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
+      const runtime = harness(config, {
+        active: true,
+        adapters: [scripted(0, config.baseDir, turns)],
+      });
       yield* Effect.gen(function* () {
         const bots = yield* getBots;
         const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -6083,9 +6086,10 @@ it.effect("deletes only after active Home and Job Chat runs stop and queued mess
       );
       yield* Deferred.await(subscribed);
       yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
-      expect((yield* bots.remove({ botId: bot.id, confirmName: bot.name })).report.status).toBe(
-        "completed",
-      );
+      expect((yield* bots.remove({ botId: bot.id, confirmName: bot.name })).report).toMatchObject({
+        status: "completed",
+        lastError: null,
+      });
       const events = Array.from(yield* Fiber.join(observed), ({ event }) => event);
       const threads = yield* ThreadManagementService.ThreadManagementService;
       for (const chat of chats) {
@@ -7278,6 +7282,7 @@ it.effect(
       const config = yield* makeConfig;
       const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
       const runtime = harness(config, {
+        active: true,
         adapters: [
           scripted(0, config.baseDir, turns, ({ providerTurnId }) =>
             Effect.gen(function* () {
@@ -7998,6 +8003,7 @@ it.live.each(["bot", "job"] as const)("honors Worker checkout safety when deleti
     );
     const closed = new Set<ProviderSessionId>();
     const runtime = harness(config, {
+      active: true,
       adapters: [
         {
           ...adapter,
@@ -11609,6 +11615,7 @@ it.effect(
           ),
       };
       const runtime = harness(config, {
+        active: true,
         settings: {
           defaultRuntimeMode: "auto",
           mcpServers: {
@@ -15419,9 +15426,15 @@ it.effect.each([true, false])(
           ),
           Stream.runHead,
         );
-        const removal = yield* bots
-          .remove({ botId: bot.id, confirmName: bot.name })
-          .pipe(Effect.andThen(botThreadWrites(threadId)), Effect.forkScoped);
+        const removal = yield* bots.remove({ botId: bot.id, confirmName: bot.name }).pipe(
+          Effect.tap(({ report }) =>
+            Effect.sync(() =>
+              expect(report).toMatchObject({ status: "completed", lastError: null }),
+            ),
+          ),
+          Effect.andThen(botThreadWrites(threadId)),
+          Effect.forkScoped,
+        );
         const stop = yield* eventSink
           .stream({
             threadId,
