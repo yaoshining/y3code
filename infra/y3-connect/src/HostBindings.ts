@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Y3ConnectHost, type Y3ConnectBindRequest } from "@t3tools/contracts/y3Connect";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -31,7 +31,9 @@ export class HostBindings extends Context.Service<
 
 const digest = (value: string) =>
   Effect.promise(async () =>
-    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toHex(),
+    Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toString(
+      "hex",
+    ),
   );
 
 interface RouteRow {
@@ -81,7 +83,7 @@ const make = Effect.gen(function* () {
   );
 
   const issueCode = Effect.fn("Y3Connect.issueCode")(function* (route?: Y3ConnectHost) {
-    const code = crypto.getRandomValues(new Uint8Array(16)).toHex();
+    const code = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
     const codeDigest = yield* digest(code);
     const now = yield* Clock.currentTimeMillis;
     yield* sql.withTransaction(

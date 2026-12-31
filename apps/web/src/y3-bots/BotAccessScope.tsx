@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
-import type { BotDetail, BotRecord, EnvironmentId } from "@t3tools/contracts";
+import type { BotDetail, BotRecord } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";
 import { useQuietThreadShellSelector } from "../state/entities";

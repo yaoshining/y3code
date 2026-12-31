@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { BotClientRequestId, type EnvironmentId } from "@t3tools/contracts";
+import { BotClientRequestId } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useLayoutEffect, useRef, useState } from "react";
 import { randomUUID } from "../lib/utils";
 import { useAtomCommand } from "../state/use-atom-command";

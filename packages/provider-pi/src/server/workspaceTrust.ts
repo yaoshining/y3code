@@ -2,7 +2,7 @@ import {
   ProviderWorkspaceTrustError,
   type ProviderWorkspaceTrust,
   type ProviderWorkspaceTrustDecision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as HostProcess from "@t3tools/shared/HostProcess";

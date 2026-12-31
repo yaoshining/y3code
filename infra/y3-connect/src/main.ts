@@ -1,6 +1,6 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, PortSchema } from "@t3tools/contracts";
+import { EnvironmentId, PortSchema } from "@t3tools/contracts/baseSchemas";
 import { parseY3ConnectPublicBaseUrl, Y3ConnectHostToken } from "@t3tools/contracts/y3Connect";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Config from "effect/Config";

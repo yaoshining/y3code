@@ -13,15 +13,15 @@ import { BotAvatarGenerationAction } from "./BotAvatarProposalCard";
 import { useBotAvatarTimelineItems } from "./useBotAvatarTimelineItems";
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
-import {
-  type BotChat,
-  type BotChatId,
-  type BotDetail,
-  type BotId,
-  type BotWorker,
-  type BotWorkerId,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type {
+  BotChat,
+  BotChatId,
+  BotDetail,
+  BotWorker,
+  BotWorkerId,
+} from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { narrowerBotCeiling as narrowCeiling } from "@t3tools/y3-bots/permissions";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { AsyncResult } from "effect/reactivity";

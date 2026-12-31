@@ -6,8 +6,8 @@ import {
   Y3BotsError,
   type BotChat,
   type BotChatDeletionReport,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, Var } from "gt-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Schema } from "effect";

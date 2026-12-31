@@ -1,33 +1,12 @@
 import { type CSSProperties, memo } from "react";
-
-import {
-  normalizeProviderAccentColor,
-  providerAccentForegroundColor,
-  providerInstanceGlyphs,
-  providerInstanceInitials,
-  providerInstanceTabMetrics,
-} from "@t3tools/client-runtime/state/provider-instance-display";
-
-import { ProviderDriverKind } from "@t3tools/contracts";
-import { quotaProviderBrand } from "@t3tools/client-runtime/provider-clients";
-import {
-  AnthropicIcon,
-  AntigravityIcon,
-  ClaudeAI,
-  Icon,
-  OllamaIcon,
-  OpenAI,
-  OpenRouterIcon,
-} from "../Icons";
-
+import { normalizeProviderAccentColor, providerAccentForegroundColor, providerInstanceGlyphs, providerInstanceInitials, providerInstanceTabMetrics } from "@t3tools/client-runtime/state/provider-instance-display";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { AnthropicIcon, AntigravityIcon, ClaudeAI, Icon, OllamaIcon, OpenAI, OpenRouterIcon } from "../Icons";
 import { cn } from "~/lib/utils";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ProviderPackageIcon } from "./ProviderPackageIcon";
-import {
-  AcpRegistryAgentIcon,
-  officialAcpRegistryIconUrlForAgentId,
-  resolveOfficialAcpRegistryIconUrl,
-} from "../settings/AcpRegistryIcon";
+import { AcpRegistryAgentIcon, officialAcpRegistryIconUrlForAgentId, resolveOfficialAcpRegistryIconUrl } from "../settings/AcpRegistryIcon";
+import { quotaProviderBrand } from "@t3tools/client-runtime/provider-clients";
 
 const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
   [ProviderDriverKind.make("codex")]: OpenAI,

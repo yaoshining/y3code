@@ -1,21 +1,18 @@
-import {
-  ProviderInstanceId,
-  ProviderSetupError,
-  type BotProviderCapabilities,
-  type OrchestrationV2ProviderCapabilities,
-  type ServerProvider,
-} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-
 import * as ModelManifest from "../provider/ModelManifest.ts";
-import { brokenRuntimeError } from "../provider/providerCompatibility.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type { OrchestrationV2ProviderCapabilities } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { brokenRuntimeError } from "../provider/providerCompatibility.ts";
+import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
+import type { BotProviderCapabilities } from "@t3tools/contracts/botProviderCapabilities";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
 const isProviderSetupError = Schema.is(ProviderSetupError);

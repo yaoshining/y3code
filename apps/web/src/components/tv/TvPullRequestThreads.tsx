@@ -8,13 +8,10 @@ import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import { normalizeThreadPullRequestKey } from "@t3tools/client-runtime/thread-pull-requests";
-import {
-  AuthOrchestrationOperateScope,
-  DEFAULT_SERVER_SETTINGS,
-  type EnvironmentId,
-  type PullRequestRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { BotIcon, LinkIcon, MessageSquareIcon } from "lucide-react";

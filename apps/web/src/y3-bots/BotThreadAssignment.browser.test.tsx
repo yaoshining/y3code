@@ -1,22 +1,9 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
 import {
-  BotAvatarProposalId,
   BotChatId,
-  BotId,
   BotWorkerId,
-  CheckpointId,
-  CheckpointRef,
-  CheckpointScopeId,
-  MessageId,
-  NodeId,
-  ProviderSessionId,
-  ProviderThreadId,
-  type OrchestrationV2ConversationMessage,
-  RuntimeRequestId,
-  DEFAULT_CLIENT_SETTINGS,
-  ProviderDriverKind,
-  ProviderInstanceId,
   Y3BotsError,
   Y3_BOTS_WS_METHODS as methods,
   type BotAssignThreadInput,
@@ -30,7 +17,20 @@ import {
   type BotWorker,
   type BotTransferThreadInput,
   type BotUnassignThreadInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
+  MessageId,
+  NodeId,
+  ProviderSessionId,
+  ProviderThreadId,
+  RuntimeRequestId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

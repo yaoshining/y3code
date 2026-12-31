@@ -5,8 +5,8 @@ import {
   type AuthEnvironmentScope,
   type AuthGrantScope,
   type AuthPairingCredentialResult,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   Y3_CONNECT_DEVICE_SUBJECT_PREFIX,
   Y3_CONNECT_PAIRING_SUBJECT,
@@ -18,7 +18,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { QrCodeIcon } from "lucide-react";
 import { useId, useState } from "react";
 
-import type { ServerClientSessionRecord } from "~/environments/primary";
+import type { AccessClientSession as ServerClientSessionRecord } from "@t3tools/client-runtime/environment-access";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useNowSecond } from "~/hooks/useNowSecond";
 import { authEnvironment } from "~/state/auth";

@@ -2,8 +2,8 @@ import type {
   OrchestrationV2PlanStep,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 
 type StepRun = Pick<
   OrchestrationV2ThreadProjection["runs"][number],

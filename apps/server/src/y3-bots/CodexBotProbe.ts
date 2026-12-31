@@ -1,4 +1,4 @@
-import type { BotProviderCapabilities } from "@t3tools/contracts";
+import type { BotProviderCapabilities } from "@t3tools/contracts/botProviderCapabilities";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";

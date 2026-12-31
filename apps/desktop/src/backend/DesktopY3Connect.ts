@@ -1,4 +1,4 @@
-import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   Y3_CONNECT_PATHS,
   Y3ConnectBindingCode,

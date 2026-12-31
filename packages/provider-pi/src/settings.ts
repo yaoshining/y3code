@@ -1,10 +1,7 @@
 // Shared with the client settings form; keep schema code browser-safe.
-import {
-  CustomModelSetting,
-  makeBinaryPathSetting,
-  makeProviderSettingsSchema,
-  TrimmedString,
-} from "@t3tools/contracts";
+import { TrimmedString } from "@t3tools/contracts/baseSchemas";
+import { CustomModelSetting } from "@t3tools/contracts/model";
+import { makeBinaryPathSetting, makeProviderSettingsSchema } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -15,8 +12,8 @@ const makePiFamilyFields = (name: string, binary: string) => ({
   ),
   binaryPath: makeBinaryPathSetting(binary).pipe(
     Schema.annotateKey({
-      title: "Binary path",
-      description: `Path to the ${name} coding agent binary.`,
+      title: "Command",
+      description: `The ${name} executable, as a name or a full path.`,
       providerSettingsForm: { placeholder: binary, clearWhenEmpty: "omit" },
     }),
   ),
@@ -24,7 +21,7 @@ const makePiFamilyFields = (name: string, binary: string) => ({
     Schema.withDecodingDefault(Effect.succeed("")),
     Schema.annotateKey({
       title: "Launch arguments",
-      description: `Additional CLI arguments passed to ${binary} --mode rpc on session start.`,
+      description: `Extra arguments for ${binary} --mode rpc.`,
       providerSettingsForm: { clearWhenEmpty: "omit" },
     }),
   ),

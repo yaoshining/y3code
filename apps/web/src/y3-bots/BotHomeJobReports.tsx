@@ -1,4 +1,5 @@
-import type { BotChat, BotDetail, ProjectId } from "@t3tools/contracts";
+import type { BotChat, BotDetail } from "@t3tools/contracts/y3Bots";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { T } from "gt-react";
 import { ArrowUpRightIcon } from "lucide-react";
 import type { ExtraTimelineItem } from "../components/chat/MessagesTimeline.logic";

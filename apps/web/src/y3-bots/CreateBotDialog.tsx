@@ -5,8 +5,8 @@ import {
   type BotCreateProposal,
   type BotRolePreset,
   type BotUpsertRolePresetInput,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { Cause } from "effect/Cause";
 import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";

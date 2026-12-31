@@ -10,13 +10,11 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthOrchestrationOperateScope,
-  type OrchestrationV2Subagent,
-  type ProjectScript,
-  type ScopedThreadRef,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectScript } from "@t3tools/contracts/project";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
 import * as Schema from "effect/Schema";
 import { T, useGT, useMessages } from "gt-react";
@@ -307,6 +305,7 @@ function TvScripts({
       const written = await terminals.writeToTerminal(
         launched.terminalId,
         projectScriptTerminalInput(script.command),
+        () => setStarted(null),
       );
       if (written?._tag === "Success") setStarted(script.name);
     }

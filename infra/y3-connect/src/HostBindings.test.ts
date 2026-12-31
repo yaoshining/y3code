@@ -1,5 +1,5 @@
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, it, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -48,9 +48,9 @@ describe("Y3 Connect host enrollment", () => {
       yield* sql`CREATE TABLE y3_hosts (environment_id TEXT PRIMARY KEY NOT NULL, token_digest TEXT NOT NULL UNIQUE) STRICT`;
       const token = "a".repeat(64);
       const digest = yield* Effect.promise(async () =>
-        new Uint8Array(
+        Buffer.from(
           await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
-        ).toHex(),
+        ).toString("hex"),
       );
       yield* sql`INSERT INTO y3_hosts VALUES ('legacy', ${digest})`;
       yield* Effect.gen(function* () {

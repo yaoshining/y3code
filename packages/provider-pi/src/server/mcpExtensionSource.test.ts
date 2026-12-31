@@ -1,29 +1,16 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Pi extensions run outside Effect; these tests exercise their native filesystem boundary.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
-import { assert, describe, expect, it } from "@effect/vitest";
+import { assert, describe, it, expect } from "@effect/vitest";
 import { t3CodeOrchestrationSections } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { PI_T3_COMPACTION_EXTENSION_SOURCE, PI_T3_COMPACTION_POINT_COMMAND, PI_T3_COMPACTION_POINT_STATUS, PI_T3_PREPARED_COMPACTION_COMMAND, PI_T3_SERVICE_TIER_COMMAND, T3_PI_PROVIDER_FAMILY_ENV } from "./mcpExtensionSource.ts";
+import { loadMcpBridge, mcpExtensionScript } from "./mcpBridge.testkit.ts";
+import { CODEY_TASK_LIST_ENV, CODEY_TASK_LIST_SOURCE, CODEY_TASK_LIST_SOURCE_FIELD } from "./codeyTaskList.ts";
 
-import {
-  PI_T3_COMPACTION_EXTENSION_SOURCE,
-  PI_T3_COMPACTION_POINT_COMMAND,
-  PI_T3_COMPACTION_POINT_STATUS,
-  PI_T3_MCP_EXTENSION_SOURCE,
-  PI_T3_PREPARED_COMPACTION_COMMAND,
-  PI_T3_SERVICE_TIER_COMMAND,
-  T3_PI_PROVIDER_FAMILY_ENV,
-} from "./mcpExtensionSource.ts";
-import { loadMcpBridge } from "./mcpBridge.testkit.ts";
-import {
-  CODEY_TASK_LIST_ENV,
-  CODEY_TASK_LIST_SOURCE,
-  CODEY_TASK_LIST_SOURCE_FIELD,
-} from "./codeyTaskList.ts";
-
+// oxlint-disable effecttsgo/node-builtin-import -- Pi extensions run outside Effect; these tests exercise their native filesystem boundary.
 type RequestHook = (
   event: { payload: unknown },
   ctx: {
@@ -73,13 +60,7 @@ async function loadHooks(
 ) {
   const { environment, taskList, toolPolicy } = options;
   const handlers = new Map<string, unknown>();
-  const source = NodeModule.stripTypeScriptTypes(
-    PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
-      "export default async function",
-      "async function",
-    ),
-  );
-  await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+  await mcpExtensionScript.runInNewContext({
     process: {
       env: {
         T3_PI_RUNTIME_MODE: toolPolicy?.mode ?? (taskList ? "approval-required" : undefined),
@@ -795,13 +776,7 @@ describe("Pi tool discovery permissions", () => {
     ) => Promise<{ block: true; reason: string } | undefined>;
     let toolCall: ToolCallHook | undefined;
     let searchPath = "builtin:tool-search";
-    const source = NodeModule.stripTypeScriptTypes(
-      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
-        "export default async function",
-        "async function",
-      ),
-    );
-    await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+    await mcpExtensionScript.runInNewContext({
       process: { env: { T3_PI_RUNTIME_MODE: "approval-required" } },
       pi: {
         on: (name: string, handler: ToolCallHook) => {
@@ -871,13 +846,7 @@ describe("Pi tool discovery permissions", () => {
 async function loadRequestHook() {
   const handlers = new Map<string, RequestHook>();
   const commands = new Map<string, CommandHandler>();
-  const source = NodeModule.stripTypeScriptTypes(
-    PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
-      "export default async function",
-      "async function",
-    ),
-  );
-  await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+  await mcpExtensionScript.runInNewContext({
     process: { env: {} },
     pi: {
       on: (name: string, handler: RequestHook) => handlers.set(name, handler),
@@ -934,13 +903,7 @@ describe("Pi background compaction", () => {
   const load = async (settings?: Record<string, unknown>) => {
     const handlers = new Map<string, Handler>();
     const commands = new Map<string, CommandHandler>();
-    const source = NodeModule.stripTypeScriptTypes(
-      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
-        "export default async function",
-        "async function",
-      ),
-    );
-    await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+    await mcpExtensionScript.runInNewContext({
       process: { env: {} },
       Buffer,
       pi: {

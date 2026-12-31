@@ -1,11 +1,8 @@
 import { botAvatarResource } from "@t3tools/client-runtime/state/assets";
-import type {
-  BotAvatar as Avatar,
-  BotAvatarAssetResource,
-  BotAvatarProposalId,
-  BotId,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import type { BotAvatar as Avatar } from "@t3tools/contracts/y3Bots";
+import type { BotAvatarAssetResource } from "@t3tools/contracts/assets";
+import type { BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react";
 import { BotIcon } from "lucide-react";
 import { useState } from "react";

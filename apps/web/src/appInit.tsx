@@ -1,25 +1,20 @@
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+/** Writes appearance settings onto the document, touching only the groups that changed. */
+import * as Schema from "effect/Schema";
+import { scopedThreadKey, scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { createBrowserHistory, createHashHistory } from "@tanstack/react-router";
-import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
+import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
 import { getMessages, msg, onLocaleChange } from "gt-react";
-
 import { applyAppearanceContrast } from "./appearanceContrast";
 import { applyAppearanceFontVariables, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "./appearanceFonts";
 import { startElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { startBrowserProfileReporting } from "./browser/BrowserProfileReporter";
 import { startPreviewTitleRecording } from "./browserHistoryStore";
 import { setServerRelayTelemetry } from "./cloud/publicConfig";
-import {
-  dismissChatOverlays,
-  retainThreadOverlaysForThread,
-} from "./components/chat/threadOverlayRetention";
+import { startClientErrorReporting } from "./lib/clientErrorReporting";
+import { startTelemetry } from "./lib/telemetryFleet";
+import { dismissChatOverlays, retainThreadOverlaysForThread } from "./components/chat/threadOverlayRetention";
 import { resolveWindowTitleThreadStatus } from "./components/Sidebar.logic";
 import { startSshPasswordPromptQueue } from "./components/desktop/SshPasswordPromptDialog";
 import { startKeybindingsUpdateToasts } from "./components/KeybindingsUpdateToast";
@@ -30,31 +25,20 @@ import { startMainAppLocationTracking } from "./components/sidebar/mainAppLocati
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "./branding";
 import { resolveServerBackedAppDisplayName, resolveWindowTitle } from "./branding.logic";
 import { isElectron } from "./env";
-import {
-  subscribeComposerDraftModelReconciliation,
-  subscribeDraftThreadPromotion,
-  useComposerDraftStore,
-} from "./composerDraftStore";
+import { subscribeComposerDraftModelReconciliation, subscribeDraftThreadPromotion, subscribeMovedComposerDrafts, useComposerDraftStore } from "./composerDraftStore";
+import { environmentCatalog } from "./connection/catalog";
 import { startDefaultThemeAdoption } from "./hooks/useDefaultTheme";
 import { startEnvironmentThemeRepaint } from "./hooks/useEnvironmentTheme";
 import { startThemeBackground } from "./themeBackground";
 import { readLocalStorageValue, subscribeLocalStorageKey } from "./hooks/useLocalStorage";
 import { startHostEnvironmentLookup } from "./state/primaryEnvironment";
-import {
-  getClientSettings,
-  isClientSettingsHydrated,
-  subscribeClientSettingsHydration,
-  startModelPreferencesMigration,
-  subscribeClientSettings,
-} from "./hooks/useSettings";
+import { ensureClientSettingsHydrated, getClientSettings, isClientSettingsHydrated, subscribeClientSettingsHydration, startModelPreferencesMigration, subscribeClientSettings } from "./hooks/useSettings";
 import { syncBrowserChromeTheme } from "./hooks/useTheme";
 import { startThreadVisitedMigration } from "./hooks/useThreadVisitedMigration";
 import { installDesktopPasteAsText } from "./lib/desktopPasteAsText";
 import { syncDocumentPinchZoomAttribute } from "./lib/pinchZoom";
-import {
-  syncDocumentElectronPlatformClasses,
-  syncDocumentWindowControlsOverlayClass,
-} from "./lib/windowControlsOverlay";
+import { syncDocumentElectronPlatformClasses, syncDocumentWindowControlsOverlayClass } from "./lib/windowControlsOverlay";
+import { isLocalEnvironmentDisabled } from "./localEnvironment";
 import { startProviderAuthDelivery } from "./providerAuthDelivery";
 import { getRouter, type AppRouter } from "./router";
 import { useThreadPopoutStore } from "./threadPopoutStore";
@@ -66,11 +50,11 @@ import { startWorkspaceFocus } from "./lib/workspaceFocus";
 import { startI18n, whenLocaleReady } from "./i18n/runtime";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard";
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
-import { environmentThreadShells, threadEnvironment } from "./state/threads";
+import { environmentThreadShells, installIdleThreadPages, threadEnvironment } from "./state/threads";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadRoutes";
+import { Atom } from "effect/reactivity";
 import { canExposeDirectBotRoute, directBotRouteAccessAtom } from "./y3-bots/state";
 
-/** Writes appearance settings onto the document, touching only the groups that changed. */
 function startClientAppearance(): void {
   const root = document.documentElement;
   let applied: ClientSettings | null = null;
@@ -191,7 +175,7 @@ function startDocumentTitle(router: AppRouter): void {
         primaryServerVersion:
           appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
       }),
-      projectTitle: project?.isScratch ? m(msg("No project")) : (project?.title ?? null),
+      projectTitle: project ? (scratchProjectDefaultLabel(project, m) ?? project.title) : null,
       threadTitle: thread?.title ?? null,
       ...(getClientSettings().screenReaderWindowTitle && {
         screenReader: {
@@ -297,6 +281,17 @@ export function startAppServices(): AppRouter {
 
   startClientAppearance();
   startI18n();
+  if (isElectron && !isLocalEnvironmentDisabled()) {
+    const writeConnectionLabel = async () => {
+      await whenLocaleReady();
+      const panel = document.getElementById("boot-shell-progress");
+      if (!panel) return;
+      const m = await getMessages();
+      panel.dataset.connecting = m(msg("Connecting to environment"));
+    };
+    void writeConnectionLabel();
+    void ensureClientSettingsHydrated().then(writeConnectionLabel, () => undefined);
+  }
   void whenLocaleReady().then(() => startDocumentTitle(router));
   startKeybindingsUpdateToasts();
   startThreadNotifications(appAtomRegistry, router);
@@ -304,6 +299,8 @@ export function startAppServices(): AppRouter {
   appAtomRegistry.subscribe(primaryRelayTracingAllowedAtom, setServerRelayTelemetry, {
     immediate: true,
   });
+  startTelemetry();
+  startClientErrorReporting();
   startEnvironmentThemeRepaint();
   startThemeBackground();
   startBrowserChromeThemeSync(router);
@@ -329,6 +326,13 @@ export function startAppServices(): AppRouter {
     shellStateAtom: environmentShell.stateAtom,
     pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,
   });
+  subscribeMovedComposerDrafts({
+    registry: appAtomRegistry,
+    threadShellAtom: environmentThreadShells.quietThreadShellAtom,
+    threadRefsAtom: environmentThreadShells.threadRefsAtom,
+    catalogValueAtom: environmentCatalog.catalogValueAtom,
+  });
+  installIdleThreadPages();
   startMainAppLocationTracking(router);
   startWorkspaceFocus(router);
   startThreadVisitedMigration(appAtomRegistry);

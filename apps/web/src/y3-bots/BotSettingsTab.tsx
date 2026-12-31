@@ -21,8 +21,8 @@ import type {
   BotModelSyncReport,
   BotUpdateInput,
   BotUpsertRolePresetInput,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Radio, RadioGroup } from "../components/ui/radio-group";
 import { requestConfirmDialog } from "../confirmDialog";

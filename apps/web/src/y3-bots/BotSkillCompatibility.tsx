@@ -4,8 +4,8 @@ import type {
   BotCheckSkillCompatibilityInput,
   BotSkillCompatibility,
   BotSkillCompatibilityReason,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { Cause } from "effect/Cause";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import { useState } from "react";

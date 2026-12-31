@@ -1,7 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { BotChatId, BotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { BotChatId } from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import { useEffect } from "react";
 import { useOwnerWindow } from "../lib/ownerWindow";

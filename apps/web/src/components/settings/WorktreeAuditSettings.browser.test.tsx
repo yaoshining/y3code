@@ -1,11 +1,7 @@
 import { RegistryProvider } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  EnvironmentId,
-  ThreadId,
-  type InspectWorktreeResult,
-  type WorktreeAuditRow,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { InspectWorktreeResult, WorktreeAuditRow } from "@t3tools/contracts/worktreeAudit";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";

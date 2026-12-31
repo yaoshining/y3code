@@ -1,7 +1,8 @@
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Link, useLocation, useNavigate, useParams } from "@tanstack/react-router";
 import { lastServerRoundTripMs, minuteTick } from "@t3tools/client-runtime/clock";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isPrivateNetworkHost } from "@t3tools/shared/hostClassification";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {

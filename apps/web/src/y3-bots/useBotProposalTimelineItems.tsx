@@ -1,4 +1,5 @@
-import type { BotCreateProposal, BotThreadAssignment, ScopedThreadRef } from "@t3tools/contracts";
+import type { BotCreateProposal, BotThreadAssignment } from "@t3tools/contracts/y3Bots";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { ExtraTimelineItem } from "../components/chat/MessagesTimeline.logic";

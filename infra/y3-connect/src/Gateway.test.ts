@@ -10,7 +10,7 @@ import * as NodeHttp from "node:http";
 import * as NodeStream from "node:stream";
 
 import * as NodeWS from "@effect/platform-node/NodeWS";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   Y3_CONNECT_PATHS,
   formatY3ConnectPublicBaseUrl,

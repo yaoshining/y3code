@@ -5,7 +5,7 @@ import type * as NodeNet from "node:net";
 import type * as NodeStream from "node:stream";
 
 import * as NodeWS from "@effect/platform-node/NodeWS";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   Y3_CONNECT_PATHS,
   Y3ConnectHostToken,

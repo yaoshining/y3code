@@ -4,8 +4,8 @@ import type {
   BotConfirmCreateProposalInput,
   BotModelSelection,
   BotPermissionCeiling,
-  ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { proposalProjectIds } from "./botProjectScope";

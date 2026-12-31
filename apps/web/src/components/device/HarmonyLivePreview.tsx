@@ -1,9 +1,9 @@
 import {
   HARMONY_DEVICE_VIDEO_PATH,
-  type EnvironmentId,
   type HarmonyDeviceAction,
   type HarmonyPreviewFrameRate,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { AvccDemuxer, avcCodecString, scanAccessUnit } from "@t3tools/client-runtime/device/stream";
 import { withDeviceHubQuery } from "@t3tools/client-runtime/state/deviceHubAccess";
 import { T, useGT } from "gt-react";

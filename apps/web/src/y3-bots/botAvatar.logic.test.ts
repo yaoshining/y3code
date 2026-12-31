@@ -1,14 +1,12 @@
+import { BotAvatarAssetId, BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
 import {
-  BotAvatarAssetId,
   BotAvatarCandidateId,
-  BotAvatarProposalId,
   BotChatId,
-  BotId,
-  EnvironmentId,
-  ProviderInstanceId,
   type BotAvatarProposal,
   type BotRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "vite-plus/test";
 import { botAvatarEmoji, botAvatarMonogram, sameBotAvatar } from "./botAvatar.logic";
 import { avatarProposalApplyInput, avatarProposalUndoInput } from "./botAvatarProposal.logic";

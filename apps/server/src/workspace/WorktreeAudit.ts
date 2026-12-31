@@ -1,17 +1,17 @@
+import { OrchestrationV2ProviderSessionJson } from "@t3tools/contracts/orchestrationV2";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  OrchestrationV2ProviderSessionJson,
-  ThreadId,
   WorktreeAuditError,
   type InspectWorktreeInput,
   type InspectWorktreeResult,
   type ListWorktreeAuditResult,
-  type OrchestrationProjectShell,
   type RemoveWorktreesInput,
   type RemoveWorktreesResult,
   type RemoveWorktreeResult,
   type WorktreeAuditBlockerCode,
   WorktreeAuditRow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeAudit";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

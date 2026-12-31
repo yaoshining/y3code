@@ -1,10 +1,10 @@
 import {
   BotMemoryPath,
   MAX_BOT_MEMORY_FILE_BYTES,
-  type BotId,
   type BotMemoryKind,
   type BotMemoryRevisionId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
 import { diffLines } from "diff";
 import * as Schema from "effect/Schema";
 

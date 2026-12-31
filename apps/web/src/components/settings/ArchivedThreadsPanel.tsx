@@ -1,63 +1,35 @@
+import { foldSearchText } from "@t3tools/shared/path";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { AuthOrchestrationOperateScope, type ContextMenuSource } from "@t3tools/contracts";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import {
-  applyGenericThreadDeletePolicy,
-  genericThreadDeleteBlockLabel,
-  readGenericThreadDeleteBlock,
-  retryBotDeleteCheck,
-  retryBotDeleteCheckLabel,
-  subscribeGenericThreadDeleteBlock,
-  useGenericThreadDeleteBlock,
-} from "../../y3-bots/state";
+import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import { contextMenuSourceOf } from "../../contextMenuSource";
-
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { Spinner } from "~/components/ui/spinner";
 import { ArchiveIcon, ArchiveX, CheckCheckIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import {
-  presentThreadShell,
-  type EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
+import { presentThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search";
-import {
-  foldSearchQuery,
-  projectSearchPathTerm,
-  scoreThreadSearch,
-} from "@t3tools/shared/paletteSearch";
-import {
-  type AtomCommandResult,
-  isAtomCommandInterrupted,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { foldSearchQuery, projectSearchPathTerm, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
+import { type AtomCommandResult, isAtomCommandInterrupted, settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { readLocalApi } from "../../localApi";
-import {
-  subscribeArchivedThreads,
-  useArchivedThreadSnapshots,
-} from "../../lib/archivedThreadsState";
+import { useArchivedThreadSnapshots, subscribeArchivedThreads } from "../../lib/archivedThreadsState";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import {
-  SettingsPageContainer,
-  SettingsRow,
-  SettingsSearchTarget,
-  SettingsSection,
-} from "./settingsLayout";
+import { SettingsPageContainer, SettingsRow, SettingsSearchTarget, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../PageEmptyState";
 import { ProjectFavicon } from "../ProjectFavicon";
-
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useRef, useState } from "react";
 import { observeIntersection } from "~/lib/observeIntersection";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { textDirection } from "~/textDirection";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { applyGenericThreadDeletePolicy, genericThreadDeleteBlockLabel, readGenericThreadDeleteBlock, retryBotDeleteCheck, retryBotDeleteCheckLabel, subscribeGenericThreadDeleteBlock, useGenericThreadDeleteBlock } from "../../y3-bots/state";
 
 const ARCHIVE_ACTIONS = [
   {
@@ -277,9 +249,9 @@ export function ArchivedThreadsPanel() {
   })();
 
   const filteredGroups = (() => {
-    const query = searchQuery.trim().toLocaleLowerCase();
+    const query = foldSearchText(searchQuery.trim());
     const foldedQuery = foldSearchQuery(searchQuery);
-    const matches = (text: string) => text.toLocaleLowerCase().includes(query);
+    const matches = (text: string) => foldSearchText(text).includes(query);
     const filtered = [];
     let firstRow = 0;
     for (const group of archivedGroups) {

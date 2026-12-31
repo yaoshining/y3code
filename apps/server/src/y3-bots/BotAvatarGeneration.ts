@@ -12,7 +12,7 @@ import {
   type BotImageGenConfigView,
   type BotSaveImageGenConfigInput,
   type BotUploadAvatarImageInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

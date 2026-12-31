@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProviderInstanceId, ProviderWorkspaceTrust } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderWorkspaceTrust } from "@t3tools/contracts/server";
 import { msg } from "gt-i18n";
 import { useEffect, useEffectEvent } from "react";
 import { useMessages } from "../../i18n/messages.ts";

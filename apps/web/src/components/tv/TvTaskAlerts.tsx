@@ -1,7 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT } from "gt-react";
 import { CheckIcon, FolderIcon, ShieldQuestionIcon, XIcon } from "lucide-react";
 import { useContext, useEffect, useState } from "react";

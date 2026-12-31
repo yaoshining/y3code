@@ -1,6 +1,6 @@
 import * as NodeOS from "node:os";
 
-import type { WorktreeAuditRow } from "@t3tools/contracts";
+import type { WorktreeAuditRow } from "@t3tools/contracts/worktreeAudit";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Digest from "effect/crypto/Digest";

@@ -8,7 +8,7 @@ import type {
   BotTaskItem,
   BotWaitingReason,
   BotWorker,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
 import { botRunOccupiesSlot } from "./admission.ts";
 
 interface SidebarChatActivity {

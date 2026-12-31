@@ -8,8 +8,6 @@ import {
   type BotJobTaskStatus,
   type BotResumeJobInput,
   BotChatId,
-  BotId,
-  type AuthSessionId,
   type BotAcceptanceDelivery,
   type BotAcceptancePayload,
   type BotRecordAcceptanceVerdictInput,
@@ -29,11 +27,7 @@ import {
   type BotAuthorizeProjectInput,
   type BotProjectAuthorization,
   type BotProjectAuthorizationInput,
-  type ProjectId,
   BotRunId,
-  CommandId,
-  MessageId,
-  OrchestrationV2ConversationMessageJson,
   Y3BotsError,
   type BotAutomationIdInput,
   type BotDelegateWorkerInput,
@@ -51,7 +45,6 @@ import {
   type BotSetAutomationEnabledInput,
   type BotTaskItem,
   type BotUpsertAutomationInput,
-  ThreadId,
   type BotEffectiveAccessScope,
   type BotChat,
   type BotCheckSkillCompatibilityInput,
@@ -84,14 +77,23 @@ import {
   type BotRevokeHostAccessInput,
   type BotRollbackMemoryFileInput,
   type BotStatus,
-  type ProviderInstanceId,
-  type RuntimeMode,
-  type RunId,
   type BotSummary,
   type BotUpdateInput,
   type BotWriteMemoryFileInput,
   type BotCreateChatInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import {
+  type AuthSessionId,
+  type ProjectId,
+  CommandId,
+  MessageId,
+  ThreadId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import { truncate } from "@t3tools/shared/String";
@@ -119,7 +121,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import type { BotCheckMcpCompatibilityInput } from "@t3tools/contracts";
+import type { BotCheckMcpCompatibilityInput } from "@t3tools/contracts/y3Bots";
 import { botMcpCompatibilityError } from "./BotMcpCompatibility.ts";
 import { isInteractiveLocalMcpThread, type McpThreadCaller } from "../mcp/McpInvocationContext.ts";
 import * as BotJobStore from "./BotJobStore.ts";
@@ -2757,6 +2759,7 @@ const make = Effect.gen(function* () {
               "runtimeRequests",
               "subagents",
               "providerSessions",
+              "providerThreads",
             ],
             { recentCommandRuns: { keepRunIds: [] }, runtimeRequestStatuses: ["pending"] },
           );
@@ -5850,11 +5853,11 @@ const make = Effect.gen(function* () {
     revokeProjectAuthorization,
     listDeletionReports: store.listDeletionReports,
     getDeletionReport,
-    assignThread: (input: import("@t3tools/contracts").BotAssignThreadInput) =>
+    assignThread: (input: import("@t3tools/contracts/y3Bots").BotAssignThreadInput) =>
       changeThreadAuthority(input),
-    unassignThread: (input: import("@t3tools/contracts").BotUnassignThreadInput) =>
+    unassignThread: (input: import("@t3tools/contracts/y3Bots").BotUnassignThreadInput) =>
       changeThreadAuthority(input),
-    transferThread: (input: import("@t3tools/contracts").BotTransferThreadInput) =>
+    transferThread: (input: import("@t3tools/contracts/y3Bots").BotTransferThreadInput) =>
       changeThreadAuthority(input),
     migrateChatRuntime,
     retryMcpRuntime,

@@ -15,13 +15,10 @@ import {
   resolveThreadPullRequestChains,
   threadPullRequestKeyOf,
 } from "@t3tools/client-runtime/thread-pull-requests";
-import {
-  AuthOrchestrationOperateScope,
-  threadIssueKeyOf,
-  type ScopedThreadRef,
-  type ThreadIssueLink,
-  type ThreadPullRequestLink,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { threadIssueKeyOf, type ThreadIssueLink } from "@t3tools/contracts/issue";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { T, useGT, useMessages } from "gt-react";
 import { EyeIcon, LinkIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { BotProviderCapabilities, ProviderDriverKind } from "@t3tools/contracts";
+import { BotProviderCapabilities } from "@t3tools/contracts/botProviderCapabilities";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
 import {
   BOT_PROPOSAL_TOOL_NAMES,

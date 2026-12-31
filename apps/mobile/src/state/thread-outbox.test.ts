@@ -1,23 +1,20 @@
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as RpcClientError from "effect/rpc/RpcClientError";
+import * as Socket from "effect/socket/Socket";
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentNotRegisteredError } from "@t3tools/client-runtime/connection";
 import { isTransportConnectionErrorMessage } from "@t3tools/client-runtime/errors";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
-import {
-  CommandId,
-  EnvironmentAuthorizationError,
-  EnvironmentId,
-  MessageId,
-  OrchestrationDispatchCommandError,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  Y3BotsError,
-} from "@t3tools/contracts";
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import { CommandId, EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource } from "gt-react-native";
-import { AtomRegistry } from "effect/reactivity";
-import * as RpcClientError from "effect/rpc/RpcClientError";
-import * as Socket from "effect/socket/Socket";
 import { onTestFinished, vi } from "vite-plus/test";
+import { decodeQueuedThreadMessage, encodeQueuedThreadMessage, isQueuedThreadCreationSendable, resolveThreadOutboxDeliveryAction, resolveThreadOutboxDispatchStep, resolveThreadOutboxFailureAction, resolveQueuedThreadSettings, shouldRetryThreadOutboxDelivery, type QueuedThreadMessage } from "./thread-outbox-model";
+import { createThreadOutboxManager, ThreadOutboxManagerError } from "./thread-outbox-manager";
+import { expoThreadOutboxStorage, type ThreadOutboxStorage } from "./thread-outbox-storage";
+import { Y3BotsError } from "@t3tools/contracts/y3Bots";
 
 const outboxFiles = vi.hoisted(() => new Map<string, string | Error>());
 
@@ -76,19 +73,9 @@ vi.mock("expo-file-system", () => {
   };
 });
 
-import {
-  decodeQueuedThreadMessage,
-  encodeQueuedThreadMessage,
-  isQueuedThreadCreationSendable,
-  resolveThreadOutboxDeliveryAction,
-  resolveThreadOutboxDispatchStep,
-  resolveThreadOutboxFailureAction,
-  resolveQueuedThreadSettings,
-  shouldRetryThreadOutboxDelivery,
-  type QueuedThreadMessage,
-} from "./thread-outbox-model";
-import { createThreadOutboxManager, ThreadOutboxManagerError } from "./thread-outbox-manager";
-import { expoThreadOutboxStorage, type ThreadOutboxStorage } from "./thread-outbox-storage";
+
+
+
 
 function queuedMessage(input: {
   readonly environmentId?: string;

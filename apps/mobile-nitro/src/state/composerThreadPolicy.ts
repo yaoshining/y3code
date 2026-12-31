@@ -1,5 +1,5 @@
 import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
-import type { ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   BotHomeSendAuthorization,
   SubmittedBotHomeAuthorization,

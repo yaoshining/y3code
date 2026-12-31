@@ -10,12 +10,10 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/models";
-import type {
-  OrchestrationV2ProjectedTurnItem,
-  RunId,
-  ScopedThreadRef,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { paceRemainingPercent, remainingPercent } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";

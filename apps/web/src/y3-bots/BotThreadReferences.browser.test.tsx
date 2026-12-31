@@ -1,19 +1,11 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { AuthOrchestrationOperateScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
-  AuthStandardClientScopes,
   BOT_BACKING_PROJECT_PREFIX,
   BotAcceptanceDeliveryId,
   BotChatId,
   BotClientRequestId,
-  BotId,
   BotThreadReferenceId,
-  ComposerContextId,
-  DEFAULT_CLIENT_SETTINGS,
-  MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
-  ProjectId,
-  TurnItemId,
   Y3BotsError,
   Y3_BOTS_WS_METHODS as methods,
   type BotAcceptanceDelivery,
@@ -24,8 +16,15 @@ import {
   type BotSummary,
   type BotThreadReferenceGrant,
   type BotThreadReferenceInput,
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { MessageId, ProjectId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

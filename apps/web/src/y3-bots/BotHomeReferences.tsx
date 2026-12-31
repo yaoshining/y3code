@@ -1,14 +1,14 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  type BotAcceptanceDelivery,
-  type BotChat,
-  type BotCoordinatorReason,
-  type BotDetail,
-  type BotThreadReferenceId,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type {
+  BotAcceptanceDelivery,
+  BotChat,
+  BotCoordinatorReason,
+  BotDetail,
+  BotThreadReferenceId,
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   botCoordinatorToolFailureReason,
   turnItemDetailRevision,

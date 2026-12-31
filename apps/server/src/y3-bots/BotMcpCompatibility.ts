@@ -5,11 +5,11 @@ import {
   type BotMcpCompatibilityReason,
   type BotMcpCompatibilityReport,
   type BotMcpServerCompatibility,
-  type ProjectId,
-  type ResolvedMcpServer,
-  type ServerSettings,
   Y3BotsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ResolvedMcpServer } from "@t3tools/contracts/agentTools";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { isExternalBotMcp } from "@t3tools/y3-bots/permissions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";

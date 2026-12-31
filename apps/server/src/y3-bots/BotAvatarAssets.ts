@@ -4,12 +4,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
   BOT_AVATAR_MAX_UPLOAD_BYTES,
-  BotAvatarAssetId,
   type BotAvatar,
-  type BotAvatarAssetResource,
-  type BotId,
   Y3BotsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotAvatarAssetId, type BotId } from "@t3tools/contracts/botIds";
+import type { BotAvatarAssetResource } from "@t3tools/contracts/assets";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

@@ -1,8 +1,7 @@
-import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
-import * as Effect from "effect/Effect";
-import { describe, expect, it } from "@effect/vitest";
-
 import * as Story from "../testkit/story/Story.ts";
+import * as Effect from "effect/Effect";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
+import { describe, it, expect } from "@effect/vitest";
 
 const { Auth, Connection, Onboarding } = Story;
 

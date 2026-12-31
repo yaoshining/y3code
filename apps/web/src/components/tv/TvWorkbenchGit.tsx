@@ -1,14 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type GitStackedAction,
-  type ProjectId,
-  type ReviewBranchCommitsResult,
-  type ScopedThreadRef,
-  type VcsStatusResult,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { GitStackedAction, VcsStatusResult } from "@t3tools/contracts/git";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ReviewBranchCommitsResult } from "@t3tools/contracts/review";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT } from "gt-react";
 import { GitCommitHorizontalIcon, GitForkIcon } from "lucide-react";
 import { useState } from "react";

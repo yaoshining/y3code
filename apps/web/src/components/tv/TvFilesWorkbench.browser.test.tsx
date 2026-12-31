@@ -2,15 +2,14 @@ import { RegistryContext } from "@effect/atom-react";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  AuthFilesystemReadScope,
-  AuthOrchestrationOperateScope,
   ProjectWriteFileConflictError,
   type ProjectListEntriesInput,
   type ProjectListEntriesResult,
-  type ReviewDiffPreviewInput,
-  type VcsStatusResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/project";
+import type { ReviewDiffPreviewInput } from "@t3tools/contracts/review";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";

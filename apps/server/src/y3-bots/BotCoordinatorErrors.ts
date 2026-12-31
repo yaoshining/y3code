@@ -2,7 +2,7 @@ import {
   Y3BotsError,
   type BotCoordinatorReason,
   type BotCoordinatorToolError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
 
 const guidance: Record<BotCoordinatorReason, readonly [string, string, boolean]> = {
   interactive_home_required: [

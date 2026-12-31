@@ -1,12 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
-import type {
-  BotAvatarCandidateId,
-  BotCreateProposal,
-  BotId,
-  BotRecord,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import type { BotAvatarCandidateId, BotCreateProposal, BotRecord } from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 import { BotCapabilityAlert } from "./BotStatusAlerts";

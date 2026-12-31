@@ -5,7 +5,6 @@ import {
   BotAvatarCreativeInput,
   BotCoordinatorToolError,
   BotThreadReferenceId,
-  MessageId,
   BotChatId,
   BotChatStatus,
   BotJobControlInput,
@@ -20,14 +19,17 @@ import {
   BotRunStatus,
   BotSendChatMessageInput,
   BotWorker,
-  ProjectId,
-  ThreadId,
   BotAvatarProposal,
   BotCreateProposalId,
   BotProposeCreateInput,
-  OrchestratorMcpFailure,
+} from "@t3tools/contracts/y3Bots";
+import {
+  MessageId,
+  ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";

@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import { parseY3ConnectPublicBaseUrl } from "@t3tools/contracts/y3Connect";
 import * as Option from "effect/Option";
-import { HttpServerRequest } from "effect/http";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 /**
  * `HttpServerRequest.toURL` that honors `X-Forwarded-Proto: https`. Effect 4.1

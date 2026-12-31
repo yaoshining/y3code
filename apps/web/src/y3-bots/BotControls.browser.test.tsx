@@ -1,10 +1,7 @@
-import {
-  type BotPermissionCeiling,
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type { BotPermissionCeiling } from "@t3tools/contracts/y3Bots";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { useState } from "react";
 import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";

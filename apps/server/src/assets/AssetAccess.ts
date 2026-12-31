@@ -1,44 +1,4 @@
-import type { AssetResource } from "@t3tools/contracts";
-import {
-  AssetAttachmentNotFoundError,
-  AssetSourceControlMediaUrlValidationError,
-  AssetPreviewTypeValidationError,
-  AssetProjectFaviconInspectionError,
-  AssetProjectFaviconNotFoundError,
-  AssetProjectFaviconResolutionError,
-  AssetSigningKeyLoadError,
-  AssetWorkspaceAssetInspectionError,
-  AssetWorkspaceAssetNotFoundError,
-  AssetWorkspaceContextNotFoundError,
-  AssetWorkspacePathValidationError,
-  AssetWorkspaceResolutionError,
-  AssetWorkspaceRootNormalizationError,
-  SOURCE_CONTROL_MEDIA_ASSET,
-  ThreadId,
-  NativeAppIconReference,
-  TurnItemId,
-  EnvironmentThemeId,
-  BotAvatarAssetResource,
-} from "@t3tools/contracts";
-import {
-  hostPreviewMimeTypeFromExtension,
-  isWorkspaceAudioPreviewPath,
-  isWorkspacePreviewEntryPath,
-  isWorkspaceVideoPreviewPath,
-  WORKSPACE_BROWSER_PREVIEW_EXTENSIONS,
-} from "@t3tools/shared/filePreview";
-import { readImageDimensions, type ImageDimensions } from "@t3tools/shared/imageDimensions";
-import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
-import {
-  isProjectFaviconPath,
-  PROJECT_FAVICON_FALLBACK_MARKER,
-} from "@t3tools/shared/projectFavicon";
-import { isNetworkPath } from "@t3tools/shared/path";
-import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
-import * as SqlClient from "effect/sql/SqlClient";
-import * as BotAvatarAssets from "../y3-bots/BotAvatarAssets.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -47,34 +7,37 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-
-import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as AssetSigner from "./AssetSigner.ts";
-import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
-import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import { findThemeBackground } from "../environmentTheme.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
-import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
-import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { extractIcnsPng } from "./icns.ts";
-import {
-  HEADER_IMAGE_EXTENSIONS,
-  mediaFileRevision,
-  openMediaFile,
-  readImageDimensionsFromHeader,
-  readImageDimensionsFromOpenFile,
-  realPathWithoutNativeResolver,
-  type OpenMediaFile,
-} from "./MediaFile.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as BotAvatarAssets from "../y3-bots/BotAvatarAssets.ts";
+import { type AssetResource, AssetAttachmentNotFoundError, AssetSourceControlMediaUrlValidationError, AssetPreviewTypeValidationError, AssetProjectFaviconInspectionError, AssetProjectFaviconNotFoundError, AssetProjectFaviconResolutionError, AssetSigningKeyLoadError, AssetWorkspaceAssetInspectionError, AssetWorkspaceAssetNotFoundError, AssetWorkspaceContextNotFoundError, AssetWorkspacePathValidationError, AssetWorkspaceResolutionError, AssetWorkspaceRootNormalizationError, SOURCE_CONTROL_MEDIA_ASSET, NativeAppIconReference, BotAvatarAssetResource } from "@t3tools/contracts/assets";
+import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentThemeId } from "@t3tools/contracts/server";
+import { hostPreviewMimeTypeFromExtension, isWorkspaceAudioPreviewPath, isWorkspacePreviewEntryPath, isWorkspaceVideoPreviewPath, WORKSPACE_BROWSER_PREVIEW_EXTENSIONS } from "@t3tools/shared/filePreview";
+import { readImageDimensions, type ImageDimensions } from "@t3tools/shared/imageDimensions";
+import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
+import { isProjectFaviconPath, PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
+import { isNetworkPath } from "@t3tools/shared/path";
+import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
+import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
+import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
+import { findThemeBackground } from "../environmentTheme.ts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
+import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import { extractIcnsPng } from "./icns.ts";
+import { HEADER_IMAGE_EXTENSIONS, mediaFileRevision, openMediaFile, readImageDimensionsFromHeader, readImageDimensionsFromOpenFile, realPathWithoutNativeResolver, type OpenMediaFile } from "./MediaFile.ts";
 
 export const ASSET_ROUTE_PREFIX = "/api/assets";
 
@@ -1216,15 +1179,18 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       : null;
   }
   if (!isPreviewDependencyPath(decodedPath, path)) return null;
-  const joinedRelativePath =
-    claims.baseRelativePath === "." ? decodedPath : path.join(claims.baseRelativePath, decodedPath);
+  // Revisions are tracked under the `/` paths WorkspacePaths returns; path.join uses `\` on Windows.
+  const toTrackedPath = (relativePath: string) => relativePath.replaceAll(path.sep, "/");
+  const joinedRelativePath = toTrackedPath(
+    claims.baseRelativePath === "." ? decodedPath : path.join(claims.baseRelativePath, decodedPath),
+  );
   if (claims.entryFileName !== undefined) {
     // Before the file is resolved and read, so the recorded state is never newer than the response.
     const revisions = yield* WorkspacePreviewRevisions.WorkspacePreviewRevisions;
     yield* revisions.observe(
       {
         workspaceRoot: claims.workspaceRoot,
-        entryRelativePath: path.join(claims.baseRelativePath, claims.entryFileName),
+        entryRelativePath: toTrackedPath(path.join(claims.baseRelativePath, claims.entryFileName)),
       },
       joinedRelativePath,
     );

@@ -1,7 +1,5 @@
 import {
   BotAvatarCandidateId,
-  BotAvatarAssetId,
-  BotAvatarProposalId,
   type BotListAvatarProposalsResult,
   BotRolePresetId,
   BotAvatar,
@@ -11,12 +9,10 @@ import {
   type BotAvatarProposal,
   type BotCancelAvatarGenerationInput,
   type BotChatId,
-  type AuthSessionId,
   type BotClientRequestId,
   type BotDiscardAvatarProposalInput,
   type BotDuplicateRolePresetInput,
   type BotGenerateAvatarCandidatesInput,
-  type BotId,
   type BotListAvatarProposalsInput,
   type BotRecord,
   type BotRolePreset,
@@ -25,7 +21,9 @@ import {
   type BotUndoAvatarChangeInput,
   type BotUploadAvatarImageInput,
   type BotUpsertRolePresetInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotAvatarAssetId, BotAvatarProposalId, type BotId } from "@t3tools/contracts/botIds";
+import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import { validateBotMemoryContent } from "@t3tools/y3-bots/memory";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

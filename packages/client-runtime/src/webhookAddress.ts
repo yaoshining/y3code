@@ -1,8 +1,7 @@
-import type { ScheduledTaskWebhookEndpoint } from "@t3tools/contracts";
-import { environmentEndpointUrl } from "./environment/endpoint.ts";
+import type { ScheduledTaskWebhookEndpoint } from "@t3tools/contracts/scheduledTask";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
-import { mSource, msg } from "gt-i18n";
-import type { M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
+import { environmentEndpointUrl } from "./environment/endpoint.ts";
 
 export interface WebhookAddress {
   readonly address: string;

@@ -1,14 +1,14 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   BotRolePresetId,
-  DEFAULT_CLIENT_SETTINGS,
   Y3_BOTS_WS_METHODS as methods,
   type BotDuplicateRolePresetInput,
   type BotIndexEvent,
   type BotRolePreset,
   type BotRolePresetIdInput,
   type BotUpsertRolePresetInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";

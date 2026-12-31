@@ -9,11 +9,11 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthStandardClientScopes,
-  WS_METHODS,
   type AuthPairingCredentialResult,
-  type EnvironmentId,
-  type ScheduledTask,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { msg, T, useGT, useMessages } from "gt-react";
 import {
   ActivityIcon,
@@ -65,7 +65,8 @@ const probeEnvironment = createEnvironmentRpcCommand(connectionAtomRuntime, {
 export function TvSettingsPage() {
   const gt = useGT();
   const m = useMessages();
-  const { environments, isReady, networkStatus } = useEnvironments();
+  const { environments, isReady } = useEnvironments();
+  const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
   const [{ preferredHost }, setPreferences] = useTvPreferences();
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]["id"]>("hosts");
   const environment =

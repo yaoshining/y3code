@@ -2,17 +2,11 @@ import { useNavigate } from "@tanstack/react-router";
 import { getDescriptorStringValue, isReasoningSelect } from "@t3tools/client-runtime/model-traits";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthOrchestrationOperateScope,
-  CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  type EnvironmentId,
-  type IssueListEntry,
-  threadIssueKeysEqual,
-  type IssueRef,
-  type ModelSelection,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { type IssueListEntry, threadIssueKeysEqual, type IssueRef } from "@t3tools/contracts/issue";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { RefreshCwIcon, BotIcon } from "lucide-react";

@@ -1,5 +1,6 @@
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -14,7 +15,6 @@ import {
 
 import { formatBytes } from "../../lib/formatBytes";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -355,7 +355,7 @@ export function WorktreeAuditTable({
                             <div className="text-muted-foreground">
                               {row.lastUsedAt === null
                                 ? gt`Unknown`
-                                : formatRelativeTimeLabel(row.lastUsedAt, nowMs, m)}
+                                : formatRelativeTimeLabel(row.lastUsedAt, m, nowMs)}
                             </div>
                             <div className="pt-0.5">
                               <WorktreeAuditBadge row={row} />

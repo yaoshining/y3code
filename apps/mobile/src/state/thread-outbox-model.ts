@@ -1,36 +1,21 @@
-import { type M, msg } from "gt-react-native";
-import {
-  clampFileAttachmentUploadBytes,
-  fileAttachmentTooLargeMessage,
-} from "@t3tools/client-runtime/state/attachments";
-import {
-  BotId,
-  CommandId,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  EnvironmentId,
-  IsoDateTime,
-  MessageId,
-  ModelSelection,
-  NonNegativeInt,
-  OrchestrationMessageContext,
-  ProjectId,
-  ProviderInteractionMode,
-  RuntimeMode,
-  ThreadId,
-  type ModelSelection as ModelSelectionType,
-  type ProjectId as ProjectIdType,
-  type ProviderInteractionMode as ProviderInteractionModeType,
-  type RuntimeMode as RuntimeModeType,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
-import {
-  shouldRetryThreadOutboxDelivery,
-  type ThreadOutboxDeliveryAction,
-} from "@t3tools/client-runtime/state/thread-outbox";
 import * as Schema from "effect/Schema";
-import type { BotHomeSendAuthorization } from "@t3tools/client-runtime/state/y3Bots";
+import { type M, msg } from "gt-react-native";
+import { clampFileAttachmentUploadBytes, fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
+import { CommandId, EnvironmentId, IsoDateTime, MessageId, ProjectId, ThreadId, type ProjectId as ProjectIdType, NonNegativeInt } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import { ModelSelection, type ModelSelection as ModelSelectionType } from "@t3tools/contracts/modelSelection";
+import { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import { DEFAULT_PROVIDER_INTERACTION_MODE, ProviderInteractionMode, RuntimeMode, type ProviderInteractionMode as ProviderInteractionModeType, type RuntimeMode as RuntimeModeType } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
+import { shouldRetryThreadOutboxDelivery, type ThreadOutboxDeliveryAction } from "@t3tools/client-runtime/state/thread-outbox";
 import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
+import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
+import { withImplicitFastModeSelection } from "../lib/providerOptions";
+import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
+import type { DraftComposerAttachment } from "../lib/composerImages";
+import { scopedThreadKey } from "../lib/scopedEntities";
+import { BotId } from "@t3tools/contracts/botIds";
+import type { BotHomeSendAuthorization } from "@t3tools/client-runtime/state/y3Bots";
 
 export {
   resolveThreadOutboxDeliveryAction,
@@ -39,11 +24,11 @@ export {
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
 
-import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
-import { withImplicitFastModeSelection } from "../lib/providerOptions";
-import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
-import type { DraftComposerAttachment } from "../lib/composerImages";
-import { scopedThreadKey } from "../lib/scopedEntities";
+
+
+
+
+
 
 // v4 file-backed writes require native baselines with embedded readers and storage guards.
 const THREAD_OUTBOX_SCHEMA_VERSION = 4;
@@ -59,6 +44,7 @@ const QueuedThreadCreationSchema = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
   repositories: Schema.optional(Schema.Array(Schema.String)),
   startsFromRepositoryDefaults: Schema.optional(Schema.Boolean),
+  group: Schema.optional(ThreadGroup),
 });
 
 export const QueuedThreadMessageSchema = Schema.Struct({
@@ -89,6 +75,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   ),
   homeAuthorizationRejected: Schema.optionalKey(Schema.Literal(true)),
   creation: Schema.optional(QueuedThreadCreationSchema),
+  sourceDraftKey: Schema.optional(Schema.String),
   createdAt: IsoDateTime,
 });
 
@@ -108,6 +95,8 @@ export interface QueuedThreadCreation {
   readonly repositories?: ReadonlyArray<string>;
   /** The project folder is no Git repository, so a new worktree needs no base branch. */
   readonly startsFromRepositoryDefaults?: boolean;
+  /** The group the new thread joins, as the draft stored it. */
+  readonly group?: ThreadGroup;
 }
 
 export function botHomeOutboxFields(
@@ -139,6 +128,8 @@ export interface QueuedThreadMessage {
   readonly botHomeAuthorization?: BotHomeSendAuthorization | null;
   readonly homeAuthorizationRejected?: true;
   readonly creation?: QueuedThreadCreation;
+  /** The new-task draft this was sent from, so a relaunch can drop a copy the kill left on disk. */
+  readonly sourceDraftKey?: string;
   readonly createdAt: string;
 }
 

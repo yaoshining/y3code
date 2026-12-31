@@ -3,12 +3,10 @@ import {
   isReasoningSelect,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
-import type {
-  ModelSelection,
-  ProviderInstanceId,
-  ProviderOptionDescriptor,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   createModelSelection,
   getProviderOptionCurrentValue,
@@ -22,7 +20,7 @@ import { cn } from "~/lib/utils";
 import { TV_FIELD, TV_MUTED, TvButton, TvModal } from "./TvControls";
 import { TvTelemetry } from "./TvTelemetry";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 export function tvProviderReady(provider: ServerProvider) {
   return (

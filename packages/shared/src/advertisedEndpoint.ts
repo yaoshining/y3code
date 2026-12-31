@@ -1,11 +1,4 @@
-import type {
-  AdvertisedEndpoint,
-  AdvertisedEndpointHostedHttpsCompatibility,
-  AdvertisedEndpointProvider,
-  AdvertisedEndpointReachability,
-  AdvertisedEndpointSource,
-  AdvertisedEndpointStatus,
-} from "@t3tools/contracts";
+import type { AdvertisedEndpoint, AdvertisedEndpointHostedHttpsCompatibility, AdvertisedEndpointProvider, AdvertisedEndpointReachability, AdvertisedEndpointSource, AdvertisedEndpointStatus } from "@t3tools/contracts/remoteAccess";
 import { parseY3ConnectPath, parseY3ConnectUrl } from "@t3tools/contracts/y3Connect";
 
 // URL inputs can be pasted from these routes; an arbitrary suffix is not a public base URL.

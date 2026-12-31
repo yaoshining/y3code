@@ -1,6 +1,8 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { StreamingDevicePlatform, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { create } from "zustand";
+import type { StreamingDevicePlatform } from "@t3tools/contracts/device";
 
 export interface PreviewMiniPlayerPosition {
   readonly x: number;

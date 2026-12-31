@@ -1,4 +1,4 @@
-import type { AuthClientSession } from "@t3tools/contracts";
+import type { AuthClientSession } from "@t3tools/contracts/auth";
 
 export const LINK_CLIENT_NAME_PREFIX = "Y3 Code · ";
 const LEGACY_LINK_CLIENT_NAME_PREFIX = "T3 Code · ";

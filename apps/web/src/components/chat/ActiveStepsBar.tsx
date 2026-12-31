@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { useGT, useLocale, useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, ClockIcon } from "lucide-react";

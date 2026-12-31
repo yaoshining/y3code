@@ -1,4 +1,4 @@
-import type { BotEffectiveAccessScope } from "@t3tools/contracts";
+import type { BotEffectiveAccessScope } from "@t3tools/contracts/y3Bots";
 import { msg, T, useMessages } from "gt-react";
 import { Badge } from "../components/ui/badge";
 

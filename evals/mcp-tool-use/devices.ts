@@ -1,24 +1,6 @@
-// oxlint-disable effecttsgo/node-builtin-import -- reads the agent-device help text at module load and hashes seeds into stable fake ids
-/**
- * T3's device tools over a case's world. McpHttpServer's device toolkit runs T3's handlers on its
- * DeviceService, whose hosts are fakes holding the world's devices, so every result and error the
- * agent sees is T3's. Launcher files go to a file system that keeps nothing.
- */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import {
-  DeviceError,
-  type DeviceHostId,
-  DeviceOperationError,
-  type StreamingDevicePlatform,
-  type DeviceSummary,
-  EnvironmentId,
-  LOCAL_DEVICE_HOST_ID,
-  LOCAL_DEVICE_HOST_LABEL,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ByteSize from "effect/ByteSize";
 import * as Context from "effect/Context";
@@ -30,24 +12,45 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-// oxlint-disable-next-line t3code/no-raw-mcp-registration -- the eval calls the device tools McpHttpServer registered and registers none.
-import { McpSchema, McpServer } from "effect/ai";
-
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as ServerConfig from "../../apps/server/src/config.ts";
 import * as AgentDeviceShim from "../../apps/server/src/device/AgentDeviceShim.ts";
-import {
-  agentDeviceConfigPath,
-  agentDeviceSession,
-} from "../../apps/server/src/device/AgentDeviceTarget.ts";
 import type * as DeviceHost from "../../apps/server/src/device/DeviceHost.ts";
 import * as DeviceService from "../../apps/server/src/device/DeviceService.ts";
 import * as McpHttpServer from "../../apps/server/src/mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
+import * as ProjectService from "../../apps/server/src/project/ProjectService.ts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DeviceError, DeviceOperationError, LOCAL_DEVICE_HOST_ID, LOCAL_DEVICE_HOST_LABEL, type DeviceHostId, type DeviceSummary, type StreamingDevicePlatform } from "@t3tools/contracts/device";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { agentDeviceConfigPath, agentDeviceSession } from "../../apps/server/src/device/AgentDeviceTarget.ts";
 import { liveThreadsLayer } from "../../apps/server/src/mcp/McpToolAccess.testkit.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
-import * as ProjectService from "../../apps/server/src/project/ProjectService.ts";
 import { ServerSettingsService } from "../../apps/server/src/serverSettings.ts";
 import { shellInvocations } from "./device-grading.ts";
+
+// oxlint-disable effecttsgo/node-builtin-import -- reads the agent-device help text at module load and hashes seeds into stable fake ids
+/**
+ * T3's device tools over a case's world. McpHttpServer's device toolkit runs T3's handlers on its
+ * DeviceService, whose hosts are fakes holding the world's devices, so every result and error the
+ * agent sees is T3's. Launcher files go to a file system that keeps nothing.
+ */
+// oxlint-disable-next-line t3code/no-raw-mcp-registration -- the eval calls the device tools McpHttpServer registered and registers none.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 export interface DeviceWorld {
   readonly devices: ReadonlyArray<DeviceSummary>;

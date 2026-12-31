@@ -1,4 +1,5 @@
-import type { BotAvatarProposal, EnvironmentId } from "@t3tools/contracts";
+import type { BotAvatarProposal } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";

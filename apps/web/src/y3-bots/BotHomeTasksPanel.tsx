@@ -1,4 +1,5 @@
-import type { BotChat, BotDetail, EnvironmentId } from "@t3tools/contracts";
+import type { BotChat, BotDetail } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon } from "lucide-react";
 import { useState } from "react";

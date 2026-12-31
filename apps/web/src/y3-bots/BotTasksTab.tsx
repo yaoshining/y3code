@@ -10,9 +10,8 @@ import type {
   BotTaskFilter,
   BotTaskItem,
   BotWorker,
-  EnvironmentId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, msg, useMessages, type Msg } from "gt-react";
 import { ArrowUpRightIcon, ListChecksIcon, ShieldIcon, SquareIcon } from "lucide-react";
 import { useState } from "react";

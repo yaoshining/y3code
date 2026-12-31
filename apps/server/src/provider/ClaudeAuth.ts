@@ -1,14 +1,10 @@
-import {
-  type BotProviderAuthState,
-  type ProviderAuthMethod,
-  type ProviderInstanceId,
-  ProviderSetupError,
-} from "@t3tools/contracts";
-import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
-import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+/**
+ * Sign-in runs the unmodified `claude auth login` and only passes the one-time code from claude.ai
+ * to its stdin. T3 Code never reads, stores, or sends Claude's credentials: success is the CLI's
+ * exit code plus `claude auth status`.
+ */
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -21,12 +17,13 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ProviderAuthMethod, ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
+import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import type { BotProviderAuthState } from "@t3tools/contracts/botProviderCapabilities";
 
-/**
- * Sign-in runs the unmodified `claude auth login` and only passes the one-time code from claude.ai
- * to its stdin. T3 Code never reads, stores, or sends Claude's credentials: success is the CLI's
- * exit code plus `claude auth status`.
- */
 const CLAUDE_AUTH_METHODS: ReadonlyArray<ProviderAuthMethod> = [
   {
     id: "claudeai",

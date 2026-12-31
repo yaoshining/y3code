@@ -1,4 +1,4 @@
-import type { WorktreeAuditRow } from "@t3tools/contracts";
+import type { WorktreeAuditRow } from "@t3tools/contracts/worktreeAudit";
 
 export function auditFixture(
   index: number,

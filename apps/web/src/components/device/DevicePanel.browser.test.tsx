@@ -1,20 +1,13 @@
-import {
-  EnvironmentId,
-  ThreadId,
-  type DeviceServiceState,
-  type HarmonyDevice,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import "~/index.css";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DeviceServiceState, HarmonyDevice } from "@t3tools/contracts/device";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-
 import type { RightPanelSurface } from "~/rightPanelStore";
-
 import { act, render } from "../../../test/render";
-
 import { DevicePanel } from "./DevicePanel";
 import { HarmonyScreen } from "./HarmonyScreen";
-import "~/index.css";
 
 type CommandResult =
   | { _tag: "Success"; value: { hostId: string; deviceId: string } }
@@ -120,6 +113,7 @@ vi.mock("~/rightPanelStore", () => ({
     subscribe: () => () => undefined,
   },
   rightPanelHostRef: (ref: unknown) => ref,
+  startPanelOpen: () => (open: () => void) => open(),
   selectThreadRightPanelState: () => ({
     isOpen: true,
     activeSurfaceId: "device",

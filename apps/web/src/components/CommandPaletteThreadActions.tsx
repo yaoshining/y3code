@@ -1,45 +1,13 @@
-import {
-  AuthOrchestrationOperateScope,
-  type ContextMenuItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { useEnvironmentScope } from "../state/session";
-import {
-  ArchiveIcon,
-  CheckIcon,
-  CircleCheckIcon,
-  ClockIcon,
-  CopyIcon,
-  FolderIcon,
-  FolderPlusIcon,
-  GitBranchIcon,
-  HashIcon,
-  type LucideIcon,
-  ListTreeIcon,
-  UngroupIcon,
-  MailOpenIcon,
-  MessageSquareIcon,
-  MessageSquarePlusIcon,
-  MonitorUpIcon,
-  PinIcon,
-  PinOffIcon,
-  RefreshCwIcon,
-  SquareArrowDownLeftIcon,
-  SquareArrowOutUpRightIcon,
-  TimerIcon,
-  Trash2Icon,
-} from "lucide-react";
-
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import { ArchiveIcon, CheckIcon, CircleCheckIcon, ClockIcon, CopyIcon, FolderIcon, FolderPlusIcon, GitBranchIcon, HashIcon, type LucideIcon, ListTreeIcon, UngroupIcon, MailOpenIcon, MessageSquareIcon, MessageSquarePlusIcon, MonitorUpIcon, PinIcon, PinOffIcon, RefreshCwIcon, SquareArrowDownLeftIcon, SquareArrowOutUpRightIcon, TimerIcon, Trash2Icon } from "lucide-react";
 import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
+import { ADDON_ICON_CLASS, ITEM_ICON_CLASS, type CommandPaletteActionItem, type CommandPaletteSubmenuItem } from "./CommandPalette.logic";
+import { THREAD_ACTION_SHORTCUTS, type ThreadActionMenuId } from "./threadActionMenu.logic";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { useEnvironmentScope } from "../state/session";
 import { useAssignedModelMenu } from "../y3-bots/BotThreadAssignmentDialog";
 import { useGenericThreadDeleteBlock } from "../y3-bots/state";
-import {
-  ADDON_ICON_CLASS,
-  ITEM_ICON_CLASS,
-  type CommandPaletteActionItem,
-  type CommandPaletteSubmenuItem,
-} from "./CommandPalette.logic";
-import { THREAD_ACTION_SHORTCUTS, type ThreadActionMenuId } from "./threadActionMenu.logic";
 
 const ICONS: Record<string, LucideIcon> = {
   "list-tree": ListTreeIcon,

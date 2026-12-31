@@ -6,8 +6,8 @@ import type {
   BotDetail,
   BotJobHostGrantSummary,
   BotJobSessionSummary,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";

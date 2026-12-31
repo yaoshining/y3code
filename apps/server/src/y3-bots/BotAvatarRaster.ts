@@ -3,8 +3,8 @@ import * as NodeZlib from "node:zlib";
 import {
   BOT_AVATAR_MAX_UPLOAD_BYTES,
   type BotAvatarCreativeInput,
-  type ProjectIconColor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { ProjectIconColor } from "@t3tools/contracts/project";
 
 const requireSharp = NodeModule.createRequire(import.meta.url);
 

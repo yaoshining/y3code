@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
-import type { BotDetail, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { BotDetail } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { T, Var, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { Button } from "../components/ui/button";

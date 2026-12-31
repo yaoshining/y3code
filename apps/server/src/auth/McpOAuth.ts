@@ -1,25 +1,3 @@
-import {
-  AuthAccessWriteScope,
-  type AuthMcpApprovalDecision,
-  type AuthMcpAuthorizationRequest,
-  type AuthMcpAuthorizationServerMetadata,
-  type AuthMcpClientRegistration,
-  type AuthMcpProtectedResourceMetadata,
-  AuthMcpRegistrationError,
-  AuthMcpTokenError,
-  type AuthMcpTokenRequest,
-  type AuthMcpTokenResult,
-  type AuthMcpClientAccess,
-  type AuthEnvironmentScope,
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  managedCapabilityDenial,
-  MCP_PEER_LINK_SOFTWARE_ID,
-  mcpClientScopes,
-  parseMcpApprovalCode,
-  type RuntimeMode,
-} from "@t3tools/contracts";
-import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -30,16 +8,40 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { HttpServerRequest } from "effect/http";
-
-import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedLimits from "../policy/managedLimits.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PayloadSigner from "./PayloadSigner.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
+import {
+  AuthAccessWriteScope,
+  AuthMcpRegistrationError,
+  AuthMcpTokenError,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  MCP_PEER_LINK_SOFTWARE_ID,
+  mcpClientScopes,
+  parseMcpApprovalCode,
+  type AuthMcpApprovalDecision,
+  type AuthMcpAuthorizationRequest,
+  type AuthMcpAuthorizationServerMetadata,
+  type AuthMcpClientRegistration,
+  type AuthMcpProtectedResourceMetadata,
+  type AuthMcpTokenRequest,
+  type AuthMcpTokenResult,
+  type AuthMcpClientAccess,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
+import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import {
   base64UrlDecodeUtf8,
   base64UrlEncode,
@@ -627,6 +629,11 @@ export const layerMcpClientAuthenticator = Layer.effect(
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const environmentId = yield* environment.getEnvironmentId;
     const hostedAppUrl = yield* hostedAppUrlConfig.pipe(Effect.option);
+    const connectAllowed = ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy);
+    // Without T3 Connect the hosted app cannot reach this server; link to the origin the client used.
+    const { y3ConnectProxySecret } = yield* ServerConfig.ServerConfig;
+    const threadLinkOrigin = (request: HttpServerRequest.HttpServerRequest) =>
+      connectAllowed ? hostedAppUrl : publicBaseUrl(request, y3ConnectProxySecret);
     return McpHttpServer.McpClientAuthenticator.of({
       authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
         function (request) {
@@ -643,9 +650,12 @@ export const layerMcpClientAuthenticator = Layer.effect(
                   access: client.access,
                   linked: client.peerLink,
                   linkExpiresAt: client.linkExpiresAt,
-                  ...(client.peerLink || Option.isNone(hostedAppUrl)
+                  ...(client.peerLink
                     ? {}
-                    : { hostedAppUrl: hostedAppUrl.value }),
+                    : Option.match(threadLinkOrigin(request), {
+                        onNone: () => ({}),
+                        onSome: (hostedAppUrl) => ({ hostedAppUrl }),
+                      })),
                 },
                 capabilities: new Set<McpInvocationContext.McpCapability>([
                   "orchestration",

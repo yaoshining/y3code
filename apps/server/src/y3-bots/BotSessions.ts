@@ -1,14 +1,12 @@
 import {
   BOT_BACKING_PROJECT_PREFIX,
   BotChatId,
-  CommandId,
-  ProjectId,
-  ThreadId,
   Y3BotsError,
   type BotModelSelection,
   type BotPermissionCeiling,
   type BotRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

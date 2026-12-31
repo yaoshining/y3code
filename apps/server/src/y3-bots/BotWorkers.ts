@@ -1,14 +1,15 @@
+import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   Y3BotsError,
   type BotDelegateWorkerInput,
   type BotRecord,
   type BotRunId,
   type BotWorkerIdInput,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2Run,
-  type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type {
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

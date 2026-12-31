@@ -1,5 +1,5 @@
 import { quotaProviderBrand } from "@t3tools/client-runtime/provider-clients";
-import { isListedThreadLineage } from "@t3tools/contracts";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import {
   enumerateDays,

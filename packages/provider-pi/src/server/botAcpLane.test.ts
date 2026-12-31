@@ -1,17 +1,19 @@
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  type CodeyBotProtocol,
-  selectCodeyBotProtocol,
-  supportsCodeyBotHostAccess,
   NodeId,
-  ProviderInstanceId,
   ProviderSessionId,
   RunAttemptId,
   RunId,
   ThreadId,
-  Y3BotsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  type CodeyBotProtocol,
+  selectCodeyBotProtocol,
+  supportsCodeyBotHostAccess,
+} from "@t3tools/contracts/botProviderCapabilities";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { Y3BotsError } from "@t3tools/contracts/y3Bots";
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";

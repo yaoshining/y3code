@@ -1,4 +1,5 @@
-import type { BotChatId, BotConnectorId, BotId, BotRunId } from "@t3tools/contracts";
+import type { BotChatId, BotConnectorId, BotRunId } from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
 import type * as Effect from "effect/Effect";
 
 interface ConnectorConversation {

@@ -1,9 +1,6 @@
-import {
-  type BotCoordinatorToolError,
-  OrchestratorMcpFailure,
-  type ThreadId,
-  type Y3BotsError,
-} from "@t3tools/contracts";
+import type { BotCoordinatorToolError, Y3BotsError } from "@t3tools/contracts/y3Bots";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import { McpSchema } from "effect/ai";
 import {

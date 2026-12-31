@@ -1,14 +1,12 @@
 import {
   BOT_BACKING_PROJECT_PREFIX,
-  CommandId,
   type BotDeletionReport,
-  type BotId,
   type BotPreservedWorktree,
   type BotRecord,
-  type ProjectId,
-  type ThreadId,
   Y3BotsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotId } from "@t3tools/contracts/botIds";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

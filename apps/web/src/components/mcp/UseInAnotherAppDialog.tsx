@@ -1,36 +1,19 @@
+import * as Result from "effect/Result";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  managedCapabilityDenial,
-  managedRuntimeModeDenial,
-} from "@t3tools/client-runtime/contract-labels";
+import { managedCapabilityDenial, managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
-import {
-  AuthAccessWriteScope,
-  AuthMcpClientAccess,
-  type EnvironmentId,
-  mcpClientScopes,
-  sessionGrantsScope,
-} from "@t3tools/contracts";
+import { AuthAccessWriteScope, AuthMcpClientAccess, mcpClientScopes, sessionGrantsScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import * as Result from "effect/Result";
 import { type M, msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useState } from "react";
-
-import { refreshY3ConnectState, useY3ConnectState } from "~/state/desktopY3Connect";
+import { isManagedTunnelActive } from "@t3tools/client-runtime/t3-connect-state";
 import { isElectron } from "~/env";
-import {
-  namedClipboardTarget,
-  useCopyToClipboard,
-  writeTextToClipboard,
-} from "~/hooks/useCopyToClipboard";
+import { namedClipboardTarget, useCopyToClipboard, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useNowSecond } from "~/hooks/useNowSecond";
 import { readLocalApi } from "~/localApi";
-import {
-  type EnvironmentPresentation,
-  useEnvironmentIdentities,
-  usePrimaryEnvironmentId,
-} from "~/state/environments";
+import { type EnvironmentPresentation, useEnvironmentIdentities, usePrimaryEnvironmentId } from "~/state/environments";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { mintMcpApprovalCodeOn } from "~/state/peerPairingCode";
 import { peerLinkEnvironment } from "~/state/peerLinks";
@@ -48,6 +31,7 @@ import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } fro
 import { resolveMcpGate } from "./mcpGate";
 import { MCP_APPS, type McpApp, mcpHandoffAction, OTHER_MCP_APP_STEPS } from "./mcpApps";
 import { closeUseInAnotherApp } from "./useInAnotherAppDialogStore";
+import { refreshY3ConnectState, useY3ConnectState } from "~/state/desktopY3Connect";
 
 export function UseInAnotherAppDialog({ requested }: { readonly requested: EnvironmentId | null }) {
   const { environment, label } = useAccessEnvironment(requested);

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { BotDeletionReport, BotPreservedWorktree, EnvironmentId } from "@t3tools/contracts";
+import type { BotDeletionReport, BotPreservedWorktree } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, msg, useMessages } from "gt-react";
 import { useEffect } from "react";

@@ -3,21 +3,21 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   BOT_BACKING_PROJECT_PREFIX,
   BotChatId,
-  BotId,
   BotWorkerId,
-  DEFAULT_CLIENT_SETTINGS,
-  ProjectId,
-  ProviderInstanceId,
-  WS_METHODS,
   Y3_BOTS_WS_METHODS as methods,
-  type VcsStatusStreamEvent,
   type BotChat,
   type BotDetail,
   type BotIndexEvent,
   type BotSummary,
   type BotThreadAssignment,
   type BotWorker,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { VcsStatusStreamEvent } from "@t3tools/contracts/git";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";

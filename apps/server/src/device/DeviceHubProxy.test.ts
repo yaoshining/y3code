@@ -1,23 +1,13 @@
-import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  DeviceHostId,
-  DeviceId,
-  LOCAL_DEVICE_HOST_ID,
-  HARMONY_DEVICE_VIDEO_PATH,
-  type AuthEnvironmentScope,
-} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientResponse, HttpRouter, HttpServerRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as SqlClient from "effect/sql/SqlClient";
-
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
@@ -29,6 +19,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
 import * as DeviceService from "./DeviceService.ts";
+import * as Stream from "effect/Stream";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import { expect, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import { DeviceHostId, DeviceId, LOCAL_DEVICE_HOST_ID, HARMONY_DEVICE_VIDEO_PATH } from "@t3tools/contracts/device";
 
 const pngChunk = (type: string, length: number) => [
   (length >>> 24) & 0xff,

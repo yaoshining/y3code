@@ -17,11 +17,9 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthOrchestrationOperateScope,
-  type ScopedThreadRef,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import {
   CheckIcon,
@@ -161,7 +159,7 @@ export function TvThreadList({
   const scopedActive = active.filter(matchesProject);
   const scopedSettled = settled.filter(matchesProject);
   const searchMatches = term
-    ? new Set(searchThreadList([...scopedActive, ...scopedSettled], term).titleMatches)
+    ? new Set(searchThreadList([...scopedActive, ...scopedSettled], term).results)
     : null;
   const activeRows = searchMatches
     ? scopedActive.filter((thread) => searchMatches.has(thread))

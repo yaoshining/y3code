@@ -1,13 +1,13 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
   DEFAULT_HARMONY_PREVIEW_FRAME_RATE,
   HARMONY_PREVIEW_FRAME_RATES,
   HarmonyPreviewFrameRate,
-  type EnvironmentId,
   type HarmonyDevice,
   type HarmonyDeviceAction,
   type HarmonyTvKey,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowDown,

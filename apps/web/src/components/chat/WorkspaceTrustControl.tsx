@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
-  EnvironmentId,
-  ProviderInstanceId,
   ProviderWorkspaceTrust,
   ProviderWorkspaceTrustDecision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import { T, Var } from "gt-react";
 import { useState } from "react";
 import { useEnvironments } from "../../state/environments";

@@ -1,11 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
-import type {
-  BotDetail,
-  BotId,
-  BotMcpRuntimeServerStatus,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import type { BotDetail, BotMcpRuntimeServerStatus } from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, Var, useGT, type M } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { useState } from "react";

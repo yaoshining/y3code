@@ -1,4 +1,4 @@
-import { Y3BotsError } from "@t3tools/contracts";
+import { Y3BotsError } from "@t3tools/contracts/y3Bots";
 import * as Schema from "effect/Schema";
 import { EventSinkWriteError } from "./EventSink.ts";
 

@@ -1,10 +1,7 @@
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  type ProviderInstanceId,
-  type EnvironmentId,
-  type ProviderDriverKind,
-  type ResolvedKeybindingsConfig,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { RegistryContext } from "@effect/atom-react";
 import { T, useGT, plural, part } from "gt-react";
 import { SlidersHorizontalIcon, XIcon } from "lucide-react";
@@ -514,7 +511,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       >
         {props.effortColumn ? (
           <DockedPickerContext value={{ modelLabel: triggerTitle, open: isMenuOpen, docked }}>
-            <div className="flex max-h-[calc(var(--available-height)-2px)] w-[min(45.5rem,calc(var(--available-width)-2px))] flex-col sm:h-112">
+            <div className="flex max-h-[calc(var(--available-height) max-w-(--available-width)-2px)] w-[min(45.5rem,calc(var(--available-width)-2px))] flex-col sm:h-112">
               <div className="flex shrink-0 items-center gap-2 border-b border-border/70 px-3 py-2 stock-dark:border-(--silk-soft-edge)">
                 <span
                   aria-hidden="true"

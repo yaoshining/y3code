@@ -1,4 +1,4 @@
-import type { RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 

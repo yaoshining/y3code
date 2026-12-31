@@ -1,4 +1,4 @@
-import type { BotJobSessionSummary } from "@t3tools/contracts";
+import type { BotJobSessionSummary } from "@t3tools/contracts/y3Bots";
 import { msg } from "gt-react";
 
 const fenceMessages = {

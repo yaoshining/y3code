@@ -23,42 +23,9 @@ import { renderLocalAvatar } from "./BotAvatarRaster.ts";
 import { type AvatarHarness, VerifiedAvatarHarnesses } from "./BotAvatarGeneration.ts";
 import {
   AuthSessionId,
-  AuthSettingsWriteScope,
-  AuthOrchestrationReadScope,
-  ChatAttachmentId,
-  BotAcceptanceDeliveryId,
-  BotThreadReferenceId,
   EnvironmentId,
-  BotClientRequestId,
-  BotAutomationId,
-  isBotBackingProjectId,
-  ORCHESTRATION_V2_WS_METHODS,
-  WsOrchestrationV2SubscribeShellRpc,
-  AuthOrchestrationOperateScope,
-  AuthTerminalReadScope,
-  type BotIndexEvent,
-  BotDetail,
-  BotHomeJobReport,
-  type OrchestrationV2ShellStreamItem,
-  BotChatId,
-  BotRolePresetId,
-  BotAvatarProposalId,
-  BotAvatarCandidateId,
-  BotCreateProposalId,
-  BotAvatarProposal,
-  BotId,
-  BotMemoryRevisionId,
-  BotOccurrenceId,
-  BotRunId,
-  BotWorkerId,
-  Y3_BOTS_WS_METHODS as rpc,
-  Y3BotsRpcGroup,
-  type Y3BotsError,
   CommandId,
-  DEFAULT_TERMINAL_ID,
   EventId,
-  BotMemoryTopicSlug,
-  McpServerName,
   NodeId,
   RunId,
   MessageId,
@@ -69,18 +36,54 @@ import {
   ScheduledTaskId,
   TurnItemId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationMessageContext,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  AuthSettingsWriteScope,
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthTerminalReadScope,
+} from "@t3tools/contracts/auth";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import {
+  BotAcceptanceDeliveryId,
+  BotThreadReferenceId,
+  BotClientRequestId,
+  BotAutomationId,
+  isBotBackingProjectId,
+  type BotIndexEvent,
+  BotDetail,
+  BotHomeJobReport,
+  BotChatId,
+  BotRolePresetId,
+  BotAvatarCandidateId,
+  BotCreateProposalId,
+  BotAvatarProposal,
+  BotMemoryRevisionId,
+  BotOccurrenceId,
+  BotRunId,
+  BotWorkerId,
+  Y3_BOTS_WS_METHODS as rpc,
+  Y3BotsRpcGroup,
+  type Y3BotsError,
+  BotMemoryTopicSlug,
   type BotMemoryPath,
-  ProviderDriverKind,
-  ProviderInstanceId,
   type BotCreateInput,
   type BotRecord,
   type BotUpsertAutomationInput,
-  type ServerProvider,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { WsOrchestrationV2SubscribeShellRpc, WS_METHODS } from "@t3tools/contracts/rpc";
+import { BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_TERMINAL_ID } from "@t3tools/contracts/terminal";
+import { McpServerName } from "@t3tools/contracts/agentTools";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
@@ -1436,6 +1439,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       yield* sql`DROP TABLE y3_bot_deleted_backing_projects`;
       yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_event`;
       yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_receipt`;
+      yield* sql`DROP TRIGGER y3_bot_reject_non_drain_receipt`;
       yield* sql`DROP TABLE y3_bot_deleted_threads`;
       yield* sql`DROP TRIGGER y3_bot_reject_tombstone_reuse`;
       yield* sql`DROP TABLE y3_deleted_bots`;
@@ -1486,7 +1490,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        Array.from({ length: 23 }, (_, index) => ({ version: index + 1 })),
+        Array.from({ length: 24 }, (_, index) => ({ version: index + 1 })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual({
         ...before.bot,
@@ -9654,6 +9658,9 @@ it.effect("keeps Bot title and tombstone write guards after disabling Bots", () 
           cause: { code: "deleted" },
         });
       }
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DROP TRIGGER y3_bot_reject_non_drain_receipt`;
+      yield* sql`DELETE FROM y3_bot_migrations WHERE version = 24`;
       return { deleted, ordinary, owned, late };
     }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
 

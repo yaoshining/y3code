@@ -1,11 +1,11 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   ListWorktreeAuditResult,
   RemoveWorktreeResult,
   RemoveWorktreesInput,
   RemoveWorktreesResult,
   WorktreeAuditRow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeAudit";
 
 export const worktreeAuditStates = ["eligible", "blocked", "in_use", "read_only"] as const;
 export type WorktreeAuditFilter = "all" | WorktreeAuditRow["state"];

@@ -1,42 +1,12 @@
-import {
-  BotClientRequestId,
-  BotOccurrenceId,
-  BotRunId,
-  BotWorkerId,
-  BOT_BACKING_PROJECT_PREFIX,
-  type BotProviderAuthState,
-  type BotProviderCapabilityReason,
-  type ProviderInstanceId,
-  type ServerProvider,
-  type ServerSettings as ServerSettingsValue,
-  ServerSettingsError,
-  ThreadId,
-  type CommandId,
-  Y3BotsError,
-  isRuntimeModeAbove,
-  isBotBackingProjectId,
-  type BotChat,
-  type BotChatId,
-  type BotModelSelection,
-  type BotMcpRuntimeServerStatus,
-  type BotProviderCapabilities,
-  type CodeyBotProtocol,
-  selectCodeyBotProtocol,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type BotPermissionCeiling,
-  type BotRecord,
-  type BotEffectiveAccessScope,
-  supportsCodeyBotHostAccess,
-  MessageId,
-  type ModelSelection,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2DomainEvent,
-  type RuntimeMode,
-  type ProjectId,
-  type RunId,
-} from "@t3tools/contracts";
+import { BotClientRequestId, BotOccurrenceId, BotRunId, BotWorkerId, BOT_BACKING_PROJECT_PREFIX, Y3BotsError, isBotBackingProjectId, type BotChat, type BotChatId, type BotModelSelection, type BotMcpRuntimeServerStatus, type BotPermissionCeiling, type BotRecord, type BotEffectiveAccessScope } from "@t3tools/contracts/y3Bots";
+import { type BotProviderAuthState, type BotProviderCapabilityReason, type BotProviderCapabilities, type CodeyBotProtocol, selectCodeyBotProtocol, supportsCodeyBotHostAccess } from "@t3tools/contracts/botProviderCapabilities";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { type ServerSettings as ServerSettingsValue, ServerSettingsError } from "@t3tools/contracts/settings";
+import { ThreadId, type CommandId, MessageId, type ProjectId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { OrchestrationV2ConversationMessage, OrchestrationV2Run, OrchestrationV2Subagent, OrchestrationV2ServerCommand, OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import {
   evaluateBotProviderCapability,
@@ -85,6 +55,7 @@ import { resolveNativeBotRun } from "./BotRunAttribution.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { makeRunStore } from "./BotRunStore.ts";
 import * as BotStore from "./BotStore.ts";
+import fenceNonDrainReceipts from "./migrations/024_FenceNonDrainReceipts.ts";
 import * as BotThreadReferences from "./BotThreadReferences.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
@@ -2875,6 +2846,7 @@ const makeDisabled = Effect.gen(function* () {
   const hasChats = tables.some(({ name }) => name === "y3_bot_chats");
   const hasWorkers = tables.some(({ name }) => name === "y3_bot_workers");
   const hasTombstones = tables.some(({ name }) => name === "y3_bot_deleted_threads");
+  if (hasTombstones) yield* fenceNonDrainReceipts.pipe(Effect.orDie);
   const columns = hasChats
     ? yield* sql<{ name: string }>`PRAGMA table_info(y3_bot_chats)`.pipe(Effect.orDie)
     : [];

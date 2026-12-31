@@ -3,8 +3,8 @@ import type {
   BotChat,
   BotDetail,
   BotWorker,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { narrowerBotCeiling as narrow } from "@t3tools/y3-bots/permissions";
 import { useManagedPolicy } from "../state/managedPolicy";
 import { useBotGatewayAvailable, useBotProviders } from "./BotControls";

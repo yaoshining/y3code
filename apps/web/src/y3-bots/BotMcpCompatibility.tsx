@@ -1,11 +1,11 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { botMcpIssues } from "@t3tools/client-runtime/state/y3Bots";
-import {
-  type BotCheckMcpCompatibilityInput,
-  type BotMcpCompatibilityReason,
-  type BotMcpServerCompatibility,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type {
+  BotCheckMcpCompatibilityInput,
+  BotMcpCompatibilityReason,
+  BotMcpServerCompatibility,
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { BOT_PROPOSAL_TOOL_NAMES } from "@t3tools/y3-bots/permissions";
 import type { Cause } from "effect/Cause";
 import { msg, T, useGT, useMessages } from "gt-react";

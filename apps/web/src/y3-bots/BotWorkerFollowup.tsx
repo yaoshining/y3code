@@ -1,4 +1,5 @@
-import type { BotWorker, EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts";
+import type { BotWorker } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T } from "gt-react";
 import { createContext, use } from "react";
 import { BotStatusBadge } from "./BotStatusAlerts";

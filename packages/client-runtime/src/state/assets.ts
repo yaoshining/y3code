@@ -1,37 +1,27 @@
-import {
-  type AssetCreateUrlInput,
-  type AssetCreateUrlResult,
-  type AssetImageDimensions,
-  type AssetResource,
-  type BotAvatarAssetId,
-  type BotAvatarAssetResource,
-  type BotAvatarProposalId,
-  type BotId,
-  EnvironmentId,
-  type ProjectCloneSnapshot,
-} from "@t3tools/contracts";
-import { mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
-import { isWindowsAbsolutePath } from "@t3tools/shared/path";
-import {
-  getProjectFaviconResourceKey,
-  isProjectFaviconFallbackUrl,
-} from "@t3tools/shared/projectFavicon";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-
-import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
-import type { ProjectFaviconCache, ProjectFaviconTarget } from "../projectFaviconCache.ts";
 import * as AssetUrlMinter from "./assetUrlMinter.ts";
-import { resolveAssetUrl } from "./assetUrlMinter.ts";
 import * as ProjectFaviconUrls from "./projectFaviconUrls.ts";
+import type { AssetCreateUrlInput, AssetCreateUrlResult, AssetImageDimensions, AssetResource, BotAvatarAssetResource } from "@t3tools/contracts/assets";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
+import { mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
+import { isWindowsAbsolutePath } from "@t3tools/shared/path";
+import { getProjectFaviconResourceKey, isProjectFaviconFallbackUrl } from "@t3tools/shared/projectFavicon";
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import type { ProjectFaviconCache, ProjectFaviconTarget } from "../projectFaviconCache.ts";
+import { resolveAssetUrl } from "./assetUrlMinter.ts";
 import { createEnvironmentQueryAtomFamily, createRuntimeCommand } from "./runtime.ts";
+import type { BotAvatarAssetId, BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
 
 const ASSET_URL_REFRESH_INTERVAL_MS = 30 * 60_000;
 const ASSET_URL_IDLE_TTL_MS = 60 * 60_000;
@@ -162,6 +152,21 @@ export function retainShownAssetUrl(
       : { key, state };
   }
   return refused ? null : kept;
+}
+
+export interface OpenAssetUrl {
+  readonly url: string | null;
+  readonly isLoaded: boolean;
+}
+
+/**
+ * The URL an open file uses. One minted again, as after a reconnect, replaces it only while the
+ * file has not loaded, so what is on screen does not load a second time.
+ */
+export function retainLoadedAssetUrl(open: OpenAssetUrl, latest: string | null): OpenAssetUrl {
+  return latest === null || latest === open.url || open.isLoaded
+    ? open
+    : { url: latest, isLoaded: false };
 }
 
 type AssetUrlTarget = {

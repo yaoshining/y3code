@@ -3,12 +3,10 @@ import type { CodeViewItem } from "@pierre/diffs";
 import { useNavigate } from "@tanstack/react-router";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  isProjectWriteFileConflict,
-  type ReviewDiffFileStat,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { isProjectWriteFileConflict } from "@t3tools/contracts/project";
+import type { ReviewDiffFileStat } from "@t3tools/contracts/review";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { BotIcon, XIcon } from "lucide-react";
 import { startTransition, useRef, useState } from "react";

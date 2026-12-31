@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { parseY3ConnectPath, type Y3ConnectRouteId } from "@t3tools/contracts/y3Connect";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- The native listener shares this selector for HTTP and upgrades.
 import type * as NodeHttp from "node:http";

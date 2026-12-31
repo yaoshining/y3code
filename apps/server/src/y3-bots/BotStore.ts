@@ -1,25 +1,6 @@
-import {
-  BOT_BACKING_PROJECT_PREFIX,
-  BotAvatarAssetId,
-  BotChat,
-  BotDeletionReport,
-  type BotProjectAuthorization,
-  BotThreadAssignment,
-  type BotChatId,
-  type BotClientRequestId,
-  type CommandId,
-  type EnvironmentId,
-  type BotId,
-  type BotUpdateInput,
-  BotMemoryFile,
-  BotMemoryRevision,
-  type BotMemoryPath,
-  BotRecord,
-  ThreadId,
-  type MessageId,
-  ProjectId,
-  Y3BotsError,
-} from "@t3tools/contracts";
+import { BOT_BACKING_PROJECT_PREFIX, BotChat, BotDeletionReport, type BotProjectAuthorization, BotThreadAssignment, type BotChatId, type BotClientRequestId, type BotUpdateInput, BotMemoryFile, BotMemoryRevision, type BotMemoryPath, BotRecord, Y3BotsError } from "@t3tools/contracts/y3Bots";
+import { BotAvatarAssetId, type BotId } from "@t3tools/contracts/botIds";
+import { type CommandId, type EnvironmentId, ThreadId, type MessageId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -50,7 +31,8 @@ import codeyProcessesMigration from "./migrations/020_BotCodeyProcesses.ts";
 import botJobCoordinationMigration from "./migrations/021_BotJobCoordination.ts";
 import normalizeBlockedHomeReportsMigration from "./migrations/022_NormalizeBlockedHomeReports.ts";
 import latestJobResultIndexMigration from "./migrations/023_LatestJobResultIndex.ts";
-import { BotJobControlState } from "@t3tools/contracts";
+import fenceNonDrainReceiptsMigration from "./migrations/024_FenceNonDrainReceipts.ts";
+import { BotJobControlState } from "@t3tools/contracts/y3Bots";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -307,6 +289,7 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [21, botJobCoordinationMigration],
         [22, normalizeBlockedHomeReportsMigration],
         [23, latestJobResultIndexMigration],
+        [24, fenceNonDrainReceiptsMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;

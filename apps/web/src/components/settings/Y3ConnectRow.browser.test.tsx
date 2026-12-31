@@ -1,4 +1,5 @@
-import { AuthSessionId, AuthStandardClientScopes, EnvironmentId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
   Y3_CONNECT_DEVICE_SUBJECT_PREFIX,
   type Y3ConnectChange,
@@ -10,7 +11,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import type { ServerClientSessionRecord } from "~/environments/primary";
+import type { AccessClientSession as ServerClientSessionRecord } from "@t3tools/client-runtime/environment-access";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { Y3ConnectRow } from "./Y3ConnectRow";

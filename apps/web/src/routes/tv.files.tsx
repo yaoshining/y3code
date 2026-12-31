@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { TvFilesWorkbench } from "~/components/tv/TvFilesWorkbench";
 
 export const Route = createFileRoute("/tv/files")({

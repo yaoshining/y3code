@@ -7,7 +7,7 @@ import {
   CODEY_STRICT_WRITABLE_INVALID,
   CODEY_STRICT_PERMISSIONS_INVALID,
   type BotProviderCapabilities,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botProviderCapabilities";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
