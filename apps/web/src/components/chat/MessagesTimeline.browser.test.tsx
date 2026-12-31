@@ -151,6 +151,18 @@ vi.mock(import("~/state/session"), async (original) => {
   };
 });
 
+// Model a thread switch before the virtual list has a valid scroll measurement.
+const unmeasuredTimelineKeys = vi.hoisted(() => new Set<string>());
+vi.mock(import("./timelineScrollAnchoring"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    rememberTimelinePosition: (...args) => {
+      if (!unmeasuredTimelineKeys.has(args[0])) actual.rememberTimelinePosition(...args);
+    },
+  };
+});
+
 const ENVIRONMENT_ID = EnvironmentId.make("environment-local");
 const CREATED_AT = "2026-03-17T19:12:28.000Z";
 
@@ -701,65 +713,76 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
-  it("keeps the work disclosure per thread when a fork shares its agents", async () => {
-    setup();
-    using _threadAtom = vi
-      .spyOn(environmentThreadDetails, "threadAtom")
-      .mockReturnValue(Atom.make({ projection: { subagents: [] } }) as never);
-    const subagent = (id: string) =>
-      ({
-        id,
-        kind: "event",
-        createdAt: CREATED_AT,
-        projectedItem: v2Item("subagent", {
+  it.each([false, true])(
+    "keeps the work disclosure per thread when a fork shares its agents (unmeasured: %s)",
+    async (unmeasured) => {
+      setup();
+      using _threadAtom = vi
+        .spyOn(environmentThreadDetails, "threadAtom")
+        .mockReturnValue(Atom.make({ projection: { subagents: [] } }) as never);
+      const subagent = (id: string) =>
+        ({
           id,
-          status: "running",
-          subagentId: id,
-          origin: "app_owned",
-          driver: "codex",
-          providerInstanceId: "codex",
-          childThreadId: `${id}-thread`,
-          prompt: `Inspect ${id}`,
-          result: null,
-        }),
-      }) as Entry;
-    const props = baseProps();
-    const parent = props.routeThreadKey;
-    const fork = `${parent}-fork`;
-    const timeline = (routeThreadKey: string) => (
-      <MessagesTimeline
-        {...props}
-        routeThreadKey={routeThreadKey}
-        isWorking
-        runningRunId={RunId.make("run-1")}
-        timelineEntries={[
-          subagent("child-a"),
-          subagent("child-b"),
-          subagent("child-c"),
-          subagent("child-d"),
-        ]}
-      />
-    );
-    await using screen = await renderElement(timeline(parent));
-    const work = screen.getByRole("button", { name: /Working/ });
-    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
-    await screen.getByRole("button", { name: "Show 1 more" }).click();
-    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(4));
-    await screen.getByRole("button", { name: "Show less" }).click();
-    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
-    await work.click();
-    await expect.element(work).toHaveAttribute("aria-expanded", "false");
-    await vi.waitFor(() => {
-      expect(screen.text()).toContain("4 active agents");
-      expect(screen.buttons("Open Subagent")).toHaveLength(0);
-    });
+          kind: "event",
+          createdAt: CREATED_AT,
+          projectedItem: v2Item("subagent", {
+            id,
+            status: "running",
+            subagentId: id,
+            origin: "app_owned",
+            driver: "codex",
+            providerInstanceId: "codex",
+            childThreadId: `${id}-thread`,
+            prompt: `Inspect ${id}`,
+            result: null,
+          }),
+        }) as Entry;
+      const props = baseProps();
+      const parent = props.routeThreadKey;
+      const fork = `${parent}-fork`;
+      if (unmeasured) {
+        unmeasuredTimelineKeys.add(parent);
+        unmeasuredTimelineKeys.add(fork);
+        onTestFinished(() => {
+          unmeasuredTimelineKeys.delete(parent);
+          unmeasuredTimelineKeys.delete(fork);
+        });
+      }
+      const timeline = (routeThreadKey: string) => (
+        <MessagesTimeline
+          {...props}
+          routeThreadKey={routeThreadKey}
+          isWorking
+          runningRunId={RunId.make("run-1")}
+          timelineEntries={[
+            subagent("child-a"),
+            subagent("child-b"),
+            subagent("child-c"),
+            subagent("child-d"),
+          ]}
+        />
+      );
+      await using screen = await renderElement(timeline(parent));
+      const work = screen.getByRole("button", { name: /Working/ });
+      await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
+      await screen.getByRole("button", { name: "Show 1 more" }).click();
+      await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(4));
+      await screen.getByRole("button", { name: "Show less" }).click();
+      await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
+      await work.click();
+      await expect.element(work).toHaveAttribute("aria-expanded", "false");
+      await vi.waitFor(() => {
+        expect(screen.text()).toContain("4 active agents");
+        expect(screen.buttons("Open Subagent")).toHaveLength(0);
+      });
 
-    await screen.rerender(timeline(fork));
-    await expect.element(work).toHaveAttribute("aria-expanded", "true");
+      await screen.rerender(timeline(fork));
+      await expect.element(work).toHaveAttribute("aria-expanded", "true");
 
-    await screen.rerender(timeline(parent));
-    await expect.element(work).toHaveAttribute("aria-expanded", "false");
-  });
+      await screen.rerender(timeline(parent));
+      await expect.element(work).toHaveAttribute("aria-expanded", "false");
+    },
+  );
 
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {
     setup();

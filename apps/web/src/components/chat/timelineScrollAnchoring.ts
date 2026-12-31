@@ -96,15 +96,36 @@ export interface RememberedTimelinePosition {
   readonly offsetWithinRow: number;
   readonly scrollOffset: number;
   readonly atEnd: boolean;
-  readonly disclosures?: {
-    readonly runs: ReadonlySet<RunId>;
-    readonly workGroups: ReadonlySet<string>;
-    readonly attempts: ReadonlySet<RunAttemptId>;
-    readonly workGroupState: {
-      scrollPositions: Map<string, { readonly entryId: string; readonly offset: number }>;
-      expandedEntries: Set<string>;
-    };
+}
+
+// Disclosure state does not require a measured scroll anchor. Keep it independent
+// so a thread switch cannot discard an interaction before the list measures.
+export interface RememberedTimelineDisclosures {
+  readonly runs: ReadonlySet<RunId>;
+  readonly workGroups: ReadonlySet<string>;
+  readonly attempts: ReadonlySet<RunAttemptId>;
+  readonly workGroupState: {
+    scrollPositions: Map<string, { readonly entryId: string; readonly offset: number }>;
+    expandedEntries: Set<string>;
   };
+}
+
+const rememberedTimelineDisclosures = new Map<string, RememberedTimelineDisclosures>();
+
+export function readTimelineDisclosures(threadKey: string) {
+  return rememberedTimelineDisclosures.get(threadKey);
+}
+
+export function rememberTimelineDisclosures(
+  threadKey: string,
+  disclosures: RememberedTimelineDisclosures,
+) {
+  rememberedTimelineDisclosures.delete(threadKey);
+  rememberedTimelineDisclosures.set(threadKey, disclosures);
+  if (rememberedTimelineDisclosures.size > 100) {
+    const oldest = rememberedTimelineDisclosures.keys().next().value;
+    if (oldest !== undefined) rememberedTimelineDisclosures.delete(oldest);
+  }
 }
 
 const rememberedTimelinePositions = new Map<string, RememberedTimelinePosition>();

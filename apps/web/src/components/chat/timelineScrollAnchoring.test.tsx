@@ -1,6 +1,13 @@
 import { MessageId, RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { observeTimelineRun } from "./timelineScrollAnchoring";
+import {
+  observeTimelineRun,
+  readTimelineDisclosures,
+  readTimelinePosition,
+  rememberTimelineDisclosures,
+  rememberTimelinePosition,
+  type RememberedTimelineDisclosures,
+} from "./timelineScrollAnchoring";
 
 describe("observeTimelineRun", () => {
   const existing = {
@@ -40,5 +47,53 @@ describe("observeTimelineRun", () => {
     expect(observeTimelineRun(opened.observation, existing).anchorMessageId).toBe(
       existing.messageId,
     );
+  });
+});
+
+describe("timeline disclosures", () => {
+  const snapshot = (groups: readonly string[]): RememberedTimelineDisclosures => ({
+    runs: new Set(),
+    workGroups: new Set(groups),
+    attempts: new Set(),
+    workGroupState: { scrollPositions: new Map(), expandedEntries: new Set() },
+  });
+
+  it("remembers independent parent and fork disclosures before scroll measurement", () => {
+    const parent = "disclosures:parent";
+    const fork = "disclosures:fork";
+    const collapsed = snapshot(["work"]);
+    const expanded = snapshot([]);
+    rememberTimelineDisclosures(parent, collapsed);
+    rememberTimelineDisclosures(fork, expanded);
+    expect(readTimelinePosition(parent)).toBeUndefined();
+    expect(readTimelineDisclosures(parent)).toBe(collapsed);
+    expect(readTimelineDisclosures(fork)).toBe(expanded);
+
+    // A later scroll/follow update cannot overwrite the selected disclosure.
+    rememberTimelinePosition(
+      parent,
+      { rowId: "row", offsetWithinRow: 0, scrollOffset: 20, atEnd: false },
+      false,
+    );
+    expect(readTimelinePosition(parent)?.scrollOffset).toBe(20);
+    expect(readTimelineDisclosures(parent)).toBe(collapsed);
+    expect(readTimelineDisclosures(fork)).toBe(expanded);
+  });
+
+  it("bounds remembered disclosures without changing remembered scroll positions", () => {
+    const oldest = "disclosures:oldest";
+    const state = snapshot([]);
+    rememberTimelineDisclosures(oldest, state);
+    rememberTimelinePosition(
+      oldest,
+      { rowId: "row", offsetWithinRow: 0, scrollOffset: 20, atEnd: false },
+      false,
+    );
+    for (let i = 0; i < 100; i++) {
+      rememberTimelineDisclosures(`disclosures:new-${i}`, state);
+    }
+    expect(readTimelineDisclosures(oldest)).toBeUndefined();
+    expect(readTimelinePosition(oldest)?.scrollOffset).toBe(20);
+    expect(readTimelineDisclosures("disclosures:new-99")).toBe(state);
   });
 });
