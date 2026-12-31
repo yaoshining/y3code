@@ -44,12 +44,12 @@ Validate and reload Caddy. Then check `https://code.example.com/v1/y3-connect` f
 
    ```sh
    docker compose exec -T gateway node infra/y3-connect/src/main.ts host add \
-     --name 'Office' --environment-id '<verified-id>'
+     --name 'Office' --environment-id '<verified-id>' --link
    ```
 
-   The result contains `route.publicBaseUrl`, `route.routeId`, and `bindingCode`. The code expires after ten minutes and can create only one binding. Give it privately to the designated host. Do not put it in a URL, shell history, a shared log, or a ticket.
+   Copy the entire `y3-connect://host-enrollment/v1#…` link privately to the designated host operator. It contains the assigned route, environment ID and one-time code, valid for ten minutes. It is paste-only: don't open it in a browser, put it on a command line, or share it in a log or ticket. Omit `--link` for the original JSON output (`route.publicBaseUrl`, `route.routeId`, `bindingCode`).
 
-3. **Desktop:** In **Settings → Sharing & access → Y3 Connect**, enter the **gateway address** (`https://code.example.com`, no path) and the binding code. Compare the reported **public URL** with the assigned URL. **Headless:** use the commands below.
+3. **Desktop:** In **Settings → Sharing & access → Y3 Connect**, turn on the switch and paste the link. Review the exact HTTPS gateway, assigned URL and environment ID before binding. Only proceed if you recognize the gateway; reviewing the link does not contact it. **Enter a code manually** still works for legacy codes. **Headless:** use the commands below.
 4. On the gateway, run `host list` with the same CLI prefix. `bound` means the binding is saved; `online: true` means the gateway sees a usable tunnel. Pending routes are not served. An offline bound route never falls back to another machine.
 
 ### Headless enrollment
@@ -63,27 +63,34 @@ export T3CODE_Y3_CONNECT_PROXY_SECRET="$(openssl rand -hex 32)"
 t3 serve --host 127.0.0.1 --port 3773 --no-browser &
 ```
 
-Read the enrollment code without echoing it. Create the connector token once and keep it in a protected host-local file or secret manager. Never regenerate it on retries.
+Read the enrollment link without echoing it. Create the connector token once and keep it in a protected host-local file or secret manager. Never regenerate it on retries.
 
 ```bash
 umask 077
 # Run only on first setup, in a directory owned by the host user.
 (set -C; openssl rand -hex 32 > ./y3-connect-host-token)
 export Y3_CONNECT_HOST_TOKEN="$(< ./y3-connect-host-token)"
-read -rs -p 'Binding code: ' Y3_CONNECT_BINDING_CODE; printf '\n'
-export Y3_CONNECT_BINDING_CODE
+read -rs -p 'Enrollment link: ' Y3_CONNECT_ENROLLMENT_LINK; printf '\n'
+export Y3_CONNECT_ENROLLMENT_LINK
+node infra/y3-connect/src/main.ts inspect-link
+# Compare the output with your trusted gateway origin, assigned URL and local environment ID.
 node infra/y3-connect/src/main.ts enroll \
   --server https://code.example.com --public-base-url '<assigned-https-url>' --local-port 3773
-unset Y3_CONNECT_BINDING_CODE
+unset Y3_CONNECT_ENROLLMENT_LINK
 node infra/y3-connect/src/main.ts connect \
   --server https://code.example.com --public-base-url '<assigned-https-url>' --local-port 3773
 ```
 
-Use the actual local server port. `enroll` reads the local identity and sends credentials only to the supplied HTTPS origin, without redirects. Retry an uncertain headless enrollment with the **same token** and assigned URL. A rejected or expired pending code can be replaced; a bound desktop whose credential was lost cannot replace the binding with a new code. Stopping the connector takes the route offline without deleting its binding. Run `connect` under your normal service supervisor if you need automatic restart.
+Use the actual local server port. `inspect-link` makes no network requests and prints no credentials. `enroll` reads the local identity, checks the assignment against `--server` and any explicit `--public-base-url`, and sends credentials only to that HTTPS origin without redirects. For manual entry, pass `--public-base-url` and set `Y3_CONNECT_BINDING_CODE` instead of `Y3_CONNECT_ENROLLMENT_LINK`. Stopping the connector takes the route offline without deleting its binding. Run `connect` under your normal service supervisor if you need automatic restart.
+
+### Recover a lost binding reply
+
+- **Desktop:** Open **Resume host enrollment**, verify the saved assignment and choose **Recover enrollment**. Y3 Code saves the host credential using the OS encryption service before it sends the binding request. Recovery uses that credential after a restart, without retaining or resending the enrollment code. If the gateway still lists the assignment as pending, ask the operator for a renewed link and retry the same assignment. Only discard the saved credential if you no longer need it: discarding locally does not revoke a binding that committed on the gateway.
+- **Headless:** With the original `Y3_CONNECT_HOST_TOKEN` and no code/link, run `node infra/y3-connect/src/main.ts recover --server https://code.example.com --public-base-url '<assigned-https-url>' --local-port 3773`. It validates the exact scope and local environment. Once confirmed, start `connect` normally. A new token cannot recover an existing binding; if the original token is truly lost, revoke the existing assignment and enroll a fresh environment identity.
 
 ### Pair a client separately
 
-Once the tunnel is online, issue an independent client pairing from the host. Select explicit permissions in **Sharing & access**, or, for a headless host running with the same data directory as the CLI, issue a read-only example:
+Once the tunnel is online, issue an independent client pairing from the host. In **Sharing & access**, choose **Show pairing QR code**, review the URL and permissions, then create the QR. For a headless host running with the same data directory as the CLI, issue a read-only example:
 
 ```sh
 t3 auth pairing create --base-url '<assigned-https-url>' --scope orchestration:read --label 'Office viewer' --ttl 10m
@@ -95,7 +102,7 @@ Verify the exact environment and full scoped URL, and use only the permissions t
 
 Run `host list`, `host rename <route-id> --name 'New label'`, `host expire <route-id>`, `host renew <route-id>`, or `host revoke <route-id>` with the gateway CLI. A rename or a new pending code does not change the URL. Revocation is permanent: it closes the tunnel, invalidates its credential and retires the URL. To retire a pending code without retiring the URL, use `expire`. A retired assignment is never given to another machine. Recovery from a lost/revoked host credential requires a new environment identity and separate client pairing.
 
-The operator CLI uses `POST /v1/y3-connect/admin` on a **separate, owner-only Unix socket**. Local automation can call it using `curl --unix-socket /run/y3-connect/admin.sock http://localhost/v1/y3-connect/admin -H 'Content-Type: application/json' -d '{"action":"list"}'`. Supported JSON actions are `list`, `create` (`name`, `environmentId`), `rename` (`routeId`, `name`), and `expire`, `renew`, `revoke` (`routeId`). Only create/renew return a code. The public listener does not implement this API. Do not forward the socket through Caddy, publish it as a TCP listener, or mount it into untrusted containers. A remote management UI and enrollment-link/QR interface are not included in this CLI/API stage.
+The operator CLI uses `POST /v1/y3-connect/admin` on a **separate, owner-only Unix socket**. Local automation can call it using `curl --unix-socket /run/y3-connect/admin.sock http://localhost/v1/y3-connect/admin -H 'Content-Type: application/json' -d '{"action":"list"}'`. Supported JSON actions are `list`, `create` (`name`, `environmentId`), `rename` (`routeId`, `name`), and `expire`, `renew`, `revoke` (`routeId`). Only create/renew return a code. The public listener does not implement this API. Do not forward the socket through Caddy, publish it as a TCP listener, mount it into untrusted containers, or treat a Y3 Code environment session as gateway admin. The desktop setup dialog enrolls that host; it cannot manage the gateway. This flow provides a paste-only link, not a remotely accessible admin UI or a host enrollment QR.
 
 Outside Compose, set `Y3_CONNECT_ADMIN_SOCKET` to a short absolute socket path in a directory you create with mode `0700`, owned by the service user. The socket is `0600`; only that OS user (or system root) can use it. Use one gateway process per SQLite database. Choose a runtime directory cleared on service restart, or after an unclean exit remove a stale socket **only after verifying the previous gateway is stopped**. Compose uses a private runtime tmpfs to avoid stale sockets on container restart.
 

@@ -1,16 +1,17 @@
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
-  AuthStandardClientScopes,
   type AuthEnvironmentScope,
   type AuthGrantScope,
   type AuthPairingCredentialResult,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  parseY3ConnectEnrollmentLink,
   Y3_CONNECT_DEVICE_SUBJECT_PREFIX,
   Y3_CONNECT_PAIRING_SUBJECT,
   type Y3ConnectChange,
+  type Y3ConnectEnrollmentTarget,
   type Y3ConnectProblem,
 } from "@t3tools/contracts/y3Connect";
 import * as DateTime from "effect/DateTime";
@@ -18,7 +19,11 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { QrCodeIcon } from "lucide-react";
 import { useId, useState } from "react";
 
-import type { AccessClientSession as ServerClientSessionRecord } from "@t3tools/client-runtime/environment-access";
+import {
+  pairingScopePreset,
+  pairingScopeWarning,
+  type AccessClientSession as ServerClientSessionRecord,
+} from "@t3tools/client-runtime/environment-access";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useNowSecond } from "~/hooks/useNowSecond";
 import { authEnvironment } from "~/state/auth";
@@ -56,6 +61,10 @@ const errors = {
   policy: msg("Your organization's policy does not allow remote connections."),
   "disable-first": msg("Turn off Y3 Connect before changing servers."),
   "not-bound": msg("Bind this host to your Y3 Connect gateway first."),
+  pending: msg("Recover or discard the saved enrollment before changing the assignment."),
+  recovery: msg(
+    "Could not recover the binding. If the gateway still shows it as pending, ask for a fresh link for the same assignment.",
+  ),
 } satisfies Record<Y3ConnectProblem, string>;
 
 export function Y3ConnectRow({
@@ -75,10 +84,9 @@ export function Y3ConnectRow({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const setupFormId = useId();
   const result = useY3ConnectState();
   const state = result._tag === "Success" ? result.value : null;
-  const [setup, setSetup] = useState<{ serverOrigin: string; bindingCode: string } | null>(null);
+  const [setup, setSetup] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<Y3ConnectProblem | "ipc" | null>(null);
   const setting = useSearchableSetting()("y3-connect");
@@ -88,7 +96,7 @@ export function Y3ConnectRow({
   const isBoundHere = state?.environmentId === environmentId;
   const enabled = state?.enabled === true && isBoundHere;
   const online = enabled && state.online;
-  const pairScopes = AuthStandardClientScopes.filter((scope) => scopes.includes(scope));
+  const pending = state?.pendingEnrollment;
   const change = async (input: Y3ConnectChange) => {
     const setY3Connect = window.desktopBridge?.setY3Connect;
     if (!setY3Connect || !readEnvironmentScope(environmentId, AuthEnvironmentMaintainScope)) return;
@@ -97,10 +105,10 @@ export function Y3ConnectRow({
     try {
       const reply = await setY3Connect(input);
       if (reply.ok) {
-        setSetup(null);
+        if (input.action !== "discard-pending") setSetup(false);
       } else {
         setError(reply.problem);
-        if (reply.problem === "tunnel") setSetup(null);
+        if (reply.problem === "tunnel") setSetup(false);
       }
     } catch {
       setError("ipc");
@@ -110,7 +118,7 @@ export function Y3ConnectRow({
   };
   const openSetup = () => {
     setError(null);
-    setSetup({ serverOrigin: address ?? "", bindingCode: "" });
+    setSetup(true);
   };
   const actionProblem = error === "tunnel" && online ? null : error;
   const problem = actionProblem ?? (result._tag === "Failure" ? "ipc" : null) ?? state?.problem;
@@ -135,7 +143,7 @@ export function Y3ConnectRow({
           disabled={saving || state === null || (!state.enabled && state.problem === "policy")}
           onCheckedChange={(checked) => {
             if (!checked) void change({ action: "disable" });
-            else if (address === null || !isBoundHere) openSetup();
+            else if (pending || address === null || !isBoundHere) openSetup();
             else void change({ action: "enable" });
           }}
           aria-label={gt`Enable Y3 Connect`}
@@ -152,7 +160,7 @@ export function Y3ConnectRow({
             ) : null}
             {address}
           </span>
-          {!state?.enabled && state?.problem !== "policy" ? (
+          {!pending && !state?.enabled && state?.problem !== "policy" ? (
             <Button size="xs" variant="outline" disabled={saving} onClick={openSetup}>
               <T>Change server</T>
             </Button>
@@ -169,102 +177,334 @@ export function Y3ConnectRow({
           </Button>
         </div>
       )}
+      {pending && state?.problem !== "policy" && (
+        <Button size="xs" variant="outline" disabled={saving} onClick={openSetup}>
+          <T>Resume host enrollment</T>
+        </Button>
+      )}
       {isBoundHere && sessions !== null ? <DeviceSummary sessions={sessions} /> : null}
-      {online && publicAddress && canPair && pairScopes.length > 0 ? (
+      {online && publicAddress && canPair && pairingScopePreset("standard", scopes).length > 0 ? (
         <PairingQr
           key={JSON.stringify([publicAddress, lanAddress])}
           environmentId={environmentId}
           address={publicAddress}
           lanAddress={lanAddress}
-          scopes={pairScopes}
+          scopes={scopes}
         />
       ) : null}
-      {message && setup === null ? (
+      {message && !setup ? (
         <p role="status" className="text-xs text-destructive">
           {message}
         </p>
       ) : null}
-      <Dialog
-        open={setup !== null}
-        onOpenChange={(open) => {
-          if (!open && !saving) setSetup(null);
-        }}
-      >
-        <DialogPopup>
-          <DialogHeader>
-            <DialogTitle>
-              <T>Set up Y3 Connect</T>
-            </DialogTitle>
-            <DialogDescription>
-              <T>
-                Use the HTTPS address of your own Y3 Connect gateway and a one-time code generated
-                on that server.
-              </T>
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
+      {setup && (
+        <HostEnrollmentDialog
+          environmentId={environmentId}
+          address={address}
+          pending={pending}
+          saving={saving}
+          message={message}
+          change={change}
+          close={() => setSetup(false)}
+        />
+      )}
+    </SettingsRow>
+  );
+}
+
+function HostEnrollmentDialog({
+  environmentId,
+  address,
+  pending,
+  saving,
+  message,
+  change,
+  close,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly address: string | null;
+  readonly pending: Y3ConnectEnrollmentTarget | undefined;
+  readonly saving: boolean;
+  readonly message: string | null;
+  readonly change: (input: Y3ConnectChange) => Promise<void>;
+  readonly close: () => void;
+}) {
+  const gt = useGT();
+  const formId = useId();
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  const [manual, setManual] = useState(false);
+  const [serverOrigin, setServerOrigin] = useState(pending?.serverOrigin ?? address ?? "");
+  const [entry, setEntry] = useState("");
+  const [review, setReview] = useState<ReturnType<typeof parseY3ConnectEnrollmentLink>>(null);
+  const [invalid, setInvalid] = useState<"link" | "environment" | null>(null);
+  const [discard, setDiscard] = useState(false);
+  const clear = () => {
+    setEntry("");
+    setReview(null);
+    setInvalid(null);
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !saving) close();
+      }}
+    >
+      <DialogPopup>
+        <DialogHeader>
+          <DialogTitle>
+            <T>Set up Y3 Connect</T>
+          </DialogTitle>
+          <DialogDescription>
+            <T>
+              Enroll this computer with a gateway you trust. Pairing a phone or browser is a
+              separate step.
+            </T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span>
+                <T>This host's environment ID</T>
+              </span>
+              <code className="break-all">{environmentId}</code>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => copyToClipboard(environmentId)}
+              >
+                {isCopied ? gt`Copied` : gt`Copy environment ID`}
+              </Button>
+            </div>
+            {pending && (
+              <section className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-sm">
+                <p className="font-medium">
+                  <T>Saved enrollment</T>
+                </p>
+                <EnrollmentTarget target={pending} />
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    If the gateway accepted the request but its reply was lost, recover with the
+                    saved credential. No link or code is needed.
+                  </T>
+                </p>
+                {discard ? (
+                  <>
+                    <p className="text-xs text-warning">
+                      <T>
+                        Discarding removes the saved credential from this device only. If the
+                        gateway already accepted it, you may lose access to that host assignment.
+                      </T>
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={saving}
+                        onClick={() => setDiscard(false)}
+                      >
+                        <T>Keep enrollment</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="destructive"
+                        disabled={saving}
+                        onClick={() => {
+                          setDiscard(false);
+                          void change({ action: "discard-pending" });
+                        }}
+                      >
+                        <T>Discard saved credential</T>
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={saving || pending.environmentId !== environmentId}
+                      onClick={() => void change({ action: "recover" })}
+                    >
+                      <T>Recover enrollment</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={saving}
+                      onClick={() => setDiscard(true)}
+                    >
+                      <T>Discard…</T>
+                    </Button>
+                  </div>
+                )}
+              </section>
+            )}
             <form
-              id={setupFormId}
+              id={formId}
               className="space-y-3"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (setup && !saving) void change({ action: "bind", ...setup });
+                if (saving) return;
+                if (review) {
+                  const { serverOrigin, bindingCode, environmentId, publicBaseUrl } = review;
+                  void change({
+                    action: "bind",
+                    serverOrigin,
+                    bindingCode,
+                    assignment: { environmentId, publicBaseUrl },
+                  });
+                } else if (manual) {
+                  void change({ action: "bind", serverOrigin, bindingCode: entry });
+                } else {
+                  const assignment = parseY3ConnectEnrollmentLink(entry);
+                  if (!assignment) setInvalid("link");
+                  else if (assignment.environmentId !== environmentId) setInvalid("environment");
+                  else {
+                    setInvalid(null);
+                    setReview(assignment);
+                    setEntry("");
+                  }
+                }
               }}
             >
-              <label className="block space-y-1.5 text-sm">
-                <span>
-                  <T>Server address</T>
-                </span>
-                <Input
-                  type="url"
-                  required
-                  autoComplete="url"
-                  placeholder="https://connect.example.com"
-                  value={setup?.serverOrigin ?? ""}
-                  onChange={(event) =>
-                    setSetup((value) => value && { ...value, serverOrigin: event.target.value })
-                  }
-                  disabled={saving}
-                />
-              </label>
-              <label className="block space-y-1.5 text-sm">
-                <span>
-                  <T>Host binding code</T>
-                </span>
-                <Input
-                  type="password"
-                  required
-                  autoComplete="off"
-                  value={setup?.bindingCode ?? ""}
-                  onChange={(event) =>
-                    setSetup((value) => value && { ...value, bindingCode: event.target.value })
-                  }
-                  disabled={saving}
-                />
-              </label>
+              {review ? (
+                <section className="space-y-2 rounded-lg border border-border p-3 text-sm">
+                  <p className="font-medium">
+                    <T>Confirm the assignment</T>
+                  </p>
+                  <EnrollmentTarget target={review} />
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Confirm only if you recognize this HTTPS gateway and the assigned URL. The
+                      one-time code expires after ten minutes.
+                    </T>
+                  </p>
+                </section>
+              ) : (
+                <>
+                  {manual ? (
+                    <label className="block space-y-1.5 text-sm">
+                      <span>
+                        <T>Server address</T>
+                      </span>
+                      <Input
+                        type="url"
+                        required
+                        autoComplete="url"
+                        placeholder="https://connect.example.com"
+                        value={serverOrigin}
+                        onChange={(event) => setServerOrigin(event.target.value)}
+                        disabled={saving}
+                      />
+                    </label>
+                  ) : null}
+                  <label className="block space-y-1.5 text-sm">
+                    <span>{manual ? gt`Host binding code` : gt`Host enrollment link`}</span>
+                    <Input
+                      type="password"
+                      required
+                      autoComplete="off"
+                      value={entry}
+                      onChange={(event) => {
+                        setEntry(event.target.value);
+                        setInvalid(null);
+                      }}
+                      disabled={saving}
+                    />
+                  </label>
+                  {!manual ? (
+                    <p className="text-xs text-muted-foreground">
+                      <T>
+                        Ask the gateway operator for an enrollment link for this environment ID.
+                        Paste the link here instead of opening it in a browser.
+                      </T>
+                    </p>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => {
+                      clear();
+                      setManual(!manual);
+                    }}
+                  >
+                    {manual ? gt`Use an enrollment link` : gt`Enter a code manually`}
+                  </Button>
+                </>
+              )}
+              {invalid ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {invalid === "link"
+                    ? gt`Paste a valid Y3 Connect host enrollment link.`
+                    : gt`This enrollment link names a different environment.`}
+                </p>
+              ) : null}
               {message ? (
                 <p role="alert" className="text-sm text-destructive">
                   {message}
                 </p>
               ) : null}
             </form>
-          </DialogPanel>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={saving}
-              onClick={() => setSetup(null)}
-            >
-              <T>Cancel</T>
-            </Button>
-            <Button type="submit" form={setupFormId} disabled={saving}>
-              {saving ? gt`Connecting…` : gt`Bind and enable`}
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
-    </SettingsRow>
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={review ? clear : close}
+          >
+            {review ? gt`Back` : gt`Cancel`}
+          </Button>
+          <Button type="submit" form={formId} disabled={saving}>
+            {saving
+              ? gt`Connecting…`
+              : review || manual
+                ? gt`Bind and enable`
+                : gt`Review enrollment`}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function EnrollmentTarget({ target }: { readonly target: Y3ConnectEnrollmentTarget }) {
+  return (
+    <dl className="space-y-1 text-xs">
+      <div>
+        <dt className="text-muted-foreground">
+          <T>Gateway address</T>
+        </dt>
+        <dd dir="ltr" className="break-all font-mono">
+          {target.serverOrigin}
+        </dd>
+      </div>
+      {target.publicBaseUrl ? (
+        <div>
+          <dt className="text-muted-foreground">
+            <T>Assigned public URL</T>
+          </dt>
+          <dd dir="ltr" className="break-all font-mono">
+            {target.publicBaseUrl}
+          </dd>
+        </div>
+      ) : null}
+      <div>
+        <dt className="text-muted-foreground">
+          <T>Environment ID</T>
+        </dt>
+        <dd dir="ltr" className="break-all font-mono">
+          {target.environmentId}
+        </dd>
+      </div>
+    </dl>
   );
 }
 
@@ -310,30 +550,54 @@ function PairingQr({
   readonly environmentId: EnvironmentId;
   readonly address: string;
   readonly lanAddress: string | null;
-  readonly scopes: readonly AuthGrantScope[];
+  readonly scopes: readonly AuthEnvironmentScope[];
 }) {
   const gt = useGT();
+  const m = useMessages();
   const mint = useAtomCommand(authEnvironment.createPairingCredential, { reportFailure: false });
   const [pairing, setPairing] = useState<{
     readonly credential: AuthPairingCredentialResult;
     readonly address: string;
     readonly lan: boolean;
+    readonly scopes: readonly AuthGrantScope[];
   } | null>(null);
+  const [target, setTarget] = useState<{ readonly endpoint: string; readonly lan: boolean } | null>(
+    null,
+  );
+  const [preset, setPreset] = useState<"read-only" | "standard" | null>(null);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
-  const showQr = async (endpoint: string, lan: boolean) => {
+  const selected = preset ? pairingScopePreset(preset, scopes) : [];
+  const choose = (endpoint: string, lan: boolean) => {
+    setTarget({ endpoint, lan });
+    setPreset(null);
+    setPairing(null);
+    setFailed(false);
+  };
+  const showQr = async () => {
     if (
+      !target ||
+      selected.length === 0 ||
       !readEnvironmentScope(environmentId, AuthAccessWriteScope) ||
-      !scopes.every((scope) => readEnvironmentScope(environmentId, scope))
+      !selected.every((scope) => readEnvironmentScope(environmentId, scope))
     )
       return;
     setPending(true);
     setFailed(false);
-    setPairing(null);
-    const result = await mint({ environmentId, input: { scopes, purpose: "y3-connect" } });
+    const result = await mint({
+      environmentId,
+      input: { scopes: selected, purpose: "y3-connect" },
+    });
     setPending(false);
-    if (result._tag === "Success") setPairing({ credential: result.value, address: endpoint, lan });
-    else setFailed(true);
+    if (result._tag === "Success") {
+      setPairing({
+        credential: result.value,
+        address: target.endpoint,
+        lan: target.lan,
+        scopes: selected,
+      });
+      setTarget(null);
+    } else setFailed(true);
   };
   return (
     <div className="space-y-2">
@@ -342,7 +606,7 @@ function PairingQr({
           size="xs"
           variant="outline"
           disabled={pending}
-          onClick={() => void showQr(address, false)}
+          onClick={() => choose(address, false)}
         >
           <QrCodeIcon />
           <T>Show pairing QR code</T>
@@ -352,13 +616,59 @@ function PairingQr({
             size="xs"
             variant="outline"
             disabled={pending}
-            onClick={() => void showQr(lanAddress, true)}
+            onClick={() => choose(lanAddress, true)}
           >
             <QrCodeIcon />
             <T>Pair a LAN route</T>
           </Button>
         )}
       </div>
+      {target ? (
+        <section className="space-y-2 rounded-lg border border-border p-3 text-xs">
+          <p className="font-medium">
+            <T>Choose device permissions</T>
+          </p>
+          <p className="break-all font-mono" dir="ltr">
+            {target.endpoint}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="xs"
+              variant={preset === "read-only" ? "default" : "outline"}
+              aria-pressed={preset === "read-only"}
+              disabled={pending || pairingScopePreset("read-only", scopes).length === 0}
+              onClick={() => setPreset("read-only")}
+            >
+              <T>Read only</T>
+            </Button>
+            <Button
+              size="xs"
+              variant={preset === "standard" ? "default" : "outline"}
+              aria-pressed={preset === "standard"}
+              disabled={pending}
+              onClick={() => setPreset("standard")}
+            >{gt({ context: "standard permission preset" })`Standard`}</Button>
+          </div>
+          {selected.length > 0 ? (
+            <p className="break-words font-mono">{selected.join(", ")}</p>
+          ) : null}
+          {selected.map((scope) => {
+            const warning = pairingScopeWarning(scope, m);
+            return warning ? (
+              <p className="text-warning" key={scope}>
+                {warning}
+              </p>
+            ) : null;
+          })}
+          <Button
+            size="xs"
+            disabled={pending || selected.length === 0}
+            onClick={() => void showQr()}
+          >
+            <T>Create pairing QR code</T>
+          </Button>
+        </section>
+      ) : null}
       {failed ? (
         <p role="alert" className="text-xs text-destructive">
           {gt`Could not create a pairing URL.`}
@@ -373,10 +683,12 @@ function PairingCode({
   address,
   credential,
   lan,
+  scopes,
 }: {
   readonly address: string;
   readonly credential: AuthPairingCredentialResult;
   readonly lan: boolean;
+  readonly scopes: readonly AuthGrantScope[];
 }) {
   const gt = useGT();
   const now = useNowSecond();
@@ -393,6 +705,10 @@ function PairingCode({
           ? gt`On a trusted local network, open the saved environment in the mobile app, choose Add route, then scan this code.`
           : gt`Scan this one-time code in the mobile app.`}
       </p>
+      <p className="break-all font-mono text-xs" dir="ltr">
+        {address}
+      </p>
+      <p className="break-words font-mono text-xs">{scopes.join(", ")}</p>
       <QRCodeSvg
         value={resolveDesktopPairingUrl(address, credential.credential)}
         title={lan ? gt`LAN pairing QR code` : gt`Y3 Connect pairing QR code`}

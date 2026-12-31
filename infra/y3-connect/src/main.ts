@@ -2,9 +2,13 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, PortSchema } from "@t3tools/contracts/baseSchemas";
 import {
+  formatY3ConnectEnrollmentLink,
+  parseY3ConnectEnrollmentLink,
   parseY3ConnectPublicBaseUrl,
+  verifyY3ConnectHost,
   Y3_CONNECT_PATHS,
   Y3ConnectBindingCode,
+  Y3ConnectEnrollmentAssignment,
   Y3ConnectHost,
   Y3ConnectHostName,
   Y3ConnectHostToken,
@@ -77,18 +81,29 @@ class ConnectFailed extends Schema.TaggedError<ConnectFailed, { readonly brand: 
 ) {}
 
 class EnrollFailed extends Schema.TaggedError<EnrollFailed>()("EnrollFailed", {
-  reason: Schema.Literals(["address", "credentials", "local_environment", "binding"]),
+  reason: Schema.Literals([
+    "address",
+    "credentials",
+    "link",
+    "local_environment",
+    "identity",
+    "binding",
+  ]),
 }) {
   override get message() {
     switch (this.reason) {
       case "address":
         return "Use the assigned scoped HTTPS URL and its gateway origin.";
       case "credentials":
-        return "Set Y3_CONNECT_BINDING_CODE and Y3_CONNECT_HOST_TOKEN securely.";
+        return "Use the original Y3_CONNECT_HOST_TOKEN. Enrollment also requires a link or a binding code.";
+      case "link":
+        return "Use one valid Y3_CONNECT_ENROLLMENT_LINK or a binding code, not both.";
       case "local_environment":
         return "Could not read the local Y3 Code environment ID.";
+      case "identity":
+        return "The enrollment assignment does not name this local environment.";
       case "binding":
-        return "Enrollment was not confirmed. Check the gateway, assigned URL, environment ID and code; retry with the same host token.";
+        return "Enrollment was not confirmed. Check the gateway, URL and local identity. If the bind response was lost, run recover with the same host token.";
     }
   }
 }
@@ -166,47 +181,82 @@ const connect = Effect.fn("Y3Connect.connect")(function* (input: {
   });
 });
 
-const enroll = Effect.fn("Y3Connect.enroll")(function* (input: {
-  server: string;
-  localPort: number;
-  publicBaseUrl: string;
-}) {
+const confirmHeadless = Effect.fn("Y3Connect.confirmHeadless")(function* (
+  input: {
+    server: string;
+    localPort: number;
+    publicBaseUrl: Option.Option<string>;
+  },
+  action: "enroll" | "recover",
+) {
+  const linkSecret =
+    action === "enroll"
+      ? yield* Config.Redacted("Y3_CONNECT_ENROLLMENT_LINK").pipe(Config.option)
+      : Option.none();
+  const bindingCode =
+    action === "enroll"
+      ? yield* Config.Redacted("Y3_CONNECT_BINDING_CODE").pipe(Config.option)
+      : Option.none();
+  const link = Option.isSome(linkSecret)
+    ? parseY3ConnectEnrollmentLink(Redacted.value(linkSecret.value))
+    : null;
+  if (Option.isSome(linkSecret) && (!link || Option.isSome(bindingCode))) {
+    return yield* new EnrollFailed({ reason: "link" });
+  }
   const server = parseY3ConnectPublicBaseUrl(input.server);
-  const route = parseY3ConnectPublicBaseUrl(input.publicBaseUrl);
-  if (server?.kind !== "root" || route?.kind !== "scoped" || server.origin !== route.origin) {
+  const route = parseY3ConnectPublicBaseUrl(
+    Option.getOrElse(input.publicBaseUrl, () => link?.publicBaseUrl ?? ""),
+  );
+  if (
+    server?.kind !== "root" ||
+    route?.kind !== "scoped" ||
+    server.origin !== route.origin ||
+    (link && link.publicBaseUrl !== route.baseUrl)
+  ) {
     return yield* new EnrollFailed({ reason: "address" });
   }
-  const bindingCode = yield* Config.Redacted("Y3_CONNECT_BINDING_CODE").pipe(Config.option);
   const hostToken = yield* Config.Redacted("Y3_CONNECT_HOST_TOKEN").pipe(Config.option);
-  const code = Option.map(bindingCode, Redacted.value).pipe(Option.getOrUndefined);
-  const token = Option.map(hostToken, Redacted.value).pipe(Option.getOrUndefined);
-  if (!isBindingCode(code) || !isHostToken(token))
-    return yield* new EnrollFailed({ reason: "credentials" });
+  const code = link?.bindingCode ?? Option.getOrUndefined(Option.map(bindingCode, Redacted.value));
+  const token = Option.getOrUndefined(Option.map(hostToken, Redacted.value));
+  if (!isHostToken(token)) return yield* new EnrollFailed({ reason: "credentials" });
 
   const local = yield* readEnrollmentJson(
     HttpClientRequest.get(`http://127.0.0.1:${input.localPort}/.well-known/t3/environment`),
   );
   if (!isLocalEnvironment(local)) return yield* new EnrollFailed({ reason: "local_environment" });
-  const host = yield* HttpClientRequest.post(new URL(Y3_CONNECT_PATHS.bind, server.origin)).pipe(
-    HttpClientRequest.bodyJson({
-      environmentId: local.environmentId,
-      bindingCode: code,
-      hostToken: token,
-      publicBaseUrl: route.baseUrl,
-    }),
-    Effect.flatMap(readEnrollmentJson),
-    Effect.orElseSucceed(() => undefined),
-  );
+  if (link && link.environmentId !== local.environmentId)
+    return yield* new EnrollFailed({ reason: "identity" });
+  let host: unknown;
+  if (action === "enroll") {
+    if (!isBindingCode(code)) return yield* new EnrollFailed({ reason: "credentials" });
+    host = yield* HttpClientRequest.post(new URL(Y3_CONNECT_PATHS.bind, server.origin)).pipe(
+      HttpClientRequest.bodyJson({
+        environmentId: local.environmentId,
+        bindingCode: code,
+        hostToken: token,
+        publicBaseUrl: route.baseUrl,
+      }),
+      Effect.flatMap(readEnrollmentJson),
+      Effect.orElseSucceed(() => undefined),
+    );
+  } else {
+    host = yield* readEnrollmentJson(
+      HttpClientRequest.get(new URL(Y3_CONNECT_PATHS.host, server.origin)).pipe(
+        HttpClientRequest.bearerToken(token),
+      ),
+    );
+  }
   if (
     !isHost(host) ||
-    host.environmentId !== local.environmentId ||
-    host.publicBaseUrl !== route.baseUrl ||
-    host.routeId !== route.routeId
-  ) {
+    !verifyY3ConnectHost(host, {
+      environmentId: local.environmentId,
+      serverOrigin: server.origin,
+      publicBaseUrl: route.baseUrl,
+    })
+  )
     return yield* new EnrollFailed({ reason: "binding" });
-  }
   yield* Console.log(
-    `Enrolled ${host.publicBaseUrl}. Start the connector, then issue a separate client pairing on the host.`,
+    `Confirmed ${route.baseUrl}. Start the connector, then issue a separate client pairing on the host.`,
   );
 });
 
@@ -236,8 +286,11 @@ const admin = Command.make("host").pipe(
       {
         environmentId: Flag.String("environment-id").pipe(Flag.withSchema(EnvironmentId)),
         name: Flag.String("name").pipe(Flag.withSchema(Y3ConnectHostName)),
+        link: Flag.Boolean("link").pipe(
+          Flag.withDescription("Print only the secret paste-only enrollment link."),
+        ),
       },
-      (input) => runAdmin({ action: "create", ...input }),
+      ({ link, ...input }) => runAdmin({ action: "create", ...input }, link),
     ).pipe(
       Command.withDescription(
         "Reserve a scoped route and print a secret one-time code (valid for ten minutes).",
@@ -251,10 +304,21 @@ const admin = Command.make("host").pipe(
       },
       (input) => runAdmin({ action: "rename", ...input }),
     ).pipe(Command.withDescription("Change the label without changing the URL.")),
+    Command.make(
+      "renew",
+      {
+        routeId: Argument.String("route-id").pipe(Argument.withSchema(Y3ConnectRouteId)),
+        link: Flag.Boolean("link").pipe(
+          Flag.withDescription("Print only the secret paste-only enrollment link."),
+        ),
+      },
+      ({ routeId, link }) => runAdmin({ action: "renew", routeId }, link),
+    ).pipe(
+      Command.withDescription("Replace a pending or expired code without changing the assignment."),
+    ),
     ...(
       [
         ["expire", "Invalidate a pending enrollment code now."],
-        ["renew", "Replace a pending or expired code without changing the assignment."],
         [
           "revoke",
           "Permanently retire a dynamic route and disconnect its host (device sessions are separate).",
@@ -272,27 +336,67 @@ const admin = Command.make("host").pipe(
   ]),
 );
 
+const decodeAssignment = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      route: Y3ConnectEnrollmentAssignment,
+      bindingCode: Y3ConnectBindingCode,
+    }),
+  ),
+);
+
 const runAdmin = Effect.fn("Y3Connect.runAdmin")(function* (
   input: Parameters<typeof sendAdminCommand>[1],
+  link = false,
 ) {
-  yield* Console.log(yield* sendAdminCommand(yield* adminSocketPath, input));
+  const response = yield* sendAdminCommand(yield* adminSocketPath, input);
+  if (!link) return yield* Console.log(response);
+  const assignment = yield* decodeAssignment(response).pipe(Effect.option);
+  if (Option.isNone(assignment)) return yield* new EnrollFailed({ reason: "binding" });
+  yield* Console.log(
+    formatY3ConnectEnrollmentLink({
+      ...assignment.value.route,
+      bindingCode: assignment.value.bindingCode,
+    }),
+  );
 });
+
+const inspectLink = Effect.fn("Y3Connect.inspectLink")(function* () {
+  const secret = yield* Config.Redacted("Y3_CONNECT_ENROLLMENT_LINK").pipe(Config.option);
+  const link = Option.isSome(secret)
+    ? parseY3ConnectEnrollmentLink(Redacted.value(secret.value))
+    : null;
+  if (!link) return yield* new EnrollFailed({ reason: "link" });
+  yield* Console.log(
+    `Gateway: ${link.serverOrigin}\nAssigned URL: ${link.publicBaseUrl}\nEnvironment ID: ${link.environmentId}`,
+  );
+});
+
+const headlessFlags = {
+  server: Flag.String("server").pipe(
+    Flag.withDescription("The independently verified gateway HTTPS origin."),
+  ),
+  publicBaseUrl: Flag.String("public-base-url").pipe(Flag.optional),
+  localPort: Flag.Int("local-port").pipe(Flag.withSchema(PortSchema)),
+};
 
 const command = Command.make("y3-connect").pipe(
   Command.withSubcommands([
     Command.make("serve", {}, serve),
     admin,
-    Command.make(
-      "enroll",
-      {
-        server: Flag.String("server"),
-        publicBaseUrl: Flag.String("public-base-url"),
-        localPort: Flag.Int("local-port").pipe(Flag.withSchema(PortSchema)),
-      },
-      enroll,
-    ).pipe(
+    Command.make("inspect-link", {}, inspectLink).pipe(
       Command.withDescription(
-        "Bind the local host to its assigned scoped route. Reads secrets from the environment.",
+        "Review the origin, route and environment in Y3_CONNECT_ENROLLMENT_LINK without contacting the gateway or printing the code.",
+      ),
+    ),
+    Command.make("enroll", headlessFlags, (input) => confirmHeadless(input, "enroll")).pipe(
+      Command.withDescription(
+        "Bind using Y3_CONNECT_ENROLLMENT_LINK or --public-base-url with Y3_CONNECT_BINDING_CODE.",
+      ),
+    ),
+    Command.make("recover", headlessFlags, (input) => confirmHeadless(input, "recover")).pipe(
+      Command.withDescription(
+        "Confirm a binding after a lost response with --public-base-url and the original host token; no code required.",
       ),
     ),
     Command.make(

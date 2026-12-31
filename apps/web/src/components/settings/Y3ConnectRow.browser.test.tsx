@@ -1,6 +1,7 @@
 import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
+  formatY3ConnectEnrollmentLink,
   Y3_CONNECT_DEVICE_SUBJECT_PREFIX,
   type Y3ConnectChange,
   type Y3ConnectChangeResult,
@@ -11,7 +12,10 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import type { AccessClientSession as ServerClientSessionRecord } from "@t3tools/client-runtime/environment-access";
+import {
+  pairingScopePreset,
+  type AccessClientSession as ServerClientSessionRecord,
+} from "@t3tools/client-runtime/environment-access";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { Y3ConnectRow } from "./Y3ConnectRow";
@@ -37,7 +41,7 @@ it("only offers a device QR after the desktop verifies the gateway", async () =>
     online: false,
     problem: null,
   };
-  mint.mockResolvedValue({
+  mint.mockClear().mockResolvedValue({
     _tag: "Success",
     value: {
       id: "single-use",
@@ -111,6 +115,7 @@ it("only offers a device QR after the desktop verifies the gateway", async () =>
   expect(showQr.query()).toBeNull();
   await toggle.click();
   const dialog = page.getByRole("dialog", { name: "Set up Y3 Connect" });
+  await dialog.getByRole("button", { name: "Enter a code manually" }).click();
   const origin = dialog.getByLabelText("Server address");
   const bindingCode = dialog.getByLabelText("Host binding code");
   await expect.element(origin).toHaveValue("");
@@ -158,16 +163,26 @@ it("only offers a device QR after the desktop verifies the gateway", async () =>
   expect(offlineMessage.query()).toBeNull();
   timers[Symbol.dispose]();
   await showQr.click();
+  const createQr = screen.getByRole("button", { name: "Create pairing QR code" });
+  await expect.element(createQr).toBeDisabled();
+  expect(mint).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Read only", exact: true }).click();
+  await createQr.click();
   await expect
     .element(screen.getByRole("img", { name: "Y3 Connect pairing QR code" }))
     .toBeVisible();
   expect(mint).toHaveBeenCalledWith({
     environmentId,
-    input: { scopes: AuthStandardClientScopes, purpose: "y3-connect" },
+    input: {
+      scopes: pairingScopePreset("read-only", AuthStandardClientScopes),
+      purpose: "y3-connect",
+    },
   });
   await expect.element(screen.getByText("Paired: 2 · Online: 1")).toBeVisible();
   expect(screen.container.querySelectorAll("[data-online=true]")).toHaveLength(1);
   await screen.getByRole("button", { name: "Pair a LAN route" }).click();
+  await screen.getByRole("button", { name: "Standard", exact: true }).click();
+  await createQr.click();
   await expect.element(screen.getByRole("img", { name: "LAN pairing QR code" })).toBeVisible();
   await toggle.click();
   await expect.element(toggle).not.toBeChecked();
@@ -176,4 +191,83 @@ it("only offers a device QR after the desktop verifies the gateway", async () =>
   await expect
     .element(screen.getByText(`Public URL: ${publicBaseUrl}`, { exact: true }))
     .toBeVisible();
+});
+
+it("reviews an exact host assignment before contacting the gateway and recovers a lost reply", async () => {
+  const environmentId = EnvironmentId.make("isolated-local-host");
+  const serverOrigin = "https://connect.example.test";
+  const publicBaseUrl = `${serverOrigin}/e/office`;
+  const bindingCode = "d".repeat(32);
+  const assignment = { environmentId, publicBaseUrl };
+  let state: Y3ConnectState = {
+    serverOrigin: null,
+    environmentId: null,
+    enabled: false,
+    online: false,
+    problem: null,
+  };
+  mint.mockClear();
+  const change = vi.fn(async (input: Y3ConnectChange): Promise<Y3ConnectChangeResult> => {
+    if (input.action === "bind") {
+      state = { ...state, pendingEnrollment: { ...assignment, serverOrigin } };
+      return { ok: false, problem: "binding" };
+    }
+    state = { ...assignment, serverOrigin, enabled: true, online: true, problem: null };
+    return { ok: true, state };
+  });
+  using _bridge = stubGlobal("desktopBridge", {
+    getLocalEnvironmentEnabled: () => false,
+    getLocalEnvironmentBootstraps: () => [],
+    getY3ConnectState: async () => state,
+    setY3Connect: change,
+  });
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <Y3ConnectRow
+        environmentId={environmentId}
+        canPair
+        scopes={AuthStandardClientScopes}
+        sessions={null}
+        lanAddress={null}
+        managed={undefined}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("switch", { name: "Enable Y3 Connect" }).click();
+  const dialog = page.getByRole("dialog", { name: "Set up Y3 Connect" });
+  const field = dialog.getByLabelText("Host enrollment link");
+  const review = dialog.getByRole("button", { name: "Review enrollment" });
+  await field.fill(
+    formatY3ConnectEnrollmentLink({
+      ...assignment,
+      environmentId: EnvironmentId.make("wrong-host"),
+      bindingCode,
+    }),
+  );
+  await review.click();
+  await expect
+    .element(dialog.getByText("This enrollment link names a different environment."))
+    .toBeVisible();
+  expect(change).not.toHaveBeenCalled();
+  await field.fill(formatY3ConnectEnrollmentLink({ ...assignment, bindingCode }));
+  await review.click();
+  await expect.element(dialog.getByText("Confirm the assignment")).toBeVisible();
+  await expect.element(dialog.getByText(serverOrigin, { exact: true })).toBeVisible();
+  await expect.element(dialog.getByText(publicBaseUrl, { exact: true })).toBeVisible();
+  expect(change).not.toHaveBeenCalled();
+  await dialog.getByRole("button", { name: "Bind and enable" }).click();
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    action: "bind",
+    serverOrigin,
+    bindingCode,
+    assignment,
+  });
+  await expect.element(dialog.getByRole("button", { name: "Recover enrollment" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await screen.getByRole("button", { name: "Resume host enrollment" }).click();
+  await dialog.getByRole("button", { name: "Recover enrollment" }).click();
+  await expect.element(screen.getByRole("switch", { name: "Enable Y3 Connect" })).toBeChecked();
+  expect(change).toHaveBeenLastCalledWith({ action: "recover" });
+  expect(mint).not.toHaveBeenCalled();
 });

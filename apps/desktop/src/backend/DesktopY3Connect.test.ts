@@ -4,7 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { Y3_CONNECT_PATHS } from "@t3tools/contracts/y3Connect";
+import { Y3_CONNECT_PATHS, Y3ConnectBindRequest } from "@t3tools/contracts/y3Connect";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -13,6 +13,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
@@ -52,6 +53,7 @@ class TestSocket extends NodeEvents.EventEmitter {
 const environmentId = EnvironmentId.make("primary");
 const serverOrigin = "https://gateway.example.com";
 const bind = { action: "bind", serverOrigin, bindingCode: "a".repeat(32) } as const;
+const decodeBindBody = Schema.decodeUnknownSync(Schema.fromJsonString(Y3ConnectBindRequest));
 
 const setup = (scoped = false) =>
   Effect.gen(function* () {
@@ -68,7 +70,13 @@ const setup = (scoped = false) =>
       return socket;
     });
     const requests: string[] = [];
-    const gateway = { environmentId, beforeVerify: Effect.void };
+    const bindingRequests: Y3ConnectBindRequest[] = [];
+    const gateway = {
+      environmentId,
+      beforeVerify: Effect.void,
+      dropBindResponse: false,
+      wrongRoute: false,
+    };
     const storage = { available: true };
     const http = HttpClient.make((request) =>
       (request.url === `${publicBaseUrl}/.well-known/t3/environment`
@@ -80,11 +88,30 @@ const setup = (scoped = false) =>
             requests.push(request.url);
             const url = new URL(request.url);
             const id = url.origin === serverOrigin ? gateway.environmentId : environmentId;
+            const host = {
+              environmentId,
+              ...(scoped
+                ? gateway.wrongRoute
+                  ? { routeId: "other", publicBaseUrl: `${serverOrigin}/e/other` }
+                  : { routeId, publicBaseUrl }
+                : {}),
+            };
+            if (url.pathname === Y3_CONNECT_PATHS.bind && request.body._tag === "Uint8Array") {
+              bindingRequests.push(decodeBindBody(new TextDecoder().decode(request.body.body)));
+              if (gateway.dropBindResponse)
+                return HttpClientResponse.fromWeb(request, new Response(null, { status: 502 }));
+            }
+            if (
+              url.pathname === Y3_CONNECT_PATHS.host &&
+              request.headers.authorization !== `Bearer ${bindingRequests.at(-1)?.hostToken}`
+            ) {
+              return HttpClientResponse.fromWeb(request, new Response(null, { status: 401 }));
+            }
             const data =
               url.pathname === Y3_CONNECT_PATHS.descriptor
                 ? { service: "y3-connect", version: 1 }
-                : url.pathname === Y3_CONNECT_PATHS.bind
-                  ? { environmentId, ...(scoped ? { routeId, publicBaseUrl } : {}) }
+                : url.pathname === Y3_CONNECT_PATHS.bind || url.pathname === Y3_CONNECT_PATHS.host
+                  ? host
                   : {
                       environmentId: id,
                       label: "Local",
@@ -136,7 +163,18 @@ const setup = (scoped = false) =>
       Layer.succeed(HttpClient.HttpClient, http),
     );
     const layer = DesktopY3Connect.layer.pipe(Layer.provide(dependencies));
-    return { sockets, requests, gateway, storage, layer, publicBaseUrl, routeId, proxySecret };
+    return {
+      stateDir,
+      sockets,
+      requests,
+      bindingRequests,
+      gateway,
+      storage,
+      layer,
+      publicBaseUrl,
+      routeId,
+      proxySecret,
+    };
   });
 
 it.effect(
@@ -208,6 +246,119 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.equal(sockets[3]?.readyState, 3);
     }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer])),
+);
+
+it.effect(
+  "recovers a lost enrollment response after restart without the code or a replacement token",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {
+        layer,
+        gateway,
+        requests,
+        stateDir,
+        publicBaseUrl,
+        bindingRequests,
+        sockets,
+        storage,
+      } = yield* setup(true);
+      const assignment = { environmentId, publicBaseUrl };
+      gateway.dropBindResponse = true;
+      yield* Effect.gen(function* () {
+        const service = yield* DesktopY3Connect.DesktopY3Connect;
+        assert.deepEqual(
+          yield* service.change({
+            ...bind,
+            assignment: { ...assignment, environmentId: EnvironmentId.make("other") },
+          }),
+          { ok: false, problem: "environment" },
+        );
+        assert.deepEqual(
+          yield* service.change({
+            ...bind,
+            assignment: { ...assignment, publicBaseUrl: "https://another.example.com/e/work" },
+          }),
+          { ok: false, problem: "origin" },
+        );
+        assert.isFalse(requests.some((url) => url.startsWith(serverOrigin)));
+        assert.deepEqual(yield* service.change({ ...bind, assignment }), {
+          ok: false,
+          problem: "binding",
+        });
+        assert.deepEqual((yield* service.getState).pendingEnrollment, {
+          ...assignment,
+          serverOrigin,
+        });
+        assert.isEmpty(sockets);
+        const raw = yield* fs.readFile(`${stateDir}/y3-connect.binding`);
+        assert.notInclude(Buffer.from(raw).toString(), bindingRequests[0]!.hostToken);
+        assert.notInclude(Buffer.from(raw).reverse().toString(), bind.bindingCode);
+      }).pipe(Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        const service = yield* DesktopY3Connect.DesktopY3Connect;
+        storage.available = false;
+        yield* service.restore;
+        storage.available = true;
+        assert.deepEqual(yield* service.change({ ...bind, assignment }), {
+          ok: false,
+          problem: "storage",
+        });
+        assert.lengthOf(bindingRequests, 1);
+      }).pipe(Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        const service = yield* DesktopY3Connect.DesktopY3Connect;
+        const count = requests.length;
+        yield* service.restore;
+        assert.lengthOf(requests, count);
+        assert.deepEqual(
+          yield* service.change({
+            ...bind,
+            assignment: { ...assignment, publicBaseUrl: `${serverOrigin}/e/other` },
+          }),
+          { ok: false, problem: "pending" },
+        );
+        gateway.wrongRoute = true;
+        assert.deepEqual(yield* service.change({ action: "recover" }), {
+          ok: false,
+          problem: "recovery",
+        });
+        assert.isEmpty(sockets);
+        assert.deepEqual((yield* service.getState).pendingEnrollment, {
+          ...assignment,
+          serverOrigin,
+        });
+        gateway.wrongRoute = false;
+        assert.isTrue((yield* service.change({ action: "recover" })).ok);
+        assert.isUndefined((yield* service.getState).pendingEnrollment);
+        assert.deepInclude(yield* service.getState, { publicBaseUrl, enabled: true, online: true });
+        assert.lengthOf(bindingRequests, 1);
+        assert.deepInclude(openConnector.mock.calls[0]?.[0], {
+          hostToken: bindingRequests[0]!.hostToken,
+        });
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer])),
+);
+
+it.effect("reuses the receipt for a renewed code and discards it only explicitly", () =>
+  Effect.gen(function* () {
+    const { layer, gateway, publicBaseUrl, bindingRequests } = yield* setup(true);
+    yield* Effect.gen(function* () {
+      const service = yield* DesktopY3Connect.DesktopY3Connect;
+      const guided = { ...bind, assignment: { environmentId, publicBaseUrl } };
+      gateway.dropBindResponse = true;
+      yield* service.change(guided);
+      yield* service.change({ ...guided, bindingCode: "b".repeat(32) });
+      assert.lengthOf(bindingRequests, 2);
+      assert.equal(bindingRequests[0]!.hostToken, bindingRequests[1]!.hostToken);
+      assert.isTrue((yield* service.change({ action: "discard-pending" })).ok);
+      assert.isUndefined((yield* service.getState).pendingEnrollment);
+      assert.deepEqual(yield* service.change({ action: "recover" }), {
+        ok: false,
+        problem: "not-bound",
+      });
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer])),
 );
 
 it.effect("stops the connector when enable is interrupted before verification", () =>
