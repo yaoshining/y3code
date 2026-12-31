@@ -14,7 +14,12 @@ import {
 import * as Schema from "effect/Schema";
 
 import { proxyHttp, proxyUpgrade, rejectUpgrade, stripPublicProxyClaims } from "./proxy.ts";
-import { makeRouteSelector, type ProxyRoute, type GatewayRoute } from "./routing.ts";
+import {
+  makeRouteSelector,
+  toGatewayRoute,
+  type ProxyRoute,
+  type GatewayRoute,
+} from "./routing.ts";
 import { serveWeb } from "./web.ts";
 import {
   maxStreamsPerHost,
@@ -55,6 +60,7 @@ export function createGateway(input: {
   routes: ReadonlyMap<string, GatewayRoute>;
   webDistDir?: string;
   forceGatewayWeb?: boolean;
+  sharedOrigins?: ReadonlySet<string>;
   authorize: (hostToken: string) => Promise<Y3ConnectHost | null>;
   control: (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => void;
 }) {
@@ -63,7 +69,12 @@ export function createGateway(input: {
   const allowedHosts = new Map(
     [...input.routes.values()].map((route) => [route.environmentId, route]),
   );
-  const select = makeRouteSelector(input.routes.values(), input.forceGatewayWeb ?? false);
+  const retired = new Set<EnvironmentId>();
+  const selector = makeRouteSelector(
+    input.routes.values(),
+    input.forceGatewayWeb ?? false,
+    input.sharedOrigins ?? new Set(),
+  );
   function isBound(host: Y3ConnectHost, route: GatewayRoute) {
     return (
       host.routeId === route.routeId &&
@@ -253,7 +264,7 @@ export function createGateway(input: {
       input.control(req, res);
       return;
     }
-    const selected = select(req, false);
+    const selected = selector.select(req, false);
     if (!selected) {
       res.writeHead(404, { "cache-control": "no-store" }).end();
       return;
@@ -283,7 +294,7 @@ export function createGateway(input: {
       void acceptTunnel(req, socket, head).catch(() => rejectUpgrade(socket, 503));
       return;
     }
-    const selected = pathname && !isControlPath(pathname) ? select(req, true) : null;
+    const selected = pathname && !isControlPath(pathname) ? selector.select(req, true) : null;
     if (selected?.kind !== "proxy") {
       rejectUpgrade(socket, 404);
       return;
@@ -300,6 +311,25 @@ export function createGateway(input: {
 
   return {
     server,
+    activate: (host: Y3ConnectHost) => {
+      // A bind response can finish after a concurrent revocation commits.
+      if (retired.has(host.environmentId) || allowedHosts.has(host.environmentId)) return;
+      const route = toGatewayRoute(host);
+      if (!route?.routeId) return;
+      allowedHosts.set(route.environmentId, route);
+      selector.add(route);
+    },
+    revoke: (environmentId: EnvironmentId) => {
+      retired.add(environmentId);
+      const route = allowedHosts.get(environmentId);
+      if (route) selector.remove(route);
+      allowedHosts.delete(environmentId);
+      live.get(environmentId)?.retire();
+    },
+    isOnline: (environmentId: EnvironmentId) => {
+      const route = allowedHosts.get(environmentId);
+      return route !== undefined && tunnelFor(route) !== undefined;
+    },
     close: () => {
       closed = true;
       for (const tunnel of live.values()) tunnel.retire();

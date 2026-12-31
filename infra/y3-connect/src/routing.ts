@@ -1,5 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { parseY3ConnectPath, type Y3ConnectRouteId } from "@t3tools/contracts/y3Connect";
+import {
+  parseY3ConnectPath,
+  parseY3ConnectPublicBaseUrl,
+  type Y3ConnectHost,
+  type Y3ConnectRouteId,
+} from "@t3tools/contracts/y3Connect";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- The native listener shares this selector for HTTP and upgrades.
 import type * as NodeHttp from "node:http";
 
@@ -8,6 +13,12 @@ export interface GatewayRoute {
   readonly origin: URL;
   readonly publicBaseUrl: string;
   readonly routeId?: Y3ConnectRouteId;
+}
+
+export function toGatewayRoute(host: Y3ConnectHost): GatewayRoute | undefined {
+  const base = host.publicBaseUrl && parseY3ConnectPublicBaseUrl(host.publicBaseUrl);
+  if (!base || host.routeId !== (base.kind === "scoped" ? base.routeId : undefined)) return;
+  return { ...host, publicBaseUrl: base.baseUrl, origin: new URL(base.origin) };
 }
 
 export interface ProxyRoute {
@@ -68,26 +79,40 @@ function isReserved(pathname: string) {
   );
 }
 
-export function makeRouteSelector(routes: Iterable<GatewayRoute>, forceGatewayWeb: boolean) {
+export function makeRouteSelector(
+  routes: Iterable<GatewayRoute>,
+  forceGatewayWeb: boolean,
+  sharedOrigins: ReadonlySet<string>,
+) {
   const domains = new Map<string, Domain>();
-  for (const route of routes) {
-    let domain = domains.get(route.origin.host);
+  function domainFor(origin: URL) {
+    let domain = domains.get(origin.host);
     if (!domain) {
-      domain = { origin: route.origin, scoped: new Map() };
-      domains.set(route.origin.host, domain);
+      domain = { origin, scoped: new Map() };
+      domains.set(origin.host, domain);
     }
+    return domain;
+  }
+  const add = (route: GatewayRoute) => {
+    const domain = domainFor(route.origin);
     if (route.routeId === undefined) domain.root = route;
     else domain.scoped.set(route.routeId, route);
-  }
+  };
+  const remove = (route: GatewayRoute) => {
+    if (route.routeId !== undefined) domains.get(route.origin.host)?.scoped.delete(route.routeId);
+  };
+  for (const origin of sharedOrigins) domainFor(new URL(origin));
+  for (const route of routes) add(route);
 
-  return (req: NodeHttp.IncomingMessage, upgrade: boolean): Selection => {
+  const select = (req: NodeHttp.IncomingMessage, upgrade: boolean): Selection => {
     const domain = req.headers.host && domains.get(req.headers.host.toLowerCase());
     const target = req.url;
     if (!domain || !target?.startsWith("/") || target.startsWith("//")) return null;
     const query = target.indexOf("?");
     const path = query === -1 ? target : target.slice(0, query);
     const suffix = query === -1 ? "" : target.slice(query);
-    const shared = forceGatewayWeb || domain.scoped.size > 0;
+    const shared =
+      forceGatewayWeb || sharedOrigins.has(domain.origin.origin) || domain.scoped.size > 0;
     const normalized = path
       .replace(encodedSeparators, "/")
       .replaceAll("\\", "/")
@@ -145,4 +170,5 @@ export function makeRouteSelector(routes: Iterable<GatewayRoute>, forceGatewayWe
     if (!host) return null;
     return { kind: "proxy", route: { host, pathname, target: pathname + suffix, shared } };
   };
+  return { select, add, remove };
 }

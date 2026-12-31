@@ -16,7 +16,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { Y3_CONNECT_PATHS } from "@t3tools/contracts/y3Connect";
+import { Y3_CONNECT_PATHS, Y3ConnectHost } from "@t3tools/contracts/y3Connect";
 import * as NetService from "@t3tools/shared/Net";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { openConnector } from "@t3tools/shared/y3ConnectConnector";
@@ -30,7 +30,7 @@ import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as HttpServer from "effect/http/HttpServer";
 import { request } from "undici";
-import { vi } from "vite-plus/test";
+import { sendAdminCommand } from "../../../infra/y3-connect/src/adminSocket.ts";
 import { parseRoutes } from "../../../infra/y3-connect/src/config.ts";
 import type { GatewayRoute } from "../../../infra/y3-connect/src/Gateway.ts";
 import * as HostBindings from "../../../infra/y3-connect/src/HostBindings.ts";
@@ -84,6 +84,9 @@ const startHost = Effect.fnUntraced(function* (staticDir?: string) {
       localPort: address.port,
       proxySecret,
       pairingCode: auth.issuePairingCredential().pipe(Effect.map(({ credential }) => credential)),
+      scopedPairingCode: auth
+        .createPairingLink({ scopes: ["orchestration:read"] })
+        .pipe(Effect.map(({ credential }) => credential)),
     };
   }).pipe(Effect.provideContext(context));
 });
@@ -102,10 +105,12 @@ const layerTest = Layer.mergeAll(
 const startGateway = Effect.fnUntraced(function* (
   routes: ReadonlyMap<string, GatewayRoute>,
   webDistDir?: string,
+  socketPath?: string,
 ) {
   const gateway = yield* makeGateway({
     routes,
     ...(webDistDir === undefined ? {} : { webDistDir }),
+    ...(socketPath === undefined ? {} : { enrollment: { origin, socketPath } }),
   });
   const loopback = yield* Effect.promise(async () => {
     const listening = NodeEvents.EventEmitter.once(gateway.server, "listening");
@@ -168,11 +173,16 @@ const form = (body: Record<string, string>, headers?: Record<string, string>) =>
   body: new URLSearchParams(body).toString(),
 });
 
-async function enroll(gateway: Gateway, route: GatewayRoute, bindingCode: string) {
+async function enroll(gateway: Gateway, route: Y3ConnectHost, bindingCode: string) {
   const hostToken = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
   const response = await gateway.request(
     Y3_CONNECT_PATHS.bind,
-    json({ environmentId: route.environmentId, bindingCode, hostToken }),
+    json({
+      environmentId: route.environmentId,
+      bindingCode,
+      hostToken,
+      publicBaseUrl: route.publicBaseUrl,
+    }),
   );
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
@@ -271,8 +281,13 @@ async function assertPairedSession(input: {
   expect((await redeemPairing(otherPath)).status).toBe(401);
   const paired = await redeemPairing(path);
   expect(paired.status).toBe(200);
-  const { access_token: token, token_type: tokenType } = decodeAccessToken(await paired.json());
+  const {
+    access_token: token,
+    token_type: tokenType,
+    scope,
+  } = decodeAccessToken(await paired.json());
   expect(tokenType).toBe(type);
+  expect(scope).toBe("orchestration:read");
   const authorize = (method: string, url: string) => ({
     authorization: `${type} ${token}`,
     ...(type === "DPoP" ? { dpop: sign(method, url, token) } : {}),
@@ -308,43 +323,69 @@ async function assertPairedSession(input: {
 }
 
 it.live(
-  "isolates paired HTTP, WebSocket and MCP sessions on two routes of one Y3 Connect domain",
+  "enrolls two dynamic hosts live and isolates their paired HTTP, WebSocket and MCP sessions",
   () =>
     Effect.gen(function* () {
       const [a, b] = yield* Effect.all([startHost(), startHost()], { concurrency: 2 });
-      const bindings = yield* HostBindings.HostBindings;
-      const routes = yield* parseRoutes(
-        JSON.stringify({ [`${origin}/e/a`]: a.environmentId, [`${origin}/e/b`]: b.environmentId }),
+      const fs = yield* FileSystem.FileSystem;
+      // Native Unix socket paths have a small fixed limit, unlike the default long test directory.
+      const tmp = yield* fs.makeTempDirectoryScoped({ directory: "/tmp", prefix: "y3-admin-" });
+      const socketPath = `${tmp}/admin.sock`;
+      const gateway = yield* startGateway(new Map(), undefined, socketPath);
+      const decodeAssignment = Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({
+            route: Y3ConnectHost,
+            bindingCode: Schema.String,
+          }),
+        ),
       );
-      const routeA = routes.get(`${origin}/e/a`)!;
-      const routeB = routes.get(`${origin}/e/b`)!;
-      const [enrollmentA, enrollmentB] = yield* Effect.all([
-        bindings.issueCode(routeA),
-        bindings.issueCode(routeB),
-      ]);
+      const add = (name: string, host: Host) =>
+        sendAdminCommand(socketPath, {
+          action: "create",
+          name,
+          environmentId: host.environmentId,
+        }).pipe(Effect.flatMap(decodeAssignment));
+      const [
+        { route: routeA, bindingCode: enrollmentA },
+        { route: routeB, bindingCode: enrollmentB },
+      ] = yield* Effect.all([add("Host A", a), add("Host B", b)], { concurrency: "unbounded" });
+      const paths = [
+        new URL(routeA.publicBaseUrl!).pathname,
+        new URL(routeB.publicBaseUrl!).pathname,
+      ] as const;
       const issueCodes = (host: Host) =>
-        Effect.all({ Bearer: host.pairingCode, DPoP: host.pairingCode, mcp: host.pairingCode });
+        Effect.all({
+          Bearer: host.scopedPairingCode,
+          DPoP: host.scopedPairingCode,
+          mcp: host.pairingCode,
+        });
       const codes = yield* Effect.all([issueCodes(a), issueCodes(b)]);
       const clock = yield* Clock.Clock;
-      yield* Effect.acquireRelease(
-        Effect.sync(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })),
-        () =>
-          Effect.sync(() => {
-            vi.useRealTimers();
-          }),
-      );
-      // Keep the gateway and connector heartbeats on the same controlled clock.
-      const gateway = yield* startGateway(routes);
       const cleanup = yield* Effect.acquireRelease(
         Effect.sync(() => new AsyncDisposableStack()),
         (stack) => Effect.promise(() => stack.disposeAsync()),
       );
-      const { reconnected, assertHostB } = yield* Effect.promise(async () => {
+      const { closedA, assertHostB } = yield* Effect.promise(async () => {
+        expect((await gateway.request(`${paths[0]}${descriptorPath}`)).status).toBe(404);
         const tokenA = await enroll(gateway, routeA, enrollmentA);
+        expect((await gateway.request(`${paths[0]}${descriptorPath}`)).status).toBe(503);
         const tokenB = await enroll(gateway, routeB, enrollmentB);
         const connectorA = await gateway.connect(a, tokenA, routeA.publicBaseUrl);
         await gateway.connect(b, tokenB, routeB.publicBaseUrl);
-        const paths = ["/e/a", "/e/b"] as const;
+        expect(
+          (
+            await gateway.request(Y3_CONNECT_PATHS.admin, {
+              ...json({ action: "list" }),
+              headers: { "content-type": "application/json", authorization: `Bearer ${tokenA}` },
+            })
+          ).status,
+        ).toBe(404);
+        for (const credential of [enrollmentA, tokenA]) {
+          expect(
+            (await gateway.request(`${paths[0]}/oauth/token`, exchange(credential))).status,
+          ).toBe(401);
+        }
         const clients = [await register(gateway, paths[0]), await register(gateway, paths[1])];
         const sessions: Array<Awaited<ReturnType<typeof assertPairedSession>>> = [];
         for (const [index, path] of paths.entries()) {
@@ -428,27 +469,21 @@ it.live(
         expect((await gateway.request(`/e/missing${descriptorPath}`)).status).toBe(404);
         expect(await upgradeStatus(openClient(gateway, cleanup, "/e/missing"))).toBe(404);
         const [sessionA, sessionB] = sessions;
-        const closed = NodeEvents.EventEmitter.once(sessionA!.socket, "close");
-        connectorA.disconnect();
-        await Promise.all([closed, connectorA.closed]);
-        expect((await gateway.request(`/e/a${descriptorPath}`)).status).toBe(503);
-        await sessionB!.checkSession();
-        await probe(sessionB!.socket, "after-disconnect");
-
-        const reconnected = await gateway.connect(a, tokenA, routeA.publicBaseUrl);
-        expect((await gateway.request(`/e/a${descriptorPath}`)).status).toBe(200);
+        const closedA = Promise.all([
+          NodeEvents.EventEmitter.once(sessionA!.socket, "close"),
+          connectorA.closed,
+        ]);
         const assertHostB = async () => {
           await sessionB!.checkSession();
           await probe(sessionB!.socket, "after-revocation");
         };
-        return { reconnected, assertHostB };
+        return { closedA, assertHostB };
       });
-      yield* bindings.revokeHost(a.environmentId);
+      yield* sendAdminCommand(socketPath, { action: "revoke", routeId: routeA.routeId! });
       yield* Effect.promise(async () => {
-        vi.advanceTimersByTime(5_000);
-        await reconnected.closed;
-        expect((await gateway.request(`/e/a${descriptorPath}`)).status).toBe(503);
-        expect(await upgradeStatus(openClient(gateway, cleanup, "/e/a"))).toBe(503);
+        await closedA;
+        expect((await gateway.request(`${paths[0]}${descriptorPath}`)).status).toBe(404);
+        expect(await upgradeStatus(openClient(gateway, cleanup, paths[0]))).toBe(404);
         await assertHostB();
       });
     }).pipe(Effect.provide(layerTest)),

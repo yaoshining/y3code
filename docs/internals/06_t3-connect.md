@@ -17,6 +17,8 @@ traffic and, on a shared domain, is the only source of executable web content. E
 can select neither the origin's web bundle nor another host's route. This isolation must
 outlive the scoped routes while browsers still hold credentials on that origin; follow the
 [gateway rollback procedure](../../infra/y3-connect/README.md#upgrade-or-roll-back-a-single-host-deployment).
+The self-hosted management API trusts filesystem access to a private gateway-owned Unix socket,
+not host tokens or environment sessions. Keep that listener out of the public reverse proxy.
 
 ## The relay is a trusted broker
 

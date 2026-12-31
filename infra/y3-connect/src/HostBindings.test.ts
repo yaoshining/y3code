@@ -13,6 +13,95 @@ const layer = HostBindings.layer.pipe(
 );
 
 describe("Y3 Connect host enrollment", () => {
+  it.effect(
+    "allocates one route per identity and consumes a dynamic code and host token atomically",
+    () =>
+      Effect.gen(function* () {
+        const bindings = yield* HostBindings.HostBindings;
+        const origin = "https://code.example.test";
+        const environmentId = EnvironmentId.make("first");
+        const command = { action: "create", name: "First", environmentId } as const;
+        const [a, b, other] = yield* Effect.all(
+          [
+            bindings.manage(origin, command),
+            bindings.manage(origin, command),
+            bindings.manage(origin, { ...command, environmentId: EnvironmentId.make("other") }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect([a, b].filter(Boolean)).toHaveLength(1);
+        const { route, bindingCode } = (a ?? b)!;
+        expect(other?.route.routeId).not.toBe(route.routeId);
+        const request = {
+          environmentId,
+          bindingCode: bindingCode!,
+          publicBaseUrl: route.publicBaseUrl,
+          hostToken: "a".repeat(64),
+        };
+        const bind = (input: typeof request, hostname = "code.example.test") =>
+          bindings.bind(input, null, { origin, requestHost: hostname });
+        expect(yield* bind({ ...request, environmentId: other!.route.environmentId })).toBeNull();
+        expect(yield* bind({ ...request, publicBaseUrl: other!.route.publicBaseUrl })).toBeNull();
+        expect(yield* bind(request, "other.example.test")).toBeNull();
+        expect(yield* bindings.bind(request, null)).toBeNull();
+
+        const legacy = {
+          environmentId: EnvironmentId.make("legacy"),
+          hostToken: request.hostToken,
+        };
+        yield* bindings.bind({ ...legacy, bindingCode: yield* bindings.issueCode() });
+        expect(yield* bind(request)).toBeNull();
+        expect((yield* bindings.list).find((row) => row.routeId === route.routeId)?.status).toBe(
+          "pending",
+        );
+        const contenders = ["b", "c"].map((value) => ({ ...request, hostToken: value.repeat(64) }));
+        const accepted = yield* Effect.forEach(contenders, (candidate) => bind(candidate), {
+          concurrency: "unbounded",
+        });
+        expect(accepted.filter(Boolean)).toHaveLength(1);
+        const winner = contenders[accepted[0] ? 0 : 1]!;
+        expect(yield* bind(winner)).toEqual({
+          environmentId,
+          routeId: route.routeId,
+          publicBaseUrl: route.publicBaseUrl,
+        });
+        const revoke = { action: "revoke", routeId: route.routeId } as const;
+        expect((yield* bindings.manage(origin, revoke))?.route.status).toBe("revoked");
+        expect((yield* bindings.manage(origin, revoke))?.route.status).toBe("revoked");
+        expect(yield* bind(winner)).toBeNull();
+        expect(yield* bindings.findHost(winner.hostToken)).toBeNull();
+        expect(yield* bindings.manage(origin, command)).toBeNull();
+      }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("expires a pending dynamic code and renews without reassigning its route", () =>
+    Effect.gen(function* () {
+      const bindings = yield* HostBindings.HostBindings;
+      const origin = "https://code.example.test";
+      const environmentId = EnvironmentId.make("first");
+      const result = (yield* bindings.manage(origin, {
+        action: "create",
+        name: "First",
+        environmentId,
+      }))!;
+      const { routeId, publicBaseUrl } = result.route;
+      const bind = (bindingCode: string) =>
+        bindings.bind({ environmentId, bindingCode, hostToken: "a".repeat(64) }, null, {
+          origin,
+          requestHost: "code.example.test",
+        });
+      yield* TestClock.adjust("10 minutes");
+      expect((yield* bindings.list)[0]?.status).toBe("expired");
+      expect(yield* bind(result.bindingCode!)).toBeNull();
+      const renewed = (yield* bindings.manage(origin, { action: "renew", routeId }))!;
+      expect(renewed.route.publicBaseUrl).toBe(publicBaseUrl);
+      yield* bindings.manage(origin, { action: "expire", routeId });
+      expect(yield* bind(renewed.bindingCode!)).toBeNull();
+      const final = (yield* bindings.manage(origin, { action: "renew", routeId }))!;
+      expect((yield* bind(final.bindingCode!))?.publicBaseUrl).toBe(publicBaseUrl);
+      expect(yield* bindings.manage(origin, { action: "renew", routeId })).toBeNull();
+    }).pipe(Effect.provide(layer)),
+  );
   it.effect("accepts one enrollment per code and lets a host retry a lost response", () =>
     Effect.gen(function* () {
       const bindings = yield* HostBindings.HostBindings;
