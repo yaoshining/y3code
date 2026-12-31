@@ -68,6 +68,8 @@ import { hasBotProposalToolGrant } from "@t3tools/y3-bots/permissions";
 import {
   botReadOnlyMcpTools,
   coordinatorToolNames,
+  jobProgressToolName,
+  jobHostRequestToolName,
   type BotCoordinatorTool,
 } from "../y3-bots/BotPermissions.ts";
 import { BotService } from "../y3-bots/BotService.ts";
@@ -1534,7 +1536,10 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                   McpInvocationContext.McpInvocationContext,
                 );
                 const caller = invocation?.thread;
-                const toolClass = coordinatorToolNames.has(name) ? "coordinator" : "standard";
+                const toolClass =
+                  coordinatorToolNames.has(name) && name !== jobHostRequestToolName
+                    ? "coordinator"
+                    : "standard";
                 const denied = () =>
                   new McpSchema.InvalidParams({ message: `Bot policy does not allow '${name}'.` });
                 if (toolClass === "coordinator") {
@@ -1592,7 +1597,12 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                         botReadOnlyMcpTools.has(name) &&
                         (names.includes("t3-code") || names.includes(`t3-code/${name}`));
                       const proposal = hasBotProposalToolGrant(name, names);
-                      if (read || delegated || proposal) return yield* options.handle(payload);
+                      const progress =
+                        name === jobProgressToolName && names.includes(`t3-code/${name}`);
+                      const jobHostRequest =
+                        name === jobHostRequestToolName && names.includes(`t3-code/${name}`);
+                      if (read || delegated || proposal || progress || jobHostRequest)
+                        return yield* options.handle(payload);
                       if (
                         name !== "t3_thread_read" ||
                         !(yield* bots.isHomeChat(caller.threadId).pipe(Effect.mapError(denied)))
@@ -1720,7 +1730,10 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
 
 /** A served tool without work-log copy in `T3_MCP_TOOLS` fails to compile here. */
 // The server-only Bot coordinator uses generic work-log copy until its client surface is wired.
-type MissingPresentation<Tools> = Exclude<keyof Tools & string, T3McpToolId | BotCoordinatorTool>;
+type MissingPresentation<Tools> = Exclude<
+  keyof Tools & string,
+  T3McpToolId | BotCoordinatorTool | typeof jobProgressToolName
+>;
 type RequirePresentation<Tools> = [MissingPresentation<Tools>] extends [never]
   ? unknown
   : { readonly missingT3McpToolPresentation: MissingPresentation<Tools> };
@@ -2105,7 +2118,8 @@ const layerDeferredListing = McpServer.visibility(
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
         !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target) &&
-        !coordinatorToolNames.has(target)
+        !coordinatorToolNames.has(target) &&
+        target !== jobProgressToolName
       ) {
         return false;
       }

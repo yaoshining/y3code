@@ -66,6 +66,7 @@ export function shouldRetryThreadOutboxDelivery(error: unknown): boolean {
     switch (error._tag) {
       case "OrchestrationDispatchCommandError":
       case "OrchestrationV2DispatchCommandError":
+      case "Y3BotsError":
       case "EnvironmentAuthorizationError":
         return false;
       case "ConnectionTransientError":

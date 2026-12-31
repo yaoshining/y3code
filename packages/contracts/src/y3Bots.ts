@@ -21,6 +21,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { McpServerName } from "./agentTools.ts";
 import { ComposerContextId } from "./composerContext.ts";
 import { ProjectIconColor } from "./project.ts";
 import { ProviderOptionSelections } from "./model.ts";
@@ -485,6 +486,109 @@ export const BotTaskItem = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("runtime_request"), request: BotPendingTask }),
 ]);
 export type BotTaskItem = typeof BotTaskItem.Type;
+const BotExternalJobProjectId = ProjectId.check(
+  Schema.makeFilter(
+    (projectId) => !isBotBackingProjectId(projectId) || "Expected an external project ID.",
+  ),
+);
+export const BotJobWorkspaceTarget = Schema.Union([
+  Schema.Struct({ workspaceMode: Schema.Literal("project"), projectId: BotExternalJobProjectId }),
+  Schema.Struct({
+    workspaceMode: Schema.Literal("bot_workspace"),
+    projectId: Schema.optionalKey(Schema.Never),
+  }),
+]);
+export type BotJobWorkspaceTarget = typeof BotJobWorkspaceTarget.Type;
+export const BotJobControlState = Schema.Literals(["open", "paused", "cancelled"]);
+export type BotJobControlState = typeof BotJobControlState.Type;
+export const BotJobTaskStatus = Schema.Literals([
+  "running",
+  "queued",
+  "needs_you",
+  "blocked",
+  "paused",
+  "cancelled",
+  "completed",
+  "failed",
+  "archived",
+  "idle",
+]);
+export type BotJobTaskStatus = typeof BotJobTaskStatus.Type;
+export const BotEffectivePermissions = Schema.Struct({
+  botPermissionCeiling: BotPermissionCeiling,
+  chatPermissionCeiling: BotPermissionCeiling,
+  effectiveExecutionPermission: BotPermissionCeiling,
+  interactionMode: Schema.Literals(["default", "plan"]),
+  effectiveAccessScope: Schema.Literals(["workspace", "host", "revoking"]),
+});
+export type BotEffectivePermissions = typeof BotEffectivePermissions.Type;
+const JobHostRequestId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+export const BotJobHostGrantSummary = Schema.Struct({
+  requestId: JobHostRequestId,
+  botId: BotId,
+  chatId: BotChatId,
+  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  intentSummary: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(500))),
+  taskPrompt: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(12_000))),
+  state: Schema.Literals(["requested", "granted", "revoking", "closed"]),
+  closeReason: Schema.optionalKey(
+    Schema.Literals([
+      "completed",
+      "denied",
+      "revoked",
+      "expired",
+      "downgraded",
+      "cancelled",
+      "restarted",
+      "failed",
+    ]),
+  ),
+  targetRunId: Schema.optionalKey(RunId),
+  expectedJobGeneration: NonNegativeInt,
+  scopeEpoch: NonNegativeInt,
+  requestedAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+  confirmedAt: Schema.optionalKey(IsoDateTime),
+  revokedAt: Schema.optionalKey(IsoDateTime),
+  closedAt: Schema.optionalKey(IsoDateTime),
+  teardownUnconfirmed: Schema.Boolean,
+});
+export type BotJobHostGrantSummary = typeof BotJobHostGrantSummary.Type;
+
+export const BotJobSessionSummary = Schema.Struct({
+  chatId: BotChatId,
+  threadId: ThreadId,
+  title: BotTitle,
+  workspaceMode: Schema.Literals(["project", "bot_workspace"]),
+  projectId: Schema.optionalKey(BotExternalJobProjectId),
+  projectName: Schema.optionalKey(Schema.String),
+  controlState: BotJobControlState,
+  controlGeneration: NonNegativeInt,
+  drainPending: Schema.Boolean,
+  status: BotJobTaskStatus,
+  blockedReason: Schema.optionalKey(Schema.String),
+  latestProgress: Schema.optionalKey(
+    Schema.Struct({ text: Schema.String.check(Schema.isMaxLength(240)), at: IsoDateTime }),
+  ),
+  latestResult: Schema.optionalKey(
+    Schema.Struct({ status: Schema.String, summary: Schema.String, at: IsoDateTime }),
+  ),
+  pendingRequestCount: NonNegativeInt,
+  activeWorkerCount: NonNegativeInt,
+  totalWorkerCount: NonNegativeInt,
+  permissions: BotEffectivePermissions,
+  activeHostGrant: Schema.optionalKey(Schema.NullOr(BotJobHostGrantSummary)),
+  updatedAt: IsoDateTime,
+  archivedAt: Schema.NullOr(IsoDateTime),
+}).check(
+  Schema.makeFilter((job) =>
+    job.workspaceMode === "project"
+      ? job.projectId !== undefined || "Expected a project ID for a project Job."
+      : (job.projectId === undefined && job.projectName === undefined) ||
+        "Standalone Jobs have no external project.",
+  ),
+);
+export type BotJobSessionSummary = typeof BotJobSessionSummary.Type;
 export const BotHomeJobReport = Schema.Struct({
   reportId: TrimmedNonEmptyString,
   botId: BotId,
@@ -493,6 +597,7 @@ export const BotHomeJobReport = Schema.Struct({
   projectId: Schema.optionalKey(ProjectId),
   runId: BotRunId,
   eventKind: Schema.Literals(["completed", "failed", "needs_you"]),
+  blockedReason: Schema.optionalKey(Schema.String),
   summary: Schema.String,
   pendingRequestId: Schema.optionalKey(RuntimeRequestId),
   createdAt: IsoDateTime,
@@ -613,6 +718,28 @@ export const BotCoordinatorToolError = Schema.Union([
   Schema.Struct({ isError: Schema.Literal(true), ...BotCoordinatorToolErrorFields }),
 ]);
 
+export const BotMcpRuntimeServerName = Schema.Union([McpServerName, Schema.Literal("t3-code")]);
+export const BotMcpRuntimeFailureReason = Schema.Literals([
+  "http_error",
+  "timeout",
+  "disconnected",
+  "protocol_error",
+  "tool_validation_failed",
+]);
+export const BotMcpRuntimeHttpStatus = Schema.Int.check(
+  Schema.isBetween({ minimum: 100, maximum: 599 }),
+);
+export const BotMcpRuntimeServerStatus = Schema.Struct({
+  serverName: BotMcpRuntimeServerName,
+  status: Schema.Literals(["available", "unavailable"]),
+  reason: Schema.optionalKey(BotMcpRuntimeFailureReason),
+  httpStatus: Schema.optionalKey(BotMcpRuntimeHttpStatus),
+  retryable: Schema.Boolean,
+  isBuiltinGateway: Schema.Boolean,
+  checkedAt: IsoDateTime,
+});
+export type BotMcpRuntimeServerStatus = typeof BotMcpRuntimeServerStatus.Type;
+
 export const BotDetail = Schema.Struct({
   ...BotAvailabilityFields,
   ...BotProjectAuthorizationFields,
@@ -621,6 +748,11 @@ export const BotDetail = Schema.Struct({
   workers: Schema.Array(BotWorker),
   items: Schema.Array(BotTaskItem),
   homeJobReports: Schema.optionalKey(Schema.Array(BotHomeJobReport)),
+  mcpRuntimeStatus: Schema.optionalKey(
+    Schema.Array(BotMcpRuntimeServerStatus).check(Schema.isMaxLength(64)),
+  ),
+  homePermissions: Schema.optionalKey(BotEffectivePermissions),
+  jobSessions: Schema.optionalKey(Schema.Array(BotJobSessionSummary)),
   threadReferences: Schema.optionalKey(Schema.Array(BotThreadReferenceGrant)),
   acceptanceDeliveries: Schema.optionalKey(Schema.Array(BotAcceptanceDelivery)),
   memoryFiles: Schema.Array(BotMemoryFile),
@@ -879,6 +1011,37 @@ export const BotGrantHostAccessInput = Schema.Struct({
 });
 export type BotGrantHostAccessInput = typeof BotGrantHostAccessInput.Type;
 export const BotChatIdInput = Schema.Struct({ botId: BotId, chatId: BotChatId });
+export const BotRequestJobHostAccessInput = Schema.Struct({
+  chatId: BotChatId,
+  reason: BotJobHostGrantSummary.fields.reason,
+  taskPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(12_000)),
+  idempotencyKey: BotClientRequestId.check(Schema.isMaxLength(128)),
+});
+export const BotConfirmJobHostAccessInput = Schema.Struct({
+  ...BotChatIdInput.fields,
+  requestId: JobHostRequestId,
+  expectedScopeEpoch: NonNegativeInt,
+  expectedJobGeneration: NonNegativeInt,
+  expectedUpdatedAt: IsoDateTime,
+});
+export const BotDenyJobHostAccessInput = Schema.Struct({
+  ...BotChatIdInput.fields,
+  requestId: JobHostRequestId,
+  expectedJobGeneration: Schema.optionalKey(NonNegativeInt),
+});
+export const BotRevokeJobHostAccessInput = Schema.Struct({
+  ...BotChatIdInput.fields,
+  requestId: Schema.optionalKey(JobHostRequestId),
+});
+export const BotJobControlInput = Schema.Struct({
+  ...BotChatIdInput.fields,
+  expectedGeneration: Schema.optionalKey(NonNegativeInt),
+});
+export const BotResumeJobInput = Schema.Struct({
+  ...BotJobControlInput.fields,
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(12_000)),
+  idempotencyKey: Schema.optionalKey(BotClientRequestId.check(Schema.isMaxLength(128))),
+});
 const PageFields = {
   cursor: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
   limit: Schema.optionalKey(PositiveInt.check(Schema.isLessThanOrEqualTo(100))),
@@ -1173,6 +1336,13 @@ export const BotDelegateWorkerInput = Schema.Struct({
 });
 export const BotWorkerIdInput = Schema.Struct({ ...BotIdInput.fields, workerId: BotWorkerId });
 
+export const BotRetryMcpRuntimeInput = Schema.Struct({
+  ...BotIdInput.fields,
+  chatId: Schema.optionalKey(BotChatId),
+  serverName: Schema.optionalKey(BotMcpRuntimeServerName),
+});
+export type BotRetryMcpRuntimeInput = typeof BotRetryMcpRuntimeInput.Type;
+
 export type BotIdInput = typeof BotIdInput.Type;
 export type BotChatIdInput = typeof BotChatIdInput.Type;
 export type BotListResult = typeof BotListResult.Type;
@@ -1447,11 +1617,15 @@ export const Y3_BOTS_WS_METHODS = {
   list: "y3Bots.list",
   get: "y3Bots.get",
   checkMcpCompatibility: "y3Bots.checkMcpCompatibility",
+  retryMcpRuntime: "y3Bots.retryMcpRuntime",
   checkSkillCompatibility: "y3Bots.checkSkillCompatibility",
   create: "y3Bots.create",
   getCreateReceipt: "y3Bots.getCreateReceipt",
   update: "y3Bots.update",
   grantHostAccess: "y3Bots.grantHostAccess",
+  confirmJobHostAccess: "y3Bots.confirmJobHostAccess",
+  denyJobHostAccess: "y3Bots.denyJobHostAccess",
+  revokeJobHostAccess: "y3Bots.revokeJobHostAccess",
   revokeHostAccess: "y3Bots.revokeHostAccess",
   pause: "y3Bots.pause",
   resume: "y3Bots.resume",
@@ -1473,6 +1647,10 @@ export const Y3_BOTS_WS_METHODS = {
   deleteChat: "y3Bots.deleteChat",
   getChatDeletionReport: "y3Bots.getChatDeletionReport",
   archiveChat: "y3Bots.archiveChat",
+  pauseJob: "y3Bots.pauseJob",
+  resumeJob: "y3Bots.resumeJob",
+  cancelJob: "y3Bots.cancelJob",
+  reopenJob: "y3Bots.reopenJob",
   restoreChat: "y3Bots.restoreChat",
   markChatRead: "y3Bots.markChatRead",
   migrateChatRuntime: "y3Bots.migrateChatRuntime",
@@ -1546,6 +1724,13 @@ export const Y3BotsRpcGroup = RpcGroup.make(
   botRpc(methods.getCreateReceipt, BotGetCreateReceiptInput, BotCreateReceipt),
   botRpc(methods.update, BotUpdateInput, BotUpdateResult),
   botRpc(methods.grantHostAccess, BotGrantHostAccessInput, BotRecord),
+  botRpc(methods.confirmJobHostAccess, BotConfirmJobHostAccessInput, BotJobHostGrantSummary),
+  botRpc(methods.denyJobHostAccess, BotDenyJobHostAccessInput, BotJobHostGrantSummary),
+  botRpc(
+    methods.revokeJobHostAccess,
+    BotRevokeJobHostAccessInput,
+    Schema.NullOr(BotJobHostGrantSummary),
+  ),
   botRpc(methods.revokeHostAccess, BotRevokeHostAccessInput, BotRecord),
   botRpc(methods.pause, BotIdInput, BotRecord),
   botRpc(methods.resume, BotIdInput, BotRecord),
@@ -1575,9 +1760,14 @@ export const Y3BotsRpcGroup = RpcGroup.make(
     Schema.NullOr(BotChatDeletionReport),
   ),
   botRpc(methods.archiveChat, BotChatIdInput, BotChat),
+  botRpc(methods.pauseJob, BotJobControlInput, BotJobSessionSummary),
+  botRpc(methods.resumeJob, BotResumeJobInput, BotJobSessionSummary),
+  botRpc(methods.cancelJob, BotJobControlInput, BotJobSessionSummary),
+  botRpc(methods.reopenJob, BotJobControlInput, BotJobSessionSummary),
   botRpc(methods.restoreChat, BotChatIdInput, BotChat),
   botRpc(methods.markChatRead, BotMarkChatReadInput, Schema.Void),
   botRpc(methods.migrateChatRuntime, BotMigrateChatRuntimeInput, BotChat),
+  botRpc(methods.retryMcpRuntime, BotRetryMcpRuntimeInput, Schema.Void),
   botRpc(methods.sendChatMessage, BotSendChatMessageInput, BotRunSummary),
   botRpc(methods.grantThreadReferenceDelivery, BotThreadReferenceInput, BotThreadReferenceGrant),
   botRpc(methods.revokeThreadReference, BotThreadReferenceInput, BotThreadReferenceGrant),

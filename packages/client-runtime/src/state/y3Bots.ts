@@ -1,4 +1,6 @@
 import {
+  AuthOrchestrationReadScope,
+  EnvironmentAuthorizationError,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
   ProjectId,
@@ -35,13 +37,14 @@ import {
   EnvironmentRpcUnavailableError,
   subscribeDynamicMapped,
   type EnvironmentRpcInput,
+  type EnvironmentRpcStreamFailure,
   type EnvironmentRpcSuccess,
 } from "../rpc/client.ts";
 import { translatableMessage } from "../errors/translatable.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { isBotOriginatedThread } from "./composerDispatch.ts";
-import { createEnvironmentSessionAtoms } from "./session.ts";
+import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
 import {
   type AtomCommandResult,
   createEnvironmentQueryAtomFamily,
@@ -53,7 +56,9 @@ import {
 } from "./runtime.ts";
 
 const isY3BotsError = Schema.is(Y3BotsError);
+const isEnvironmentAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
+type BotIndexFailure = EnvironmentRpcStreamFailure<typeof methods.subscribeIndex>;
 
 export const BOT_HOME_AUTHORIZATION_SYNCING = msg(
   "Home Chat permissions are still syncing. Try again when they’re available.",
@@ -99,6 +104,16 @@ export function botAvatarGenerationFailureReason(cause: Cause.Cause<unknown>) {
 export function botFailureCode(cause: Cause.Cause<unknown>) {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
   return isY3BotsError(error) ? error.code : undefined;
+}
+
+export function isBotRouteAccessDenied(cause: Cause.Cause<unknown>) {
+  const code = botFailureCode(cause);
+  return (
+    code === "forbidden" ||
+    code === "not_found" ||
+    code === "deleted" ||
+    Option.exists(Cause.findErrorOption(cause), isEnvironmentAuthorizationError)
+  );
 }
 
 export function botMcpIssues(cause: Cause.Cause<unknown>): readonly BotMcpServerCompatibility[] {
@@ -397,15 +412,17 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         methods.subscribeIndex,
         () => Effect.succeed(emptyInput),
         (session, _input, stream) => {
-          const failed = (error: Y3BotsError) => Stream.make({ error });
+          const failed = (cause: Cause.Cause<BotIndexFailure>) => Stream.make({ cause });
           const ended = new Y3BotsError({ code: "internal", detail: "Bot index stream ended." });
-          return recoverBotIndex(stream, failed).pipe(
-            Stream.map((index) => ("error" in index ? index : { ...index, session })),
-            Stream.concat(failed(ended)),
+          return recoverBotIndex(stream, (error) => failed(Cause.fail(error))).pipe(
+            Stream.map((index) => ("cause" in index ? index : { ...index, session })),
+            Stream.concat(failed(Cause.fail(ended))),
             Stream.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
                 ? Stream.failCause(cause)
-                : Stream.concat(failed(ended), Stream.failCause(cause)),
+                : isBotRouteAccessDenied(cause)
+                  ? failed(cause)
+                  : Stream.concat(failed(cause), Stream.failCause(cause)),
             ),
           );
         },
@@ -418,9 +435,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       get(sessions.transportSessionAtom(environmentId));
       const result = get(rawIndex({ environmentId, input: emptyInput }));
       const index = AsyncResult.flatMap(result, (value, { waiting, timestamp }) =>
-        "error" in value
-          ? AsyncResult.failure<RecoveredBotIndex & { session: RpcSession }, Y3BotsError>(
-              Cause.fail(value.error),
+        "cause" in value
+          ? AsyncResult.failure<RecoveredBotIndex & { session: RpcSession }, BotIndexFailure>(
+              value.cause,
             )
           : AsyncResult.success(value, { waiting, timestamp }),
       );
@@ -457,6 +474,37 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       }),
     ),
   );
+  const directRouteIndex = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const config = get(serverConfigValueAtom(environmentId));
+      if (config !== null && config.botsEnabled !== true)
+        return { status: "notFoundOrDenied" } as const;
+      const access = get(sessions.sessionStateAtom(environmentId));
+      if (!access.waiting && sessionDeniesScope(access, AuthOrchestrationReadScope))
+        return { status: "notFoundOrDenied" } as const;
+      if (AsyncResult.isFailure(access))
+        return {
+          status: isBotRouteAccessDenied(access.cause) ? "notFoundOrDenied" : "error",
+        } as const;
+      // Session permissions are reloaded on reconnect; cached grants don't admit a direct route.
+      if (!AsyncResult.isSuccess(access) || access.waiting || !get(canReadAtom(environmentId)))
+        return { status: "checking" } as const;
+      const result = get(recoveredIndex(environmentId));
+      const session = Option.getOrUndefined(
+        AsyncResult.getOrElse(get(sessions.transportSessionAtom(environmentId)), Option.none),
+      );
+      if (AsyncResult.isFailure(result))
+        return {
+          status: isBotRouteAccessDenied(result.cause) ? "notFoundOrDenied" : "error",
+        } as const;
+      // The live index may still hold a snapshot from the previous transport.
+      return session !== undefined &&
+        AsyncResult.isSuccess(result) &&
+        result.value.session === session
+        ? ({ status: "ready", snapshot: result.value.snapshot, session } as const)
+        : ({ status: "checking" } as const);
+    }),
+  );
   const deleteIndexReadiness = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): "syncing" | "error" | null => {
       if (!get(canReadAtom(environmentId))) {
@@ -492,12 +540,15 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       }),
     ),
   );
-  const invalidation = Atom.family((_environmentId: EnvironmentId) =>
-    Atom.family((_botId: BotId | null) => Atom.make<number>(0)),
-  );
-  const deletionInvalidation = Atom.family((_environmentId: EnvironmentId) =>
-    Atom.family((_botId: BotId) => Atom.make<number>(0)),
-  );
+  const botKey = (environmentId: EnvironmentId, botId: BotId | null) =>
+    JSON.stringify([environmentId, botId]);
+  // A mounted query retains its signal, not an intermediate weak family.
+  const invalidationByKey = Atom.family((_key: string) => Atom.make(0));
+  const invalidation = (environmentId: EnvironmentId, botId: BotId | null) =>
+    invalidationByKey(botKey(environmentId, botId));
+  const deletionInvalidationByKey = Atom.family((_key: string) => Atom.make(0));
+  const deletionInvalidation = (environmentId: EnvironmentId, botId: BotId) =>
+    deletionInvalidationByKey(botKey(environmentId, botId));
   const visibleBot = Atom.family((environmentId: EnvironmentId) =>
     Atom.family((botId: BotId) =>
       Atom.make((get) =>
@@ -515,8 +566,6 @@ export function createY3BotsEnvironmentAtoms<R, E>(
       }),
     ),
   );
-  const botKey = (environmentId: EnvironmentId, botId: BotId) =>
-    JSON.stringify([environmentId, botId]);
   const avatarWriteReceipt = Atom.family((_key: string) =>
     Atom.make<string | undefined>(undefined),
   );
@@ -634,7 +683,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             get(availabilityVersion(environmentId)),
             get(featureInvalidation(environmentId, tag)),
             authority === null ? undefined : get(authority),
-            botId ? get(invalidation(environmentId)(botId)) : undefined,
+            botId ? get(invalidation(environmentId, botId)) : undefined,
           ]);
         }
         if (tag === methods.checkMcpCompatibility) {
@@ -662,7 +711,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         ) {
           const botId = input.botId;
           return Atom.make((get) => [
-            get(deletionInvalidation(environmentId)(botId)),
+            get(deletionInvalidation(environmentId, botId)),
             get(
               (tag === methods.getMemoryRevision ? botRemovalVersion : botChangeVersion)(
                 environmentId,
@@ -676,7 +725,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             const bot = get(visibleBot(environmentId)(botId));
             return [
               get(featureInvalidation(environmentId, tag)),
-              get(deletionInvalidation(environmentId)(botId)),
+              get(deletionInvalidation(environmentId, botId)),
               get(botRemovalVersion(environmentId)(botId)),
               bot?.status,
               bot?.avatar,
@@ -698,7 +747,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
               ? botDetailVersion(environmentId, botId)
               : botChangeVersion(environmentId)(botId);
         return Atom.make((get) => [
-          get(invalidation(environmentId)(botId)),
+          get(invalidation(environmentId, botId)),
           get(botVersion),
           tag === methods.list || tag === methods.get
             ? get(availabilityVersion(environmentId))
@@ -852,12 +901,55 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     ) => void,
   ) {
     const changesHostAccess = tag === methods.grantHostAccess || tag === methods.revokeHostAccess;
-    const rpc = createEnvironmentRpcCommand(runtime, {
+    const retriesMcpRuntime = tag === methods.retryMcpRuntime;
+    const changesJobBoundary =
+      tag === methods.pauseJob ||
+      tag === methods.resumeJob ||
+      tag === methods.cancelJob ||
+      tag === methods.reopenJob ||
+      tag === methods.archiveChat ||
+      tag === methods.restoreChat ||
+      tag === methods.confirmJobHostAccess ||
+      tag === methods.denyJobHostAccess ||
+      tag === methods.revokeJobHostAccess;
+    const rpc = createEnvironmentRpcCommand<R, E, Tag>(runtime, {
       label: tag,
       tag,
       unavailable,
+      ...((changesJobBoundary || retriesMcpRuntime) && {
+        concurrency: {
+          mode: "singleFlight",
+          key: ({ environmentId, input }) =>
+            JSON.stringify(
+              retriesMcpRuntime && "botId" in input && "serverName" in input
+                ? [environmentId, input.botId, input.serverName]
+                : [tag, environmentId, input],
+            ),
+        },
+      }),
       onSettled: ({ environmentId, input }, registry, exit) =>
         Effect.sync(() => {
+          if (
+            changesJobBoundary &&
+            registry.get(canReadAtom(environmentId)) &&
+            "botId" in input &&
+            input.botId != null
+          ) {
+            // A teardown failure can still commit a fence; the live index has its own deltas.
+            registry.update(invalidation(environmentId, input.botId), (value) => value + 1);
+          }
+          if (
+            retriesMcpRuntime &&
+            registry.get(canReadAtom(environmentId)) &&
+            registry.get(
+              createCommandPermissions(runtime, tag).permissionAtom(environmentId, input),
+            ) &&
+            "botId" in input &&
+            input.botId != null
+          ) {
+            // MCP status can change even when recreating a session fails.
+            registry.refresh(getBot({ environmentId, input: { botId: input.botId } }));
+          }
           if (
             (changesHostAccess || tag === methods.setChatInteractionMode) &&
             Exit.isFailure(exit) &&
@@ -866,9 +958,9 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             input.botId != null
           ) {
             // A failed teardown can still change the persisted access boundary.
-            registry.update(invalidation(environmentId)(input.botId), (value) => value + 1);
+            registry.update(invalidation(environmentId, input.botId), (value) => value + 1);
             if (changesHostAccess) {
-              registry.update(invalidation(environmentId)(null), (value) => value + 1);
+              registry.update(invalidation(environmentId, null), (value) => value + 1);
             }
           }
           if (
@@ -902,6 +994,8 @@ export function createY3BotsEnvironmentAtoms<R, E>(
         Effect.sync(() => {
           const { environmentId, input } = target;
           if (
+            changesJobBoundary ||
+            retriesMcpRuntime ||
             tag === methods.markChatRead ||
             tag === methods.getCreateReceipt ||
             tag === methods.listCreateProposals
@@ -973,7 +1067,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             tag === methods.restore ||
             tag === methods.delete
           ) {
-            registry.update(invalidation(environmentId)(null), (value) => value + 1);
+            registry.update(invalidation(environmentId, null), (value) => value + 1);
           }
           if (tag === methods.delete) {
             registry.update(
@@ -982,10 +1076,10 @@ export function createY3BotsEnvironmentAtoms<R, E>(
             );
           }
           if ("botId" in input) {
-            registry.update(invalidation(environmentId)(input.botId ?? null), (value) => value + 1);
+            registry.update(invalidation(environmentId, input.botId ?? null), (value) => value + 1);
             if (tag === methods.delete && input.botId != null) {
               registry.update(
-                deletionInvalidation(environmentId)(input.botId),
+                deletionInvalidation(environmentId, input.botId),
                 (value) => value + 1,
               );
             }
@@ -1017,6 +1111,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     enabledAtom,
     canReadAtom,
     index,
+    directRouteIndex,
     homeForThread,
     refreshHomeAuthorization: (
       environmentId: EnvironmentId,
@@ -1025,7 +1120,7 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     ) => {
       if (!registry.get(canReadAtom(environmentId))) return;
       if (botId !== undefined)
-        registry.update(invalidation(environmentId)(botId), (value) => value + 1);
+        registry.update(invalidation(environmentId, botId), (value) => value + 1);
       registry.refresh(rawIndex({ environmentId, input: emptyInput }));
     },
     deleteIndexReadiness,
@@ -1051,11 +1146,20 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     retryIndex: (environmentId: EnvironmentId, registry: AtomRegistry.AtomRegistry) => {
       if (registry.get(canReadAtom(environmentId))) {
         registry.refresh(rawIndex({ environmentId, input: emptyInput }));
+      } else if (registry.get(enabledAtom(environmentId))) {
+        const access = sessions.sessionStateAtom(environmentId);
+        const result = registry.get(access);
+        if (
+          AsyncResult.isFailure(result) &&
+          !sessionDeniesScope(result, AuthOrchestrationReadScope)
+        )
+          registry.refresh(access);
       }
     },
     list: query(methods.list),
     get: getBot,
     checkMcpCompatibility: query(methods.checkMcpCompatibility),
+    retryMcpRuntime: command(methods.retryMcpRuntime),
     checkSkillCompatibility: query(methods.checkSkillCompatibility),
     // Reconciliation needs a fresh, single-shot read instead of a cached live query.
     getCreateReceipt: request(methods.getCreateReceipt),
@@ -1084,6 +1188,13 @@ export function createY3BotsEnvironmentAtoms<R, E>(
     getChatDeletionReportPermissionAtom: queryPermission(methods.getChatDeletionReport),
     archiveChat: command(methods.archiveChat),
     restoreChat: command(methods.restoreChat),
+    pauseJob: command(methods.pauseJob),
+    resumeJob: command(methods.resumeJob),
+    cancelJob: command(methods.cancelJob),
+    reopenJob: command(methods.reopenJob),
+    confirmJobHostAccess: command(methods.confirmJobHostAccess),
+    denyJobHostAccess: command(methods.denyJobHostAccess),
+    revokeJobHostAccess: command(methods.revokeJobHostAccess),
     markChatRead: command(methods.markChatRead),
     sendChatMessage: command(methods.sendChatMessage),
     migrateChatRuntime: command(methods.migrateChatRuntime),

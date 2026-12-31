@@ -21,6 +21,8 @@ const StoredRun = Schema.Struct({
   commandId: CommandId,
   messageId: MessageId,
   turnsUsed: Schema.Int,
+  originatingHomeMessageId: Schema.optionalKey(Schema.NullOr(MessageId)),
+  homeCycleIndex: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   nativeRunId: Schema.optionalKey(RunId),
   publishedAt: Schema.optionalKey(BotRun.fields.updatedAt),
   configSnapshot: Schema.fromJsonString(BotRun.fields.configSnapshot),
@@ -67,7 +69,8 @@ export const makeRunStore = Effect.gen(function* () {
       result_summary AS resultSummary, error_message AS errorMessage, turns_used AS turnsUsed,
       started_at AS startedAt, finished_at AS finishedAt, created_at AS createdAt,
       updated_at AS updatedAt, worker_id AS workerId, native_run_id AS nativeRunId,
-      published_at AS publishedAt FROM y3_bot_runs
+      published_at AS publishedAt, originating_home_message_id AS originatingHomeMessageId,
+      home_cycle_index AS homeCycleIndex FROM y3_bot_runs
   `;
   const listAutomations = Effect.fn("BotRunStore.listAutomations")(function* (botId: BotId) {
     const rows = yield* parseAutomations(
@@ -161,6 +164,8 @@ export const makeRunStore = Effect.gen(function* () {
       native_run_id: run.nativeRunId ?? null,
       published_at: run.publishedAt ?? null,
       started_at: run.startedAt,
+      originating_home_message_id: run.originatingHomeMessageId ?? null,
+      home_cycle_index: run.homeCycleIndex ?? null,
       chat_id: run.chatId,
       target_thread_id: run.targetThreadId,
       trigger_kind: run.triggerKind,
@@ -226,6 +231,20 @@ export const makeRunStore = Effect.gen(function* () {
       const items = yield* parseRunRows(rows.slice(0, limit)).pipe(Effect.mapError(storageError));
       return { items, nextCursor: rows.length > limit ? (items.at(-1)?.id ?? null) : null };
     }),
+    latestJobResult: Effect.fn("BotRunStore.latestJobResult")(function* (
+      botId: BotId,
+      chatId: BotRun["chatId"],
+    ) {
+      const [result] = yield* sql<{ status: string; summary: string; at: string }>`
+        SELECT status, COALESCE(result_summary, error_message, status) AS summary,
+          COALESCE(finished_at, updated_at) AS at FROM y3_bot_runs
+        WHERE bot_id = ${botId} AND chat_id = ${chatId} AND worker_id IS NULL
+          AND status IN ('completed', 'failed', 'stopped', 'skipped')
+        ORDER BY COALESCE(finished_at, updated_at) DESC, rowid DESC LIMIT 1`;
+      return result === undefined
+        ? undefined
+        : { ...result, summary: result.summary.slice(0, 512) };
+    }, Effect.mapError(storageError)),
     latestWorkerPublication: Effect.fn("BotRunStore.latestWorkerPublication")(function* (
       botId: BotId,
     ) {

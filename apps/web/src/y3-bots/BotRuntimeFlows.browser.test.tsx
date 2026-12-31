@@ -584,7 +584,7 @@ it("grants Host Access only after naming and confirming the host, follows Plan, 
   await navigate({});
   await expect.element(hostScope()).toBeVisible();
   await page.getByText("Plan mode", { exact: true }).click();
-  await expect.element(page.getByText("Plan · read-only", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Session permission (Plan)", { exact: true })).toBeVisible();
   expect(hostScope().query()).toBeNull();
   expect(setMode).toHaveBeenCalledWith({
     botId,
@@ -690,7 +690,7 @@ it("blocks a Host-configured Home on Codey v3 but allows its read-only Plan lane
   await userEvent.keyboard("{Enter}");
   expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
   await page.getByText("Plan mode", { exact: true }).click();
-  await expect.element(page.getByText("Plan · read-only", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Session permission (Plan)", { exact: true })).toBeVisible();
   expect(setMode).toHaveBeenCalledOnce();
   await userEvent.click(editor);
   await userEvent.keyboard("{Enter}");
@@ -755,7 +755,7 @@ it("dispatches Home dictation with the permissions from the initial Send click",
   const submit = await queued.promise;
   expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
   await act(() => publishHomeMode("plan"));
-  await expect.element(page.getByText("Plan · read-only", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Session permission (Plan)", { exact: true })).toBeVisible();
   await act(() => submit("Dictated draft"));
   await expect
     .poll(() =>
@@ -831,7 +831,7 @@ it("freezes Home authorization before attachment upload and keeps a refused mess
   expect(homeDispatch).not.toHaveBeenCalled();
   await act(() => mutateScope({ accessScopeEpoch: 5 }));
   await act(() => publishHomeMode("plan"));
-  await expect.element(page.getByText("Plan · read-only", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Session permission (Plan)", { exact: true })).toBeVisible();
   const getCalls = readDetail.mock.calls.length;
   (await upload.promise).dispatchEvent(new ProgressEvent("load"));
   await expect

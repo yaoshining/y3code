@@ -8,6 +8,11 @@ import {
   MessageId,
   BotChatId,
   BotChatStatus,
+  BotJobControlInput,
+  BotJobHostGrantSummary,
+  BotRequestJobHostAccessInput,
+  BotJobTaskStatus,
+  BotJobSessionSummary,
   BotClientRequestId,
   BotCreateChatInput,
   BotPendingTask,
@@ -44,7 +49,9 @@ const job = {
   title: Schema.String,
   threadId: ThreadId,
   projectId: Schema.optionalKey(ProjectId),
+  workspaceMode: Schema.Literals(["project", "bot_workspace"]),
   status: BotChatStatus,
+  taskStatus: BotJobTaskStatus,
 };
 const target = { chatId: BotChatId };
 const message = {
@@ -76,11 +83,12 @@ export const BotToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("y3_bot_list_jobs", {
     ...coordinator,
-    description: `List the Bot's Job Chats in authorized projects, with run status, pending requests, and Worker counts. ${coordinatorDescription}`,
+    description: `List the Bot's Job Chats in its workspace and authorized projects, with run status, pending requests, and Worker counts. ${coordinatorDescription}`,
     success: Schema.Struct({
       jobs: Schema.Array(
         Schema.Struct({
           ...job,
+          session: BotJobSessionSummary,
           runStatus: Schema.NullOr(BotRunStatus),
           pendingApprovalCount: Schema.Int,
           workerCount: Schema.Int,
@@ -92,10 +100,11 @@ export const BotToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("y3_bot_start_job", {
     ...coordinator,
-    description: `Queue work in an explicitly authorized project. Omit chatId to create a Job Chat, or supply an idle Job Chat in that project. Reuse the same idempotencyKey when retrying the same request. Ask the user if the project is unclear or not authorized. ${coordinatorDescription}`,
+    description: `Start work in a Job Chat. For non-project work use workspaceMode: bot_workspace. For project work pass an authorized projectId (workspaceMode: project). Omit chatId to create a Job Chat or supply an idle one in the same workspace. Reuse the same idempotencyKey on retries. ${coordinatorDescription}`,
     parameters: Schema.Struct({
       ...message,
-      projectId: ProjectId,
+      workspaceMode: Schema.optionalKey(Schema.Literals(["project", "bot_workspace"])),
+      projectId: Schema.optionalKey(ProjectId),
       chatId: Schema.optionalKey(BotChatId),
       title: BotCreateChatInput.fields.title,
     }),
@@ -117,6 +126,7 @@ export const BotToolkit = Toolkit.make(
     parameters: Schema.Struct(target),
     success: Schema.Struct({
       job: Schema.Struct(job),
+      session: BotJobSessionSummary,
       runStatus: Schema.NullOr(BotRunStatus),
       latestSummary: Schema.NullOr(Schema.String),
       pendingRequests: Schema.Array(BotPendingTask),
@@ -141,11 +151,43 @@ export const BotToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("y3_bot_archive_job", {
     ...coordinator,
-    description: `Stop this Job Chat's work and archive it. Does not delete its files, worktrees, or history. ${coordinatorDescription}`,
+    description: `Stop this Job Chat's work and archive it. Keeps the Job Chat history. ${coordinatorDescription}`,
     parameters: Schema.Struct(target),
     success: Schema.Struct(target),
   })
     .annotate(Tool.Destructive, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("y3_bot_control_job", {
+    ...coordinator,
+    description: `Pause a Job Chat, resume a paused Job Chat with explicit instructions, or reopen a cancelled or archived Job Chat without restarting old work. ${coordinatorDescription}`,
+    parameters: Schema.Struct({
+      ...target,
+      expectedGeneration: BotJobControlInput.fields.expectedGeneration,
+      action: Schema.Literals(["pause", "resume", "reopen"]),
+      idempotencyKey: message.idempotencyKey,
+      text: Schema.optionalKey(message.text),
+    }),
+    success: BotJobSessionSummary,
+  })
+    .annotate(Tool.Destructive, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("y3_bot_request_task_host_access", {
+    ...common,
+    description:
+      "Request the user's approval for one exact Host Access run in a Job Chat. This does not grant access, change ceilings, or start work. Wait for explicit user confirmation in Y3 Code. Use from interactive Bot Home or the live Job Chat itself, never from Plan mode, a milestone recap, or a Worker.",
+    parameters: BotRequestJobHostAccessInput,
+    success: BotJobHostGrantSummary,
+  })
+    .annotate(Tool.Destructive, false)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("y3_bot_report_job_progress", {
+    ...common,
+    description:
+      "Update the progress note for your own running Job Chat. This does not wake Bot Home or change the Job status.",
+    parameters: Schema.Struct({ summary: TrimmedNonEmptyString.check(Schema.isMaxLength(240)) }),
+    success: Schema.Struct(target),
+  })
+    .annotate(Tool.Destructive, false)
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("y3_bot_read_referenced_thread", {
     ...coordinator,

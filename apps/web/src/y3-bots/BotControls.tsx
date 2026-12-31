@@ -11,7 +11,9 @@ import {
   type ProjectId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { BotAccessScopeBadge } from "./BotAccessScopeBadge";
 import { BOT_PROPOSAL_TOOL_NAMES } from "@t3tools/y3-bots/permissions";
 import { Checkbox } from "../components/ui/checkbox";
 import {
@@ -138,6 +140,55 @@ export function BotPermissionLabel({ mode }: { mode: BotPermissionCeiling }) {
   return m(permissionLabels[mode]);
 }
 
+export function BotPermissionDimensions({
+  ceiling,
+  execution,
+  plan,
+  scope,
+  job = false,
+}: {
+  ceiling: BotPermissionCeiling;
+  execution: BotPermissionCeiling;
+  plan: boolean;
+  scope: React.ComponentProps<typeof BotAccessScopeBadge>["scope"];
+  job?: boolean;
+}) {
+  return (
+    <dl className="flex min-w-0 flex-wrap gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <dt>
+          <T>Bot ceiling</T>
+        </dt>
+        <dd>
+          <Badge size="sm" variant="outline">
+            <BotPermissionLabel mode={ceiling} />
+          </Badge>
+        </dd>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <dt>{plan ? <T>Session permission (Plan)</T> : <T>Session permission</T>}</dt>
+        <dd>
+          <Badge size="sm" variant="outline">
+            <BotPermissionLabel mode={plan ? "read-only" : execution} />
+          </Badge>
+        </dd>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <dt>
+          <T>Access scope</T>
+        </dt>
+        <dd>
+          <BotAccessScopeBadge
+            scope={scope === "plan_workspace_readonly" ? "workspace" : scope}
+            explainRevoking={false}
+            singleRun={job}
+          />
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
 const workspacePermissionHints = {
   "read-only": msg("Read workspace files without changing them."),
   "approval-required": msg("Ask for approval before making changes in the Bot workspace."),
@@ -242,7 +293,7 @@ export function BotProjectSelect({
     <BotSelect
       label={gt`Workspace project`}
       value={value ?? (allowDefault ? "" : null)}
-      choices={allowDefault ? [{ value: "", label: gt`Bot Home` }, ...choices] : choices}
+      choices={allowDefault ? [{ value: "", label: gt`Bot workspace` }, ...choices] : choices}
       onChange={(next) => onChange(projects.find((project) => project.id === next)?.id ?? null)}
     />
   );

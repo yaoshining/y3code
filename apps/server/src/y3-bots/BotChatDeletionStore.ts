@@ -71,6 +71,8 @@ export const make = Effect.gen(function* () {
         created_at: row.updatedAt,
         updated_at: row.updatedAt,
       })}`;
+      yield* sql`UPDATE y3_bot_home_wakeups SET status = 'dropped', updated_at = ${row.updatedAt}
+        WHERE bot_id = ${row.botId} AND source_chat_id = ${row.chatId} AND status IN ('pending', 'dispatched', 'completed') AND delivered_at IS NULL`;
       for (const threadId of row.snapshot.ownedThreads) {
         yield* sql`INSERT OR IGNORE INTO y3_bot_deleted_threads (threadId, botId, chatId, deletedAt, draining)
           VALUES (${threadId}, ${row.botId}, ${row.chatId}, ${row.updatedAt}, 1)`;
@@ -135,6 +137,9 @@ export const make = Effect.gen(function* () {
         SELECT threadId FROM y3_bot_deleted_threads WHERE botId = ${botId} AND chatId = ${chatId}
       )`;
       yield* sql`DELETE FROM y3_bot_home_job_reports WHERE bot_id = ${botId} AND job_chat_id = ${chatId}`;
+      yield* sql`DELETE FROM y3_bot_job_host_grants WHERE bot_id = ${botId} AND chat_id = ${chatId}`;
+      yield* sql`UPDATE y3_bot_home_wakeups SET status = 'dropped' WHERE bot_id = ${botId}
+        AND source_chat_id = ${chatId} AND status IN ('pending', 'dispatched', 'completed') AND delivered_at IS NULL`;
       yield* sql`DELETE FROM y3_bot_owned_worktrees WHERE bot_id = ${botId} AND chat_id = ${chatId}`;
       yield* sql`DELETE FROM y3_bot_chats WHERE bot_id = ${botId} AND id = ${chatId} AND kind = 'job'`;
     }, Effect.mapError(internal)),

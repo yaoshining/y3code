@@ -41,6 +41,7 @@ Check that the case builds with `--dry-run --case <id>`. Then run it on the text
 ```sh
 cd evals
 pnpm mcp-tool-use --cases mcp-tool-use/cases/bot-home.ndjson --model claude-haiku-5-5 --samples 3 --out runs/bot-home
+pnpm mcp-tool-use --cases mcp-tool-use/cases/bot-home-coordination.ndjson --dry-run --out runs/bot-home-coordination
 ```
 
 ## Device manager cases

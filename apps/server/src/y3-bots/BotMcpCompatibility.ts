@@ -144,14 +144,21 @@ export const makeBotMcpCompatibility = Effect.gen(function* () {
     return names;
   });
 
-  const projectRoot = (id: ProjectId) =>
+  const projectRoot = (id: ProjectId, passive: boolean) =>
     projects.get(id).pipe(
       Effect.map((project) =>
         Option.isSome(project) && project.value.archivedAt === null
           ? project.value.workspaceRoot
           : undefined,
       ),
-      Effect.orElseSucceed(() => undefined),
+      Effect.catch((cause) =>
+        passive
+          ? Effect.undefined
+          : Effect.logWarning("Could not read Bot MCP project scope", {
+              projectId: id,
+              cause,
+            }).pipe(Effect.andThen(new Y3BotsError({ code: "internal" }))),
+      ),
     );
 
   return Effect.fn("BotMcpCompatibility.resolve")(function* (input: {
@@ -163,6 +170,7 @@ export const makeBotMcpCompatibility = Effect.gen(function* () {
     readonly projectIds: readonly ProjectId[];
     readonly checkout?: { readonly projectId: ProjectId; readonly cwd: string };
     readonly includeCatalog?: boolean;
+    readonly passive?: boolean;
     readonly allowedServers?: readonly string[];
   }) {
     const settings = input.settings;
@@ -175,7 +183,7 @@ export const makeBotMcpCompatibility = Effect.gen(function* () {
     const untrusted = new Map<ProjectId, ReadonlySet<string> | null>();
     const roots = new Map<ProjectId, string | undefined>();
     for (const id of projectIds) {
-      const workspace = yield* projectRoot(id);
+      const workspace = yield* projectRoot(id, input.passive === true);
       roots.set(id, workspace);
       if (workspace === undefined) {
         unavailableProjects.push(id);
@@ -295,7 +303,8 @@ export const makeBotMcpCompatibility = Effect.gen(function* () {
       ...(maxServers === undefined ? {} : { maxServers }),
     };
     const projectRootsCurrent = Effect.gen(function* () {
-      for (const [id, root] of roots) if ((yield* projectRoot(id)) !== root) return false;
+      for (const [id, root] of roots)
+        if ((yield* projectRoot(id, input.passive === true)) !== root) return false;
       return true;
     });
     return { report, issues, launchServers, projectRootsCurrent };

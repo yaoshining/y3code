@@ -47,6 +47,10 @@ import accessScopeMigration from "./migrations/018_BotAccessScope.ts";
 import homeThreadReferencesMigration from "./migrations/017_HomeThreadReferencesAndAcceptance.ts";
 import permissionEpochMigration from "./migrations/019_BotPermissionEpoch.ts";
 import codeyProcessesMigration from "./migrations/020_BotCodeyProcesses.ts";
+import botJobCoordinationMigration from "./migrations/021_BotJobCoordination.ts";
+import normalizeBlockedHomeReportsMigration from "./migrations/022_NormalizeBlockedHomeReports.ts";
+import latestJobResultIndexMigration from "./migrations/023_LatestJobResultIndex.ts";
+import { BotJobControlState } from "@t3tools/contracts";
 import { SkillPinsJson, type SkillPin } from "./BotSkillAuthorizations.ts";
 
 const decodeSkillPins = Schema.decodeEffect(SkillPinsJson);
@@ -68,8 +72,15 @@ const ChatRow = Schema.Struct({
   frozenModelSelection: Schema.fromJsonString(BotChat.fields.frozenModelSelection),
   lastReadAt: Schema.NullOr(BotChat.fields.updatedAt),
   revocationGeneration: Schema.Int,
+  jobControl: Schema.optionalKey(BotJobControlState),
+  jobControlGeneration: Schema.optionalKey(Schema.Int),
+  jobDrainPending: Schema.optionalKey(Schema.Boolean),
+  latestProgressText: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  latestProgressAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type StoredBotChat = typeof ChatRow.Type;
+export const jobExecutionClosed = (chat: StoredBotChat) =>
+  chat.kind === "job" && ((chat.jobControl ?? "open") !== "open" || chat.jobDrainPending === true);
 
 const mapStorageError = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
@@ -189,6 +200,7 @@ export class BotStore extends Context.Service<
       threadId: ThreadId,
     ) => Query<{ botId: BotId | null; draining: number } | undefined>;
     readonly listChats: (botId: BotId) => Query<ReadonlyArray<StoredBotChat>>;
+    readonly pendingJobDrains: (botId: BotId) => Query<ReadonlyArray<StoredBotChat>>;
     readonly findChat: (botId: BotId, chatId: BotChatId) => Query<StoredBotChat | undefined>;
     readonly listAssignments: (
       environmentId: EnvironmentId,
@@ -240,8 +252,13 @@ export class BotStore extends Context.Service<
     readonly finishPermissionTeardown: (thread: ThreadId) => Query<void>;
     readonly codeyProcess: (
       thread: ThreadId,
-    ) => Query<{ launchId: string; pgid: number } | undefined>;
-    readonly recordCodeyProcess: (thread: ThreadId, launchId: string, pgid: number) => Query<void>;
+    ) => Query<{ launchId: string; pgid: number; leaderIdentity: string | null } | undefined>;
+    readonly recordCodeyProcess: (
+      thread: ThreadId,
+      launchId: string,
+      pgid: number,
+      leaderIdentity?: string,
+    ) => Query<void>;
     readonly forgetCodeyProcess: (thread: ThreadId, launchId: string) => Query<void>;
     readonly insertChat: (chat: StoredBotChat) => Query<void>;
     readonly updateChat: (chat: StoredBotChat) => Query<void>;
@@ -287,6 +304,9 @@ export const migrate = Effect.fn("BotStore.migrate")(function* () {
         [18, accessScopeMigration],
         [19, permissionEpochMigration],
         [20, codeyProcessesMigration],
+        [21, botJobCoordinationMigration],
+        [22, normalizeBlockedHomeReportsMigration],
+        [23, latestJobResultIndexMigration],
       ] as const) {
         if (applied.has(version)) continue;
         yield* migration;
@@ -319,6 +339,9 @@ const make = Effect.gen(function* () {
       latest_message_preview AS latestMessagePreview, latest_activity_at AS latestActivityAt,
       permission_ceiling AS permissionCeiling, status, last_read_at AS lastReadAt,
       revocation_generation AS revocationGeneration,
+      job_control AS jobControl, job_control_generation AS jobControlGeneration,
+      job_drain_pending AS jobDrainPending, latest_progress_text AS latestProgressText,
+      latest_progress_at AS latestProgressAt,
       detached_at AS detachedAt, authority_epoch AS authorityEpoch,
       created_at AS createdAt, updated_at AS updatedAt, archived_at AS archivedAt
     FROM y3_bot_chats
@@ -368,6 +391,7 @@ const make = Effect.gen(function* () {
         decodeChats(
           rows.map(({ projectId, detachedAt, authorityEpoch, homeModelSyncPending, ...row }) => ({
             ...row,
+            jobDrainPending: row.jobDrainPending === 1,
             ...(homeModelSyncPending === 1 ? { homeModelSyncPending: true } : {}),
             ...(projectId === null ? {} : { projectId }),
             ...(detachedAt === null ? {} : { detachedAt }),
@@ -545,6 +569,10 @@ const make = Effect.gen(function* () {
         if (revoked !== undefined) {
           yield* sql`UPDATE y3_bot_bots SET project_revocation_version = project_revocation_version + 1,
           updated_at = ${at} WHERE id = ${botId}`;
+          yield* sql`UPDATE y3_bot_home_wakeups SET status = 'dropped', updated_at = ${at}
+            WHERE bot_id = ${botId} AND status IN ('pending', 'dispatched', 'completed') AND delivered_at IS NULL AND source_chat_id IN (
+              SELECT id FROM y3_bot_chats WHERE bot_id = ${botId} AND project_id = ${projectId}
+            )`;
           return authorization(revoked);
         }
         const [existing] =
@@ -821,6 +849,9 @@ const make = Effect.gen(function* () {
         )`;
         yield* sql`DELETE FROM y3_bot_project_authorizations WHERE bot_id = ${id}`;
         yield* sql`DELETE FROM y3_bot_home_job_reports WHERE bot_id = ${id}`;
+        yield* sql`DELETE FROM y3_bot_home_wakeups WHERE bot_id = ${id}`;
+        yield* sql`DELETE FROM y3_bot_job_control_receipts WHERE bot_id = ${id}`;
+        yield* sql`DELETE FROM y3_bot_job_host_grants WHERE bot_id = ${id}`;
         yield* sql`DELETE FROM y3_bot_job_launch_receipts WHERE bot_id = ${id}`;
         yield* sql`DELETE FROM y3_bot_chat_deletion_jobs WHERE bot_id = ${id}`;
         yield* sql`DELETE FROM y3_bot_bots WHERE id = ${id}`;
@@ -843,6 +874,13 @@ const make = Effect.gen(function* () {
           draining: number;
         }>`SELECT botId, draining FROM y3_bot_deleted_threads WHERE threadId = ${threadId}`.pipe(
           Effect.map((rows) => rows[0]),
+        ),
+      mapStorageError,
+    ),
+    pendingJobDrains: Effect.fn("BotStore.pendingJobDrains")(
+      (botId: BotId) =>
+        chatRows(
+          sql`${selectChats} WHERE bot_id = ${botId} AND kind = 'job' AND job_drain_pending = 1`,
         ),
       mapStorageError,
     ),
@@ -1002,16 +1040,22 @@ const make = Effect.gen(function* () {
     ),
     codeyProcess: Effect.fn("BotStore.codeyProcess")(
       (threadId) =>
-        sql<{ launchId: string; pgid: number }>`SELECT launch_id AS launchId, pgid
+        sql<{
+          launchId: string;
+          pgid: number;
+          leaderIdentity: string | null;
+        }>`SELECT launch_id AS launchId, pgid, leader_identity AS leaderIdentity
           FROM y3_bot_codey_processes WHERE thread_id = ${threadId}`.pipe(
           Effect.map((rows) => rows[0]),
         ),
       mapStorageError,
     ),
     recordCodeyProcess: Effect.fn("BotStore.recordCodeyProcess")(
-      (threadId, launchId, pgid) =>
-        sql`INSERT INTO y3_bot_codey_processes (thread_id, launch_id, pgid)
-          VALUES (${threadId}, ${launchId}, ${pgid})`.pipe(Effect.asVoid),
+      (threadId, launchId, pgid, leaderIdentity) =>
+        sql`INSERT INTO y3_bot_codey_processes (thread_id, launch_id, pgid, leader_identity)
+          VALUES (${threadId}, ${launchId}, ${pgid}, ${leaderIdentity ?? null})`.pipe(
+          Effect.asVoid,
+        ),
       mapStorageError,
     ),
     forgetCodeyProcess: Effect.fn("BotStore.forgetCodeyProcess")(

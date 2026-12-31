@@ -21,6 +21,7 @@ import {
 import { useQuietThreadShell } from "../state/entities";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
+import { useCanExposeDirectBotRoute } from "../y3-bots/state";
 import {
   isThreadRoutePathname,
   isThreadRouteSnapshotAuthoritative,
@@ -120,6 +121,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const [popoutRouter] = useState(() => createPopoutRouter(router));
   const shell = useQuietThreadShell(threadRef);
   const shellStatus = useEnvironmentShellStatus(threadRef.environmentId);
+  const canExposeThread = useCanExposeDirectBotRoute(threadRef, shell?.projectId);
   // An archived or deleted thread leaves the shell, so its own detail says which it was.
   const unlistedDetail = useEnvironmentThread(
     shell === null ? threadRef.environmentId : null,
@@ -156,7 +158,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
       style={{ "--panel-animation-duration": `${panelAnimations.durationMs}ms` } as CSSProperties}
     >
       {/* React moves a title to the head of the document it is drawn in: the native window's name. */}
-      <title>{broadcasting ? APP_DISPLAY_NAME : shell?.title}</title>
+      <title>{broadcasting || !canExposeThread ? APP_DISPLAY_NAME : shell?.title}</title>
       <RouterContextProvider router={popoutRouter}>
         <OwnerWindowContext value={popout.window}>
           <PortalContainerContext value={popout.popups}>

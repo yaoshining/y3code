@@ -1,4 +1,11 @@
-import type { BotChat, BotDetail, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import {
+  isBotBackingProjectId,
+  type BotChat,
+  type BotDetail,
+  type BotJobSessionSummary,
+  type EnvironmentId,
+  type ProjectId,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { botChatProjectId, botProjectIds } from "./botProjectScope";
 import { useNonBotProjects } from "./state";
@@ -8,9 +15,11 @@ export function useBotProjectScope(environmentId: EnvironmentId, detail: BotDeta
   const projects = useNonBotProjects().filter((project) => project.environmentId === environmentId);
   const authorizedIds = botProjectIds(detail);
   const home = gt`Bot Home`;
-  const projectLabel = (id: ProjectId | undefined) => {
+  const workspace = gt`Bot workspace`;
+  const projectLabel = (id: ProjectId | undefined, savedName?: string) => {
     if (!id) return home;
-    const name = projects.find((project) => project.id === id)?.title ?? id;
+    if (id === detail.bot.backingProjectId || isBotBackingProjectId(id)) return workspace;
+    const name = projects.find((project) => project.id === id)?.title ?? savedName ?? gt`Project`;
     if (!authorizedIds.includes(id)) return gt`${{ name }} (authorization revoked)`;
     return projects.some(
       (project) => project.id === id && !project.archivedAt && !project.isScratch,
@@ -20,7 +29,15 @@ export function useBotProjectScope(environmentId: EnvironmentId, detail: BotDeta
   };
   return {
     projectLabel,
-    chatLabel: (chat: BotChat) => projectLabel(botChatProjectId(detail, chat)),
+    chatLabel: (chat: BotChat) => {
+      const id = botChatProjectId(detail, chat);
+      return chat.kind === "job" && !id ? workspace : projectLabel(id, chat.workspaceLabel);
+    },
+    jobLabel: (job: BotJobSessionSummary) =>
+      job.workspaceMode === "bot_workspace" || !job.projectId
+        ? workspace
+        : projectLabel(job.projectId, job.projectName),
+    jobReportLabel: (id: ProjectId | undefined) => (id ? projectLabel(id) : workspace),
     allows: (id: ProjectId | undefined) =>
       !id ||
       (authorizedIds.includes(id) &&

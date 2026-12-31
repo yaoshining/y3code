@@ -54,7 +54,7 @@ export class BotSessions extends Context.Service<
         | {
             readonly kind: "job";
             readonly title?: string;
-            readonly projectId: ProjectId;
+            readonly projectId?: ProjectId;
             readonly jobChatId?: BotChatId;
             readonly existingHome?: never;
           }
@@ -130,7 +130,8 @@ const make = Effect.gen(function* () {
       existingHome,
     }) {
       const title = requestedTitle ?? "New thread";
-      const projectId = kind === "home" ? bot.backingProjectId : targetProjectId;
+      const projectId =
+        kind === "home" ? bot.backingProjectId : (targetProjectId ?? bot.backingProjectId);
       if (projectId === undefined)
         return yield* new Y3BotsError({ code: "unavailable", botId: bot.id });
       const project = yield* projects.getById(projectId).pipe(Effect.catch(unavailable));

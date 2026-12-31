@@ -10217,7 +10217,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 context,
                 decision: pendingDecision,
                 requestId,
-                nativeResponseAcknowledgement,
                 transportRequestId: pendingTransportRequestId,
               } = admitted.value.pending;
               const parsedPermission = parsePermissionRequest(params);
@@ -10271,17 +10270,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               );
               if (Option.isNone(checked)) return yield* Effect.never;
               yield* acknowledgeNativeResponse(handlerGeneration, pendingTransportRequestId);
-              if (
-                flavor.explicitPermissionDecisionsOnly &&
-                decision === "accept" &&
-                !(yield* admitApprovalWrite(
-                  handlerGeneration,
-                  pendingTransportRequestId,
-                  nativeResponseAcknowledgement,
-                ))
-              ) {
-                return { outcome: { outcome: "cancelled" } } as const;
-              }
               return checked.value;
             }).pipe(
               Effect.mapError(
@@ -10841,6 +10829,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             "method" in initialStart.failure ? initialStart.failure.method : undefined;
           if (
             input.initialNativeThreadId === undefined ||
+            (initialStart.failure._tag === "AcpRequestError" &&
+              initialStart.failure.code === -32010) ||
             (failedMethod !== "session/load" && failedMethod !== "session/resume")
           ) {
             return yield* initialStart.failure;
@@ -14525,6 +14515,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             Effect.uninterruptibleMask((restore) =>
               Effect.gen(function* () {
                 yield* restore(runtimeTransitionPermit.take(1));
+                let consumed = false;
                 return yield* Effect.gen(function* () {
                   yield* awaitRuntimeTeardown();
                   const generation = yield* Ref.get(runtimeCallbackGeneration);
@@ -14537,21 +14528,39 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       detail: `No pending ACP runtime request ${requestInput.requestId}`,
                     });
                   }
+                  let decision = requestInput.decision;
+                  if (
+                    pending.type === "approval" &&
+                    flavor.explicitPermissionDecisionsOnly &&
+                    decision === "accept"
+                  ) {
+                    // Failed authorization reads leave the decision Deferred untouched for retry.
+                    const authorized = yield* restore(
+                      admitApprovalWrite(
+                        generation,
+                        pending.transportRequestId,
+                        pending.nativeResponseAcknowledgement,
+                      ),
+                    );
+                    if (!authorized) decision = "cancel";
+                  }
                   const settled =
                     pending.type === "user_input"
                       ? yield* Deferred.succeed(pending.answers, requestInput.answers ?? null)
-                      : requestInput.decision === undefined
+                      : decision === undefined
                         ? yield* new ProviderAdapter.ProviderAdapterProtocolError({
                             driver,
                             detail: `ACP approval request ${requestInput.requestId} requires a decision`,
                           })
-                        : yield* Deferred.succeed(pending.decision, requestInput.decision);
+                        : yield* Deferred.succeed(pending.decision, decision);
                   if (!settled) {
+                    yield* closeApprovalWrite(generation, pending.transportRequestId);
                     return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                       driver,
                       detail: `ACP runtime request ${requestInput.requestId} was already resolved`,
                     });
                   }
+                  consumed = true;
                   const acknowledged = yield* awaitNativeResponseAcknowledgements([
                     [pending.transportRequestId, pending.nativeResponseAcknowledgement],
                   ]);
@@ -14565,17 +14574,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     yield* Scope.close(runtimeScope, Exit.void);
                   }
                   yield* Deferred.await(pending.nativeResponseAcknowledgement);
-                }).pipe(Effect.ensuring(runtimeTransitionPermit.release(1)));
-              }),
-            ).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
-                    driver,
-                    requestId: requestInput.requestId,
-                    cause,
+                }).pipe(
+                  Effect.ensuring(runtimeTransitionPermit.release(1)),
+                  Effect.catchCause((cause) => {
+                    const responseError = (cause: unknown) =>
+                      new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
+                        driver,
+                        requestId: requestInput.requestId,
+                        ...(consumed ? { deliveryUncertain: true as const } : {}),
+                        cause,
+                      });
+                    return consumed
+                      ? Effect.fail(responseError(cause))
+                      : Effect.failCause(Cause.map(cause, responseError));
                   }),
-              ),
+                );
+              }),
             ),
           readThreadSnapshot: Effect.fn("AcpAdapter.readThreadSnapshot")(
             function* (snapshotInput) {

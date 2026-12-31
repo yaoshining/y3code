@@ -1,7 +1,11 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- reuse keys need a synchronous SHA-256; Crypto.digest is effectful.
 import * as NodeCrypto from "node:crypto";
 
-import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
+import type {
+  BotMcpRuntimeServerStatus,
+  OrchestrationV2HistoricalMessage,
+  Y3BotsError,
+} from "@t3tools/contracts";
 import {
   type AgentFeedbackMode,
   ChatAttachment,
@@ -547,6 +551,7 @@ export class ProviderAdapterRuntimeRequestResponseError extends Schema.TaggedErr
   {
     driver: ProviderDriverKind,
     requestId: RuntimeRequestId,
+    deliveryUncertain: Schema.optionalKey(Schema.Literal(true)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -643,7 +648,10 @@ export interface ProviderAdapterOpenSessionInput {
   readonly botPolicy?: BotAdapterSessionPolicy;
   readonly botPolicyFingerprint?: string;
   /** Strict Bot approval lease: the transport closes the scope after writing or abandoning the reply. */
-  readonly authorizeBotApproval?: (scope: Scope.Scope) => Effect.Effect<boolean>;
+  readonly authorizeBotApproval?: (scope: Scope.Scope) => Effect.Effect<boolean, Y3BotsError>;
+  readonly reportBotMcpRuntimeStatus?: (
+    status: Omit<BotMcpRuntimeServerStatus, "checkedAt">,
+  ) => Effect.Effect<void>;
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;

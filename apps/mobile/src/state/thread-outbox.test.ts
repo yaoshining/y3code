@@ -11,6 +11,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  Y3BotsError,
 } from "@t3tools/contracts";
 import { mSource } from "gt-react-native";
 import { AtomRegistry } from "effect/reactivity";
@@ -656,6 +657,17 @@ describe("thread outbox", () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  it("restores a Job draft after a server fence without retrying it", () => {
+    for (const error of [
+      new Y3BotsError({ code: "invalid_transition" }),
+      new Y3BotsError({ code: "unavailable", reason: "host_access_teardown_unconfirmed" }),
+    ]) {
+      expect(
+        resolveThreadOutboxFailureAction({ stage: "start-turn", error, interrupted: false }),
+      ).toBe("restore");
+    }
   });
 
   it("does not resend a settings change the server already rejected", () => {

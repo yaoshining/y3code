@@ -145,8 +145,9 @@ const makeWorktreeReclaimer = Effect.gen(function* () {
   const reclaim = Effect.fn("BotDeletionReclaimer.reclaimWorktree")(function* (
     snapshot: Pick<BotStore.DeletionSnapshot, "bot" | "ownedThreads">,
     candidate: BotStore.OwnedWorktree,
-    inspectOnly = false,
+    mode: "delete" | "inspect" | "temporary_worker" = "delete",
   ) {
+    const inspectOnly = mode === "inspect";
     const { bot, ownedThreads } = snapshot;
     const target = candidate.path;
     let branch: string | null = null;
@@ -268,6 +269,47 @@ const makeWorktreeReclaimer = Effect.gen(function* () {
       if (entry.detached || branch === null || entry.headSha === null) return preserve();
       const head = entry.headSha;
       const readRef = (args: readonly string[]) => run(["--git-dir", admin, ...args]);
+      const remove = Effect.fnUntraced(function* (baseStillMatches: Effect.Effect<boolean>) {
+        if (reasons.size > 0) return preserve();
+        const identity = yield* git.readWorktreeRegistrationIdentity({
+          commonDir: common,
+          path: target,
+        });
+        if ((yield* inspectIdentity(target, managed)) !== candidate.identity)
+          return preserve("registration_unverified");
+        if (inspectOnly) return null;
+        const result = yield* git.removeWorktreeStrict({
+          cwd: repo.path,
+          path: target,
+          confirmation: {
+            commonDir: common,
+            identity,
+            headSha: head,
+            branch,
+            detached: false,
+            expiresAtMs: (yield* Clock.currentTimeMillis) + 30_000,
+            baseStillMatches,
+          },
+        });
+        if (result === "removed") return null;
+        if (result === "dirty") reasons.add("dirty");
+        return preserve(reasons.size === 0 ? "inspection_changed" : undefined);
+      });
+      if (mode === "temporary_worker" && linked.length === 0 && shell.branchPullRequest == null) {
+        // The branch stays; a clean checkout can go if its HEAD is reachable from the root checkout.
+        const rootContainsHead = Effect.gen(function* () {
+          const root = yield* run(["rev-parse", "--verify", "HEAD^{commit}"]);
+          yield* run(["merge-base", "--is-ancestor", head, root]);
+          return true;
+        }).pipe(Effect.orElseSucceed(() => false));
+        if (yield* rootContainsHead)
+          return yield* remove(
+            Effect.gen(function* () {
+              if (yield* isShared) reasons.add("shared_reference");
+              return reasons.size === 0 && (yield* rootContainsHead);
+            }).pipe(Effect.orElseSucceed(() => false)),
+          );
+      }
       const remote = yield* readRef(["remote"]);
       if (remote === "" || remote.includes("\n") || remote.startsWith("-"))
         return preserve("remote_unverified");
@@ -368,53 +410,32 @@ const makeWorktreeReclaimer = Effect.gen(function* () {
       ) {
         return preserve("pull_request_unverified");
       }
-      if (reasons.size > 0) return preserve();
-      const identity = yield* git.readWorktreeRegistrationIdentity({
-        commonDir: common,
-        path: target,
-      });
-      if ((yield* inspectIdentity(target, managed)) !== candidate.identity)
-        return preserve("registration_unverified");
-      if (inspectOnly) return null;
-      const result = yield* git.removeWorktreeStrict({
-        cwd: repo.path,
-        path: target,
-        confirmation: {
-          commonDir: common,
-          identity,
-          headSha: head,
-          branch,
-          detached: false,
-          expiresAtMs: (yield* Clock.currentTimeMillis) + 30_000,
-          baseStillMatches: Effect.gen(function* () {
-            if (yield* isShared) reasons.add("shared_reference");
-            const latest = yield* tracked().pipe(Effect.option);
-            if (Option.isNone(latest) || (yield* readUpstream) !== configuredUpstream) {
-              reasons.add("upstream_unverified");
-            } else {
-              if (!(yield* ancestor(latest.value.pushed))) reasons.add("unpushed_commits");
-              if (!(yield* ancestor(latest.value.base))) reasons.add("unmerged_or_unverified");
-              if (
-                reasons.size === 0 &&
-                (latest.value.baseRef !== remoteState.baseRef ||
-                  latest.value.base !== remoteState.base ||
-                  latest.value.pushed !== remoteState.pushed)
-              )
-                reasons.add("inspection_changed");
-            }
-            if ((yield* readUrl) !== url) reasons.add("remote_unverified");
-            return reasons.size === 0;
-          }).pipe(
-            Effect.orElseSucceed(() => {
-              reasons.add("inspection_incomplete");
-              return false;
-            }),
-          ),
-        },
-      });
-      if (result === "removed") return null;
-      if (result === "dirty") reasons.add("dirty");
-      return preserve(reasons.size === 0 ? "inspection_changed" : undefined);
+      return yield* remove(
+        Effect.gen(function* () {
+          if (yield* isShared) reasons.add("shared_reference");
+          const latest = yield* tracked().pipe(Effect.option);
+          if (Option.isNone(latest) || (yield* readUpstream) !== configuredUpstream) {
+            reasons.add("upstream_unverified");
+          } else {
+            if (!(yield* ancestor(latest.value.pushed))) reasons.add("unpushed_commits");
+            if (!(yield* ancestor(latest.value.base))) reasons.add("unmerged_or_unverified");
+            if (
+              reasons.size === 0 &&
+              (latest.value.baseRef !== remoteState.baseRef ||
+                latest.value.base !== remoteState.base ||
+                latest.value.pushed !== remoteState.pushed)
+            )
+              reasons.add("inspection_changed");
+          }
+          if ((yield* readUrl) !== url) reasons.add("remote_unverified");
+          return reasons.size === 0;
+        }).pipe(
+          Effect.orElseSucceed(() => {
+            reasons.add("inspection_incomplete");
+            return false;
+          }),
+        ),
+      );
     });
     if (!path.isAbsolute(target) || path.normalize(target) !== target)
       return preserve("invalid_path");
@@ -676,7 +697,7 @@ export const make = Effect.gen(function* () {
     snapshot: Pick<BotStore.DeletionSnapshot, "bot" | "ownedThreads">,
     candidate: BotStore.OwnedWorktree,
   ) {
-    const result = yield* worktrees.reclaim(snapshot, candidate, true);
+    const result = yield* worktrees.reclaim(snapshot, candidate, "inspect");
     if (result === null)
       return { path: candidate.path, reasons: [], disposition: "reclaimable" as const };
     return {

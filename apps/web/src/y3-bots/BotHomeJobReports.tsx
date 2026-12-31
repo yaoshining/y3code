@@ -10,7 +10,8 @@ import { BotStatusBadge } from "./BotStatusAlerts";
 export function botHomeJobReportItems(
   detail: BotDetail,
   chat: BotChat,
-  projectLabel: (id: ProjectId | undefined) => string,
+  jobReportLabel: (id: ProjectId | undefined) => string,
+  chatLabel: (chat: BotChat) => string,
   onOpen: (chat: BotChat) => void,
 ): readonly ExtraTimelineItem[] {
   if (chat.kind !== "home" || !detail.homeJobReports?.length) return [];
@@ -29,7 +30,14 @@ export function botHomeJobReportItems(
             <article className="grid gap-2 p-3 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1">
-                  <BotStatusBadge status={report.eventKind} />
+                  <BotStatusBadge
+                    job
+                    status={
+                      report.eventKind === "failed" && report.blockedReason != null
+                        ? "blocked"
+                        : report.eventKind
+                    }
+                  />
                   {!job ? (
                     <Badge size="sm" variant="secondary">
                       <T>Job Chat deleted</T>
@@ -44,7 +52,9 @@ export function botHomeJobReportItems(
               </div>
               <div className="min-w-0">
                 <h3 className="break-words font-semibold">{job?.title ?? report.jobTitle}</h3>
-                <p className="text-xs text-muted-foreground">{projectLabel(report.projectId)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {job ? chatLabel(job) : jobReportLabel(report.projectId)}
+                </p>
               </div>
               {report.summary && (
                 <p className="whitespace-pre-wrap break-words">{report.summary}</p>

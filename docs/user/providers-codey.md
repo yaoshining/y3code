@@ -41,9 +41,15 @@ Home Chat can do work directly without a Job Chat or a project grant. With **Wor
 
 To let Home run outside that directory, open **Bot Settings → Access Scope → Grant Host Access**. Both the Bot and Home need the **Full access** execution permission, and the provider currently running Home must support **Codey strict ACP v4**. New and existing Bots start at Workspace unless an operator explicitly grants Host Full Access. Role presets and Agent proposals never grant it.
 
-The confirmation names the Bot host. After confirming, Y3 Code stops the current Home session and starts a fresh one on the next turn. The Bot can run commands as the host’s normal OS user, access host files and the network, and use local device connections such as ADB, HDC, or SSH. The MCP gateway allowlist and Skill pins still apply. Job Chats, assigned threads, Workers, and automations stay in Workspace scope.
+The confirmation names the Bot host. After confirming, Y3 Code stops the current Home session and starts a fresh one on the next turn. The Bot can run commands as the host’s normal OS user, access host files and the network, and use local device connections such as ADB, HDC, or SSH. The MCP gateway allowlist and Skill pins still apply. This grant does not extend to Job Chats, assigned threads, Workers, or automations.
 
 The effective scope is shown in Home Chat and Settings. **Plan (Workspace Read-Only)** suspends Host Full Access while keeping the configured grant. Use **Revoke Host Access** to remove it, even if the provider is offline or its probe fails. You still need a connection to the Bot host. If **Revoking / Teardown Pending** persists, Home stays blocked until the old session is confirmed stopped; retry revocation from Settings.
+
+### Follow Jobs from Bot Home
+
+Use **Task activity** to see progress, results, and pending requests and open a Job Chat. A Job runs in either the private **Bot workspace** or its named external project. Pausing requests work to stop. If interruption or teardown is unconfirmed, the Job remains blocked and its previous work may still be running; wait for Job Chat to confirm teardown before assuming work has stopped. Resuming requires a new instruction and does not replay prior runs. Archived Jobs stay available in the **Archived** filter, where you can reopen them.
+
+A Job may separately request Host access for one run. Review the exact prompt, reason, and host in **Task activity** or the Job Chat before confirming. Confirmation requires an idle Job, Full access, and Codey strict ACP v4 on the Job’s saved model; it is unavailable in Plan mode. The grant does not carry over to later runs or Workers. You can revoke it even when the provider is offline, as long as you can reach the Bot host. If revocation is unconfirmed, retry it before sending another message in that Job.
 
 ### Reference a thread from Bot Home
 

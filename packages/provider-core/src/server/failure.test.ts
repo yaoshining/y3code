@@ -18,6 +18,7 @@ import * as Layer from "effect/Layer";
 
 import {
   knownProviderFailureMessage,
+  readAcpMcpStartupFailure,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
@@ -152,6 +153,60 @@ it("tells the user to sign in only when an ACP agent answers auth_required", () 
     "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
   );
   assert.isUndefined(knownProviderFailureMessage(sessionOpenFailure(-32603)));
+  const policy = makeProviderFailure({
+    cause: {
+      _tag: "AcpRequestError",
+      code: -32011,
+      data: { kind: "local_session_policy" },
+      message: "private",
+    },
+  });
+  assert.include(policy.message, "session isolation policy");
+  assert.notInclude(policy.message, "sign in");
+  const invalidMcp = makeProviderFailure({
+    cause: {
+      _tag: "AcpRequestError",
+      code: -32010,
+      message: "Authorization: Bearer secret",
+      data: {
+        kind: "mcp_startup_failed",
+        serverName: "https://mcp.private.test?token=secret",
+        reason: "http_error",
+        httpStatus: 503,
+        retryable: true,
+        isBuiltinGateway: false,
+      },
+    },
+  });
+  assert.equal(
+    invalidMcp.message,
+    "An MCP server could not connect. Check MCP settings, then retry.",
+  );
+});
+
+it("decodes an MCP server index without trusting the provider's echoed identity", () => {
+  const data = {
+    kind: "bot_mcp_gateway_unavailable",
+    serverIndex: 1,
+    serverName: "echoed-name",
+    isBuiltinGateway: true,
+    reason: "http_error",
+    httpStatus: 503,
+    retryable: true,
+  };
+  const cause = { _tag: "AcpRequestError", code: -32010, data };
+  assert.include(readAcpMcpStartupFailure(cause), { serverIndex: 1, serverName: "echoed-name" });
+  assert.include(
+    readAcpMcpStartupFailure({ ...cause, data: { ...data, serverName: "invalid/name" } }),
+    { serverIndex: 1 },
+  );
+  for (const serverIndex of [-1, 1.5, "1"]) {
+    assert.isUndefined(readAcpMcpStartupFailure({ ...cause, data: { ...data, serverIndex } }));
+  }
+  assert.equal(
+    makeProviderFailure({ cause }).message,
+    "An MCP server could not connect. Check MCP settings, then retry.",
+  );
 });
 
 it("shows only curated Codey review preflight failures", () => {

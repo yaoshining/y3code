@@ -427,7 +427,14 @@ import {
   hasBotExecutionAuthority,
   resolveThreadExecutionAuthority,
 } from "@t3tools/client-runtime/state/composer-dispatch";
-import { useBotHomeForThread, useBotThreadAuthority, y3Bots } from "../y3-bots/state";
+import { botJobSendBlock } from "../y3-bots/botJobSendBlock";
+import {
+  useBotHomeForThread,
+  useBotThreadAuthority,
+  retryDirectBotRoute,
+  useDirectBotRoute,
+  y3Bots,
+} from "../y3-bots/state";
 import {
   BOT_HOME_AUTHORIZATION_CHANGED,
   BOT_HOME_AUTHORIZATION_SYNCING,
@@ -435,6 +442,8 @@ import {
 } from "@t3tools/client-runtime/state/y3Bots";
 import type { BotRecord } from "@t3tools/contracts";
 import { BotAccessScopeBadge } from "../y3-bots/BotAccessScopeBadge";
+import { BotMcpRuntimeAlerts, botMcpGatewaySendBlock } from "../y3-bots/BotMcpRuntimeAlert";
+import { Button } from "./ui/button";
 import { MarkBotChatRead } from "../y3-bots/MarkBotChatRead";
 import { botChatModelSyncing } from "../y3-bots/BotChatDialogs";
 import {
@@ -645,10 +654,69 @@ function createPromptHistoryReader(input: {
 }
 
 const selectShellTitle = (shell: EnvironmentThreadShell | null) => shell?.title ?? null;
+const selectShellProjectId = (shell: EnvironmentThreadShell | null) => shell?.projectId;
 const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
   shell?.worktreePath ?? null;
 
+type ReadyDirectBot = Extract<ReturnType<typeof useDirectBotRoute>, { status: "ready" }>;
+
 export default function ChatView(props: ChatViewProps) {
+  const ref =
+    props.routeKind === "server" && props.workspace === undefined
+      ? scopeThreadRef(props.environmentId, props.threadId)
+      : null;
+  const shellProjectId = useQuietThreadShellSelector(ref, selectShellProjectId);
+  const hasDraft = useComposerDraftStore(
+    (store) => ref !== null && store.getDraftSessionByRef(ref) !== null,
+  );
+  const unlisted = useQuietThreadProjection(shellProjectId === undefined && !hasDraft ? ref : null);
+  const projectId = shellProjectId ?? unlisted?.projection.thread.projectId;
+  const route = useDirectBotRoute(ref, projectId);
+  if (route.status === "ordinary") return <ChatViewContent {...props} />;
+  if (route.status === "ready") return <ChatViewContent {...props} directBot={route} />;
+  return (
+    <DirectBotRoutePlaceholder
+      status={route.status}
+      onRetry={
+        ref !== null && projectId !== undefined
+          ? () => retryDirectBotRoute(ref, projectId)
+          : undefined
+      }
+    />
+  );
+}
+
+function DirectBotRoutePlaceholder({
+  status,
+  onRetry,
+}: {
+  status: "checking" | "error" | "notFoundOrDenied";
+  onRetry?: (() => void) | undefined;
+}) {
+  const gt = useGT();
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 scrollbar-gutter-both">
+      <div className="grid max-w-sm justify-items-center gap-3 text-center text-sm text-muted-foreground">
+        <p role={status === "error" ? "alert" : "status"}>
+          {status === "checking" ? (
+            gt`Checking Job status…`
+          ) : status === "error" ? (
+            <T>Could not verify access to this Bot chat. Retry to check again.</T>
+          ) : (
+            <T>This Bot chat does not exist or you don’t have access.</T>
+          )}
+        </p>
+        {status === "error" && onRetry && (
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+            <T>Retry</T>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ChatViewContent(props: ChatViewProps & { directBot?: ReadyDirectBot }) {
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -660,6 +728,7 @@ export default function ChatView(props: ChatViewProps) {
     forceExpandedMobileComposer = false,
     embedded: parentPanel,
     workspace,
+    directBot,
   } = props;
   const hideHeader = workspace?.hideHeader === true;
   const embedded = parentPanel !== undefined;
@@ -760,6 +829,12 @@ export default function ChatView(props: ChatViewProps) {
   );
   const assignment = execution.assignment;
   const assignedModel = useAssignedThreadModelTarget(assignment ?? null);
+  const botMcpDetail = directBot?.detail ?? assignedModel.detail;
+  const directJobBlock = botJobSendBlock(directBot?.job);
+  const sendBlock =
+    workspace?.sendBlock ??
+    botMcpGatewaySendBlock(botMcpDetail, messages) ??
+    (directJobBlock && messages(directJobBlock));
   const botModelSyncing =
     workspace?.modelSyncing === true ||
     (assignedModel.chat !== undefined &&
@@ -767,14 +842,17 @@ export default function ChatView(props: ChatViewProps) {
   const botOwned =
     routeKind === "server" &&
     (execution.syncing || hasBotExecutionAuthority(threadId, execution.botAssigned));
-  const assignedWorkspace = useBotWorkspaceContext({
+  const directPrivateJob = directBot?.job?.workspaceMode === "bot_workspace" ? directBot : null;
+  const threadBotWorkspace = useBotWorkspaceContext({
     environmentId,
     thread: serverThread,
     projectId: serverThread?.projectId,
-    assignment,
+    ...(directPrivateJob
+      ? { privateScope: true, detail: directPrivateJob.detail }
+      : { assignment }),
     unresolved: botOwned && !workspace?.botWorkspace,
   });
-  const botWorkspace = workspace?.botWorkspace ?? assignedWorkspace;
+  const botWorkspace = workspace?.botWorkspace ?? threadBotWorkspace;
   const projectWorkspaceActions = !botWorkspace || botWorkspace.kind === "project";
   const workspaceFilesAvailable = botWorkspace?.kind !== "blocked";
   const promptRef = useRef("");
@@ -2449,7 +2527,7 @@ export default function ChatView(props: ChatViewProps) {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
     }
-    if (workspace?.sendBlock) throw new Error(workspace.sendBlock);
+    if (sendBlock) throw new Error(sendBlock);
     if (botHomeAuthorization === null) throw new Error(messages(BOT_HOME_AUTHORIZATION_SYNCING));
     const result = await startThreadTurn({
       environmentId,
@@ -3172,6 +3250,7 @@ export default function ChatView(props: ChatViewProps) {
     shortcuts: threadLifecycleShortcuts,
   } = useThreadLifecycle({
     environmentId,
+    sendBlock,
     routeThreadKey,
     currentRouteThreadKeyRef,
     canOperateThread,
@@ -3830,7 +3909,7 @@ export default function ChatView(props: ChatViewProps) {
     botModelSyncing,
     expectedAuthorityEpoch: isServerThread ? (execution.epoch ?? 0) : undefined,
     botHomeAuthorization,
-    sendBlock: workspace?.sendBlock,
+    sendBlock,
     botInteractionMode: botOwned ? serverThread?.interactionMode : undefined,
     isLocalDraftThread,
     isGitRepo,
@@ -4498,6 +4577,9 @@ export default function ChatView(props: ChatViewProps) {
               setThreadError={setThreadError}
               setThreadErrorBannerDismissTick={setThreadErrorBannerDismissTick}
             />
+            {botMcpDetail && (
+              <BotMcpRuntimeAlerts environmentId={environmentId} detail={botMcpDetail} />
+            )}
             <div
               {...conversationArea}
               className="relative flex min-h-0 flex-1 flex-col bg-background stock-dark:bg-transparent"
@@ -4802,7 +4884,7 @@ export default function ChatView(props: ChatViewProps) {
                                     : ((execution.syncing
                                         ? messages(BOT_AUTHORITY_SYNCING)
                                         : null) ??
-                                      workspace?.sendBlock ??
+                                      sendBlock ??
                                       (botHomeAuthorization === null
                                         ? messages(BOT_HOME_AUTHORIZATION_SYNCING)
                                         : null) ??

@@ -1004,7 +1004,9 @@ export const layer: Layer.Layer<
       };
       const acceptanceCheck = bots.checkAcceptanceTurn(botTurn);
       const acceptanceAdmission = yield* Effect.result(acceptanceCheck);
-      const botAdmission = bots.beforeTurn(botTurn);
+      const botAdmission = bots
+        .assertMessageDeliveryAuthority(threadId, run.userMessageId)
+        .pipe(Effect.andThen(bots.beforeTurn(botTurn)));
       const admission =
         permissionEpoch._tag === "Failure" ? permissionEpoch : yield* Effect.result(botAdmission);
       const botPolicy = admission._tag === "Success" ? admission.success : undefined;
@@ -1023,7 +1025,12 @@ export const layer: Layer.Layer<
       const authorizationFailure =
         acceptanceFailure ?? (admission._tag === "Failure" ? admission.failure : undefined);
       if (authorizationFailure !== undefined) {
-        if (rootNode === undefined || attempt === undefined) return yield* authorizationFailure;
+        if (
+          authorizationFailure.code === "internal" ||
+          rootNode === undefined ||
+          attempt === undefined
+        )
+          return yield* authorizationFailure;
         yield* writeBeforeStart({
           run,
           rootNode,
@@ -1676,6 +1683,7 @@ export const layer: Layer.Layer<
           ...(botPolicy !== undefined && permissionEpoch._tag === "Success"
             ? { botPermissionEpoch: permissionEpoch.success }
             : {}),
+          ...(botPolicy?.jobHostRunId === undefined ? {} : { jobHostRunId: runId }),
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
           ...(existingSessionProjection === undefined
             ? {}
@@ -1722,6 +1730,7 @@ export const layer: Layer.Layer<
           live === undefined ||
           live.effectiveAccessScope !== botPolicy.effectiveAccessScope ||
           live.accessScopeEpoch !== botPolicy.accessScopeEpoch ||
+          live.jobHostRunId !== botPolicy.jobHostRunId ||
           live.interactionMode !== botPolicy.interactionMode ||
           live.readOnly !== botPolicy.readOnly ||
           live.runtimeMode !== botPolicy.runtimeMode ||

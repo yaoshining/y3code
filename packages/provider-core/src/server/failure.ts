@@ -1,6 +1,9 @@
 import { graphemeSegmenter } from "./graphemes.ts";
 
 import {
+  BotMcpRuntimeFailureReason,
+  BotMcpRuntimeHttpStatus,
+  BotMcpRuntimeServerName,
   GoogleAccountVerificationUrl,
   type NodeId,
   type OrchestrationV2ProviderFailure,
@@ -39,6 +42,35 @@ export class ContextHandoffBackgroundWorkError extends Schema.TaggedError<Contex
     return "The target provider still has background work running. Wait for it to finish or stop it before retrying the handoff.";
   }
 }
+
+const AcpMcpStartupFailure = Schema.Struct({
+  kind: Schema.Literals(["mcp_startup_failed", "bot_mcp_gateway_unavailable"]),
+  serverIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  serverName: Schema.optionalKey(Schema.Unknown),
+  stage: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,39}$/u))),
+  reason: BotMcpRuntimeFailureReason,
+  httpStatus: Schema.optionalKey(BotMcpRuntimeHttpStatus),
+  retryable: Schema.Boolean,
+});
+const decodeAcpMcpStartupFailure = Schema.decodeUnknownOption(AcpMcpStartupFailure);
+const decodeMcpServerName = Schema.decodeUnknownOption(BotMcpRuntimeServerName);
+const verifiedBuiltinMcpFailures = new WeakSet<object>();
+
+export const markVerifiedBuiltinMcpFailure = <A extends object>(failure: A): A => {
+  verifiedBuiltinMcpFailures.add(failure);
+  return failure;
+};
+
+export const readAcpMcpStartupFailure = (cause: unknown) => {
+  if (typeof cause !== "object" || cause === null) return undefined;
+  const error = cause as Record<string, unknown>;
+  if (error.code !== -32010) return undefined;
+  const decoded = Option.getOrUndefined(decodeAcpMcpStartupFailure(error.data));
+  if (decoded === undefined) return undefined;
+  const { serverName: echoedName, ...failure } = decoded;
+  const serverName = Option.getOrUndefined(decodeMcpServerName(echoedName));
+  return { ...failure, ...(serverName === undefined ? {} : { serverName }) };
+};
 
 const CodeyReviewRejectionReason = Schema.Literals([
   "usage",
@@ -253,14 +285,51 @@ function curatedCauseMessages(cause: unknown): {
             category: categoryMessage(),
           };
         }
-        // ACP reserves -32000 for auth_required; the agent's own text is not shown.
-        case "AcpRequestError":
-          if ((cause as Record<string, unknown>).code !== -32000) break;
+        case "Y3BotsError":
+          if ((cause as Record<string, unknown>).reason !== "bot_mcp_gateway_unavailable") break;
+          return {
+            known:
+              "The built-in MCP gateway is unavailable. Check host gateway settings, then retry.",
+            category: categoryMessage(),
+          };
+        case "AcpRequestError": {
+          const { code, data } = cause as Record<string, unknown>;
+          if (
+            code === -32011 &&
+            typeof data === "object" &&
+            data !== null &&
+            (data as Record<string, unknown>).kind === "local_session_policy"
+          ) {
+            return {
+              known:
+                "The provider did not satisfy the Bot session isolation policy. Check the provider version and Bot settings, then retry.",
+              category: categoryMessage(),
+            };
+          }
+          if (code === -32010) {
+            const mcp = verifiedBuiltinMcpFailures.has(cause)
+              ? readAcpMcpStartupFailure(cause)
+              : undefined;
+            const reason =
+              mcp?.httpStatus !== undefined
+                ? `HTTP ${mcp.httpStatus}`
+                : mcp?.reason.replaceAll("_", " ");
+            return {
+              known:
+                reason === undefined
+                  ? "An MCP server could not connect. Check MCP settings, then retry."
+                  : `The built-in MCP gateway is unavailable (${reason}). Check host gateway settings, then retry.`,
+              category: categoryMessage(),
+            };
+          }
+          // ACP reserves -32000 for auth_required; the agent's own text is not shown.
+          if (code !== -32000) break;
           return {
             known:
               "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
             category: categoryMessage(),
           };
+        }
         case "ContextHandoffDeliveryUncertainError":
           return {
             known:

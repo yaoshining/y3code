@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
@@ -38,7 +39,7 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
   useChildThreadInputs: (() => state.childThreadInputs) as never,
 }));
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 
 const environmentId = EnvironmentId.make("environment:test");
@@ -104,6 +105,10 @@ function RestoreBranchHarness(props: {
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly refreshGitStatus: () => void;
   readonly focusComposer: () => void;
+  readonly sendBlock?: string | undefined;
+  readonly persistSettings?: Parameters<
+    typeof useThreadLifecycle
+  >[0]["persistThreadSettingsForNextTurn"];
   readonly shell?: EnvironmentThreadShell;
   readonly onShortcuts?: (shortcuts: Shortcuts) => void;
   readonly resetLocalDispatch?: () => void;
@@ -113,6 +118,7 @@ function RestoreBranchHarness(props: {
     ...props.thread,
     environmentId,
     currentRouteThreadKeyRef: props.currentRouteThreadKeyRef,
+    sendBlock: props.sendBlock,
     canOperateThread: true,
     clientSettingsHydrated: true,
     activeThreadShell: props.shell ?? null,
@@ -143,7 +149,8 @@ function RestoreBranchHarness(props: {
     beginLocalDispatch: () => undefined,
     resetLocalDispatch: props.resetLocalDispatch ?? (() => undefined),
     scrollToEnd: () => undefined,
-    persistThreadSettingsForNextTurn: async () => ({ _tag: "Success", value: undefined }) as never,
+    persistThreadSettingsForNextTurn:
+      props.persistSettings ?? (async () => AsyncResult.success(undefined)),
   });
   props.onShortcuts?.(lifecycle.shortcuts);
   return (
@@ -285,6 +292,39 @@ it.each(["Success", "Failure"] as const)(
     completions[1]!({ _tag: "Success", value: undefined });
   },
 );
+
+it("rechecks a goal clear after saving settings if Bot sending becomes blocked", async () => {
+  setup();
+  const dispatch = vi.fn();
+  state.switchRef = dispatch;
+  const saved = Promise.withResolvers<AsyncResult.Success<void>>();
+  const persistSettings = vi.fn(() => saved.promise);
+  const thread = threadInput("thread:a", "main");
+  const route = { current: thread.routeThreadKey };
+  const setThreadError = vi.fn();
+  const harness = (sendBlock?: string) => (
+    <RestoreBranchHarness
+      thread={thread}
+      currentRouteThreadKeyRef={route}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      persistSettings={persistSettings}
+      sendBlock={sendBlock}
+      setThreadError={setThreadError}
+    />
+  );
+  await using screen = await render(harness());
+  const clear = page.getByRole("button", { name: "Clear goal" });
+  await clear.click();
+  expect(persistSettings).toHaveBeenCalledOnce();
+  const block = "The built-in Bot MCP gateway is unavailable.";
+  await screen.rerender(harness(block));
+  await act(() => saved.resolve(AsyncResult.success(undefined)));
+  expect(setThreadError).toHaveBeenLastCalledWith(thread.activeThreadId, block);
+  await clear.click();
+  expect(persistSettings).toHaveBeenCalledOnce();
+  expect(dispatch).not.toHaveBeenCalled();
+});
 
 it.each([{ switchThread: false, resets: 1 }])(
   "a failed goal command resets the local send only on its own thread (switch: $switchThread)",

@@ -17,13 +17,17 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
+export const jobHostRequestToolName = "y3_bot_request_task_host_access";
+
 const coordinatorTools = [
+  jobHostRequestToolName,
   "y3_bot_list_projects",
   "y3_bot_list_jobs",
   "y3_bot_start_job",
   "y3_bot_send_job_message",
   "y3_bot_get_job_status",
   "y3_bot_cancel_job",
+  "y3_bot_control_job",
   "y3_bot_archive_job",
   "y3_bot_read_referenced_thread",
   "y3_bot_deliver_acceptance",
@@ -31,6 +35,8 @@ const coordinatorTools = [
 ] as const;
 export type BotCoordinatorTool = (typeof coordinatorTools)[number];
 export const coordinatorToolNames: ReadonlySet<string> = new Set(coordinatorTools);
+
+export const jobProgressToolName = "y3_bot_report_job_progress";
 
 export const botReadOnlyMcpTools: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
@@ -84,13 +90,13 @@ export const makePermissionResolver = Effect.gen(function* () {
     const project =
       isolated || projectId == null
         ? Option.none()
-        : yield* projects
-            .get(projectId)
-            .pipe(
-              Effect.option,
-              Effect.map(Option.flatten),
-              Effect.map(Option.filter((project) => project.archivedAt === null)),
-            );
+        : yield* projects.get(projectId).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("Could not read Bot permission project", { projectId, cause }),
+            ),
+            Effect.mapError(() => new Y3BotsError({ code: "internal" })),
+            Effect.map(Option.filter((project) => project.archivedAt === null)),
+          );
     const requestedMcpServers = bot.enabledMcpServers.filter((name) => {
       const server = name.split("/", 1)[0]!;
       const switches = threadOverrides?.mcpServers;

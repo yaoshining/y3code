@@ -1,4 +1,5 @@
 import {
+  BotChatId,
   CheckpointId,
   CheckpointScopeId,
   CommandId,
@@ -101,6 +102,13 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerSessionId: ProviderSessionId,
     requestId: RuntimeRequestId,
     worktreeTrustRunId: Schema.optional(RunId),
+    botAuthority: Schema.optional(
+      Schema.Struct({
+        chatId: BotChatId,
+        generation: NonNegativeInt,
+        permissionEpoch: NonNegativeInt,
+      }),
+    ),
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
