@@ -61,7 +61,8 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrl: gateway } }),
         Story.Host.setSilent(box, false, lan),
         Story.Network.wakeup("network-changed"),
-        Story.advance("1 second"),
+        // A probe sent while LAN was silent must time out before the queued route check can run.
+        Story.advance("6 seconds"),
         Story.Client.awaitConnected(box, { minGeneration: 4 }),
         Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrl: lan } }),
         Story.do("use the credential paired to each route", (state) => {

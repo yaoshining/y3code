@@ -232,6 +232,7 @@ vi.mock("./composerAttachments.ts", () => ({
   readDraftAttachments: () => [],
 }));
 vi.mock("./threads.ts", () => ({
+  isBotComposerThread: () => false,
   environmentThreadShells: {
     threadRefsAtom: Atom.make([ref]),
     quietThreadShellAtom: () => shell,
