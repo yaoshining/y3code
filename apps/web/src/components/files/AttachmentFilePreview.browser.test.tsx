@@ -418,15 +418,15 @@ describe("bounded binary previews", () => {
           "14",
         ]);
         const trigger = screen.container.querySelector<HTMLButtonElement>('[aria-label="Table"]')!;
+        const dataOption = page.getByRole("option", { name: "sqliteData (1 row)" });
+        const inventoryOption = page.getByRole("option", { name: "zzInventory (1 row)" });
         await act(() => trigger.focus());
         await userEvent.keyboard("{Enter}");
-        await expect
-          .element(page.getByRole("option", { name: "sqliteData (1 row)" }))
-          .toBeVisible();
-        await expect
-          .element(page.getByRole("option", { name: "zzInventory (1 row)" }))
-          .toBeVisible();
-        await userEvent.keyboard("{ArrowDown}{Enter}");
+        await expect.element(dataOption).toHaveFocus();
+        await expect.element(inventoryOption).toBeVisible();
+        await userEvent.keyboard("{ArrowDown}");
+        await expect.element(inventoryOption).toHaveFocus();
+        await userEvent.keyboard("{Enter}");
         await vi.waitFor(() =>
           expect([...screen.container.querySelectorAll("td")].map((x) => x.textContent)).toEqual([
             "42",
@@ -434,9 +434,7 @@ describe("bounded binary previews", () => {
         );
         await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
         await userEvent.keyboard("{Enter}");
-        await expect
-          .element(page.getByRole("option", { name: "zzInventory (1 row)" }))
-          .toBeVisible();
+        await expect.element(inventoryOption).toBeVisible();
         await userEvent.keyboard("{Escape}");
       } finally {
         URL.revokeObjectURL(src);
