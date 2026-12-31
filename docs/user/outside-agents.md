@@ -7,7 +7,7 @@ Connect external agents (Claude Code or Codex in your terminal, ChatGPT, or any 
 On the Y3 Code desktop host, enable [Y3 Connect](../../infra/y3-connect/README.md) with your self-hosted HTTPS gateway. Then run **Use Y3 Code in another app (MCP)** from the command palette (`Cmd/Ctrl+K`) or **Settings → Sharing & access**. Pick your app and the access it needs, then follow the prompts.
 
 - Cloud assistants (like ChatGPT or Claude) need a public HTTPS address. The wizard uses the verified Y3 Connect address.
-- To also reach other machines through the same connection, [link them](./remote-access.md#link-another-environment).
+- To use tools on other machines through the same connection, [link them](./remote-access.md#link-another-environment).
 - On a headless host, run `y3 mcp url` to print the running server’s MCP endpoint. Use `y3 mcp url --json` to see how the endpoint is reached.
 - Copy the raw MCP endpoint (`https://<environment-address>/mcp`) from the wizard. For a saved remote environment, use **Settings → Environments → Copy MCP URL**. If setting up a client manually, OAuth requires `https://` or `localhost` (plain `http://` LAN/Tailscale addresses cannot complete OAuth).
 
@@ -45,6 +45,10 @@ Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `reque
 - If a launch reply is lost, call `t3_thread_list` from the same session with the original `clientRequestId`, project and environment. Use `allProjects: true` for Scratch. An empty list can mean the launch is still in flight. Retrying `t3_thread_launch` can start work if the first request never arrived.
 - Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `t3_thread_list`).
 - **MCP Events (`io.modelcontextprotocol/events`)**: Bots can poll, stream, or subscribe via HTTPS webhooks (up to 1-hour leases; latest 1,000 milestones buffered in memory). Subscribe to `thread.run_settled` for turn results, and `thread.needs_input` (`kind: "approval"`) to be notified when an approval is waiting, even while the thread is running. `thread.input_resolved` carries the same `requestId` and an `approvalOutcome` when known. Guest requests, PR watch updates, and workflows also expose events. An approval notice does not grant approval rights. Match events by `data.environmentId` and `data.id`, and store cursors separately for each environment and subscription. For local webhook testing, set `T3CODE_MCP_WEBHOOK_ALLOWED_HOSTS=localhost,127.0.0.1` on the server.
+
+To watch a linked machine from the same connection, pass its `environmentId` inside the event's `arguments` along with exact `threadIds`. You can also narrow the selection with `projectIds`. Both machines must support linked event reads. Only `thread.needs_input`, `thread.input_resolved`, and `thread.run_settled` can be watched this way. The webhook is delivered by the machine you connected to; the linked machine does not receive your callback details.
+
+If your client cannot send `arguments.environmentId`, it can only watch the machine it connected to. Use the target machine's own MCP connector if available. A thread or project ID alone never selects a linked machine. If a linked feed ends on disconnect, reopen it with the last cursor for that environment.
 
 ## Host scripts (`t3 thread`)
 

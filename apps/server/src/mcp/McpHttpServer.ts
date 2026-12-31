@@ -2191,10 +2191,10 @@ export const layerToolSearch = Layer.mergeAll(
 const webhookPrincipal = Effect.serviceOption(McpInvocationContext.McpInvocationContext).pipe(
   Effect.flatMap((scope) => {
     const client = Option.getOrUndefined(scope)?.client;
-    return client === undefined
+    return client === undefined || client.linked === true
       ? Effect.fail(
           new McpSchema.Forbidden({
-            message: "Webhook delivery needs an outside client's sign-in",
+            message: "Webhook delivery needs a direct outside client's sign-in",
           }),
         )
       : Effect.succeed(client.sessionId);
