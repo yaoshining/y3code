@@ -11,24 +11,30 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
+import { MilestoneId } from "@t3tools/contracts/milestones";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
+  OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as MilestoneHub from "./MilestoneHub.ts";
 import * as OrchestrationMilestones from "./OrchestrationMilestones.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -160,12 +166,17 @@ it.effect("tells each thread transition once, with its lineage", () =>
         runId: run.id,
         payload: { ...run, status, startedAt: now, completedAt: now },
       }) satisfies OrchestrationV2DomainEvent;
-    const request = (id: string, status: "pending" | "resolved") =>
+    const request = (
+      id: string,
+      status: OrchestrationV2RuntimeRequest["status"],
+      requestId = "request:milestone",
+      decision?: OrchestrationV2RuntimeRequest["decision"],
+    ) =>
       ({
         ...base(id, parentThreadId),
         type: "runtime-request.updated",
         payload: {
-          id: RuntimeRequestId.make("request:milestone"),
+          id: RuntimeRequestId.make(requestId),
           nodeId: parentRun.rootNodeId!,
           providerTurnId: null,
           nativeRequestRef: null,
@@ -174,6 +185,7 @@ it.effect("tells each thread transition once, with its lineage", () =>
           responseCapability: { type: "message" },
           createdAt: now,
           resolvedAt: status === "pending" ? null : now,
+          ...(decision === undefined ? {} : { decision, feedback: "private synthetic feedback" }),
         },
       }) satisfies OrchestrationV2DomainEvent;
     const shareId = GuestShareId.make("share:milestone");
@@ -247,7 +259,7 @@ it.effect("tells each thread transition once, with its lineage", () =>
       ended("event:parent-done-again", parentRun, "completed"),
       ended("event:child-failed", childRun, "failed"),
       request("event:asked", "pending"),
-      request("event:answered", "resolved"),
+      request("event:answered", "resolved", "request:milestone", "accept"),
       shared("event:guest-asked", [guestMessage("guest:one", "pending")]),
       shared("event:guest-sent", [guestMessage("guest:one", "sent")]),
       shared("event:guest-asked-again", [
@@ -301,7 +313,36 @@ it.effect("tells each thread transition once, with its lineage", () =>
     const [, child, asked, answered, , sent, , closed, , archived, , deleted, woke] = events;
     assert.deepInclude(child, { outcome: "failed", projectId: parent.projectId });
     assert.deepInclude(asked, { kind: "approval" });
-    assert.deepInclude(answered, { resolution: "resolved", actor: { type: "user" } });
+    assert.deepInclude(answered, {
+      resolution: "resolved",
+      approvalOutcome: "approved",
+      actor: { type: "user" },
+    });
+    assert.notProperty(answered, "feedback");
+    for (const [status, decision, approvalOutcome] of [
+      ["resolved", "decline", "rejected"],
+      ["cancelled", undefined, "revoked"],
+      ["expired", undefined, "expired"],
+      ["resolved", undefined, undefined],
+    ] as const) {
+      const id = `request:${approvalOutcome ?? "unknown"}`;
+      yield* feeder.handle(request(`event:${id}`, status, id, decision));
+      const { events: result } = yield* hub.recent({ limit: 1 });
+      assert.deepEqual(result[0], {
+        id: MilestoneId.make(`thread.input_resolved:${id}`),
+        type: "thread.input_resolved",
+        occurredAt: DateTime.formatIso(now),
+        projectId: parent.projectId,
+        threadId: parentThreadId,
+        parentThreadId: null,
+        actor: { type: status === "resolved" ? "user" : "system" },
+        isSubagentChild: false,
+        requestId: RuntimeRequestId.make(id),
+        kind: "approval",
+        resolution: status,
+        ...(approvalOutcome === undefined ? {} : { approvalOutcome }),
+      });
+    }
     assert.deepInclude(sent, { resolution: "sent" });
     assert.deepInclude(closed, { resolution: "closed" });
     assert.deepInclude(archived, { resolution: "closed" });
@@ -317,4 +358,71 @@ it.effect("tells each thread transition once, with its lineage", () =>
       childThreadId,
     );
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "replays a committed settlement while the milestone feeder is parked for activation",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const feeder = yield* OrchestrationMilestones.OrchestrationMilestones;
+      const hub = yield* MilestoneHub.MilestoneHub;
+      const threadId = ThreadId.make("thread:activation-milestone");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-activation-milestone"),
+        threadId,
+        projectId: ProjectId.make("project:milestones"),
+        title: "Activation milestone",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-activation-milestone"),
+        threadId,
+        messageId: MessageId.make("message:activation-milestone"),
+        text: "Synthetic run",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
+      const activation = yield* Deferred.make<void>();
+      const notifications = yield* hub.subscribe({ threadIds: [threadId] });
+      yield* feeder
+        .start()
+        .pipe(Effect.provideService(ServerActivation, Deferred.await(activation)));
+      const at = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("event:activation-settlement"),
+            threadId,
+            runId: run.id,
+            occurredAt: at,
+            payload: { ...run, status: "completed", startedAt: at, completedAt: at },
+          },
+        ],
+      });
+      assert.deepEqual((yield* hub.recent()).events, []);
+      yield* Deferred.succeed(activation, undefined);
+      const [milestone] = yield* notifications.pipe(Stream.take(1), Stream.runCollect);
+      assert.deepInclude(milestone, {
+        type: "thread.run_settled",
+        runId: run.id,
+        threadId,
+        outcome: "completed",
+        occurredAt: DateTime.formatIso(at),
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
