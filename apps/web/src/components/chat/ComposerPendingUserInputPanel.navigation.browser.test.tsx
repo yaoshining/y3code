@@ -275,11 +275,17 @@ it("stays on the question when an own answer is typed right after picking an opt
     />,
   );
   using _timers = fakeTimers();
-  await userEvent.click(screen.getByRole("button", { name: /Incremental/ }));
-  await userEvent.type(screen.getByRole("textbox", { name: "Answer" }), "s");
-  await act(() => vi.advanceTimersByTime(200));
+  const option = screen.getByRole("button", { name: /Incremental/ }).element() as HTMLButtonElement;
+  const answer = screen.getByRole("textbox", { name: "Answer" });
+  // Locator click/type commands tick fake time while waiting for actionability.
+  await act(() => option.click());
+  expect(option).toHaveAttribute("aria-pressed", "true");
+  await act(() => vi.advanceTimersByTime(199));
+  answer.element().focus();
+  await userEvent.keyboard("s");
+  await act(() => vi.advanceTimersByTime(1));
   await expect.element(screen.getByText("Choose for question 1")).toBeVisible();
-  await expect.element(screen.getByRole("textbox", { name: "Answer" })).toHaveValue("s");
+  await expect.element(answer).toHaveValue("s");
 });
 
 it("isolates drafts by environment, thread and request and discards only resolved requests", async () => {
