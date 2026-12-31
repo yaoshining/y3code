@@ -1525,7 +1525,6 @@ const adapter = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("This test never reaches a provider"),
 } as ProviderAdapter.ProviderAdapter["Service"];
-const lastThreadId = ThreadId.make("z-last");
 const makeStartupWakeLayer = (
   sql: SqlClient.SqlClient,
   signals: {
@@ -1552,21 +1551,16 @@ const makeStartupWakeLayer = (
           }),
         })),
       ).pipe(Layer.provide(ProviderContinuationRequests.layer)),
-      // The last thread is recovered after the child's result reached the parent. A worker that
-      // already takes requests wakes the parent now, so recovery goes on only once it has.
+      // Pause before the outbox sweep without holding the writer: offering the wake needs to
+      // commit the child's result. If the worker is already listening, let it commit the start.
       wrapProjectionStore: (store) => ({
         ...store,
-        getRuntimeRecoveryProjection: (threadId) =>
-          (threadId === lastThreadId
-            ? Deferred.await(offered).pipe(
-                Effect.andThen(
-                  Effect.suspend(() =>
-                    workerListening ? Deferred.await(signals.woken) : Effect.void,
-                  ),
-                ),
-              )
-            : Effect.void
-          ).pipe(Effect.andThen(store.getRuntimeRecoveryProjection(threadId))),
+        endDeletedThreadProviderWork: Deferred.await(offered).pipe(
+          Effect.andThen(
+            Effect.suspend(() => (workerListening ? Deferred.await(signals.woken) : Effect.void)),
+          ),
+          Effect.andThen(store.endDeletedThreadProviderWork),
+        ),
       }),
     },
   ).pipe(Layer.provide(Layer.succeed(ServerActivation, Deferred.await(signals.activated))));
@@ -1627,7 +1621,6 @@ const seedLostProcess = Effect.fnUntraced(function* (parentThreadId: ThreadId) {
   const now = yield* DateTime.now;
   yield* startThread(parentThreadId);
   const childThreadId = yield* delegate(parentThreadId);
-  yield* startThread(lastThreadId);
   const finished = Effect.fnUntraced(function* (threadId: ThreadId) {
     const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
     const finish = { status: "completed", startedAt: now, completedAt: now } as const;
