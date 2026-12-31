@@ -1,10 +1,10 @@
+import type { AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
-  type AuthEnvironmentScope,
-  type AuthSessionId,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
   Y3BotsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";

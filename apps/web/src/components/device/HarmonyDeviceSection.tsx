@@ -1,10 +1,10 @@
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type HarmonyDeviceAction,
-  type HarmonyDevice,
-  type HarmonyDeviceDiscovery,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  HarmonyDeviceAction,
+  HarmonyDevice,
+  HarmonyDeviceDiscovery,
+} from "@t3tools/contracts/device";
 import { T, useGT, useMessages } from "gt-react";
 import { Monitor } from "lucide-react";
 import { useState } from "react";

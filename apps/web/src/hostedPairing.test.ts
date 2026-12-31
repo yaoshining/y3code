@@ -1,16 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  buildHostedPairingUrl,
-  hasHostedPairingRequest,
-  readHostedPairingRequest,
-} from "./hostedPairing";
+import { hasHostedPairingRequest, readHostedPairingRequest } from "./hostedPairing";
+import { buildHostedPairingUrl } from "./hostedPairing";
 
 describe("hostedPairing", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   it("reads hosted pairing host and query token parameters", () => {
     const url = new URL("https://app.t3.codes/pair?host=100.64.1.2:3773&token=ABCD1234");
 

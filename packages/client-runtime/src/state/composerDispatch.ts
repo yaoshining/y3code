@@ -1,4 +1,4 @@
-import type { BotThreadAuthority } from "@t3tools/contracts";
+import type { BotThreadAuthority } from "@t3tools/contracts/y3Bots";
 import {
   isClearComposerCommand,
   isForkComposerCommand,

@@ -1,4 +1,5 @@
-import type { BotAvatarCandidateId, BotAvatarProposal, EnvironmentId } from "@t3tools/contracts";
+import type { BotAvatarCandidateId, BotAvatarProposal } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react";
 import { Radio, RadioGroup } from "../components/ui/radio-group";
 import { cn } from "../lib/utils";

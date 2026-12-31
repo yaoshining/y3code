@@ -2,15 +2,13 @@ import {
   BotRunId,
   BotToolAllowlist,
   BotWorker,
-  CommandId,
   type BotClientRequestId,
   type BotChatId,
-  type BotId,
   type BotWorkerId,
-  type NodeId,
-  type ThreadId,
   Y3BotsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { CommandId, type NodeId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotId } from "@t3tools/contracts/botIds";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

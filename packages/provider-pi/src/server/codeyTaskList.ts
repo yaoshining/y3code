@@ -1,4 +1,4 @@
-import type { OrchestrationV2PlanStep } from "@t3tools/contracts";
+import type { OrchestrationV2PlanStep } from "@t3tools/contracts/orchestrationV2";
 
 export const CODEY_TASK_LIST_TOOL = "update_plan";
 export const CODEY_TASK_LIST_SOURCE = "builtin:codey-task-list";

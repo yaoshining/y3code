@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { parseY3ConnectPublicBaseUrl, type Y3ConnectState } from "@t3tools/contracts/y3Connect";
 import { environmentEndpointUrl } from "@t3tools/shared/advertisedEndpoint";
 

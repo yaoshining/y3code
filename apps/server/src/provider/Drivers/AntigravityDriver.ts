@@ -1,36 +1,7 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  AntigravitySettings,
-  defaultInstanceIdForDriver,
-  ProviderDriverKind,
-  type ProviderInstallState,
-  ProviderSetupError,
-  RuntimeMode,
-  type ServerProvider,
-  settingsSecretLiteral,
-} from "@t3tools/contracts";
-import {
-  createProviderVersionAdvisory,
-  homebrewOwnershipFromCommandPath,
-  isNixStoreCommandPath,
-  makeManualOnlyProviderMaintenanceCapabilities,
-  makeProviderMaintenanceCapabilities,
-  normalizeCommandPath,
-  type ProviderMaintenanceCapabilities,
-} from "@t3tools/provider-core/server/maintenanceResolver";
-import type { ProviderMaintenanceManagedAction } from "@t3tools/provider-core/server/maintenance";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import {
-  NodeRuntimeUnavailableError,
-  nodeRuntimeUnavailableMessage,
-  resolveNodeExecutable,
-  resolveSelfInvocation,
-} from "@t3tools/shared/nodeRuntime";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Digest from "effect/crypto/Digest";
-import * as SecureRandom from "effect/crypto/SecureRandom";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -45,13 +16,47 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
-
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as AntigravityInstallation from "../AntigravityInstallation.ts";
+import * as AntigravityUsage from "./AntigravityUsage.ts";
+import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import {
+  ProviderDriverKind,
+  defaultInstanceIdForDriver,
+} from "@t3tools/contracts/providerInstance";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { type ProviderInstallState, ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { AntigravitySettings } from "@t3tools/contracts/settings";
+import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
+import {
+  createProviderVersionAdvisory,
+  homebrewOwnershipFromCommandPath,
+  isNixStoreCommandPath,
+  makeManualOnlyProviderMaintenanceCapabilities,
+  makeProviderMaintenanceCapabilities,
+  normalizeCommandPath,
+  type ProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
+import type { ProviderMaintenanceManagedAction } from "@t3tools/provider-core/server/maintenance";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import {
+  NodeRuntimeUnavailableError,
+  nodeRuntimeUnavailableMessage,
+  resolveNodeExecutable,
+  resolveSelfInvocation,
+} from "@t3tools/shared/nodeRuntime";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   makeLazyProviderAdapter,
   makeLazyProviderTextGeneration,
 } from "@t3tools/provider-core/server/lazyAdapter";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
   antigravityExpandsSkillsConfigHome,
   antigravityModelOptions,
@@ -63,11 +68,11 @@ import {
   OPEN_MODEL_ACCESS_RELEASE,
 } from "../acp/AntigravityConfig.ts";
 import { makeAntigravityAuth, type AntigravityAuth } from "../AntigravityAuth.ts";
-import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import { isLauncherExecutable } from "../localBinaryProbe.ts";
 import { brokenRuntimeError } from "../providerCompatibility.ts";
-import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
+  ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,
+  AntigravityHelperResourceError,
   antigravityAuthConfigIssue,
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
@@ -78,14 +83,11 @@ import {
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
 import type { AntigravityAcpRuntimeInput } from "../acp/AntigravityAcpSupport.ts";
-import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
 } from "../acp/AntigravitySessionFiles.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type { AntigravityAdapterRuntimeInput } from "../../orchestration-v2/Adapters/AntigravityAdapter.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import {
@@ -93,8 +95,6 @@ import {
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
 import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -112,6 +112,7 @@ import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./Antigra
 const DRIVER = ProviderDriverKind.make("antigravity");
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
 const isNodeRuntimeUnavailableError = Schema.is(NodeRuntimeUnavailableError);
+const isAntigravityHelperResourceError = Schema.is(AntigravityHelperResourceError);
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isProviderSetupError = Schema.is(ProviderSetupError);
 const isAcpErrorDetails = Schema.is(Schema.Struct({ details: Schema.String }));
@@ -406,7 +407,6 @@ export const AntigravityDriver: ProviderDriver<
     config,
   }) {
     const digest = yield* Digest.Digest;
-    const random = yield* SecureRandom.SecureRandom;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -672,7 +672,14 @@ export const AntigravityDriver: ProviderDriver<
                 detail: nodeRuntimeUnavailableMessage("Antigravity sign-in"),
                 cause,
               })
-            : cause,
+            : isAntigravityHelperResourceError(cause.cause)
+              ? new ProviderSetupError({
+                  instanceId,
+                  operation: "start",
+                  detail: ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,
+                  cause,
+                })
+              : cause,
         ),
       );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
@@ -780,7 +787,7 @@ export const AntigravityDriver: ProviderDriver<
         childProcessSpawner: spawner,
         spawn,
         profileMcpNames,
-      }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
+      });
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
         // A launcher can select a different runtime based on the thread's environment.
         const observeVersion = executable.version === null && threadEnvironment === undefined;
@@ -1231,9 +1238,11 @@ export const AntigravityDriver: ProviderDriver<
         return yield* makeAntigravityAdapter({
           instanceId,
           selfInvocation,
+          environment: processEnvironment,
           makeRuntime,
           withProcess: authFlow.withProcess,
           defaultModel,
+          models: Effect.map(provider.snapshot.getSnapshot, (snapshot) => snapshot.models),
           supportsNativeGoals,
           profileDirectory,
           onSessionStarted: (started, cwd, session) =>

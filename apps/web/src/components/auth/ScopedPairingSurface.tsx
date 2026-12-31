@@ -3,7 +3,7 @@ import { connectionRoutes, routeHttpBaseUrl } from "@t3tools/client-runtime/conn
 import { environmentAddressKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link, Navigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";

@@ -1,4 +1,4 @@
-import { MessageId, RunId } from "@t3tools/contracts";
+import { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 import {
   observeTimelineRun,
@@ -52,7 +52,7 @@ describe("observeTimelineRun", () => {
 
 describe("timeline disclosures", () => {
   const snapshot = (groups: readonly string[]): RememberedTimelineDisclosures => ({
-    runs: new Set(),
+    runs: { expandedRunIds: new Set(), autoExpandedRunId: null },
     workGroups: new Set(groups),
     attempts: new Set(),
     workGroupState: { scrollPositions: new Map(), expandedEntries: new Set() },

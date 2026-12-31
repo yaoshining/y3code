@@ -1,14 +1,10 @@
+import { AuthOrchestrationReadScope, EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationReadScope,
-  EnvironmentAuthorizationError,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
-  ProjectId,
   isBotBackingProjectId,
   type BotAvatarProposal,
-  type BotAvatarProposalId,
   type BotChat,
-  type BotId,
   type BotClientRequestId,
   type BotRecord,
   type BotIndexEvent,
@@ -17,18 +13,20 @@ import {
   type BotMcpServerCompatibility,
   type BotSkillCompatibility,
   type BotThreadAuthority,
-  type EnvironmentId,
-  type ProviderInteractionMode,
-  type ServerConfig,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";

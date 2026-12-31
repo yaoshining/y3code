@@ -1,4 +1,4 @@
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 
 import { useTheme } from "../../ui/theme.ts";
 
@@ -14,6 +14,7 @@ export function useProviderColors(): Record<UsageProviderKind, string> {
     antigravity: "#8c7bd1",
     pi: "#4d9f8a",
     codey: dark ? "#e8b95f" : "#bd892c",
+    githubCopilot: "#be62bb",
     muse: "#0866ff",
   };
 }

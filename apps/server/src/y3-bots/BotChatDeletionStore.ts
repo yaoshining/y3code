@@ -1,12 +1,12 @@
 import {
   BotChatDeletionReport,
   BotRecord,
-  ThreadId,
   Y3BotsError,
   type BotChat,
   type BotChatId,
-  type BotId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotId } from "@t3tools/contracts/botIds";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

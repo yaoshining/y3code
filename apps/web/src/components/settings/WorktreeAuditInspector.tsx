@@ -1,6 +1,7 @@
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -17,7 +18,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { formatBytes } from "../../lib/formatBytes";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { formatFullTimestamp, formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatFullTimestamp } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -118,7 +119,7 @@ function InspectorDetail({
         <Fact label={gt`Last used`}>
           {row.lastUsedAt === null
             ? gt`Unknown`
-            : formatRelativeTimeLabel(row.lastUsedAt, nowMs, m)}
+            : formatRelativeTimeLabel(row.lastUsedAt, m, nowMs)}
         </Fact>
       </dl>
       <section

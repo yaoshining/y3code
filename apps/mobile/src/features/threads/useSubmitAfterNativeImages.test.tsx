@@ -1,5 +1,5 @@
 import { act, useLayoutEffect } from "react";
-import { BotId } from "@t3tools/contracts";
+import { BotId } from "@t3tools/contracts/botIds";
 import { captureBotHomeSendAuthorization } from "@t3tools/client-runtime/state/y3Bots";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

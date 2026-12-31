@@ -1,8 +1,8 @@
-import type { EnvironmentTheme } from "@t3tools/contracts";
+import type { EnvironmentTheme } from "@t3tools/contracts/server";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-react";
 
 import type { MessageResolver } from "./i18n/messages";
@@ -302,7 +302,7 @@ function publishedThemeColors(
   const base =
     appearance === theme.appearance && theme.canvas !== undefined && theme.accent !== undefined
       ? createVividThemeColors(appearance, theme.canvas, theme.accent)
-      : getDefaultThemeColors(appearance);
+      : getStandardPaintedThemeColors(appearance);
   return { ...base, ...lenientThemeColorOverrides(colors ?? {}) };
 }
 
@@ -473,7 +473,7 @@ export function getStandardThemeColors(appearance: ThemeAppearance): ThemeColors
   });
 }
 
-// index.css paints the light bubble a step darker than the shared palette mobile uses.
+/** Close to what index.css paints with no theme selected; other roles, like muted text, differ. */
 function getStandardPaintedThemeColors(appearance: ThemeAppearance): ThemeColors {
   const colors = getStandardThemeColors(appearance);
   return appearance === "light" ? { ...colors, messageSurface: "#ebebed" } : colors;

@@ -2,9 +2,9 @@ import {
   BotAutomationId,
   BotChatId,
   BotClientRequestId,
-  BotId,
   BotRunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
 import { describe, expect, it } from "vite-plus/test";
 import {
   admitBotTrigger,

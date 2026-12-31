@@ -8,7 +8,7 @@ import {
   HarmonyDevice,
   type HarmonyTvKey,
   type HarmonyPreviewFrameRate,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { extractPng } from "@t3tools/shared/png";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";

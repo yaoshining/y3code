@@ -1,4 +1,4 @@
-import type { HarmonyTvKey } from "@t3tools/contracts";
+import type { HarmonyTvKey } from "@t3tools/contracts/device";
 import { useGT } from "gt-react";
 import { useRef, type CSSProperties, type ReactNode } from "react";
 import "./harmonyScreen.css";

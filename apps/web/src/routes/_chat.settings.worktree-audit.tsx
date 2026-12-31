@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { WorktreeAuditId } from "@t3tools/contracts";
+import { WorktreeAuditId } from "@t3tools/contracts/worktreeAudit";
 import * as Schema from "effect/Schema";
 
 import { WorktreeAuditSettings } from "../components/settings/WorktreeAuditSettings";

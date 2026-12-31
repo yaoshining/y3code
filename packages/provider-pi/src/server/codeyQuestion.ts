@@ -1,4 +1,4 @@
-import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 
 export const CODEY_NATIVE_QUESTION_ENV = "CODEY_NATIVE_QUESTION_UI";
 export const CODEY_QUESTION_PREFIX = "codey.ask_user.v1:";

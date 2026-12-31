@@ -1,5 +1,5 @@
 import { T, msg, useMessages, useGT } from "gt-react-native";
-import { pipe } from "effect/Function";
+import * as Function from "effect/Function";
 import {
   feedbackCardPreview,
   feedbackConversationHint,
@@ -14,11 +14,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  AgentFeedbackPreview,
-  EnvironmentId,
-  OrchestrationV2ProjectedTurnItem,
-} from "@t3tools/contracts";
+import type { AgentFeedbackPreview } from "@t3tools/contracts/agentFeedback";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
@@ -30,7 +28,7 @@ import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
-const TITLE = msg("Feedback for the T3 team");
+const TITLE = msg("Y3 Code feedback");
 const LOCK_SYMBOL: AppSymbolName = { ios: "lock", android: "lock" };
 
 export function FeedbackRequestCard(props: {
@@ -107,7 +105,7 @@ function PendingFeedbackRequest(props: {
       setSubmitting(false);
     });
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-    pipe(
+    Function.pipe(
       squashAtomCommandFailure(result),
       (failure) => feedbackRequestFailureMessage(failure, m),
       setError,
@@ -118,7 +116,7 @@ function PendingFeedbackRequest(props: {
     <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
       <View className="gap-1">
         <Text className="font-t3-bold text-base text-foreground">
-          <T>Send this report to the T3 team?</T>
+          <T>Send this report to the configured collector?</T>
         </Text>
         <Text className="font-sans text-xs text-foreground-muted">
           <T>This is everything that leaves your machine. Nothing is sent unless you tap Send.</T>

@@ -1,15 +1,15 @@
-import type {
-  EnvironmentPresentation,
-  PreparedConnection,
-} from "@t3tools/client-runtime/connection";
-import { connectionCatalogDisplayUrl } from "@t3tools/client-runtime/connection";
-import { deriveWsBaseUrl, isScopedEnvironmentAddress } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ServerConfig } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
-
+import * as Atom from "effect/reactivity/Atom";
+import {
+  type EnvironmentPresentation,
+  type PreparedConnection,
+  connectionCatalogDisplayUrl,
+} from "@t3tools/client-runtime/connection";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type { SavedRemoteConnection } from "../lib/connection";
 import type { EnvironmentRuntimeState } from "./remote-runtime-types";
+import { deriveWsBaseUrl, isScopedEnvironmentAddress } from "@t3tools/client-runtime/environment";
 
 export function createRemoteEnvironmentProjectionAtoms(input: {
   readonly presentationAtom: (

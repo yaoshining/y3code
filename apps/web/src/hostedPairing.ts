@@ -1,6 +1,7 @@
+import { setPairingTokenOnUrl } from "@t3tools/shared/remote";
 import { isUpstreamT3Url } from "@t3tools/shared/connectAuth";
 
-import { getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
+import { getPairingTokenFromUrl } from "@t3tools/shared/remote";
 
 export interface HostedPairingRequest {
   readonly host: string;

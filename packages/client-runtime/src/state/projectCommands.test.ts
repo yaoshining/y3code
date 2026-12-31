@@ -1,40 +1,39 @@
-import { describe, expect, it } from "@effect/vitest";
-import {
-  AuthFilesystemWriteScope,
-  type AuthSessionState,
-  EnvironmentId,
-  ProjectReadFileError,
-  ProjectReadFileInput,
-  ProjectReadFileResult,
-  ThreadId,
-  type ProjectWriteFileInput,
-  type ReviewDiffPreviewInput,
-  WS_METHODS,
-} from "@t3tools/contracts";
-import { vi } from "vite-plus/test";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
-import * as Fiber from "effect/Fiber";
-import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import type * as RpcSession from "../rpc/session.ts";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as Schema from "effect/Schema";
+import { expect, it, describe } from "@effect/vitest";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type ProjectWriteFileInput,
+  ProjectReadFileError,
+  ProjectReadFileInput,
+  ProjectReadFileResult,
+} from "@t3tools/contracts/project";
+import type { ReviewDiffPreviewInput } from "@t3tools/contracts/review";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
-import * as EnvironmentRegistry from "../connection/registry.ts";
-import * as EnvironmentSupervisor from "../connection/supervisor.ts";
-import type * as RpcSession from "../rpc/session.ts";
 import { createProjectEnvironmentAtoms } from "./projectCommands.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
+import { AuthFilesystemWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import { vi } from "vite-plus/test";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("project-commands"),
@@ -268,7 +267,12 @@ describe("project config confirmation", () => {
         expect((yield* read(config)).contents).toBe("changed elsewhere");
         expect(h.registry.get(overlay)).toBeNull();
 
-        h.registry.set(overlay, { data: { ...original, contents: "draft" }, saved: false });
+        h.registry.set(overlay, {
+          data: { ...original, contents: "draft" },
+          saved: false,
+          replaces: null,
+          changedOnDisk: false,
+        });
         h.registry.refresh(config);
         yield* read(config);
         expect(h.registry.get(overlay)?.data.contents).toBe("draft");

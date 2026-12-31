@@ -1,28 +1,32 @@
 import {
   BotChatId,
   BotThreadAuthority,
-  CommandId,
-  EventId,
-  OrchestrationV2AppThread,
-  ProviderRequestKind,
   Y3BotsError,
   isBotBackingProjectId,
   type BotAssignThreadInput,
   type BotEligiblePreview,
-  type BotId,
   type BotIndexDelta,
   type BotModelSelection,
   type BotThreadBlockingReason,
   type BotPermissionCeiling,
   type BotRecord,
   type BotPreviewThreadAssignmentResult,
-  type ProjectId,
   type BotTransferThreadInput,
   type BotUnassignThreadInput,
+} from "@t3tools/contracts/y3Bots";
+import {
+  CommandId,
+  EventId,
+  type ProjectId,
   type EnvironmentId,
-  type OrchestrationV2DomainEvent,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
+import type { BotId } from "@t3tools/contracts/botIds";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";

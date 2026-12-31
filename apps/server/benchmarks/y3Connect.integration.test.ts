@@ -10,10 +10,12 @@ import {
   AuthMcpRegisteredClient,
   AuthEnvironmentBootstrapTokenType,
   AuthTokenExchangeGrantType,
+} from "@t3tools/contracts/auth";
+import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { Y3_CONNECT_PATHS } from "@t3tools/contracts/y3Connect";
 import * as NetService from "@t3tools/shared/Net";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -26,7 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { HttpServer } from "effect/http";
+import * as HttpServer from "effect/http/HttpServer";
 import { request } from "undici";
 import { vi } from "vite-plus/test";
 import { parseRoutes } from "../../../infra/y3-connect/src/config.ts";
@@ -37,7 +39,7 @@ import { makeDpopKey } from "../src/auth/dpop.testkit.ts";
 import * as EnvironmentAuth from "../src/auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../src/config.ts";
 import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
-import { layerServer } from "../src/server.ts";
+import { layerServer } from "../src/serverStartup.ts";
 import * as ServerRuntimeStartup from "../src/serverRuntimeStartup.ts";
 
 const domain = "connect.example.test";
@@ -167,7 +169,7 @@ const form = (body: Record<string, string>, headers?: Record<string, string>) =>
 });
 
 async function enroll(gateway: Gateway, route: GatewayRoute, bindingCode: string) {
-  const hostToken = crypto.getRandomValues(new Uint8Array(32)).toHex();
+  const hostToken = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
   const response = await gateway.request(
     Y3_CONNECT_PATHS.bind,
     json({ environmentId: route.environmentId, bindingCode, hostToken }),

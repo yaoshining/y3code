@@ -2,13 +2,10 @@
 import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- use those flags on the file descriptor read below.
 import * as NodeFSP from "node:fs/promises";
-import {
-  ProjectId,
-  type BotSkillCompatibility,
-  BotSkillCompatibilityReason,
-  type ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { type BotSkillCompatibility, BotSkillCompatibilityReason } from "@t3tools/contracts/y3Bots";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as Effect from "effect/Effect";
 import * as Digest from "effect/crypto/Digest";

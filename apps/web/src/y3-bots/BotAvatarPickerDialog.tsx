@@ -1,10 +1,6 @@
-import {
-  type BotAvatar as Avatar,
-  type BotAvatarCandidateId,
-  type BotAvatarProposalId,
-  type BotId,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type { BotAvatar as Avatar, BotAvatarCandidateId } from "@t3tools/contracts/y3Bots";
+import type { BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { lazy, Suspense, useState } from "react";
 import { Button } from "../components/ui/button";

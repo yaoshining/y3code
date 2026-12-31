@@ -3,8 +3,8 @@ import {
   type BotChat,
   type BotDetail,
   type BotCreateProposal,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 
 export function proposalProjectIds(proposal?: BotCreateProposal): readonly ProjectId[] {
   return proposal?.authorizedProjectIds ?? (proposal?.projectId ? [proposal.projectId] : []);

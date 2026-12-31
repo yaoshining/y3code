@@ -1,12 +1,8 @@
 import { botAvatarResource } from "@t3tools/client-runtime/state/assets";
-import {
-  BOT_AVATAR_MAX_UPLOAD_BYTES,
-  type BotAvatarAssetId,
-  type BotAvatarAssetResource,
-  type BotAvatarProposalId,
-  type BotId,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { BOT_AVATAR_MAX_UPLOAD_BYTES } from "@t3tools/contracts/y3Bots";
+import type { BotAvatarAssetId, BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
+import type { BotAvatarAssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
 import { useAssetUrlRefresh } from "../assets/assetUrls";
 import { useAtomCommand } from "../state/use-atom-command";

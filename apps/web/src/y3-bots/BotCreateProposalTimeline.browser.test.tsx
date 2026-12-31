@@ -1,19 +1,18 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
 import {
-  BotAvatarProposalId,
   BotChatId,
   BotCreateProposalId,
-  BotId,
-  DEFAULT_CLIENT_SETTINGS,
-  type BotProviderCapabilities,
-  ProviderInstanceId,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
   type BotAvatarProposal,
   type BotCreateProposal,
   type BotDetail,
   type BotListCreateProposalsInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import type { BotProviderCapabilities } from "@t3tools/contracts/botProviderCapabilities";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

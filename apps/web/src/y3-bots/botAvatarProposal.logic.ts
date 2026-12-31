@@ -2,10 +2,10 @@ import type {
   BotApplyAvatarProposalInput,
   BotAvatarCandidateId,
   BotAvatarProposal,
-  BotAvatarProposalId,
   BotRecord,
   BotUndoAvatarChangeInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { BotAvatarProposalId } from "@t3tools/contracts/botIds";
 import { sameBotAvatar } from "./botAvatar.logic";
 
 export function avatarProposalApplyInput(

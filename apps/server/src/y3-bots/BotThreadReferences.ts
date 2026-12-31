@@ -1,26 +1,29 @@
 import {
   BotAcceptanceDeliveryId,
   BotThreadReferenceId,
-  MessageId,
-  isRuntimeModeAbove,
-  type AuthSessionId,
   type BotAcceptanceDelivery,
   type BotAcceptancePayload,
-  type BotId,
   type BotClientRequestId,
   type BotCoordinatorReason,
   type BotRecord,
   type BotThreadReferenceGrant,
+  type Y3BotsError,
+} from "@t3tools/contracts/y3Bots";
+import {
+  MessageId,
+  type AuthSessionId,
   type CommandId,
-  type ComposerContextId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
   type ProjectId,
   type RunId,
-  type RuntimeMode,
   type ThreadId,
-  type Y3BotsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { ComposerContextId } from "@t3tools/contracts/composerContext";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   collectComposerContextReferences,
   projectComposerContextForProvider,

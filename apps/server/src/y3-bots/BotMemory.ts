@@ -2,12 +2,12 @@ import {
   BotMemoryRevisionId,
   MAX_BOT_MEMORY_FILE_BYTES,
   Y3BotsError,
-  type BotId,
   type BotMemoryFile,
   type BotMemoryPath,
-  type ProjectId,
   type BotMemoryRevision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   botMemoryKind,
   buildBotMemoryContext,

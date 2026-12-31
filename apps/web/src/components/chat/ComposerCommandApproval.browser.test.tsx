@@ -1,11 +1,12 @@
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
   EnvironmentId,
   NodeId,
   ProviderSessionId,
   RuntimeRequestId,
   TurnItemId,
-  type ProviderRequestKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { useRef } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -137,7 +138,8 @@ it("uses the same decision options as the timeline without submitting the compos
     const state = usePendingThreadRequests({
       environmentId,
       activeThreadId: threadId,
-      serverProjection: {
+      serverProjection: base,
+      pendingRequests: derivePendingThreadRequests({
         ...base,
         runtimeRequests: pending
           ? [
@@ -184,7 +186,7 @@ it("uses the same decision options as the timeline without submitting the compos
                   ...(stage === "options" ? { options: command.options } : {}),
                 },
               ],
-      },
+      }),
       supportsQuestionAttachments: false,
       composerDraftTarget: { environmentId, threadId },
       setComposerDraftPrompt: () => {},

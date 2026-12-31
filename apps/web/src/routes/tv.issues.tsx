@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { EnvironmentId, IssueRef } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { IssueRef } from "@t3tools/contracts/issue";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { TvIssuesPage } from "~/components/tv/TvIssuesPage";

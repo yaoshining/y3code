@@ -1,19 +1,3 @@
-import {
-  AuthStandardClientScopes,
-  ClientActivityReportInput,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  ServerConfig,
-  ServerConfigStreamEvent,
-  WS_METHODS,
-  type AuthEnvironmentScope,
-  type ExecutionEnvironmentDescriptor,
-  type ServerConfig as ServerConfigType,
-  type ServerConfigStreamEvent as ServerConfigStreamEventType,
-} from "@t3tools/contracts";
-import { parseY3ConnectPath } from "@t3tools/contracts/y3Connect";
-import { deriveWsBaseUrl, environmentAddressKey } from "../src/environment/endpoint.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -24,6 +8,23 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import { AuthStandardClientScopes, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import { ClientActivityReportInput } from "@t3tools/contracts/background";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_VERSION,
+  type ExecutionEnvironmentDescriptor,
+} from "@t3tools/contracts/environment";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import {
+  ServerConfig,
+  ServerConfigStreamEvent,
+  type ServerConfig as ServerConfigType,
+  type ServerConfigStreamEvent as ServerConfigStreamEventType,
+} from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { parseY3ConnectPath } from "@t3tools/contracts/y3Connect";
+import { deriveWsBaseUrl, environmentAddressKey } from "../src/environment/endpoint.ts";
 
 export class FakeHostNetworkError extends Schema.TaggedError<FakeHostNetworkError>()(
   "FakeHostNetworkError",
@@ -374,7 +375,7 @@ export interface FakeHost {
           readonly once?: boolean;
         }
       | { readonly networkError: true; readonly once?: boolean }
-      | { readonly gate: Deferred.Deferred<void> },
+      | { readonly gate: Deferred.Deferred<void>; readonly requests: Queue.Queue<number> },
   ) => void;
   /** Set accepted bearer tokens (replaces current set; pass null to accept any). */
   setAcceptedBearerTokens: (tokens: ReadonlyArray<string> | null) => void;
@@ -594,17 +595,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
         readonly once?: boolean;
       } = null;
 
-  let tokenExchangeBehavior:
-    | null
-    | {
-        readonly status: 401 | 400;
-        readonly code?: string;
-        readonly reason?: string;
-        readonly traceId?: string;
-        readonly once?: boolean;
-      }
-    | { readonly networkError: true; readonly once?: boolean }
-    | { readonly gate: Deferred.Deferred<void> } = null;
+  let tokenExchangeBehavior: Parameters<FakeHost["setTokenExchangeBehavior"]>[0] = null;
 
   const parseBearerOrDpopToken = (headers: Headers): string | null => {
     const auth = headers.get("authorization");
@@ -652,6 +643,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
         if (tokenExchangeBehavior !== null) {
           const current = tokenExchangeBehavior;
           if ("gate" in current) {
+            yield* Queue.offer(current.requests, 1);
             yield* Deferred.await(current.gate);
           } else if ("networkError" in current) {
             if (current.once) tokenExchangeBehavior = null;

@@ -1,19 +1,14 @@
-import {
-  isBotBackingProjectId,
-  type EnvironmentId,
-  type OrchestrationProjectShell,
-  type OrchestrationV2ShellSnapshot,
-  type ProjectId,
-  type ScopedProjectRef,
-  type ServerConfig,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
-
-import type { EnvironmentProject } from "./models.ts";
-import { scopeProject } from "./models.ts";
+import * as Atom from "effect/reactivity/Atom";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { type EnvironmentProject, scopeProject } from "./models.ts";
 import { isScratchProject } from "./projects.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { arrayElementsEqual, parseProjectKey, projectKey, projectRefsEqual } from "./entities.ts";
+import { isBotBackingProjectId } from "@t3tools/contracts/y3Bots";
 
 const EMPTY_PROJECTS: ReadonlyArray<OrchestrationProjectShell> = Object.freeze([]);
 const EMPTY_PROJECT_INDEX: ReadonlyMap<ProjectId, OrchestrationProjectShell> = new Map();

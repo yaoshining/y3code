@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { parseY3ConnectPublicBaseUrl } from "@t3tools/contracts/y3Connect";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";

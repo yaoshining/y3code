@@ -1,25 +1,17 @@
 import { RegistryContext } from "@effect/atom-react";
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { BotAvatarAssetId, BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
 import {
-  BotAvatarAssetId,
   BotAvatarCandidateId,
-  BotAvatarProposalId,
   BotChatId,
-  BotId,
-  MessageId,
-  ProviderInstanceId,
-  ThreadId,
-  WS_METHODS,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
-  type AssetCreateUrlInput,
   type BotApplyAvatarProposalInput,
   type BotAvatarCapabilities,
   type BotAvatarProposal,
   type BotChat,
   type BotThreadAssignment,
-  type ScopedThreadRef,
   type BotCancelAvatarGenerationInput,
   type BotDiscardAvatarProposalInput,
   type BotGenerateAvatarCandidatesInput,
@@ -27,11 +19,16 @@ import {
   type BotSaveImageGenConfigInput,
   type BotTestImageGenConfigInput,
   type BotUndoAvatarChangeInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { AssetCreateUrlInput } from "@t3tools/contracts/assets";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

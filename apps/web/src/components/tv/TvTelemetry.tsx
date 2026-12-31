@@ -3,11 +3,9 @@ import {
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type {
-  ScopedThreadRef,
-  ServerProvider,
-  ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import { paceRemainingPercent, remainingPercent } from "@t3tools/shared/usageLimits";
 import { T, useGT, useLocale } from "gt-react";
 import { TvLedContextMeter } from "~/components/usage/LedQuotaMeter";

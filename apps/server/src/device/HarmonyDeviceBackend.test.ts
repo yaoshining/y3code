@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { DeviceId } from "@t3tools/contracts";
+import { DeviceId } from "@t3tools/contracts/device";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -9,7 +9,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as Path from "effect/Path";
-import { ExitCode } from "effect/process/ChildProcessSpawner";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { ProcessRunner } from "../processRunner.ts";
 import {
@@ -28,7 +28,7 @@ const instance = (name: string, running = true) => ({
   isRunning: running ? ("true" as const) : ("false" as const),
 });
 const output = (stdout: string) => ({
-  code: ExitCode(0),
+  code: ChildProcessSpawner.ExitCode(0),
   stdout,
   stderr: "",
   timedOut: false,

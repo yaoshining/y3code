@@ -1,10 +1,10 @@
-import {
-  ProjectIconColor,
-  type BotAvatarCapabilities,
-  type BotAvatarCreativeInput,
-  type BotAvatarProposalId,
-  type BotImageGenConfig,
-} from "@t3tools/contracts";
+import { ProjectIconColor } from "@t3tools/contracts/project";
+import type {
+  BotAvatarCapabilities,
+  BotAvatarCreativeInput,
+  BotImageGenConfig,
+} from "@t3tools/contracts/y3Bots";
+import type { BotAvatarProposalId } from "@t3tools/contracts/botIds";
 import { msg } from "gt-react";
 
 export const imageSourceLabels = {

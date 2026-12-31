@@ -1,25 +1,24 @@
 import { createBrowserHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
-  AuthFilesystemReadScope,
-  DEFAULT_SERVER_SETTINGS,
   RuntimeRequestId,
   EnvironmentId,
-  IssueTrackerKind,
   NodeId,
   ProjectId,
   ThreadId,
-  type OrchestrationV2Subagent,
-  type ScopedThreadRef,
-  type ThreadIssueLink,
-  type ThreadPullRequestLink,
-  type VcsStatusResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind, type ThreadIssueLink } from "@t3tools/contracts/issue";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { threadEnvironment } from "~/state/threads";
 import { TvQuestionCard } from "./TvPendingRequests";
 import "~/index.css";

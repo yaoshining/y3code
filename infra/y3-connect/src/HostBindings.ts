@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Y3ConnectHost, type Y3ConnectBindRequest } from "@t3tools/contracts/y3Connect";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 
 const CODE_LIFETIME_MS = 10 * 60 * 1_000;
 const decodeHost = Schema.decodeUnknownEffect(Y3ConnectHost);
@@ -19,19 +19,23 @@ class EnrollmentDenied extends Schema.TaggedError<
 export class HostBindings extends Context.Service<
   HostBindings,
   {
-    readonly issueCode: (route?: Y3ConnectHost) => Effect.Effect<string, SqlError>;
+    readonly issueCode: (route?: Y3ConnectHost) => Effect.Effect<string, SqlError.SqlError>;
     readonly bind: (
       input: Y3ConnectBindRequest,
       route?: Y3ConnectHost | null,
-    ) => Effect.Effect<Y3ConnectHost | null, SqlError>;
-    readonly findHost: (hostToken: string) => Effect.Effect<Y3ConnectHost | null, SqlError>;
-    readonly revokeHost: (environmentId: EnvironmentId) => Effect.Effect<void, SqlError>;
+    ) => Effect.Effect<Y3ConnectHost | null, SqlError.SqlError>;
+    readonly findHost: (
+      hostToken: string,
+    ) => Effect.Effect<Y3ConnectHost | null, SqlError.SqlError>;
+    readonly revokeHost: (environmentId: EnvironmentId) => Effect.Effect<void, SqlError.SqlError>;
   }
 >()("@t3tools/y3-connect/HostBindings") {}
 
 const digest = (value: string) =>
   Effect.promise(async () =>
-    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toHex(),
+    Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toString(
+      "hex",
+    ),
   );
 
 interface RouteRow {
@@ -81,7 +85,7 @@ const make = Effect.gen(function* () {
   );
 
   const issueCode = Effect.fn("Y3Connect.issueCode")(function* (route?: Y3ConnectHost) {
-    const code = crypto.getRandomValues(new Uint8Array(16)).toHex();
+    const code = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
     const codeDigest = yield* digest(code);
     const now = yield* Clock.currentTimeMillis;
     yield* sql.withTransaction(

@@ -6,7 +6,6 @@ import {
   type BotChatStatus,
   type BotClientRequestId,
   type BotConnectorId,
-  type BotId,
   type BotOfflinePolicy,
   type BotRun,
   type BotRunBounds,
@@ -14,7 +13,8 @@ import {
   type BotRunStatus,
   type BotStatus,
   type BotWaitingReason,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
 
 export type BotOccurrence =
   | { readonly kind: "manual"; readonly clientRequestId: BotClientRequestId }

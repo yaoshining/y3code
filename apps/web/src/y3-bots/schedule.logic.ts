@@ -1,8 +1,5 @@
-import {
-  BotTimezone,
-  MIN_SCHEDULED_TASK_INTERVAL_MS,
-  type BotAutomation,
-} from "@t3tools/contracts";
+import { BotTimezone, type BotAutomation } from "@t3tools/contracts/y3Bots";
+import { MIN_SCHEDULED_TASK_INTERVAL_MS } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

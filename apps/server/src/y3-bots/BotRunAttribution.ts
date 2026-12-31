@@ -1,9 +1,8 @@
+import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type {
-  MessageId,
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 const botRunSource = (

@@ -1,8 +1,5 @@
-import {
-  BotAvatar,
-  type BotUploadAvatarImageInput,
-  type ProjectIconColor,
-} from "@t3tools/contracts";
+import { BotAvatar, type BotUploadAvatarImageInput } from "@t3tools/contracts/y3Bots";
+import type { ProjectIconColor } from "@t3tools/contracts/project";
 import * as Schema from "effect/Schema";
 
 export const DEFAULT_BOT_AVATAR = { kind: "lucide", name: "bot", color: "violet" } as const;

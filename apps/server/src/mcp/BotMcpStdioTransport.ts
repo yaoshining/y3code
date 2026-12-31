@@ -4,7 +4,7 @@ import * as NodeTimersPromises from "node:timers/promises";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
-import { mcpServerVariableRecord, type McpStdioTransport } from "@t3tools/contracts";
+import { mcpServerVariableRecord, type McpStdioTransport } from "@t3tools/contracts/agentTools";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { windowsKillJob, type WindowsKillJob } from "../process/windowsJob.ts";
 

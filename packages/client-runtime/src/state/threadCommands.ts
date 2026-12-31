@@ -1,22 +1,26 @@
-import {
-  CommandId,
-  type BotThreadAuthority,
-  type ModelSelection,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as EnvironmentThreads from "./environmentThreads.ts";
+import * as ThreadCommandQueue from "./threadCommandQueue.ts";
+import * as ThreadShellUpdates from "./threadShellUpdates.ts";
 import {
-  WS_METHODS,
+  CommandId,
+  type RunId,
+  type ThreadId,
   type EnvironmentId,
-  type OrchestrationV2ShellSnapshot,
-} from "@t3tools/contracts";
-
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { msg } from "gt-i18n";
+import { translatableMessage } from "../errors/translatable.ts";
+import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
 import { type EnvironmentShellState, shellCommandHistoryInvalidated } from "./environmentShells.ts";
-
 import {
   type AtomCommand,
   createAtomCommandScheduler,
@@ -33,6 +37,7 @@ import {
   closeGuestShare,
   resolveGuestMessage,
   cancelQueuedRun,
+  confirmSideChatTurn,
   createThread,
   deleteThread,
   editQueuedRun,
@@ -76,14 +81,9 @@ import {
 } from "../operations/commands.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
 import type { EnvironmentNotRegisteredError, EnvironmentRegistry } from "../connection/registry.ts";
-import * as EnvironmentSupervisor from "../connection/supervisor.ts";
-import * as EnvironmentThreads from "./environmentThreads.ts";
-import * as ThreadCommandQueue from "./threadCommandQueue.ts";
-import * as ThreadShellUpdates from "./threadShellUpdates.ts";
 import { bumpMcpGatewayRevision } from "./mcpGatewayRevision.ts";
+import type { BotThreadAuthority } from "@t3tools/contracts/y3Bots";
 import { BOT_AUTHORITY_SYNCING, resolveThreadExecutionAuthority } from "./composerDispatch.ts";
-import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
-import { translatableMessage } from "../errors/translatable.ts";
 
 export type LoadEarlierThreadHistoryInput = {
   readonly threadId: ThreadId;
@@ -176,6 +176,17 @@ export function createThreadEnvironmentAtoms<R, E>(
         throughStart: input.throughStart,
       },
     );
+  });
+
+  const saveLatestPage = Effect.fn("ThreadCommands.saveLatestPage")(function* (input: {
+    readonly threadId: ThreadId;
+  }) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const threads = yield* EnvironmentThreads.EnvironmentThreads;
+    yield* threads.saveLatestPage({
+      environmentId: supervisor.target.environmentId,
+      threadId: input.threadId,
+    });
   });
 
   // Runs whether or not the server accepted the interrupt, so a stale cached item still
@@ -350,6 +361,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     setRuntimeMode: threadCommand("set-runtime-mode", setThreadRuntimeMode),
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
+    confirmSideChatTurn: threadCommand("confirm-side-chat-turn", confirmSideChatTurn),
     startTurn: withAuthority(
       threadCommand("start-turn", startThreadTurn),
       (input) => input.botHomeAuthorization !== undefined,
@@ -383,6 +395,16 @@ export function createThreadEnvironmentAtoms<R, E>(
       retryWorkspacePreparation,
     ),
     editQueuedRun: threadCommand("edit-queued-run", editQueuedRun),
+    // One page at a time per environment, so a burst of finished threads cannot crowd the socket.
+    saveLatestPage: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:save-latest-page",
+      execute: saveLatestPage,
+      scheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId }) => `latest-page:${environmentId}`,
+      },
+    }),
     loadEarlierHistory: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:load-earlier-history",
       execute: loadEarlierHistory,
@@ -433,8 +455,40 @@ export function createThreadEnvironmentAtoms<R, E>(
     unsnooze: rowAction(sent.unsnooze),
     pin: rowAction(sent.pin),
     unpin: rowAction(sent.unpin),
+    setGroup: rowAction(sent.setGroup),
   };
   const optimistic = createOptimisticThreadLifecycle(runtime, snapshotAtom);
+  /**
+   * Shows `update` before the reply. A dropped connection interrupts the request, and callers say
+   * nothing about an interrupt. Here the row goes back, so it fails with a reason.
+   */
+  const early = <
+    Input extends { readonly threadId: ThreadId },
+    A extends { readonly sequence: number },
+    CE,
+  >(
+    command: AtomCommand<Target<Input>, A, CE>,
+    update: (input: Input) => ThreadCommandQueue.ThreadShellUpdate,
+  ) => {
+    const { label, run } = optimistic.wrap(command, update);
+    return {
+      label,
+      run: (registry: AtomRegistry.AtomRegistry, target: Target<Input>) =>
+        run(registry, target).pipe(
+          Effect.catchCauseIf(
+            (cause) => isLostTransportCause(cause),
+            () =>
+              Effect.fail(
+                new EnvironmentRpcUnavailableError({
+                  environmentId: target.environmentId,
+                  outcomeUnknown: true,
+                  ...translatableMessage(msg("The connection dropped before this finished.")),
+                }),
+              ),
+          ),
+        ),
+    };
+  };
   const disconnectedAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const connection = AsyncResult.getOrElse(
@@ -444,6 +498,7 @@ export function createThreadEnvironmentAtoms<R, E>(
       return connection !== null && connectionProjectionPhase(connection[0]) === "disconnected";
     }),
   );
+  const renameMetadata = early(commands.updateMetadata, ThreadShellUpdates.rename);
   const regenerateTitle = {
     label: commands.armTitleRegeneration.label,
     run: (
@@ -505,9 +560,28 @@ export function createThreadEnvironmentAtoms<R, E>(
     unpin: optimistic.wrap(commands.unpin, () => ThreadShellUpdates.unpin),
     reorderPin: optimistic.wrap(commands.reorderPin, ThreadShellUpdates.reorderPin),
     reorderActive: optimistic.wrap(commands.reorderActive, ThreadShellUpdates.reorderActive),
+    // A new title shows until the server publishes it; other metadata is sent as before.
+    updateMetadata: {
+      label: commands.updateMetadata.label,
+      run: (
+        registry: AtomRegistry.AtomRegistry,
+        target: {
+          readonly environmentId: EnvironmentId;
+          readonly input: UpdateThreadMetadataInput;
+        },
+      ) =>
+        (target.input.title === undefined ? commands.updateMetadata : renameMetadata).run(
+          registry,
+          target,
+        ),
+    },
     setModelSelection: optimistic.wrap(
       commands.setModelSelection,
       ThreadShellUpdates.setModelSelection,
     ),
+    markUnread: early(commands.markUnread, () => ThreadShellUpdates.markUnread),
+    setGroup: early(commands.setGroup, ThreadShellUpdates.setGroup),
+    archive: early(commands.archive, () => ThreadShellUpdates.archive),
+    delete: early(commands.delete, ThreadShellUpdates.remove),
   };
 }

@@ -1,6 +1,7 @@
 import * as NodeOS from "node:os";
 
-import { GitCommandError, type WorktreeAuditBlockerCode } from "@t3tools/contracts";
+import { GitCommandError } from "@t3tools/contracts/git";
+import type { WorktreeAuditBlockerCode } from "@t3tools/contracts/worktreeAudit";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

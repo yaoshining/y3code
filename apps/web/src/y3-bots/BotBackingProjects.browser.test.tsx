@@ -10,26 +10,29 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   BOT_BACKING_PROJECT_PREFIX,
   BotChatId,
-  BotId,
-  DEFAULT_CLIENT_SETTINGS,
-  EnvironmentId,
-  ORCHESTRATION_V2_WS_METHODS,
   type BotCreateInput,
   type BotDetail,
-  type OrchestrationV2Command,
-  ProjectId,
-  ProviderInstanceId,
   Y3_BOTS_WS_METHODS as methods,
   type BotDeleteInput,
   type BotIndexEvent,
   type BotSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";

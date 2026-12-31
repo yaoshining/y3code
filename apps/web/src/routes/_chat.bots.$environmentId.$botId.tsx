@@ -1,5 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { BotChatId, BotId, BotWorkerId, EnvironmentId } from "@t3tools/contracts";
+import { BotChatId, BotWorkerId } from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { BotHomeView } from "../y3-bots/BotHomeView";
 
 const tabs = ["chat", "tasks", "automations", "memory", "settings"] as const;

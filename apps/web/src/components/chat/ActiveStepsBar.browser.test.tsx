@@ -1,10 +1,6 @@
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  RunId,
-  TurnItemId,
-  type OrchestrationV2PlanStep,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2PlanStep } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";

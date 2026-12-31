@@ -1,17 +1,17 @@
+import { OrchestrationV2ProviderSessionJson } from "@t3tools/contracts/orchestrationV2";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  OrchestrationV2ProviderSessionJson,
-  ThreadId,
   WorktreeAuditError,
   type InspectWorktreeInput,
   type InspectWorktreeResult,
   type ListWorktreeAuditResult,
-  type OrchestrationProjectShell,
   type RemoveWorktreesInput,
   type RemoveWorktreesResult,
   type RemoveWorktreeResult,
   type WorktreeAuditBlockerCode,
   WorktreeAuditRow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeAudit";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -24,7 +24,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import type { PlatformError } from "effect/PlatformError";
+import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -247,7 +247,7 @@ const make = Effect.gen(function* () {
     const scan = Effect.fn("WorktreeAudit.scanManagedLayout")(function* (
       directory: string,
       depth: number,
-    ): Effect.fn.Return<void, PlatformError> {
+    ): Effect.fn.Return<void, PlatformError.PlatformError> {
       if (limited) return;
       if (++visited > DISCOVERY_LIMIT || (yield* Clock.currentTimeMillis) >= deadline) {
         limited = true;

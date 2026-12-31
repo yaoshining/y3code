@@ -1,15 +1,14 @@
 import { RegistryContext } from "@effect/atom-react";
-import {
-  BotChatId,
-  BotId,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProviderInstanceId,
-  type BotSummary,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { BotChatId, type BotSummary } from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

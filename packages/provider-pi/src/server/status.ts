@@ -1,46 +1,21 @@
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import {
-  type CustomModelSetting,
-  PositiveInt,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
-import type { PiSettings } from "../settings.ts";
-import { PI_FAMILY, type PiFamily } from "./family.ts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { causeErrorTag } from "@t3tools/shared/observability";
-import { resolveSpawnCommand, SpawnExecutableResolution } from "@t3tools/shared/shell";
-import {
-  brokenVersionDetail,
-  noCompatibilityPolicy,
-  type ProviderCompatibilityLookup,
-} from "@t3tools/provider-core/server/compatibility";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-
-import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
-import {
-  makePiRpcConnection,
-  PiRpcError,
-  PiRpcTimeoutError,
-  piRecordField as recordField,
-  piRecordString as recordString,
-} from "./rpc.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import {
+  resolveProviderProbeTimeoutMs,
   buildServerProvider,
   DEFAULT_TIMEOUT_MS,
   isCommandMissingCause,
@@ -50,6 +25,24 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import type { CustomModelSetting } from "@t3tools/contracts/model";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
+import type { PiSettings } from "../settings.ts";
+import { causeErrorTag } from "@t3tools/shared/observability";
+import { resolveSpawnCommand, SpawnExecutableResolution } from "@t3tools/shared/shell";
+import {
+  brokenVersionDetail,
+  noCompatibilityPolicy,
+  type ProviderCompatibilityLookup,
+} from "@t3tools/provider-core/server/compatibility";
+import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
+import {
+  makePiRpcConnection,
+  PiRpcError,
+  PiRpcTimeoutError,
+  piRecordField as recordField,
+  piRecordString as recordString,
+} from "./rpc.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   type ProviderMaintenanceCapabilities,
@@ -60,6 +53,9 @@ import {
   withPiBuiltinSlashCommands,
   type PiDiscoveredCommands,
 } from "./commands.ts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { PositiveInt } from "@t3tools/contracts/baseSchemas";
+import { PI_FAMILY, type PiFamily } from "./family.ts";
 
 const piPresentation = (family: PiFamily) =>
   ({

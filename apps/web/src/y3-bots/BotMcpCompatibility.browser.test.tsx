@@ -2,9 +2,6 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   BotChatId,
   BotCreateProposalId,
-  BotId,
-  DEFAULT_CLIENT_SETTINGS,
-  ProviderInstanceId,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
   type BotCheckMcpCompatibilityInput,
@@ -18,7 +15,10 @@ import {
   type BotSkillCompatibility,
   type BotSummary,
   type BotUpdateInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { BOT_PROPOSAL_TOOL_NAMES } from "@t3tools/y3-bots/permissions";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

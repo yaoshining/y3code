@@ -1,6 +1,6 @@
 import "~/index.css";
 
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   PreviewStreamControl,
   PreviewStreamEvents,
@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
+import { observeResize } from "~/lib/observeResize";
 
 import { act, fakeTimers, render } from "../../test/render";
 
@@ -492,17 +493,22 @@ describe("ServerBrowserSurface frames", () => {
   });
 });
 
+async function settlePanelSize(screen: Awaited<ReturnType<typeof renderSurface>>["screen"]) {
+  const canvasContainer = screen.container.querySelector("canvas")!.parentElement!;
+  const observed = Promise.withResolvers<void>();
+  const unsubscribe = observeResize(canvasContainer, () => observed.resolve());
+  try {
+    await observed.promise;
+  } finally {
+    unsubscribe();
+  }
+  await act(() => vi.advanceTimersByTime(1_000));
+}
+
 async function growPanel(screen: Awaited<ReturnType<typeof renderSurface>>["screen"]) {
-  // Created after the surface's observer, so it is told of the new size after the surface.
-  let observed = 0;
-  const observer = new ResizeObserver(() => observed++);
-  observer.observe(screen.container.querySelector("canvas")!.parentElement!);
-  await vi.waitFor(() => expect(observed).toBe(1));
   screen.container.style.width = "800px";
   screen.container.style.height = "600px";
-  await vi.waitFor(() => expect(observed).toBe(2));
-  observer.disconnect();
-  await act(() => vi.advanceTimersByTime(1_000));
+  await settlePanelSize(screen);
 }
 
 describe("ServerBrowserSurface frame cap", () => {
@@ -511,7 +517,7 @@ describe("ServerBrowserSurface frame cap", () => {
     using _timers = fakeTimers({ shouldAdvanceTime: true });
     const { screen } = await renderSurface("you");
     await using _screen = screen;
-    await act(() => vi.advanceTimersByTime(1_000));
+    await settlePanelSize(screen);
     expect(mocks.createClient).toHaveBeenCalledOnce();
 
     await growPanel(screen);
@@ -527,10 +533,12 @@ describe("ServerBrowserSurface frame cap", () => {
     using _timers = fakeTimers({ shouldAdvanceTime: true });
     const { screen } = await renderSurface("you");
     await using _screen = screen;
-    await act(() => vi.advanceTimersByTime(1_000));
+    await settlePanelSize(screen);
     expect(mocks.createClient).toHaveBeenCalledOnce();
 
     await growPanel(screen);
+    // The reconnect clears the control button until the replacement stream reports control.
+    await settlePanelSize(screen);
 
     expect(mocks.stopClient).toHaveBeenCalledOnce();
     expect(mocks.createClient).toHaveBeenCalledTimes(2);

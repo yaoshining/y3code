@@ -1,6 +1,7 @@
 import { quotaProviderBrand } from "@t3tools/client-runtime/provider-clients";
 import { secondTick } from "@t3tools/client-runtime/clock";
-import type { ProviderDriverKind, ServerProvider } from "@t3tools/contracts";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   collectDashboardLimitPools,
   displayLimitWindows,

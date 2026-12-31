@@ -2,14 +2,12 @@ import {
   evaluateBotIsolation,
   evaluateCodeyBotMode,
   supportsCodeyBotHostAccess,
-  type BotPermissionCeiling,
   type BotProviderCapabilities,
   type BotProviderCapabilityReason,
-  type ServerProvider,
-  type BotToolAllowlist,
-  isRuntimeModeAbove,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botProviderCapabilities";
+import type { BotPermissionCeiling, BotToolAllowlist } from "@t3tools/contracts/y3Bots";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 
 export function evaluateBotProviderCapability(input: {
   readonly provider:

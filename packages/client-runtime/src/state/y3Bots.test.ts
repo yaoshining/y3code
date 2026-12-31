@@ -3,24 +3,20 @@ import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
+import {
   BOT_BACKING_PROJECT_PREFIX,
   BotAcceptanceDeliveryId,
   BotAvatarCandidateId,
   BotAvatarGenerationFailureReason,
-  BotAvatarProposalId,
   type BotAvatarProposal,
   BotChatId,
   type BotChat,
   type BotChatDeletionReport,
   BotClientRequestId,
-  ThreadId,
   type BotThreadAssignment,
   BotThreadReferenceId,
   Y3_BOTS_WS_METHODS as methods,
-  BotId,
-  EnvironmentId,
-  ProviderInstanceId,
-  ProjectId,
   Y3BotsError,
   type BotIndexEvent,
   type BotJobHostGrantSummary,
@@ -28,8 +24,11 @@ import {
   type BotMcpCompatibilityReport,
   type BotSkillCompatibilityReport,
   type BotSummary,
-  type ServerConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
+import { ThreadId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { it as effectIt } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -41,7 +40,9 @@ import * as Queue from "effect/Queue";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import {
   AVAILABLE_CONNECTION_STATE,

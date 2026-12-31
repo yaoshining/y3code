@@ -1,23 +1,20 @@
-import {
-  ProviderApprovalDecision,
-  ProviderSessionId,
-  ProviderUserInputAnswers,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { ProviderAdapterRuntimeRequestResponseError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { ProviderSessionId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ProviderApprovalDecision,
+  ProviderUserInputAnswers,
+} from "@t3tools/contracts/providerPolicy";
+import { ProviderAdapterRuntimeRequestResponseError } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   BotExecutionBridge,
   type RuntimeResponseAuthority,
 } from "../y3-bots/BotExecutionBridge.ts";
-import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 export class RuntimeRequestResponseExecutionError extends Schema.TaggedError<RuntimeRequestResponseExecutionError>()(
   "RuntimeRequestResponseExecutionError",

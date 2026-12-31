@@ -3,13 +3,13 @@ import { FileDiff } from "@pierre/diffs/react";
 import { resolveChangeRequestLinkTarget } from "@t3tools/client-runtime/change-request-links";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthSourceControlWriteScope,
-  type PullRequestDiffResult,
-  type PullRequestListInput,
-  type PullRequestMergeMethod,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import type {
+  PullRequestDiffResult,
+  PullRequestListInput,
+  PullRequestMergeMethod,
+} from "@t3tools/contracts/pullRequest";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { CloudDownloadIcon, CloudUploadIcon, GitBranchIcon, RefreshCwIcon } from "lucide-react";

@@ -4,13 +4,13 @@ import {
   BotMemoryTopicSlug,
   MAX_BOT_MEMORY_FILE_BYTES,
   Y3BotsError,
-  type BotId,
   type BotMemoryPath,
   type BotMemoryRevisionId,
   type BotMemoryRevisionSummary,
   type BotReadMemoryFileResult,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { diffLines } from "diff";
 import * as Schema from "effect/Schema";

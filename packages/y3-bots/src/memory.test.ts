@@ -1,4 +1,5 @@
-import { BotId, BotMemoryRevisionId, MAX_BOT_MEMORY_FILE_BYTES } from "@t3tools/contracts";
+import { BotId } from "@t3tools/contracts/botIds";
+import { BotMemoryRevisionId, MAX_BOT_MEMORY_FILE_BYTES } from "@t3tools/contracts/y3Bots";
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildBotMemoryContext,

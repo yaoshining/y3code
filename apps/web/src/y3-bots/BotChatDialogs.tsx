@@ -11,19 +11,18 @@ import { BotChatRegenerateTitleButton } from "./BotChatRegenerateTitleButton";
 import { BotJobLifecycleMenuItems, useBotJobLifecycle } from "./BotJobLifecycle";
 import {
   BotClientRequestId,
-  isRuntimeModeAbove,
   Y3BotsError,
   type BotChat,
   type BotDetail,
   type BotJobSessionSummary,
   type BotModelSelection,
   type BotPermissionCeiling,
-  type BotProviderCapabilityReason,
-  type EnvironmentId,
-  type ProjectId,
-  type ModelSelection,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
+import type { BotProviderCapabilityReason } from "@t3tools/contracts/botProviderCapabilities";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { narrowerBotCeiling } from "@t3tools/y3-bots/permissions";
 import { useManagedPolicy } from "../state/managedPolicy";
 import { modelSelectionsEqual } from "@t3tools/shared/model";

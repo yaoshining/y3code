@@ -1,17 +1,14 @@
-import {
-  BOT_BACKING_PROJECT_PREFIX,
-  EnvironmentId,
-  ProjectId,
-  type OrchestrationV2ShellSnapshot,
-  type ServerConfig,
-} from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Option from "effect/Option";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
-
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import { createEnvironmentProjectAtoms } from "./projectEntities.ts";
 import { v2Project, v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
+import { BOT_BACKING_PROJECT_PREFIX } from "@t3tools/contracts/y3Bots";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import { applyShellStreamEvents } from "./shellReducer.ts";
 
 const environmentId = EnvironmentId.make("local");

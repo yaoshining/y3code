@@ -20,9 +20,9 @@ import type {
   BotRunStatus,
   BotWaitingReason,
   BotWorkerStatus,
-  EnvironmentId,
-  ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";

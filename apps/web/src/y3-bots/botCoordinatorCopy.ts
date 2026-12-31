@@ -1,4 +1,4 @@
-import type { BotCoordinatorReason } from "@t3tools/contracts";
+import type { BotCoordinatorReason } from "@t3tools/contracts/y3Bots";
 import { msg } from "gt-react";
 
 export const botCoordinatorRemedy = {

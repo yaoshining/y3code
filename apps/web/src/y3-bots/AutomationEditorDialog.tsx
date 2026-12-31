@@ -4,8 +4,8 @@ import {
   type BotAutomation,
   type BotDetail,
   type BotOfflinePolicy,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

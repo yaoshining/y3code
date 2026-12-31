@@ -1,8 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import type { BotRecord, BotSummary, ContextMenuItem, EnvironmentId } from "@t3tools/contracts";
+import type { BotRecord, BotSummary } from "@t3tools/contracts/y3Bots";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useSidebarMobile } from "../components/ui/sidebar";
 import { formatEnvironmentQueryError } from "../state/query";

@@ -4,7 +4,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import type { PlatformError } from "effect/PlatformError";
+import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
@@ -182,7 +182,7 @@ const downloadArchive = Effect.fn("CodeyRelease.downloadArchive")(function* (
   );
 });
 
-const isMissing = (error: PlatformError) => error.reason._tag === "NotFound";
+const isMissing = (error: PlatformError.PlatformError) => error.reason._tag === "NotFound";
 
 const activateRelease = Effect.fn("CodeyRelease.activate")(function* (input: {
   readonly installDir: string;
@@ -198,7 +198,7 @@ const activateRelease = Effect.fn("CodeyRelease.activate")(function* (input: {
   const createdDirs: string[] = [];
   const ensureDirectory = Effect.fn("CodeyRelease.ensureInstallDirectory")(function* (
     directory: string,
-  ): Effect.fn.Return<void, PlatformError> {
+  ): Effect.fn.Return<void, PlatformError.PlatformError> {
     if (yield* fs.exists(directory)) return;
     yield* ensureDirectory(path.dirname(directory));
     yield* fs.makeDirectory(directory);

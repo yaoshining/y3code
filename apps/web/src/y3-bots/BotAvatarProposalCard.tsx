@@ -2,11 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import type {
   BotAvatarCandidateId,
   BotAvatarProposal,
-  BotAvatarProposalId,
   BotChatId,
   BotRecord,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { BotAvatarProposalId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { T, useMessages } from "gt-react";

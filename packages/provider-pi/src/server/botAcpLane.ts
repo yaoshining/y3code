@@ -3,11 +3,11 @@ import {
   CodeyStrictPermissionsIsolation,
   CodeyStrictHostIsolation,
   type CodeyBotProtocol,
-  RuntimeMode,
-  McpServerName,
-  type ProviderInstanceId,
-  Y3BotsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botProviderCapabilities";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { McpServerName } from "@t3tools/contracts/agentTools";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { Y3BotsError } from "@t3tools/contracts/y3Bots";
 import { AcpProviderCapabilities, makeAcpAdapter } from "@t3tools/provider-acp/server/adapter";
 import * as AcpRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -330,9 +330,7 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
   yield* Effect.addFinalizer(() =>
     Effect.forEach([...pendingExits], (confirmExit) => confirmExit, { discard: true }),
   );
-  const makeSpawner = (
-    onSpawn: (terminate: Effect.Effect<void, AcpRuntime.AcpProcessGroupTerminationError>) => void,
-  ) => {
+  const makeSpawner = () => {
     const baseSpawner = ChildProcessSpawner.make((command) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -413,7 +411,6 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
             Effect.uninterruptible,
           );
           pendingExits.add(confirmExit);
-          onSpawn(terminate);
           yield* Effect.addFinalizer(() => terminate.pipe(Effect.orDie));
           if (recordProcess !== undefined) {
             forgetProcess = yield* recordProcess(pgid, confirmExit).pipe(
@@ -515,11 +512,7 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
           } satisfies Partial<Parameters<typeof makeAcpAdapter>[0]["flavor"]>)
         : {}),
       makeRuntime: (runtime) => {
-        let terminateProcessGroup: Effect.Effect<void, AcpRuntime.AcpProcessGroupTerminationError> =
-          Effect.void;
-        const fencedSpawner = makeSpawner((terminate) => {
-          terminateProcessGroup = terminate;
-        });
+        const fencedSpawner = makeSpawner();
         return AcpRuntime.make({
           spawn: {
             command: options.executable,
@@ -637,7 +630,6 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fencedSpawner),
           Effect.map((session) => ({
             ...session,
-            terminateProcessGroup,
             loadSession: (...args: Parameters<typeof session.loadSession>) =>
               args[0] === allowedNativeId
                 ? session.loadSession(...args)

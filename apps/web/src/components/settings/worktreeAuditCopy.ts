@@ -2,7 +2,7 @@ import type {
   WorktreeAuditBlockerCode,
   WorktreeAuditRow,
   WorktreeAuditThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeAudit";
 import { msg, type Msg } from "gt-react";
 import type { ComponentProps } from "react";
 import type { Badge } from "../ui/badge";

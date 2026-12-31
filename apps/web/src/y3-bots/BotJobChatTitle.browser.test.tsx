@@ -2,17 +2,17 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   BotChatId,
-  BotId,
-  DEFAULT_CLIENT_SETTINGS,
-  RuntimeRequestId,
   Y3_BOTS_WS_METHODS as methods,
   type BotChat,
   type BotCreateChatInput,
   type BotDetail,
   type BotIndexEvent,
-  type OrchestrationV2Command,
-  type ThreadTitleRegenerationOutcome,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadTitleRegenerationOutcome } from "@t3tools/contracts/threadTitle";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

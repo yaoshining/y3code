@@ -182,6 +182,12 @@ export function PullRequestsScreen(
         environment.connectionState === "connected",
     ),
   );
+  // The header names the projects that refused the search, so an empty list is not "No results".
+  const searchFailed =
+    query !== "" &&
+    connectedTargets.length > 0 &&
+    result.error === null &&
+    result.data.errors.length > 0;
   const { actions, select, busyKey } = usePullRequestListActions(
     connectedTargets.map((target) => target.environmentId),
     result.updateEntry,
@@ -249,7 +255,7 @@ export function PullRequestsScreen(
   });
   const filters = usePullRequestListFilters({
     environments: environments.map((item) => ({
-      id: String(item.environmentId),
+      id: item.environmentId,
       label: item.environmentLabel,
     })),
     environmentId,
@@ -431,7 +437,7 @@ export function PullRequestsScreen(
             <View className="items-center py-12">
               <AppActivityIndicator colorClassName="accent-icon" />
             </View>
-          ) : (
+          ) : searchFailed ? null : (
             <View className="px-8 py-12">
               <EmptyState
                 title={

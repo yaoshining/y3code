@@ -4,19 +4,18 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   AuthOrchestrationOperateScope,
   EnvironmentAuthorizationError,
+} from "@t3tools/contracts/auth";
+import {
   isBotBackingProjectId,
   type BotChat,
   type BotDetail,
-  type BotId,
   type BotJobSessionSummary,
   type BotSummary,
-  type ContextMenuItem,
-  type EnvironmentId,
-  type ProjectId,
-  type ScopedProjectRef,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   botBackingProjectIds,
   canRegenerateBotChatTitle,
@@ -29,7 +28,8 @@ import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, type M } from "gt-react";
 import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
 import { environmentSession, sessionHasScope } from "../state/session";

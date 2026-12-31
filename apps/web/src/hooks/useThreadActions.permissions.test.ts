@@ -1,15 +1,12 @@
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+} from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
@@ -19,6 +16,8 @@ import {
   removeThreadDetailsExpanded,
   setThreadDetailsExpanded,
 } from "../threadDetailsExpandedStore";
+import { useThreadActions } from "./useThreadActions";
+import * as Atom from "effect/reactivity/Atom";
 
 const state = vi.hoisted(() => ({
   serverConfig: { botsEnabled: false, shellThreadFamilies: false },
@@ -245,8 +244,6 @@ vi.mock("./useSettings", () => ({
       confirmThreadUnpin: true,
     }),
 }));
-
-import { useThreadActions } from "./useThreadActions";
 
 function seedThreadPanelState(ref: ScopedThreadRef) {
   useRightPanelStore.getState().show(ref);

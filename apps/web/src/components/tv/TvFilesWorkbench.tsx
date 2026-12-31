@@ -5,12 +5,10 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthFilesystemReadScope,
-  type ProjectId,
-  type ScopedThreadRef,
-  type VcsStatusResult,
-} from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon, GitBranchIcon, RefreshCwIcon } from "lucide-react";
 import { startTransition, useState } from "react";

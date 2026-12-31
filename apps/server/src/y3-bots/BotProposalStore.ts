@@ -3,7 +3,7 @@ import {
   BotCreateProposal,
   BotRolePreset,
   Y3BotsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

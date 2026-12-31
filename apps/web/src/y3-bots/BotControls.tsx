@@ -2,15 +2,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { ServerIcon, ShieldCheckIcon } from "lucide-react";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { useId, useState, type FormEventHandler, type ReactNode } from "react";
-import {
-  RuntimeMode,
-  isRuntimeModeAbove,
-  type BotModelSelection,
-  type BotPermissionCeiling,
-  type EnvironmentId,
-  type ProjectId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { RuntimeMode, isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
+import type { BotModelSelection, BotPermissionCeiling } from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { BotAccessScopeBadge } from "./BotAccessScopeBadge";

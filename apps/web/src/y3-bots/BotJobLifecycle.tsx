@@ -3,8 +3,8 @@ import {
   BotClientRequestId,
   type BotChat,
   type BotJobSessionSummary,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";

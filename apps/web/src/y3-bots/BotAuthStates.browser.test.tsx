@@ -1,17 +1,17 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   BotChatId,
-  BotId,
-  DEFAULT_CLIENT_SETTINGS,
-  ProviderInstanceId,
   Y3_BOTS_WS_METHODS as methods,
   Y3BotsError,
   type BotDetail,
   type BotIndexEvent,
-  type BotProviderCapabilityReason,
   type BotIndexSnapshot,
   type BotSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { BotProviderCapabilityReason } from "@t3tools/contracts/botProviderCapabilities";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";

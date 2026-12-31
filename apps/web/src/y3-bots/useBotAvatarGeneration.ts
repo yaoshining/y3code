@@ -1,13 +1,13 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { botAvatarGenerationFailureReason } from "@t3tools/client-runtime/state/y3Bots";
-import {
-  type BotAvatarGenerationFailureReason,
-  type BotAvatarProposal,
-  type BotChatId,
-  type BotId,
-  type BotImageGenConfig,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type {
+  BotAvatarGenerationFailureReason,
+  BotAvatarProposal,
+  BotChatId,
+  BotImageGenConfig,
+} from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, useMessages } from "gt-react";
 import { useContext, useState } from "react";
 import { toastManager } from "../components/ui/toast";

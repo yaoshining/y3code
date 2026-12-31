@@ -3,9 +3,8 @@ import {
   type BotChat,
   type BotDetail,
   type BotJobSessionSummary,
-  type EnvironmentId,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react";
 import { botChatProjectId, botProjectIds } from "./botProjectScope";
 import { useNonBotProjects } from "./state";

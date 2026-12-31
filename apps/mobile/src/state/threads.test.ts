@@ -3,21 +3,20 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-
 import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { threadOutboxManager } from "./thread-outbox";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
 import {
+  startOpeningEnvironmentThread,
   composerThreadSourceAtom,
   isBotComposerThread,
-  startOpeningEnvironmentThread,
 } from "./threads";
+import * as Atom from "effect/reactivity/Atom";
 
 const loads = vi.hoisted(() => [] as string[]);
 const shellAtom = Atom.make<unknown | null>(null);

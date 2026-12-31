@@ -1,14 +1,16 @@
+import type {
+  BotModelSelection,
+  BotPermissionCeiling,
+  BotRecord,
+  BotRunState,
+} from "@t3tools/contracts/y3Bots";
 import {
-  type BotModelSelection,
-  type BotPermissionCeiling,
-  type BotRecord,
-  type BotRunState,
   CODEY_STRICT_BOT_UPGRADE_REQUIRED,
   BotProviderCapabilityReason,
   evaluateCodeyBotMode,
   supportsCodeyBotHostAccess,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botProviderCapabilities";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { evaluateBotProviderCapability, isExternalBotMcp } from "@t3tools/y3-bots/permissions";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";

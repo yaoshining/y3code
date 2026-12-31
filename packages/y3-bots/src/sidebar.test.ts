@@ -1,17 +1,16 @@
 import {
   BotChatId,
-  BotId,
   BotOccurrenceId,
   BotRunId,
   BotWorkerId,
-  EnvironmentId,
-  ProviderInstanceId,
-  ThreadId,
   type BotChat,
   type BotRecord,
   type BotRunSummary,
   type BotWorker,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 import { botTaskBucket, projectBotSidebar, projectBotTasks } from "./sidebar.ts";
 

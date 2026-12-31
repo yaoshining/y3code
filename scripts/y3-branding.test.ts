@@ -1,6 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- These assertions read static repository files synchronously.
 import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
+import {
+  T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+  t3AcpInstructions,
+  t3CodeOrchestrationSections,
+} from "../packages/provider-core/src/server/orchestrationInstructions.ts";
 
 const source = (path: string) =>
   NodeFS.readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -17,7 +22,6 @@ const consumers = [
   "apps/web/public/manifest.webmanifest",
   "apps/web/src/branding.ts",
   "packages/provider-core/src/server/runtimeInstructions.ts",
-  "packages/provider-core/src/server/orchestrationInstructions.ts",
 ] as const;
 
 describe("Y3 product identity", () => {
@@ -25,6 +29,27 @@ describe("Y3 product identity", () => {
     const contents = source(path);
     expect(contents).toContain("Y3 Code");
     expect(contents).not.toMatch(/\bT3 Code\b/);
+  });
+
+  it("brands emitted orchestration instructions without reviving the upstream display name", () => {
+    const instructions = [
+      t3CodeOrchestrationSections(true, { themeRouting: true, widgetRouting: true }).join("\n"),
+      t3CodeOrchestrationSections(false).join("\n"),
+      ...(["default", "plan"] as const).map((interactionMode) =>
+        t3AcpInstructions({
+          interactionMode,
+          hasT3Mcp: true,
+          hasDeviceTools: true,
+          hasBrowserTools: true,
+          toolExposure: "deferred-proxy",
+        }),
+      ),
+      T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+    ];
+    for (const text of instructions) {
+      expect(text).toContain("Y3 Code");
+      expect(text).not.toMatch(/\bT3 Code\b/);
+    }
   });
 
   it("registers native Windows links with the installed executable", () => {

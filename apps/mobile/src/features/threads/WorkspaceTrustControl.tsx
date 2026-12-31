@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
-  EnvironmentId,
-  ProviderInstanceId,
   ProviderWorkspaceTrust,
   ProviderWorkspaceTrustDecision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent } from "react";
 import { Alert } from "react-native";

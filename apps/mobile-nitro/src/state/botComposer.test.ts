@@ -1,4 +1,5 @@
-import { BotId, ProviderInstanceId } from "@t3tools/contracts";
+import { BotId } from "@t3tools/contracts/botIds";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { captureBotHomeSendAuthorization } from "@t3tools/client-runtime/state/y3Bots";
 import { expect, it } from "vite-plus/test";
 

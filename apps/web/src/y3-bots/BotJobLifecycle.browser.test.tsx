@@ -1,18 +1,12 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { AuthSettingsWriteScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
-  AuthSettingsWriteScope,
-  AuthStandardClientScopes,
   BOT_BACKING_PROJECT_PREFIX,
   BotAutomationId,
   BotChatId,
-  BotId,
   BotOccurrenceId,
   BotRunId,
   BotWorkerId,
-  DEFAULT_CLIENT_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
   Y3BotsError,
   Y3_BOTS_WS_METHODS as methods,
   type BotAutomation,
@@ -31,7 +25,11 @@ import {
   type BotThreadAssignment,
   type BotRunSummary,
   type BotWorker,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import { BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
@@ -39,7 +37,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mSource } from "gt-react";
 import { createAssignedModelMenu } from "./BotThreadAssignmentDialog";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";

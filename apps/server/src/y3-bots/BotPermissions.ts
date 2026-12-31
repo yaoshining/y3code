@@ -2,11 +2,11 @@ import type {
   BotPermissionCeiling,
   BotRecord,
   BotRunConfigSnapshot,
-  ProjectId,
-  RuntimeMode,
-  ThreadToolOverrides,
-} from "@t3tools/contracts";
-import { Y3BotsError } from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { Y3BotsError } from "@t3tools/contracts/y3Bots";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { BOT_PROPOSAL_TOOL_NAMES, effectiveBotPermissions } from "@t3tools/y3-bots/permissions";

@@ -6,7 +6,10 @@ import { BotMcpStdioTransport } from "../mcp/BotMcpStdioTransport.ts";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { detachedAcpGroupExited } from "../process/agentScope.ts";
-import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
@@ -23,42 +26,9 @@ import { renderLocalAvatar } from "./BotAvatarRaster.ts";
 import { type AvatarHarness, VerifiedAvatarHarnesses } from "./BotAvatarGeneration.ts";
 import {
   AuthSessionId,
-  AuthSettingsWriteScope,
-  AuthOrchestrationReadScope,
-  ChatAttachmentId,
-  BotAcceptanceDeliveryId,
-  BotThreadReferenceId,
   EnvironmentId,
-  BotClientRequestId,
-  BotAutomationId,
-  isBotBackingProjectId,
-  ORCHESTRATION_V2_WS_METHODS,
-  WsOrchestrationV2SubscribeShellRpc,
-  AuthOrchestrationOperateScope,
-  AuthTerminalReadScope,
-  type BotIndexEvent,
-  BotDetail,
-  BotHomeJobReport,
-  type OrchestrationV2ShellStreamItem,
-  BotChatId,
-  BotRolePresetId,
-  BotAvatarProposalId,
-  BotAvatarCandidateId,
-  BotCreateProposalId,
-  BotAvatarProposal,
-  BotId,
-  BotMemoryRevisionId,
-  BotOccurrenceId,
-  BotRunId,
-  BotWorkerId,
-  Y3_BOTS_WS_METHODS as rpc,
-  Y3BotsRpcGroup,
-  type Y3BotsError,
   CommandId,
-  DEFAULT_TERMINAL_ID,
   EventId,
-  BotMemoryTopicSlug,
-  McpServerName,
   NodeId,
   RunId,
   MessageId,
@@ -69,18 +39,54 @@ import {
   ScheduledTaskId,
   TurnItemId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationMessageContext,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  AuthSettingsWriteScope,
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthTerminalReadScope,
+} from "@t3tools/contracts/auth";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import {
+  BotAcceptanceDeliveryId,
+  BotThreadReferenceId,
+  BotClientRequestId,
+  BotAutomationId,
+  isBotBackingProjectId,
+  type BotIndexEvent,
+  BotDetail,
+  BotHomeJobReport,
+  BotChatId,
+  BotRolePresetId,
+  BotAvatarCandidateId,
+  BotCreateProposalId,
+  BotAvatarProposal,
+  BotMemoryRevisionId,
+  BotOccurrenceId,
+  BotRunId,
+  BotWorkerId,
+  Y3_BOTS_WS_METHODS as rpc,
+  Y3BotsRpcGroup,
+  type Y3BotsError,
+  BotMemoryTopicSlug,
   type BotMemoryPath,
-  ProviderDriverKind,
-  ProviderInstanceId,
   type BotCreateInput,
   type BotRecord,
   type BotUpsertAutomationInput,
-  type ServerProvider,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { WsOrchestrationV2SubscribeShellRpc, WS_METHODS } from "@t3tools/contracts/rpc";
+import { BotAvatarProposalId, BotId } from "@t3tools/contracts/botIds";
+import { DEFAULT_TERMINAL_ID } from "@t3tools/contracts/terminal";
+import { McpServerName } from "@t3tools/contracts/agentTools";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
@@ -110,11 +116,18 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
-import { HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpServer from "effect/http/HttpServer";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
-import { RpcClient, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as RpcServer from "effect/rpc/RpcServer";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -1371,7 +1384,7 @@ it.effect("upgrades live v9 chat children and preserves their cascade targets", 
       yield* BotStore.migrate();
       expect(
         yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version DESC LIMIT 1`,
-      ).toEqual([{ version: 23 }]);
+      ).toEqual([{ version: 24 }]);
       const plan = yield* sql<{ detail: string }>`EXPLAIN QUERY PLAN
         SELECT status, COALESCE(result_summary, error_message, status) AS summary,
           COALESCE(finished_at, updated_at) AS at FROM y3_bot_runs
@@ -1436,6 +1449,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       yield* sql`DROP TABLE y3_bot_deleted_backing_projects`;
       yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_event`;
       yield* sql`DROP TRIGGER y3_bot_reject_deleted_thread_receipt`;
+      yield* sql`DROP TRIGGER y3_bot_reject_non_drain_receipt`;
       yield* sql`DROP TABLE y3_bot_deleted_threads`;
       yield* sql`DROP TRIGGER y3_bot_reject_tombstone_reuse`;
       yield* sql`DROP TABLE y3_deleted_bots`;
@@ -1486,7 +1500,7 @@ it.effect("migrates an existing Bot database without changing Bot identity", () 
       const bots = yield* getBots;
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql`SELECT version FROM y3_bot_migrations ORDER BY version`).toEqual(
-        Array.from({ length: 23 }, (_, index) => ({ version: index + 1 })),
+        Array.from({ length: 24 }, (_, index) => ({ version: index + 1 })),
       );
       expect((yield* bots.get({ botId: before.bot.id })).bot).toEqual({
         ...before.bot,
@@ -3332,7 +3346,10 @@ it.effect.each(["raised runtime ceiling", "revoked delivery grant"] as const)(
     Effect.gen(function* () {
       const config = yield* makeConfig;
       const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
-      const runtime = harness(config, { adapters: [scripted(0, config.baseDir, turns)] });
+      const runtime = harness(config, {
+        active: true,
+        adapters: [scripted(0, config.baseDir, turns)],
+      });
       yield* Effect.gen(function* () {
         const bots = yield* getBots;
         const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -6069,9 +6086,10 @@ it.effect("deletes only after active Home and Job Chat runs stop and queued mess
       );
       yield* Deferred.await(subscribed);
       yield* EffectWorker.runDaemonWithOptions().pipe(Effect.forkScoped);
-      expect((yield* bots.remove({ botId: bot.id, confirmName: bot.name })).report.status).toBe(
-        "completed",
-      );
+      expect((yield* bots.remove({ botId: bot.id, confirmName: bot.name })).report).toMatchObject({
+        status: "completed",
+        lastError: null,
+      });
       const events = Array.from(yield* Fiber.join(observed), ({ event }) => event);
       const threads = yield* ThreadManagementService.ThreadManagementService;
       for (const chat of chats) {
@@ -7264,6 +7282,7 @@ it.effect(
       const config = yield* makeConfig;
       const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
       const runtime = harness(config, {
+        active: true,
         adapters: [
           scripted(0, config.baseDir, turns, ({ providerTurnId }) =>
             Effect.gen(function* () {
@@ -7984,6 +8003,7 @@ it.live.each(["bot", "job"] as const)("honors Worker checkout safety when deleti
     );
     const closed = new Set<ProviderSessionId>();
     const runtime = harness(config, {
+      active: true,
       adapters: [
         {
           ...adapter,
@@ -9654,6 +9674,9 @@ it.effect("keeps Bot title and tombstone write guards after disabling Bots", () 
           cause: { code: "deleted" },
         });
       }
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DROP TRIGGER y3_bot_reject_non_drain_receipt`;
+      yield* sql`DELETE FROM y3_bot_migrations WHERE version = 24`;
       return { deleted, ordinary, owned, late };
     }).pipe(Effect.provide(harness(config).layer), Effect.scoped);
 
@@ -11592,6 +11615,7 @@ it.effect(
           ),
       };
       const runtime = harness(config, {
+        active: true,
         settings: {
           defaultRuntimeMode: "auto",
           mcpServers: {
@@ -15402,9 +15426,15 @@ it.effect.each([true, false])(
           ),
           Stream.runHead,
         );
-        const removal = yield* bots
-          .remove({ botId: bot.id, confirmName: bot.name })
-          .pipe(Effect.andThen(botThreadWrites(threadId)), Effect.forkScoped);
+        const removal = yield* bots.remove({ botId: bot.id, confirmName: bot.name }).pipe(
+          Effect.tap(({ report }) =>
+            Effect.sync(() =>
+              expect(report).toMatchObject({ status: "completed", lastError: null }),
+            ),
+          ),
+          Effect.andThen(botThreadWrites(threadId)),
+          Effect.forkScoped,
+        );
         const stop = yield* eventSink
           .stream({
             threadId,

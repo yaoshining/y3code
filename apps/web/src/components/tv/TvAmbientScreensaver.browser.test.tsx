@@ -1,18 +1,12 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  MessageId,
-  PlanId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  USAGE_CONTRACT_VERSION,
-  type OrchestrationV2ProjectedTurnItem,
-  RunId,
-  type ScopedThreadRef,
-  type ThreadId,
-  type UsageSummary,
-} from "@t3tools/contracts";
+import { MessageId, PlanId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { USAGE_CONTRACT_VERSION, type UsageSummary } from "@t3tools/contracts/usage";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { makeWindow } from "@t3tools/shared/usageFormat";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useSyncExternalStore } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -141,7 +135,7 @@ vi.mock("~/state/entities", async (importOriginal) => ({
 vi.mock("~/state/session", async (importOriginal) => {
   const original = await importOriginal<typeof import("~/state/session")>();
   const { AsyncResult, Atom } = await import("effect/reactivity");
-  const { AuthDiagnosticsReadScope } = await import("@t3tools/contracts");
+  const { AuthDiagnosticsReadScope } = await import("@t3tools/contracts/auth");
   const session = Atom.make(
     AsyncResult.success({ authenticated: true, scopes: [AuthDiagnosticsReadScope] }),
   );

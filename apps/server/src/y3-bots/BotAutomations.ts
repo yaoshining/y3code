@@ -3,16 +3,11 @@ import {
   BotOccurrenceId,
   BOT_BACKING_PROJECT_PREFIX,
   type BotHomeJobReport,
-  type RuntimeRequestId,
   BotRunId,
-  CommandId,
-  MessageId,
-  type RunId,
   Y3BotsError,
   type BotAutomation,
   type BotAutomationIdInput,
   type BotChatId,
-  type BotId,
   type BotListRunsInput,
   type BotPermissionCeiling,
   type BotRecord,
@@ -21,7 +16,14 @@ import {
   type BotSetAutomationEnabledInput,
   type BotUpsertAutomationInput,
   type BotWaitingReason,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import {
+  type RuntimeRequestId,
+  CommandId,
+  MessageId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { BotId } from "@t3tools/contracts/botIds";
 import { truncate } from "@t3tools/shared/String";
 import {
   admitBotTrigger,

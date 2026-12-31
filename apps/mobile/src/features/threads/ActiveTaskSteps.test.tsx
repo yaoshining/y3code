@@ -1,5 +1,5 @@
 import { deriveThreadActiveSteps } from "@t3tools/client-runtime/state/orchestration-v2-projection";
-import { NodeId, PlanId, RunId, ThreadId } from "@t3tools/contracts";
+import { NodeId, PlanId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import { act, type CSSProperties, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";

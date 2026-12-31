@@ -1,4 +1,5 @@
-import type { BotModelSelection, ServerProvider } from "@t3tools/contracts";
+import type { BotModelSelection } from "@t3tools/contracts/y3Bots";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 export function botModelLabel(
   slug: string,

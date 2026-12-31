@@ -1,4 +1,5 @@
-import type { BotAvatar, ProjectIconOverride } from "@t3tools/contracts";
+import type { BotAvatar } from "@t3tools/contracts/y3Bots";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { useGT } from "gt-react";
 import { useState, type ReactNode } from "react";
 import {

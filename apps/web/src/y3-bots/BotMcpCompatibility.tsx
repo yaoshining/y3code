@@ -1,13 +1,13 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { botMcpIssues } from "@t3tools/client-runtime/state/y3Bots";
-import {
-  type BotCheckMcpCompatibilityInput,
-  type BotMcpCompatibilityReason,
-  type BotMcpServerCompatibility,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type {
+  BotCheckMcpCompatibilityInput,
+  BotMcpCompatibilityReason,
+  BotMcpServerCompatibility,
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { BOT_PROPOSAL_TOOL_NAMES } from "@t3tools/y3-bots/permissions";
-import type { Cause } from "effect/Cause";
+import type * as Cause from "effect/Cause";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { Button } from "../components/ui/button";
@@ -63,7 +63,7 @@ export function useBotMcpCompatibility(
     issues: readonly BotMcpServerCompatibility[];
   } | null>(null);
   const recordRejection = useStableCallback(
-    (cause: Cause<unknown>, submittedKey: string, submittedResult: typeof result) => {
+    (cause: Cause.Cause<unknown>, submittedKey: string, submittedResult: typeof result) => {
       const issues = botMcpIssues(cause);
       if (!issues.length) return false;
       if (submittedKey === key) setRejection({ key, submittedResult, issues });
@@ -124,7 +124,7 @@ export function useBotMcpCompatibility(
     blocked,
     rejection: rejection?.key === key && !recovered ? rejection.issues : [],
     clearRejection: () => setRejection(null),
-    showRejection: (cause: Cause<unknown>) => recordRejection(cause, key, result),
+    showRejection: (cause: Cause.Cause<unknown>) => recordRejection(cause, key, result),
     refresh: () => {
       refresh();
       if (builtinTarget !== null) refreshBuiltin();

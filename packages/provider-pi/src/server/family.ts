@@ -1,4 +1,4 @@
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type { CodeySettings } from "../settings.ts";
 

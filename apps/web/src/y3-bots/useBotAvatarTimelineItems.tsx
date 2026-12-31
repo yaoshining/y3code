@@ -1,11 +1,7 @@
-import type {
-  BotChatId,
-  BotId,
-  BotThreadAssignment,
-  EnvironmentId,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { BotChatId, BotThreadAssignment } from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ExtraTimelineItem } from "../components/chat/MessagesTimeline.logic";
 import { useEnvironmentQueryData, useEnvironmentQueryRefresh } from "../state/query";
 import { BotAvatarProposalCard } from "./BotAvatarProposalCard";

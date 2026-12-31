@@ -1,30 +1,26 @@
+/** Sets an existing thread's pick on the thread, so any next turn runs on it. */
+import * as Dialog from "../components/ui/Dialog";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ModelSelection,
-  type ThreadId,
-} from "@t3tools/contracts";
-
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import * as Dialog from "../components/ui/Dialog";
 import { type M, msg } from "gt-react-native";
 import { appAtomRegistry } from "./atom-registry";
 import { activeComposerDraftKey, getQueuedRunEdit, isQueuedRunEditSaving } from "./queued-run-edit";
 import { readEnvironmentScope } from "./session";
-import { composerThreadSourceAtom, threadEnvironment } from "./threads";
+import { threadEnvironment, composerThreadSourceAtom } from "./threads";
 import {
   releaseComposerDraftModelSelection,
   updateComposerDraftSettings,
 } from "./use-composer-drafts";
+import { hasBotExecutionAuthority } from "@t3tools/client-runtime/state/composer-dispatch";
 
-/** Sets an existing thread's pick on the thread, so any next turn runs on it. */
 export function selectThreadModel(
   ref: {
     readonly environmentId: EnvironmentId;

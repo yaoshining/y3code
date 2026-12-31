@@ -2,19 +2,18 @@ import {
   BotHomeJobReport,
   Y3BotsError,
   type BotChatId,
-  type BotId,
   type BotRunId,
   type BotRecord,
-  CommandId,
-  MessageId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { BotId } from "@t3tools/contracts/botIds";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EffectOutboxV2 } from "../orchestration-v2/EffectOutbox.ts";
 
 export const retireJobResponses = Effect.fn("BotJobStore.retireJobResponses")(

@@ -11,13 +11,13 @@ import {
   type BotDetail,
   type BotThreadBlockingReason,
   type BotThreadAssignment,
-  type ContextMenuItem,
-  type ProjectId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, msg, useMessages, Var } from "gt-react";
 import { useContext, useState } from "react";
 import { DialogWindow } from "../components/DialogWindow";

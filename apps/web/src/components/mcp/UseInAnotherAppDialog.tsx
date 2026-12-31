@@ -1,3 +1,4 @@
+import * as Result from "effect/Result";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   managedCapabilityDenial,
@@ -7,17 +8,14 @@ import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
   AuthAccessWriteScope,
   AuthMcpClientAccess,
-  type EnvironmentId,
   mcpClientScopes,
   sessionGrantsScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import * as Result from "effect/Result";
 import { type M, msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useState } from "react";
-
-import { refreshY3ConnectState, useY3ConnectState } from "~/state/desktopY3Connect";
 import { isElectron } from "~/env";
 import {
   namedClipboardTarget,
@@ -48,6 +46,7 @@ import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } fro
 import { resolveMcpGate } from "./mcpGate";
 import { MCP_APPS, type McpApp, mcpHandoffAction, OTHER_MCP_APP_STEPS } from "./mcpApps";
 import { closeUseInAnotherApp } from "./useInAnotherAppDialogStore";
+import { refreshY3ConnectState, useY3ConnectState } from "~/state/desktopY3Connect";
 
 export function UseInAnotherAppDialog({ requested }: { readonly requested: EnvironmentId | null }) {
   const { environment, label } = useAccessEnvironment(requested);

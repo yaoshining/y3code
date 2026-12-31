@@ -1,8 +1,7 @@
-import { EnvironmentId } from "@t3tools/contracts";
-import type { Y3ConnectState } from "@t3tools/contracts/y3Connect";
 import { describe, expect, it } from "vite-plus/test";
-
 import { resolveMcpGate } from "./mcpGate";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { Y3ConnectState } from "@t3tools/contracts/y3Connect";
 
 const environmentId = EnvironmentId.make("local");
 const state = {

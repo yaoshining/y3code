@@ -9,8 +9,8 @@ import {
   type BotRun,
   type BotRunAutomationNowInput,
   type BotRunStatus,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
 import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";

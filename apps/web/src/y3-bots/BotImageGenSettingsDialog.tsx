@@ -5,8 +5,8 @@ import type {
   BotAvatarGenerationFailureReason,
   BotImageGenConfigView,
   BotSaveImageGenConfigInput,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/y3Bots";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { Alert, AlertDescription } from "../components/ui/alert";

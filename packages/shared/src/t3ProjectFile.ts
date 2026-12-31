@@ -1,19 +1,19 @@
-import * as Effect from "effect/Effect";
-import type { PlatformError } from "effect/PlatformError";
+/** A present but unreadable project config must not silently activate legacy commands. */
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-
+import * as Effect from "effect/Effect";
 import {
   T3ProjectFile,
-  T3_PROJECT_FILE_NAMES,
   T3_PROJECT_FILE_SCHEMA_URL,
-} from "@t3tools/contracts";
-
+  T3_PROJECT_FILE_NAMES,
+} from "@t3tools/contracts/t3ProjectFile";
 import { fromLenientJson } from "./schemaJson.ts";
+import type * as PlatformError from "effect/PlatformError";
 
-/** A present but unreadable project config must not silently activate legacy commands. */
 export const readProjectConfigText = Effect.fn("ProjectConfig.readText")(function* <R>(
-  read: (name: (typeof T3_PROJECT_FILE_NAMES)[number]) => Effect.Effect<string, PlatformError, R>,
+  read: (
+    name: (typeof T3_PROJECT_FILE_NAMES)[number],
+  ) => Effect.Effect<string, PlatformError.PlatformError, R>,
 ) {
   for (const name of T3_PROJECT_FILE_NAMES) {
     const result = yield* read(name).pipe(Effect.result);
