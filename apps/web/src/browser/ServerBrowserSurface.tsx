@@ -982,7 +982,11 @@ export function ServerBrowserSurface(props: {
           controlPosition === "bottom" ? "order-last border-t" : "border-b",
         )}
       >
-        <span role="status" className="text-xs text-muted-foreground">
+        {/* Match the control button's height so a reconnect cannot grow the canvas and raise its cap. */}
+        <span
+          role="status"
+          className="flex min-h-7 items-center text-xs text-muted-foreground sm:min-h-6"
+        >
           {previewStreamControlLabel(control, resolve)}
         </span>
         {control?.canOperate ? (
