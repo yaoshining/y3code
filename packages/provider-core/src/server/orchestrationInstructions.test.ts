@@ -169,6 +169,8 @@ describe("T3 device instructions", () => {
     });
     assert.equal(stripT3PromptInstructions(`Continue.${fullRuntimeBlock}`), "Continue.");
     assert.equal(stripT3PromptInstructions(`Continue.\n${fullRuntimeBlock}`), "Continue.");
+    const legacyRuntimeBlock = fullRuntimeBlock.replace("running in Y3 Code", "running in T3 Code");
+    assert.equal(stripT3PromptInstructions(`Continue.\n${legacyRuntimeBlock}`), "Continue.");
     const quotedRuntimeBlock = `${fullRuntimeBlock}\nWhy is this in my prompt?`;
     assert.equal(stripT3PromptInstructions(quotedRuntimeBlock), quotedRuntimeBlock);
     const quotedWithFeedback = `Please explain this output: ${buildRuntimeInstructions({

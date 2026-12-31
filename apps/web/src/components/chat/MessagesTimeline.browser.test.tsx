@@ -2391,39 +2391,42 @@ describe("MessagesTimeline thread find", () => {
       visibleTurnItems: entries,
       optimisticMessages: [],
     });
-    const threadKey = "environment-local:thread-auto-gap-down";
-    const rememberedRowId = timelineEntries[2]!.id;
-    const gapRowId = timelineEntries[12]!.id;
-    rememberTimelinePosition(
-      threadKey,
-      { rowId: rememberedRowId, offsetWithinRow: 0, scrollOffset: 0, atEnd: false },
-      false,
-    );
+    const base = baseProps();
+    const onIsAtEndChange = vi.fn();
     const onLoadGap = vi.fn(async () => {});
-    const listRef = createRef<LegendListRef | null>();
-    await using screen = await renderElement(
+    const firstVisibleRowId = timelineEntries[2]!.id;
+    const gapRowId = timelineEntries[12]!.id;
+    const timeline = (showGap: boolean) => (
       <div style={{ height: 480, width: 720 }}>
         <MessagesTimeline
-          {...baseProps()}
-          listRef={listRef}
-          routeThreadKey={threadKey}
+          {...base}
+          routeThreadKey="environment-local:thread-auto-gap-down"
           liveFollowEnabled={false}
+          onIsAtEndChange={onIsAtEndChange}
           timelineEntries={timelineEntries}
           historyControls={{
             hasMoreHistory: false,
             loading: false,
             error: null,
             onLoadEarlier: () => {},
-            gaps: [{ seamItemId: "gap-scroll-12", ordinal: 112 }],
+            gaps: showGap ? [{ seamItemId: "gap-scroll-12", ordinal: 112 }] : [],
             onLoadGap,
           }}
         />
-      </div>,
+      </div>
     );
+    // Start on a laid-out list without a position restore, and put the reader above the gap.
+    await using screen = await renderElement(timeline(false));
+    await vi.waitFor(() => expect(onIsAtEndChange).toHaveBeenLastCalledWith(true));
+    await act(async () => {
+      await base.listRef.current!.scrollToIndex({ index: 2, animated: false, viewPosition: 0 });
+    });
+    await screen.rerender(timeline(true));
     const { scroller, gapOffset } = await vi.waitFor(() => {
       const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
-      const row = screen.container.querySelector(`[data-timeline-row-id="${rememberedRowId}"]`);
-      const measuredGapOffset = listRef.current?.getState().positionByKey(gapRowId);
+      const row = screen.container.querySelector(`[data-timeline-row-id="${firstVisibleRowId}"]`);
+      const measuredGapOffset = base.listRef.current?.getState().positionByKey(gapRowId);
+      expect(onIsAtEndChange).toHaveBeenLastCalledWith(false);
       expect(node).not.toBeNull();
       expect(row).not.toBeNull();
       expect(
@@ -2437,11 +2440,9 @@ describe("MessagesTimeline thread find", () => {
     // Scroll once into the prefetch range before the gap seam and assert it triggers without reaching it.
     const targetTop = Math.max(scroller.scrollTop + 40, gapOffset - scroller.clientHeight - 200);
     expect(targetTop + scroller.clientHeight).toBeLessThan(gapOffset);
-    // Wheel input hands the position to the reader if the restored row is still settling.
     await act(() => {
-      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: targetTop - scroller.scrollTop }));
-    });
-    await act(() => {
+      // Sample the old offset in the same layout as the downward scroll.
+      scroller.dispatchEvent(new Event("scroll"));
       scroller.scrollTop = targetTop;
       scroller.dispatchEvent(new Event("scroll"));
     });
