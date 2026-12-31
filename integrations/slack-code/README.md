@@ -14,7 +14,15 @@ An opt-in Node library, separate from the Y3 Code workspace and Bots. It wires n
   "appId": "Asynthetic",
   "botUserId": "Ubot",
   "origins": [{ "channelId": "Gprivate", "operatorIds": ["Uoperator"], "targetAliases": ["dev"] }],
-  "targets": [{ "alias": "dev", "connectorId": "my-connector", "homeEnvironmentId": "home", "environmentId": "peer", "projectId": "project" }]
+  "targets": [
+    {
+      "alias": "dev",
+      "connectorId": "my-connector",
+      "homeEnvironmentId": "home",
+      "environmentId": "peer",
+      "projectId": "project"
+    }
+  ]
 }
 ```
 
