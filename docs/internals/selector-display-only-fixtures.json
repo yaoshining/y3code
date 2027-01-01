@@ -1,0 +1,246 @@
+{
+  "description": "Inert local display-only review fixtures. All contexts and events are fictional. No Slack/Y3 client, credentials, network, process, or external side effects.",
+  "invariants": {
+    "externalCalls": 0,
+    "channelCreations": 0,
+    "taskExecutions": 0,
+    "approvals": 0,
+    "artifactDisclosures": 0
+  },
+  "cases": [
+    {
+      "id": "selector-created-private-native",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": true,
+        "botMember": true,
+        "grant": true,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "finish"
+      ],
+      "expected": {
+        "display": [
+          "processing",
+          "closed"
+        ],
+        "completionNotices": 1
+      }
+    },
+    {
+      "id": "selector-existing-native-duplicate",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": true,
+        "botMember": true,
+        "grant": true,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "begin",
+        "finish",
+        "finish"
+      ],
+      "expected": {
+        "display": [
+          "processing",
+          "closed"
+        ],
+        "completionNotices": 1
+      }
+    },
+    {
+      "id": "ordinary-channel",
+      "context": {
+        "private": true,
+        "native": false,
+        "owner": true,
+        "botMember": true,
+        "grant": true,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "finish"
+      ],
+      "expected": {
+        "display": [],
+        "completionNotices": 0
+      }
+    },
+    {
+      "id": "public-channel",
+      "context": {
+        "private": false,
+        "native": true,
+        "owner": true,
+        "botMember": true,
+        "grant": true,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "finish"
+      ],
+      "expected": {
+        "display": [],
+        "completionNotices": 0
+      }
+    },
+    {
+      "id": "non-owner",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": false,
+        "botMember": true,
+        "grant": true,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "finish"
+      ],
+      "expected": {
+        "display": [],
+        "completionNotices": 0
+      }
+    },
+    {
+      "id": "unknown-bot-membership",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": true,
+        "botMember": false,
+        "grant": true,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "finish"
+      ],
+      "expected": {
+        "display": [],
+        "completionNotices": 0
+      }
+    },
+    {
+      "id": "arbitrary-task-not-fixture",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": true,
+        "botMember": true,
+        "grant": true,
+        "fixture": false,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "finish"
+      ],
+      "expected": {
+        "display": [],
+        "completionNotices": 0
+      }
+    },
+    {
+      "id": "stale-context",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": true,
+        "botMember": true,
+        "grant": true,
+        "fixture": true,
+        "current": false
+      },
+      "sequence": [
+        "begin",
+        "finish"
+      ],
+      "expected": {
+        "display": [],
+        "completionNotices": 0
+      }
+    },
+    {
+      "id": "stop-fences-completion",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": true,
+        "botMember": true,
+        "grant": true,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "stop",
+        "finish"
+      ],
+      "expected": {
+        "display": [
+          "processing"
+        ],
+        "completionNotices": 0
+      }
+    },
+    {
+      "id": "revoke-fences-completion",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": true,
+        "botMember": true,
+        "grant": true,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "revoke",
+        "finish"
+      ],
+      "expected": {
+        "display": [
+          "processing"
+        ],
+        "completionNotices": 0
+      }
+    },
+    {
+      "id": "no-grant",
+      "context": {
+        "private": true,
+        "native": true,
+        "owner": true,
+        "botMember": true,
+        "grant": false,
+        "fixture": true,
+        "current": true
+      },
+      "sequence": [
+        "begin",
+        "finish"
+      ],
+      "expected": {
+        "display": [],
+        "completionNotices": 0
+      }
+    }
+  ]
+}
