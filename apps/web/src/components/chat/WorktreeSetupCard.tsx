@@ -378,6 +378,15 @@ export function WorktreeSetupCard({
         </div>
       )}
 
+      {snapshot.phase === "done" ? (
+        <p className="mt-1 ml-8 text-xs text-muted-foreground">
+          <T>
+            Workspace preparation is complete. This step does not verify which tools the agent can
+            use.
+          </T>
+        </p>
+      ) : null}
+
       {snapshot.phase === "failed" && snapshot.error ? (
         <p className="mt-1 ml-8 text-xs text-muted-foreground">{snapshot.error}</p>
       ) : null}
