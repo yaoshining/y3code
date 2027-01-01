@@ -7,6 +7,8 @@
 <p align="center">One workspace for the coding agents you already use.</p>
 
 <p align="center">
+  <a href="https://github.com/yaoshining/y3code/releases/latest">Download the stable release</a> ·
+  <a href="#install-y3-code">Installation notes</a> ·
   <a href="#run-from-source">Run from source</a> ·
   <a href="#connect-an-agent">Connect an agent</a> ·
   <a href="./docs/README.md">Upstream documentation</a>
@@ -16,6 +18,15 @@
 
 Y3 Code brings coding-agent conversations, project files, and Git work into one workspace. Use the agent and account you already have. Y3 Code is not a model provider and does not require Codey or any other specific agent.
 
+## Install Y3 Code
+
+Choose the installer for your device under **Assets** on the [latest stable release](https://github.com/yaoshining/y3code/releases/latest). Check the download against `SHA256SUMS` from the same release.
+
+- **Desktop** — macOS DMG (Apple silicon or Intel), Windows EXE (Arm64 or x64), or Linux AppImage or DEB (Arm64 or x64). macOS builds use ad-hoc signing and have no Apple notarization. Windows installers use a project self-signed certificate.
+- **Mobile** — Android APK signed with the project's dedicated release key. Android prevents an in-place upgrade from an older debug APK because its signature differs. Before removing the debug app, back up the configuration you can export and make sure you can pair with your server again.
+
+See the [installation and signing migration notes](./docs/operations/y3-release.md#安装与签名迁移) for details and the [website download catalog source](https://github.com/yaoshining/y3code-website/blob/main/public/version.json) for published package metadata.
+
 ## What you can do
 
 - **Work with multiple agents.** Use Codex, Claude Code, and other supported providers, or add a local agent that speaks the Agent Client Protocol (ACP).
@@ -23,8 +34,6 @@ Y3 Code brings coding-agent conversations, project files, and Git work into one 
 - **Pick up work from another machine.** The server runs agents where the repository lives. The desktop or web client connects to that environment.
 
 ## Run from source
-
-This repository is currently source-first. Official T3 Code downloads, package-manager commands, and mobile apps are **not** Y3 Code releases.
 
 Install [Vite+](https://viteplus.dev/guide/) (the `vp` command), then:
 
