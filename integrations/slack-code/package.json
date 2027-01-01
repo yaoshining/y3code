@@ -1,0 +1,14 @@
+{
+  "name": "@y3code/slack-code-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.js",
+  "scripts": {
+    "test": "node --test",
+    "smoke": "node bin/smoke.js"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

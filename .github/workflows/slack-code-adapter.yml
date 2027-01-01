@@ -1,0 +1,36 @@
+name: Slack Code adapter
+
+on:
+  pull_request:
+    paths:
+      - integrations/slack-code/**
+      - docs/internals/slack-code-adapter-contract.md
+      - .github/workflows/slack-code-adapter.yml
+  push:
+    branches:
+      - main
+    paths:
+      - integrations/slack-code/**
+      - docs/internals/slack-code-adapter-contract.md
+      - .github/workflows/slack-code-adapter.yml
+
+permissions:
+  contents: read
+
+jobs:
+  mock:
+    name: Isolated mock tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: integrations/slack-code
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: integrations/slack-code
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "26.15.1"
+      - run: node --test
