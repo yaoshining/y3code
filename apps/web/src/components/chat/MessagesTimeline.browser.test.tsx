@@ -306,6 +306,32 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
 const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 
+it.each(["running", "done", "failed", "cancelled"] as const)(
+  "only shows the tool availability note for completed worktree setup (phase: %s)",
+  async (phase) => {
+    await using screen = await renderTimeline([message("Prepare the workspace")], {
+      worktreeSetup: {
+        threadId: ThreadId.make("thread-setup-note"),
+        phase,
+        startedAt: CREATED_AT,
+        endedAt: phase === "running" ? null : CREATED_AT,
+        branch: null,
+        baseRef: null,
+        worktreePath: null,
+        setupScript: null,
+        stages: [],
+        error: null,
+        sequence: 1,
+      },
+    });
+    const setup = screen.getByRole("region", { name: "Worktree setup" });
+    await expect.element(setup).toHaveAttribute("data-worktree-setup-phase", phase);
+    const note = setup.getByText("This step does not verify which tools the agent can use.");
+    if (phase === "done") await expect.element(note).toBeVisible();
+    else await expect.element(note).not.toBeInTheDocument();
+  },
+);
+
 it("opens Edit on the first destination prompt and only offers a conversation rewind", async () => {
   const props = baseProps();
   const runs = ["failed", "destination", "later"].map((id) => RunId.make(id));
