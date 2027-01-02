@@ -87,17 +87,33 @@ function fixture() {
   type TaskIntent = Parameters<typeof ownerTaskConfirmationMessage>[1];
   const signTask = (intent: TaskIntent) => {
     const sign = (purpose: "task-possession" | "task-confirmation", key: NodeCrypto.KeyObject) =>
-      NodeCrypto.sign(null, Buffer.from(JSON.stringify([
-        protocol, purpose, intent.serverId, intent.scopeDigest, intent.credentialId,
-        intent.sessionDigest, intent.taskDigest, intent.nonce, intent.expiresAt,
-      ])), key).toString("base64url");
+      NodeCrypto.sign(
+        null,
+        Buffer.from(
+          JSON.stringify([
+            protocol,
+            purpose,
+            intent.serverId,
+            intent.scopeDigest,
+            intent.credentialId,
+            intent.sessionDigest,
+            intent.taskDigest,
+            intent.nonce,
+            intent.expiresAt,
+          ]),
+        ),
+        key,
+      ).toString("base64url");
     return {
       possessionProof: sign("task-possession", owner.privateKey),
       confirmationProof: sign("task-confirmation", interactionKey.privateKey),
     };
   };
   const interaction = {
-    confirmTask: vi.fn(async (intent: TaskIntent): Promise<ReturnType<typeof signTask> | undefined> => signTask(intent)),
+    confirmTask: vi.fn(
+      async (intent: TaskIntent): Promise<ReturnType<typeof signTask> | undefined> =>
+        signTask(intent),
+    ),
     enroll: vi.fn(
       async (
         intent: Parameters<typeof signEnrollment>[0],
@@ -174,14 +190,22 @@ describe("isolated owner authentication", () => {
       ...f.deployment,
       interaction: { enroll: f.interaction.enroll, revoke: f.interaction.revoke },
     });
-    await expect(oldAuth.recordTaskConfirmation(request)).rejects.toMatchObject({ code: "not-configured" });
-    await expect(f.auth.recordTaskConfirmation({ ...request, scopeDigest: digest("other workspace") })).rejects.toMatchObject({ code: "wrong-binding" });
+    await expect(oldAuth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "not-configured",
+    });
+    await expect(
+      f.auth.recordTaskConfirmation({ ...request, scopeDigest: digest("other workspace") }),
+    ).rejects.toMatchObject({ code: "wrong-binding" });
     f.interaction.confirmTask.mockResolvedValueOnce(undefined);
-    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({ code: "confirmation-required" });
+    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "confirmation-required",
+    });
     f.interaction.confirmTask.mockImplementationOnce(async (intent) =>
       f.signTask({ ...intent, taskDigest: digest("different task") }),
     );
-    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({ code: "invalid-proof" });
+    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "invalid-proof",
+    });
     expect(await f.audit()).not.toContain("task-confirmation-recorded");
   });
 
@@ -193,7 +217,9 @@ describe("isolated owner authentication", () => {
     const signed = f.signTask(f.interaction.confirmTask.mock.calls[0]![0]);
     const next = { ...request, taskDigest: digest("next task") };
     f.interaction.confirmTask.mockResolvedValueOnce(signed);
-    await expect(f.auth.recordTaskConfirmation(next)).rejects.toMatchObject({ code: "invalid-proof" });
+    await expect(f.auth.recordTaskConfirmation(next)).rejects.toMatchObject({
+      code: "invalid-proof",
+    });
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
     try {
       f.interaction.confirmTask.mockImplementationOnce(async (intent) => {
@@ -211,7 +237,9 @@ describe("isolated owner authentication", () => {
     const request = { ...f.request, sessionDigest: digest("session"), taskDigest: digest("task") };
     await f.auth.enroll();
     await f.auth.issueChallenge(f.request);
-    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({ code: "challenge-unavailable" });
+    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "challenge-unavailable",
+    });
     await f.auth.revoke();
     await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({ code: "revoked" });
     expect(f.interaction.confirmTask).not.toHaveBeenCalled();
