@@ -326,9 +326,17 @@ it.each(["running", "done", "failed", "cancelled"] as const)(
     });
     const setup = screen.getByRole("region", { name: "Worktree setup" });
     await expect.element(setup).toHaveAttribute("data-worktree-setup-phase", phase);
-    const note = setup.getByText("This step does not verify which tools the agent can use.");
-    if (phase === "done") await expect.element(note).toBeVisible();
-    else await expect.element(note).not.toBeInTheDocument();
+    const note = setup.getByTestId("worktree-tool-availability-note");
+    if (phase === "done") {
+      await expect.element(note).toBeVisible();
+      await expect
+        .element(note)
+        .toHaveTextContent(
+          "Workspace preparation is complete. This step does not verify which tools the agent can use.",
+        );
+    } else {
+      await expect.element(note).not.toBeInTheDocument();
+    }
   },
 );
 
