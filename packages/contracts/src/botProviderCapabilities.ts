@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
 import { RuntimeMode } from "./providerPolicy.ts";
+import {
+  CodeyStrictWritableIsolation,
+  CodeyStrictPermissionsIsolation,
+} from "./codeyStrictExecution.ts";
+
+export { CodeyStrictWritableIsolation, CodeyStrictPermissionsIsolation };
 
 export const BotProviderAuthState = Schema.Literals([
   "authenticated",
@@ -8,22 +14,6 @@ export const BotProviderAuthState = Schema.Literals([
   "unknown",
 ]);
 export type BotProviderAuthState = typeof BotProviderAuthState.Type;
-
-export const CodeyStrictWritableIsolation = Schema.Struct({
-  protocolVersion: Schema.Literal(2),
-  sandbox: Schema.Literal("workspace-write"),
-  backend: Schema.Literal("darwin-seatbelt"),
-  approval: Schema.Literal("acp_request_permission_once"),
-  approvalTools: Schema.Tuple([
-    Schema.Literal("edit"),
-    Schema.Literal("write"),
-    Schema.Literal("bash"),
-    Schema.Literal("mcp"),
-  ]),
-  mcpIsolation: Schema.Literal("gateway_only"),
-  skillsIsolation: Schema.Literal("allowlist_only"),
-  workerNetwork: Schema.Literal("deny"),
-});
 
 export const BotStrictWritableCapability = CodeyStrictWritableIsolation.mapFields((fields) => ({
   ...fields,
@@ -76,13 +66,6 @@ export function supportsCodeyBotHostAccess(
     host.reasons.length === 0
   );
 }
-
-export const CodeyStrictPermissionsIsolation = CodeyStrictWritableIsolation.mapFields((fields) => ({
-  ...fields,
-  protocolVersion: Schema.Literal(3),
-  approval: Schema.Literal("bounded_permission_modes"),
-  permissionSemantics: Schema.Literal("workspace_bound"),
-}));
 
 export const BotStrictPermissionsCapability = CodeyStrictPermissionsIsolation.mapFields(
   (fields) => ({
