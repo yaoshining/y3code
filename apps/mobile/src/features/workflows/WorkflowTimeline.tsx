@@ -1,4 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
+  workflowAgentStepsNeedingInput,
   workflowAgentSummary,
   isOwnWorkflowAnswer,
   workflowAnswer,
@@ -11,9 +13,11 @@ import {
   type WorkflowFeedRow,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react-native";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import Svg, { Circle, Path } from "react-native-svg";
@@ -22,6 +26,7 @@ import { useResolveClassNames } from "uniwind";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { cn } from "../../lib/cn";
+import { environmentThreadShells } from "../../state/threads";
 
 type StepTone = "working" | "input" | "quiet" | "done" | "failed" | "ended";
 
@@ -289,6 +294,7 @@ const styles = StyleSheet.create({
  * A tap opens the step. A question is answered right under the step that asks it.
  */
 export function WorkflowTimeline(props: {
+  readonly environmentId: EnvironmentId;
   readonly rows: ReadonlyArray<WorkflowFeedRow>;
   readonly node: WorkflowRunNode;
   /** This device's session on the run's environment: an answer it gave reads as yours. */
@@ -309,8 +315,22 @@ export function WorkflowTimeline(props: {
   const m = useMessages();
   const locale = useFormattingLocale();
   const palette = usePalette();
+  const needsYou = () => gt({ context: "workflow run status: it waits on a person" })`Needs you`;
+  const { rows, environmentId } = props;
+  const waitingAgentSteps = useAtomValue(
+    useMemo(
+      () =>
+        Atom.make((get) =>
+          workflowAgentStepsNeedingInput(rows, environmentId, (ref) =>
+            get(environmentThreadShells.quietThreadShellAtom(ref)),
+          ),
+        ),
+      [rows, environmentId],
+    ),
+  );
   const asks = (beat: WorkflowBeat) =>
-    beat.status === "running" && (beat.kind === "ask" || props.question(beat) !== null);
+    beat.status === "running" &&
+    (beat.kind === "ask" || props.question(beat) !== null || waitingAgentSteps.has(beat.name));
 
   const toneOf = (beat: WorkflowBeat): StepTone =>
     beat.status === "failed"
@@ -324,10 +344,8 @@ export function WorkflowTimeline(props: {
           : "done";
   const verbOf = (beat: WorkflowBeat): string | null => {
     if (beat.status !== "running") return null;
-    if (asks(beat))
-      return props.question(beat) === null
-        ? null
-        : gt({ context: "workflow run status: it waits on a person" })`Needs you`;
+    if (waitingAgentSteps.has(beat.name)) return needsYou();
+    if (asks(beat)) return props.question(beat) === null ? null : needsYou();
     switch (beat.kind) {
       case "agent":
         return gt`working`;
@@ -465,6 +483,7 @@ export function WorkflowTimeline(props: {
           beat.kind !== "wait" &&
           beat.kind !== "queue",
       );
+      const agentNeedsInput = row.beats.some((beat) => waitingAgentSteps.has(beat.name));
       const startMs = Math.min(...row.beats.map((beat) => beat.startMs));
       const endMs = Math.max(...row.beats.map((beat) => beat.endMs));
       items.push({
@@ -488,7 +507,10 @@ export function WorkflowTimeline(props: {
               palette={palette}
               name={gt`${{ count: row.beats.length }} in parallel`}
               aside={null}
-              verb={working ? gt`${{ count: running }} running` : null}
+              verb={
+                agentNeedsInput ? needsYou() : working ? gt`${{ count: running }} running` : null
+              }
+              verbTone={agentNeedsInput ? "input" : "working"}
               time={running > 0 ? null : workflowStepTime(endMs - startMs, m, locale)}
             />
             <BranchOut palette={palette} />

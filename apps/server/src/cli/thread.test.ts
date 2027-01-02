@@ -245,7 +245,7 @@ it.effect("list --json lists every pull request linked to a thread, not the 5-en
   ),
 );
 
-it.effect("list shows that a thread is waiting for an answer, not only that it is running", () =>
+it.effect("list and show display pending input without dispatching a thread action", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -282,13 +282,9 @@ it.effect("list shows that a thread is waiting for an answer, not only that it i
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
     };
-    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
-      "list",
-      "--project",
-      projectId,
-      "--base-dir",
-      baseDir,
-    ]).pipe(
+    const { waitingForInput: _waitingForInput, ...legacy } = asking;
+    const run = Command.runWith(threadCommand, { version: "0.0.0" });
+    yield* run(["list", "--project", projectId, "--base-dir", baseDir]).pipe(
       provideToolSession((tool) => {
         if (tool === "t3_project_list")
           return Effect.succeed({
@@ -302,18 +298,56 @@ it.effect("list shows that a thread is waiting for an answer, not only that it i
             structuredContent: {
               projectId,
               currentThreadId: null,
-              threads: [asking],
+              threads: [asking, { ...legacy, threadId: "legacy" }],
               nextCursor: null,
-              total: 1,
+              total: 2,
             },
           });
         return Effect.die(`unexpected ${tool} call`);
       }),
     );
-    const line = String(
-      (yield* TestConsole.logLines).find((entry) => String(entry).startsWith("asking")),
+    const listLines = yield* TestConsole.logLines;
+    assert.match(
+      String(listLines.find((entry) => String(entry).startsWith("asking"))),
+      /needs input/,
     );
-    assert.match(line, /input|answer|question/i);
+    assert.match(String(listLines.find((entry) => String(entry).startsWith("legacy"))), /running/);
+
+    for (const [status, pendingRequestCount, expected] of [
+      ["running", 1, "needs input"],
+      ["running", 0, "running"],
+      ["completed", 0, "completed"],
+    ] as const) {
+      const calls: Array<string> = [];
+      yield* run(["show", asking.threadId, "--messages", "0", "--base-dir", baseDir]).pipe(
+        provideToolSession((tool) => {
+          calls.push(tool);
+          if (tool !== "t3_thread_read") return Effect.die(`unexpected ${tool} call`);
+          return Effect.succeed({
+            structuredContent: {
+              thread: {
+                ...legacy,
+                status,
+                activeRunId: status === "running" ? legacy.latestRunId : null,
+                archived: false,
+                branch: null,
+                worktreePath: null,
+                titleRegeneration: null,
+                runCount: 1,
+                pendingRequestCount,
+              },
+              items: [],
+              recentRuns: [],
+              nextPosition: null,
+              hasMore: false,
+            },
+          });
+        }),
+      );
+      const showLines = (yield* TestConsole.logLines).slice(pendingRequestCount > 0 ? -3 : -2);
+      assert.strictEqual(showLines[1], `${asking.threadId}  ${expected}  claudeAgent/test`);
+      assert.deepStrictEqual(calls, ["t3_thread_read"]);
+    }
   }).pipe(
     Effect.scoped,
     Effect.provide(

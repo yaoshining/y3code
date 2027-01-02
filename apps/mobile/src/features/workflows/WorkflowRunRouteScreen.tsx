@@ -361,6 +361,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
       ) : (
         <View className="gap-4">
           <WorkflowTimeline
+            environmentId={environmentId}
             rows={feed}
             node={node}
             sessionId={sessionId}

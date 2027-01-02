@@ -1,4 +1,4 @@
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import {
   applyWorkflowRunsUpdate,
@@ -15,6 +15,7 @@ import {
   defaultWorkflowListTab,
   groupWorkflowRuns,
   readWorkflowQuestion,
+  workflowAgentStepsNeedingInput,
   workflowAgentSummary,
   workflowChip,
   workflowFlowFocus,
@@ -72,6 +73,47 @@ const step = (
   endedAt: to,
   ...fields,
 });
+
+it("shows only live workflow steps with pending input as needing the user", () => {
+  const local = EnvironmentId.make("local");
+  const rows = buildWorkflowFeed(
+    buildWorkflowTimeline({
+      run: run("workflow"),
+      children: [],
+      steps: [
+        step("approval", "agent", at(0), null, { threadId: "shared-id" }),
+        step("question", "agent", at(0), null, {
+          threadId: "shared-id",
+          environmentId: "remote",
+        }),
+        step("running", "agent", at(0), null, { threadId: "running" }),
+        step("legacy", "agent", at(0), null, { threadId: "legacy" }),
+        step("unavailable", "agent", at(0), null, { threadId: "unavailable" }),
+        step("completed", "agent", at(0), at(1), { threadId: "completed" }),
+      ],
+      nowMs: Date.parse(at(2)),
+    }),
+  );
+  const reads: Array<readonly [string, string]> = [];
+  const waiting = workflowAgentStepsNeedingInput(rows, local, (ref) => {
+    reads.push([ref.environmentId, ref.threadId]);
+    if (ref.threadId === "shared-id") {
+      return ref.environmentId === local
+        ? { hasPendingApprovals: true }
+        : { hasPendingUserInput: true };
+    }
+    if (ref.threadId === "legacy") return {};
+    if (ref.threadId === "running")
+      return { hasPendingApprovals: false, hasPendingUserInput: false };
+    return null;
+  });
+  expect(waiting).toEqual(new Set(["approval", "question"]));
+  expect(reads).toHaveLength(5);
+  expect(reads).toContainEqual(["local", "shared-id"]);
+  expect(reads).toContainEqual(["remote", "shared-id"]);
+  expect(reads).not.toContainEqual(["local", "completed"]);
+});
+
 const question = (runId: string, request: unknown = { title: "Ship?" }): WorkflowQuestion => ({
   runId,
   name: "approve",
