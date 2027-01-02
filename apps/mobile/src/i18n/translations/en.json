@@ -1991,6 +1991,7 @@
   "4167f1bf8f061fad": "The settings could not be saved.",
   "3de25d9875977472": "Source control providers",
   "fafcf022ae34940d": "Scan again",
+  "0390bb504cea8e1c": "These checks run on the server. Tool access inside the agent environment may differ.",
   "a7c420e54506ca34": "Issue trackers",
   "229280e12ae9023f": "Connect this environment to change its settings.",
   "bf8f51da569244c6": "Sign in",

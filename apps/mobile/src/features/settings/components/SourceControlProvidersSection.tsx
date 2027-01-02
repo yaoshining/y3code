@@ -98,7 +98,12 @@ function EnvironmentProviders(props: {
     ) : null;
   }
   return (
-    <SettingsSection title={props.title}>
+    <SettingsSection
+      title={props.title}
+      footer={messages(
+        msg("These checks run on the server. Tool access inside the agent environment may differ."),
+      )}
+    >
       {items.map((item, index) => {
         const definition = sourceControlClients.find(item.kind);
         return (

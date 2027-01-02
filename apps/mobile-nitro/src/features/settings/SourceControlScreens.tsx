@@ -327,7 +327,14 @@ function EnvironmentProviders(props: {
   };
   return (
     <>
-      <GroupedSection title={m(msg("Source control providers"))}>
+      <GroupedSection
+        title={m(msg("Source control providers"))}
+        footer={m(
+          msg(
+            "These checks run on the server. Tool access inside the agent environment may differ.",
+          ),
+        )}
+      >
         {items.map((item) => {
           const definition = sourceControlClients.find(item.kind);
           return (
