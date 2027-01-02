@@ -1,5 +1,6 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- The fixtures generate disposable Ed25519 keys.
-import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -18,21 +19,21 @@ import {
 } from "./LinuxOwnerAuthSnapshots.ts";
 
 const digest = (value: string | Uint8Array) =>
-  createHash("sha256").update(value).digest("base64url");
+  NodeCrypto.createHash("sha256").update(value).digest("base64url");
 const protocol = "y3-code/isolated-owner-auth/v1";
 type Purpose = Parameters<typeof ownerAuthMessage>[0];
 
-function signChallenge(key: KeyObject, purpose: Purpose, challenge: OwnerAuthChallenge) {
+function signChallenge(key: NodeCrypto.KeyObject, purpose: Purpose, challenge: OwnerAuthChallenge) {
   const { serverId, scopeDigest, credentialId, nonce, expiresAt } = challenge;
   const transcript = Buffer.from(
     JSON.stringify([protocol, purpose, serverId, scopeDigest, credentialId, nonce, expiresAt]),
   );
-  return sign(null, transcript, key).toString("base64url");
+  return NodeCrypto.sign(null, transcript, key).toString("base64url");
 }
 
 function fixture() {
-  const owner = generateKeyPairSync("ed25519");
-  const interactionKey = generateKeyPairSync("ed25519");
+  const owner = NodeCrypto.generateKeyPairSync("ed25519");
+  const interactionKey = NodeCrypto.generateKeyPairSync("ed25519");
   const ownerDer = owner.publicKey.export({ type: "spki", format: "der" });
   const interactionDer = interactionKey.publicKey.export({ type: "spki", format: "der" });
   const binding = {
@@ -166,7 +167,7 @@ describe("isolated owner authentication", () => {
     }));
     await expect(f.auth.enroll()).rejects.toMatchObject({ code: "invalid-proof" });
 
-    const wrongKey = generateKeyPairSync("ed25519").publicKey.export({
+    const wrongKey = NodeCrypto.generateKeyPairSync("ed25519").publicKey.export({
       type: "spki",
       format: "der",
     });
@@ -522,7 +523,7 @@ describe("Linux protected snapshot directory", () => {
     expect(isProtectedLinuxSnapshotDirectory({ ...dir, mode: 0o755 }, false)).toBe(true);
   });
 
-  if (process.platform !== "linux" || process.getuid?.() !== 0) {
+  if (HostProcess.Platform.defaultValue() !== "linux" || HostProcess.UserId.defaultValue() !== 0) {
     it("keeps the OS adapter unavailable outside the protected Linux process", async () => {
       await expect(openLinuxOwnerAuthSnapshots()).rejects.toMatchObject({ code: "not-configured" });
     });

@@ -1,5 +1,6 @@
+import * as Clock from "effect/Clock";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- The verifier also runs outside the Effect server in the OS trust boundary.
-import { createPublicKey, randomBytes, verify, type KeyObject } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
 
 import {
   base64Bytes,
@@ -44,13 +45,14 @@ interface ProtectedOwnerAuthDeployment {
 const protocol = "y3-code/isolated-owner-auth/v1";
 const authenticationTtlMs = 60_000;
 const interactionTtlMs = 120_000;
-const nonce = () => randomBytes(32).toString("base64url");
+const nonce = () => NodeCrypto.randomBytes(32).toString("base64url");
+const wallClock = Clock.Clock.defaultValue();
 
 const isExpired = (deadline: number, expiresAt: number) =>
-  performance.now() >= deadline || Date.now() >= expiresAt;
+  performance.now() >= deadline || wallClock.currentTimeMillisUnsafe() >= expiresAt;
 
 function requireFresh(deadline: number, expiresAt: number) {
-  if (isExpired(deadline, expiresAt)) throw new OwnerAuthError("expired");
+  if (isExpired(deadline, expiresAt)) throw new OwnerAuthError({ code: "expired" });
 }
 
 export function ownerAuthMessage(
@@ -74,7 +76,7 @@ function ed25519PublicKey(encoded: string) {
   const der = base64Bytes(encoded, 44);
   if (!der) return undefined;
   try {
-    const key = createPublicKey({ key: der, format: "der", type: "spki" });
+    const key = NodeCrypto.createPublicKey({ key: der, format: "der", type: "spki" });
     if (
       key.asymmetricKeyType !== "ed25519" ||
       !key.export({ format: "der", type: "spki" }).equals(der)
@@ -87,9 +89,9 @@ function ed25519PublicKey(encoded: string) {
   }
 }
 
-function validSignature(key: KeyObject, message: Buffer, signature: string) {
+function validSignature(key: NodeCrypto.KeyObject, message: Buffer, signature: string) {
   const bytes = base64Bytes(signature, 64);
-  return bytes !== undefined && verify(null, message, key, bytes);
+  return bytes !== undefined && NodeCrypto.verify(null, message, key, bytes);
 }
 
 export function isolatedOwnerAuthStatus() {
@@ -103,7 +105,7 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
   const binding = { serverId, scopeDigest };
   const interactionKey = ed25519PublicKey(deployment.interactionPublicKey);
   if (!base64Bytes(serverId, 32) || !base64Bytes(scopeDigest, 32) || !interactionKey) {
-    throw new OwnerAuthError("not-configured");
+    throw new OwnerAuthError({ code: "not-configured" });
   }
   const store = ownerAuthStore(
     deployment.anchor,
@@ -115,29 +117,34 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
   const requireCredential = async (request: CredentialBinding) => {
     const current = await store.read();
     if (request.serverId !== serverId || request.scopeDigest !== scopeDigest) {
-      throw new OwnerAuthError("wrong-binding");
+      throw new OwnerAuthError({ code: "wrong-binding" });
     }
     const { credential } = current.snapshot;
-    if (!credential) throw new OwnerAuthError("not-enrolled");
+    if (!credential) throw new OwnerAuthError({ code: "not-enrolled" });
     const key = ed25519PublicKey(credential.publicKey);
-    if (!key) throw new OwnerAuthError("state-integrity");
-    if (request.credentialId !== key.id) throw new OwnerAuthError("wrong-binding");
-    if (credential.revoked) throw new OwnerAuthError("revoked");
+    if (!key) throw new OwnerAuthError({ code: "state-integrity" });
+    if (request.credentialId !== key.id) throw new OwnerAuthError({ code: "wrong-binding" });
+    if (credential.revoked) throw new OwnerAuthError({ code: "revoked" });
     return { ...current, credential, key };
   };
 
   const enroll = async () => {
     const { head, snapshot } = await store.read();
-    if (snapshot.credential) throw new OwnerAuthError("already-enrolled");
+    if (snapshot.credential) throw new OwnerAuthError({ code: "already-enrolled" });
     const deadline = performance.now() + interactionTtlMs;
-    const intent = { ...binding, nonce: nonce(), expiresAt: Date.now() + interactionTtlMs };
+    const intent = {
+      ...binding,
+      nonce: nonce(),
+      expiresAt: wallClock.currentTimeMillisUnsafe() + interactionTtlMs,
+    };
     const checkDeadline = () => requireFresh(deadline, intent.expiresAt);
     const response = await deployment.interaction.enroll(Object.freeze(intent));
     checkDeadline();
-    if (!response) throw new OwnerAuthError("confirmation-required");
+    if (!response) throw new OwnerAuthError({ code: "confirmation-required" });
     const { publicKey, possessionProof, confirmationProof } = response;
     const ownerKey = ed25519PublicKey(publicKey);
-    if (!ownerKey || ownerKey.id === interactionKey.id) throw new OwnerAuthError("invalid-proof");
+    if (!ownerKey || ownerKey.id === interactionKey.id)
+      throw new OwnerAuthError({ code: "invalid-proof" });
     const challenge = { ...intent, credentialId: ownerKey.id };
     if (
       !validSignature(
@@ -151,14 +158,14 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
         possessionProof,
       )
     ) {
-      throw new OwnerAuthError("invalid-proof");
+      throw new OwnerAuthError({ code: "invalid-proof" });
     }
     await store.commit(
       head,
       {
         credential: { publicKey, revoked: false },
         pending: null,
-        audit: { event: "enrolled", at: Date.now() },
+        audit: { event: "enrolled", at: wallClock.currentTimeMillisUnsafe() },
       },
       checkDeadline,
     );
@@ -169,7 +176,7 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
   const issueChallenge = async (request: CredentialBinding): Promise<OwnerAuthChallenge> => {
     const { head, credential, key } = await requireCredential(request);
     const deadline = performance.now() + authenticationTtlMs;
-    const at = Date.now();
+    const at = wallClock.currentTimeMillisUnsafe();
     const challenge = {
       ...binding,
       credentialId: key.id,
@@ -197,7 +204,7 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
     const { head, snapshot, credential, key } = await requireCredential(request);
     const { pending } = snapshot;
     if (!pending || pending.instance !== instance || pending.challenge.nonce !== request.nonce) {
-      throw new OwnerAuthError("challenge-unavailable");
+      throw new OwnerAuthError({ code: "challenge-unavailable" });
     }
     const { challenge } = pending;
     if (
@@ -205,9 +212,9 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
       challenge.scopeDigest !== scopeDigest ||
       challenge.credentialId !== key.id
     ) {
-      throw new OwnerAuthError("state-integrity");
+      throw new OwnerAuthError({ code: "state-integrity" });
     }
-    const at = Date.now();
+    const at = wallClock.currentTimeMillisUnsafe();
     const expired = isExpired(pending.deadline, challenge.expiresAt);
     const valid =
       !expired && validSignature(key.key, ownerAuthMessage("authenticate", challenge), proof);
@@ -219,41 +226,41 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
         at,
       },
     });
-    if (expired) throw new OwnerAuthError("expired");
+    if (expired) throw new OwnerAuthError({ code: "expired" });
     requireFresh(pending.deadline, challenge.expiresAt);
-    if (!valid) throw new OwnerAuthError("invalid-proof");
+    if (!valid) throw new OwnerAuthError({ code: "invalid-proof" });
     return { kind: "enrolled-key-possession" };
   };
 
   const revoke = async () => {
     const { head, snapshot } = await store.read();
     const { credential } = snapshot;
-    if (!credential) throw new OwnerAuthError("not-enrolled");
-    if (credential.revoked) throw new OwnerAuthError("revoked");
+    if (!credential) throw new OwnerAuthError({ code: "not-enrolled" });
+    if (credential.revoked) throw new OwnerAuthError({ code: "revoked" });
     const key = ed25519PublicKey(credential.publicKey);
-    if (!key) throw new OwnerAuthError("state-integrity");
+    if (!key) throw new OwnerAuthError({ code: "state-integrity" });
     const deadline = performance.now() + interactionTtlMs;
     const intent = {
       ...binding,
       credentialId: key.id,
       nonce: nonce(),
-      expiresAt: Date.now() + interactionTtlMs,
+      expiresAt: wallClock.currentTimeMillisUnsafe() + interactionTtlMs,
     };
     const checkDeadline = () => requireFresh(deadline, intent.expiresAt);
     const proof = await deployment.interaction.revoke(Object.freeze(intent));
     checkDeadline();
-    if (!proof) throw new OwnerAuthError("confirmation-required");
+    if (!proof) throw new OwnerAuthError({ code: "confirmation-required" });
     if (
       !validSignature(interactionKey.key, ownerAuthMessage("revoke-confirmation", intent), proof)
     ) {
-      throw new OwnerAuthError("invalid-proof");
+      throw new OwnerAuthError({ code: "invalid-proof" });
     }
     await store.commit(
       head,
       {
         credential: { publicKey: credential.publicKey, revoked: true },
         pending: null,
-        audit: { event: "revoked", at: Date.now() },
+        audit: { event: "revoked", at: wallClock.currentTimeMillisUnsafe() },
       },
       checkDeadline,
     );

@@ -1,7 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The standalone Linux adapter checks kernel ownership and performs durable writes.
-import { randomBytes } from "node:crypto";
-import { constants, type Stats } from "node:fs";
-import { lstat, open, rename, unlink } from "node:fs/promises";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 
 import {
   base64Bytes,
@@ -13,10 +14,11 @@ import {
 
 const directory = "/var/lib/y3-code/isolated-owner-auth";
 const parents = ["/", "/var", "/var/lib", "/var/lib/y3-code"];
-const { O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY, O_CREAT, O_EXCL } = constants;
+const { O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY, O_CREAT, O_EXCL } =
+  NodeFS.constants;
 
 export function isProtectedLinuxSnapshotDirectory(
-  stat: Pick<Stats, "isDirectory" | "uid" | "mode">,
+  stat: Pick<NodeFS.Stats, "isDirectory" | "uid" | "mode">,
   leaf: boolean,
 ) {
   return (
@@ -26,7 +28,7 @@ export function isProtectedLinuxSnapshotDirectory(
   );
 }
 
-function checkSnapshotFile(stat: Stats) {
+function checkSnapshotFile(stat: NodeFS.Stats) {
   if (
     !stat.isFile() ||
     stat.uid !== 0 ||
@@ -34,42 +36,48 @@ function checkSnapshotFile(stat: Stats) {
     stat.nlink !== 1 ||
     stat.size > maxSnapshotBytes
   ) {
-    throw new OwnerAuthError("state-integrity");
+    throw new OwnerAuthError({ code: "state-integrity" });
   }
 }
 
 function snapshotPath(digest: string) {
-  if (!base64Bytes(digest, 32)) throw new OwnerAuthError("state-integrity");
+  if (!base64Bytes(digest, 32)) throw new OwnerAuthError({ code: "state-integrity" });
   return `${directory}/${digest}.json`;
 }
 
 // Only the separately deployed Linux process may use this fixed, administrator-owned
 // path. The journal still needs a rollback-resistant anchor outside this filesystem.
 export async function openLinuxOwnerAuthSnapshots(): Promise<OwnerAuthSnapshotStore> {
-  if (process.platform !== "linux" || process.getuid?.() !== 0 || process.geteuid?.() !== 0) {
-    throw new OwnerAuthError("not-configured");
+  if (
+    HostProcess.Platform.defaultValue() !== "linux" ||
+    HostProcess.UserId.defaultValue() !== 0 ||
+    process.geteuid?.() !== 0
+  ) {
+    throw new OwnerAuthError({ code: "not-configured" });
   }
   for (const path of [...parents, directory]) {
     let stat;
     try {
-      stat = await lstat(path);
+      stat = await NodeFSP.lstat(path);
     } catch {
-      throw new OwnerAuthError("not-configured");
+      throw new OwnerAuthError({ code: "not-configured" });
     }
     if (!isProtectedLinuxSnapshotDirectory(stat, path === directory)) {
-      throw new OwnerAuthError("not-configured");
+      throw new OwnerAuthError({ code: "not-configured" });
     }
   }
 
   return {
     async read(digest) {
       const path = snapshotPath(digest);
-      const file = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK).catch((error: unknown) => {
-        if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-          return undefined;
-        }
-        throw error;
-      });
+      const file = await NodeFSP.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK).catch(
+        (error: unknown) => {
+          if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+            return undefined;
+          }
+          throw error;
+        },
+      );
       if (!file) return undefined;
       try {
         checkSnapshotFile(await file.stat());
@@ -81,10 +89,10 @@ export async function openLinuxOwnerAuthSnapshots(): Promise<OwnerAuthSnapshotSt
     async stage(digest, payload) {
       const path = snapshotPath(digest);
       if (payload.length > maxSnapshotBytes || hash(payload) !== digest) {
-        throw new OwnerAuthError("state-integrity");
+        throw new OwnerAuthError({ code: "state-integrity" });
       }
-      const temporary = `${directory}/.stage-${randomBytes(16).toString("hex")}`;
-      const file = await open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+      const temporary = `${directory}/.stage-${NodeCrypto.randomBytes(16).toString("hex")}`;
+      const file = await NodeFSP.open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
       try {
         try {
           await file.writeFile(payload);
@@ -93,15 +101,15 @@ export async function openLinuxOwnerAuthSnapshots(): Promise<OwnerAuthSnapshotSt
         } finally {
           await file.close();
         }
-        await rename(temporary, path);
+        await NodeFSP.rename(temporary, path);
       } finally {
-        await unlink(temporary).catch((error: unknown) => {
+        await NodeFSP.unlink(temporary).catch((error: unknown) => {
           if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
             throw error;
           }
         });
       }
-      const parent = await open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      const parent = await NodeFSP.open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
       try {
         await parent.sync();
       } finally {

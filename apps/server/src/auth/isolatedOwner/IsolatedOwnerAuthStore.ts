@@ -1,5 +1,6 @@
+import * as Schema from "effect/Schema";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- This module also runs in the standalone OS trust boundary.
-import { createHash } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
 
 export interface OwnerAuthBinding {
   readonly serverId: string;
@@ -25,26 +26,24 @@ export interface OwnerAuthSnapshotStore {
   stage(digest: string, payload: Uint8Array): Promise<void>;
 }
 
-type OwnerAuthFailure =
-  | "not-configured"
-  | "state-integrity"
-  | "storage-unavailable"
-  | "state-changed"
-  | "already-enrolled"
-  | "not-enrolled"
-  | "revoked"
-  | "wrong-binding"
-  | "challenge-unavailable"
-  | "expired"
-  | "confirmation-required"
-  | "invalid-proof";
-
-export class OwnerAuthError extends Error {
-  readonly code: OwnerAuthFailure;
-
-  constructor(code: OwnerAuthFailure) {
-    super(code);
-    this.code = code;
+export class OwnerAuthError extends Schema.TaggedError<OwnerAuthError>()("OwnerAuthError", {
+  code: Schema.Literals([
+    "not-configured",
+    "state-integrity",
+    "storage-unavailable",
+    "state-changed",
+    "already-enrolled",
+    "not-enrolled",
+    "revoked",
+    "wrong-binding",
+    "challenge-unavailable",
+    "expired",
+    "confirmation-required",
+    "invalid-proof",
+  ]),
+}) {
+  override get message(): string {
+    return this.code;
   }
 }
 
@@ -82,7 +81,7 @@ type Snapshot = {
 export const maxSnapshotBytes = 4096;
 
 export const hash = (bytes: Uint8Array | string) =>
-  createHash("sha256").update(bytes).digest("base64url");
+  NodeCrypto.createHash("sha256").update(bytes).digest("base64url");
 
 export function base64Bytes(value: unknown, size: number) {
   if (typeof value !== "string" || value.length !== Math.ceil((size * 8) / 6)) return undefined;
@@ -148,24 +147,24 @@ export function ownerAuthStore(
         payload = await snapshots.read(head.digest);
       }
     } catch {
-      throw new OwnerAuthError("storage-unavailable");
+      throw new OwnerAuthError({ code: "storage-unavailable" });
     }
-    if (!head) throw new OwnerAuthError("not-configured");
+    if (!head) throw new OwnerAuthError({ code: "not-configured" });
     if (!payload || payload.length > maxSnapshotBytes || hash(payload) !== head.digest) {
-      throw new OwnerAuthError("state-integrity");
+      throw new OwnerAuthError({ code: "state-integrity" });
     }
     let snapshot: unknown;
     try {
       snapshot = JSON.parse(Buffer.from(payload).toString("utf8"));
     } catch {
-      throw new OwnerAuthError("state-integrity");
+      throw new OwnerAuthError({ code: "state-integrity" });
     }
     if (
       !isSnapshot(snapshot) ||
       snapshot.revision !== head.revision ||
       snapshot.deployment !== deployment
     ) {
-      throw new OwnerAuthError("state-integrity");
+      throw new OwnerAuthError({ code: "state-integrity" });
     }
     return { head, snapshot };
   };
@@ -176,7 +175,7 @@ export function ownerAuthStore(
     beforeAdvance?: () => void,
   ) => {
     const revision = head.revision + 1;
-    if (!isEpoch(revision)) throw new OwnerAuthError("state-integrity");
+    if (!isEpoch(revision)) throw new OwnerAuthError({ code: "state-integrity" });
     const payload = Buffer.from(
       JSON.stringify({ revision, deployment, previous: head.digest, ...data }),
     );
@@ -184,7 +183,7 @@ export function ownerAuthStore(
     try {
       await snapshots.stage(digest, payload);
     } catch {
-      throw new OwnerAuthError("storage-unavailable");
+      throw new OwnerAuthError({ code: "storage-unavailable" });
     }
     beforeAdvance?.();
 
@@ -194,10 +193,10 @@ export function ownerAuthStore(
         current = await anchor.read();
       }
     } catch {
-      throw new OwnerAuthError("storage-unavailable");
+      throw new OwnerAuthError({ code: "storage-unavailable" });
     }
     if (current?.revision !== revision || current.digest !== digest) {
-      throw new OwnerAuthError("state-changed");
+      throw new OwnerAuthError({ code: "state-changed" });
     }
   };
 
