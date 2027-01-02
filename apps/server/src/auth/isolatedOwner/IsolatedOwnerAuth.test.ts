@@ -7,6 +7,7 @@ import {
   createIsolatedOwnerAuthenticator,
   isolatedOwnerAuthStatus,
   ownerAuthMessage,
+  ownerTaskConfirmationMessage,
 } from "./IsolatedOwnerAuth.ts";
 import type {
   OwnerAuthAnchor,
@@ -83,7 +84,36 @@ function fixture() {
       confirmationProof: signChallenge(interactionKey.privateKey, "enroll-confirmation", challenge),
     };
   };
+  type TaskIntent = Parameters<typeof ownerTaskConfirmationMessage>[1];
+  const signTask = (intent: TaskIntent) => {
+    const sign = (purpose: "task-possession" | "task-confirmation", key: NodeCrypto.KeyObject) =>
+      NodeCrypto.sign(
+        null,
+        Buffer.from(
+          JSON.stringify([
+            protocol,
+            purpose,
+            intent.serverId,
+            intent.scopeDigest,
+            intent.credentialId,
+            intent.sessionDigest,
+            intent.taskDigest,
+            intent.nonce,
+            intent.expiresAt,
+          ]),
+        ),
+        key,
+      ).toString("base64url");
+    return {
+      possessionProof: sign("task-possession", owner.privateKey),
+      confirmationProof: sign("task-confirmation", interactionKey.privateKey),
+    };
+  };
   const interaction = {
+    confirmTask: vi.fn(
+      async (intent: TaskIntent): Promise<ReturnType<typeof signTask> | undefined> =>
+        signTask(intent),
+    ),
     enroll: vi.fn(
       async (
         intent: Parameters<typeof signEnrollment>[0],
@@ -111,6 +141,7 @@ function fixture() {
     interactionKey,
     interaction,
     signEnrollment,
+    signTask,
     disableAnchor: () => {
       head = undefined;
     },
@@ -135,6 +166,85 @@ function fixture() {
 }
 
 describe("isolated owner authentication", () => {
+  it("records only confirmed exact task facts once and only after the independent interaction", async () => {
+    const f = fixture();
+    const request = { ...f.request, sessionDigest: digest("session"), taskDigest: digest("task") };
+    await f.auth.enroll();
+    await expect(f.auth.recordTaskConfirmation(request)).resolves.toEqual({
+      kind: "task-confirmation-recorded",
+    });
+    expect(f.interaction.confirmTask).toHaveBeenCalledTimes(1);
+    expect(await f.audit()).toContain("task-confirmation-recorded");
+    const freshAuth = createIsolatedOwnerAuthenticator(f.deployment);
+    await expect(freshAuth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "challenge-unavailable",
+    });
+    expect(f.interaction.confirmTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("denies unconfigured, mismatched, denied, and task-substituted proof", async () => {
+    const f = fixture();
+    const request = { ...f.request, sessionDigest: digest("session"), taskDigest: digest("task") };
+    await f.auth.enroll();
+    const oldAuth = createIsolatedOwnerAuthenticator({
+      ...f.deployment,
+      interaction: { enroll: f.interaction.enroll, revoke: f.interaction.revoke },
+    });
+    await expect(oldAuth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "not-configured",
+    });
+    await expect(
+      f.auth.recordTaskConfirmation({ ...request, scopeDigest: digest("other workspace") }),
+    ).rejects.toMatchObject({ code: "wrong-binding" });
+    f.interaction.confirmTask.mockResolvedValueOnce(undefined);
+    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "confirmation-required",
+    });
+    f.interaction.confirmTask.mockImplementationOnce(async (intent) =>
+      f.signTask({ ...intent, taskDigest: digest("different task") }),
+    );
+    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "invalid-proof",
+    });
+    expect(await f.audit()).not.toContain("task-confirmation-recorded");
+  });
+
+  it("rejects reused proof and an expired protected confirmation", async () => {
+    const f = fixture();
+    const request = { ...f.request, sessionDigest: digest("session"), taskDigest: digest("task") };
+    await f.auth.enroll();
+    await f.auth.recordTaskConfirmation(request);
+    const signed = f.signTask(f.interaction.confirmTask.mock.calls[0]![0]);
+    const next = { ...request, taskDigest: digest("next task") };
+    f.interaction.confirmTask.mockResolvedValueOnce(signed);
+    await expect(f.auth.recordTaskConfirmation(next)).rejects.toMatchObject({
+      code: "invalid-proof",
+    });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      f.interaction.confirmTask.mockImplementationOnce(async (intent) => {
+        vi.advanceTimersByTime(120_000);
+        return f.signTask(intent);
+      });
+      await expect(f.auth.recordTaskConfirmation(next)).rejects.toMatchObject({ code: "expired" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("denies revocation and a conflicting pending challenge", async () => {
+    const f = fixture();
+    const request = { ...f.request, sessionDigest: digest("session"), taskDigest: digest("task") };
+    await f.auth.enroll();
+    await f.auth.issueChallenge(f.request);
+    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({
+      code: "challenge-unavailable",
+    });
+    await f.auth.revoke();
+    await expect(f.auth.recordTaskConfirmation(request)).rejects.toMatchObject({ code: "revoked" });
+    expect(f.interaction.confirmTask).not.toHaveBeenCalled();
+  });
+
   it("requires a provisioned anchor and never enrolls through the ordinary server status entry", async () => {
     const f = fixture();
     expect(isolatedOwnerAuthStatus()).toBe("not-configured");
