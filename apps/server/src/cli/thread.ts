@@ -1435,11 +1435,10 @@ const threadShowCommand = Command.make("show", {
               error,
             });
           }
+          const status = thread.pendingRequestCount > 0 ? "needs input" : thread.status;
           yield* Console.log(thread.title);
           yield* Console.log(
-            [thread.threadId, thread.status, `${thread.providerInstanceId}/${thread.model}`].join(
-              "  ",
-            ),
+            [thread.threadId, status, `${thread.providerInstanceId}/${thread.model}`].join("  "),
           );
           if (thread.worktreePath !== null) {
             yield* Console.log(`${thread.branch ?? "(no branch)"}  ${thread.worktreePath}`);

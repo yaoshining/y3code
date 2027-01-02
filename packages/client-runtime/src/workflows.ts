@@ -1,5 +1,7 @@
 import { mSource, msg, part, plural } from "gt-i18n";
 import type { M } from "gt-i18n";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { IssueRef } from "@t3tools/contracts/issue";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import {
@@ -22,6 +24,8 @@ import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { isWebUrl, parseUrl } from "@t3tools/shared/url";
+import { scopeThreadRef } from "./environment/scoped.ts";
+import type { EnvironmentThreadShell } from "./state/models.ts";
 
 export interface WorkflowQuestionChoice {
   readonly value: string;
@@ -737,6 +741,34 @@ export interface WorkflowTogether {
 }
 
 export type WorkflowFeedRow = WorkflowTimelineRow | WorkflowTogether;
+
+export function workflowAgentStepsNeedingInput(
+  rows: ReadonlyArray<WorkflowFeedRow>,
+  environmentId: EnvironmentId,
+  getThread: (
+    ref: ScopedThreadRef,
+  ) => Partial<Pick<EnvironmentThreadShell, "hasPendingApprovals" | "hasPendingUserInput">> | null,
+): ReadonlySet<string> {
+  const waiting = new Set<string>();
+  for (const row of rows) {
+    if (row.kind === "quick") continue;
+    for (const beat of row.kind === "together" ? row.beats : [row]) {
+      if (beat.kind !== "agent" || beat.status !== "running" || beat.thread === null) continue;
+      const thread = getThread(
+        scopeThreadRef(
+          beat.thread.environmentId === null
+            ? environmentId
+            : EnvironmentId.make(beat.thread.environmentId),
+          ThreadId.make(beat.thread.threadId),
+        ),
+      );
+      if (thread?.hasPendingApprovals === true || thread?.hasPendingUserInput === true) {
+        waiting.add(beat.name);
+      }
+    }
+  }
+  return waiting;
+}
 
 /**
  * The timeline as it is read: beats that overlapped become one row, so two reviewers at once look

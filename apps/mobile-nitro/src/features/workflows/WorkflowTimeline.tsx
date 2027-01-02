@@ -1,5 +1,7 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   isOwnWorkflowAnswer,
+  workflowAgentStepsNeedingInput,
   workflowAgentSummary,
   workflowAnswer,
   workflowOneLine,
@@ -11,13 +13,16 @@ import {
   type WorkflowFeedRow,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, plural, part } from "gt-i18n";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useLocale, useMessages } from "../../i18n/messages.ts";
+import { environmentThreadShells } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
@@ -267,6 +272,7 @@ const QUESTION_LAYOUT = { marginTop: 4, marginBottom: 8, marginLeft: 32 } as con
  * that asks it.
  */
 export function WorkflowTimeline(props: {
+  readonly environmentId: EnvironmentId;
   readonly rows: ReadonlyArray<WorkflowFeedRow>;
   readonly node: WorkflowRunNode;
   /** This device's session on the run's environment: an answer it gave reads as yours. */
@@ -286,8 +292,21 @@ export function WorkflowTimeline(props: {
   const locale = useLocale();
   const needsYou = () =>
     m(msg({ context: "workflow run status: it waits on a person" })`Needs you`);
+  const { rows, environmentId } = props;
+  const waitingAgentSteps = useAtomValue(
+    useMemo(
+      () =>
+        Atom.make((get) =>
+          workflowAgentStepsNeedingInput(rows, environmentId, (ref) =>
+            get(environmentThreadShells.quietThreadShellAtom(ref)),
+          ),
+        ),
+      [rows, environmentId],
+    ),
+  );
   const asks = (beat: WorkflowBeat) =>
-    beat.status === "running" && (beat.kind === "ask" || props.question(beat) !== null);
+    beat.status === "running" &&
+    (beat.kind === "ask" || props.question(beat) !== null || waitingAgentSteps.has(beat.name));
 
   const toneOf = (beat: WorkflowBeat): StepTone =>
     beat.status === "failed"
@@ -301,6 +320,7 @@ export function WorkflowTimeline(props: {
           : "done";
   const verbOf = (beat: WorkflowBeat): string | null => {
     if (beat.status !== "running") return null;
+    if (waitingAgentSteps.has(beat.name)) return needsYou();
     if (asks(beat)) return props.question(beat) === null ? null : needsYou();
     switch (beat.kind) {
       case "agent":
@@ -439,6 +459,7 @@ export function WorkflowTimeline(props: {
           beat.kind !== "wait" &&
           beat.kind !== "queue",
       );
+      const agentNeedsInput = row.beats.some((beat) => waitingAgentSteps.has(beat.name));
       const startMs = Math.min(...row.beats.map((beat) => beat.startMs));
       const endMs = Math.max(...row.beats.map((beat) => beat.endMs));
       items.push({
@@ -461,7 +482,14 @@ export function WorkflowTimeline(props: {
               }
               name={m(msg`${{ count: row.beats.length }} in parallel`)}
               aside={null}
-              verb={working ? m(msg`${{ count: running }} running`) : null}
+              verb={
+                agentNeedsInput
+                  ? needsYou()
+                  : working
+                    ? m(msg`${{ count: running }} running`)
+                    : null
+              }
+              verbTone={agentNeedsInput ? "input" : "working"}
               time={running > 0 ? null : workflowStepTime(endMs - startMs, m, locale)}
             />
             <View>
