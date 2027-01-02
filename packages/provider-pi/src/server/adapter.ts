@@ -1683,7 +1683,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             // Message before its turn item lets the wire fuse both into one text delta.
             yield* emit({
               type: "message.updated",
-              driver: PI_PROVIDER,
+              driver,
               message: {
                 id: messageId,
                 threadId: turn.turnInput.threadId,

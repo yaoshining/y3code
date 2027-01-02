@@ -308,6 +308,23 @@ const wasDispatched = Effect.fn("PiTest.wasDispatched")(function* (
 });
 
 describe("PiAdapter", () => {
+  piEach(
+    ["pi", "codey"] as const,
+    "tags assistant message events with the actual provider driver (%s)",
+    (family) =>
+      Effect.gen(function* () {
+        const { fake, harness, thread } = yield* openPi({ family });
+        const turn = yield* thread.startTurn("Identify the provider");
+        yield* fake.takeRequest("prompt");
+        yield* fake.emitTurnEnd("Provider-tagged answer");
+        yield* turn.awaitTerminal();
+        const messages = harness.eventsOf("message.updated");
+        assert.isNotEmpty(messages);
+        for (const event of messages) {
+          assert.equal(event.driver, PI_FAMILY[family].driver);
+        }
+      }),
+  );
   it.effect("routes Codey questions using native dialog IDs, not the repeated model ID", () =>
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi({ family: "codey" });
