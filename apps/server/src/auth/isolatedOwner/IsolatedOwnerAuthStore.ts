@@ -67,6 +67,7 @@ const auditEvents = [
   "key-possession-verified",
   "proof-rejected",
   "challenge-expired",
+  "task-confirmation-recorded",
 ] as const;
 
 type Snapshot = {
@@ -75,7 +76,11 @@ type Snapshot = {
   readonly previous: string | null;
   readonly credential: { readonly publicKey: string; readonly revoked: boolean } | null;
   readonly pending: PendingChallenge | null;
-  readonly audit: { readonly event: (typeof auditEvents)[number]; readonly at: number };
+  readonly audit: {
+    readonly event: (typeof auditEvents)[number];
+    readonly at: number;
+    readonly taskConfirmationDigest?: string;
+  };
 };
 
 export const maxSnapshotBytes = 4096;
@@ -129,6 +134,9 @@ function isSnapshot(value: unknown): value is Snapshot {
     isRecord(audit) &&
     isEpoch(audit.at) &&
     auditEvents.some((event) => event === audit.event) &&
+    (audit.event === "task-confirmation-recorded"
+      ? isDigest(audit.taskConfirmationDigest)
+      : audit.taskConfirmationDigest === undefined) &&
     (revision !== 0 || (credential === null && pending === null && audit.event === "provisioned"))
   );
 }
@@ -200,5 +208,41 @@ export function ownerAuthStore(
     }
   };
 
-  return { read, commit };
+  // A digest is an audit record, never an executable grant. Traverse only the
+  // immutable anchored history; a missing/corrupt ancestor or a bounded scan
+  // that cannot prove absence fails closed.
+  const hasTaskConfirmation = async (head: Checkpoint, taskConfirmationDigest: string) => {
+    let current: Checkpoint = head;
+    const maxHistory = 10_000;
+    for (let index = 0; index < maxHistory; index++) {
+      let payload;
+      try {
+        payload = await snapshots.read(current.digest);
+      } catch {
+        throw new OwnerAuthError({ code: "storage-unavailable" });
+      }
+      if (!payload || payload.length > maxSnapshotBytes || hash(payload) !== current.digest) {
+        throw new OwnerAuthError({ code: "state-integrity" });
+      }
+      let snapshot: unknown;
+      try {
+        snapshot = JSON.parse(Buffer.from(payload).toString("utf8"));
+      } catch {
+        throw new OwnerAuthError({ code: "state-integrity" });
+      }
+      if (
+        !isSnapshot(snapshot) ||
+        snapshot.revision !== current.revision ||
+        snapshot.deployment !== deployment
+      ) {
+        throw new OwnerAuthError({ code: "state-integrity" });
+      }
+      if (snapshot.audit.taskConfirmationDigest === taskConfirmationDigest) return true;
+      if (snapshot.previous === null) return false;
+      current = { revision: current.revision - 1, digest: snapshot.previous };
+    }
+    throw new OwnerAuthError({ code: "state-integrity" });
+  };
+
+  return { read, commit, hasTaskConfirmation };
 }
