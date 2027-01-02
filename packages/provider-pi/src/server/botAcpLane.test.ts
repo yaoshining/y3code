@@ -94,10 +94,16 @@ it.live("requires an exact scoped workspace attestation before accepting initial
       { ...attestation, workerNetwork: undefined },
       { ...strictWritable, workspace: expected.workspace, runtimeMode: expected.runtimeMode },
     ]) {
-      assert.isFalse(matchesStrictCodeyWorkspaceAttestation({ ...expected, attestation: candidate }));
+      assert.isFalse(
+        matchesStrictCodeyWorkspaceAttestation({ ...expected, attestation: candidate }),
+      );
     }
     assert.isFalse(
-      matchesStrictCodeyWorkspaceAttestation({ ...expected, attestation, supportsHttpMcp: undefined }),
+      matchesStrictCodeyWorkspaceAttestation({
+        ...expected,
+        attestation,
+        supportsHttpMcp: undefined,
+      }),
     );
   }),
 );
