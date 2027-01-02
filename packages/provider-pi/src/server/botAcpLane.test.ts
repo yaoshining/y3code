@@ -34,6 +34,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import { vi } from "vite-plus/test";
 import { openCodeyBotAcpSession } from "./botAcpLane.ts";
+import { matchesStrictCodeyWorkspaceAttestation } from "./strictCodeyWorkspaceAttestation.ts";
 import { makeBotAcpProbe, runBotAcpProbe } from "./botAcpProbe.ts";
 import { CodeyBotProcessJournal, CodeyDriver } from "./driver.ts";
 
@@ -71,6 +72,41 @@ const strictHost = {
   localDevices: "allow",
 } as const;
 const permissionModes = ["approval-required", "auto-accept-edits", "auto", "full-access"] as const;
+
+it.live("requires an exact scoped workspace attestation before accepting initialization", () =>
+  Effect.sync(() => {
+    const expected = {
+      protocol: 3,
+      workspace: "/synthetic-workspace",
+      runtimeMode: "approval-required",
+      supportsHttpMcp: true,
+    } as const;
+    const attestation = {
+      ...strictPermissions,
+      workspace: expected.workspace,
+      runtimeMode: expected.runtimeMode,
+    };
+    assert.isTrue(matchesStrictCodeyWorkspaceAttestation({ ...expected, attestation }));
+    for (const candidate of [
+      undefined,
+      { ...attestation, workspace: "/unrelated" },
+      { ...attestation, runtimeMode: "auto" },
+      { ...attestation, workerNetwork: undefined },
+      { ...strictWritable, workspace: expected.workspace, runtimeMode: expected.runtimeMode },
+    ]) {
+      assert.isFalse(
+        matchesStrictCodeyWorkspaceAttestation({ ...expected, attestation: candidate }),
+      );
+    }
+    assert.isFalse(
+      matchesStrictCodeyWorkspaceAttestation({
+        ...expected,
+        attestation,
+        supportsHttpMcp: undefined,
+      }),
+    );
+  }),
+);
 
 const instanceId = ProviderInstanceId.make("codey-test");
 const threadId = ThreadId.make("strict-bot-fixture");

@@ -1,10 +1,8 @@
 import {
-  CodeyStrictWritableIsolation,
-  CodeyStrictPermissionsIsolation,
   CodeyStrictHostIsolation,
   type CodeyBotProtocol,
 } from "@t3tools/contracts/botProviderCapabilities";
-import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { McpServerName } from "@t3tools/contracts/agentTools";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { Y3BotsError } from "@t3tools/contracts/y3Bots";
@@ -30,6 +28,14 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { PI_FAMILY } from "./family.ts";
 import { withoutPiMcpEnvironment } from "./mcpInjection.ts";
+import { matchesStrictCodeyWorkspaceAttestation } from "./strictCodeyWorkspaceAttestation.ts";
+import {
+  encodeSkillAllowlist,
+  isInWritableWorkspace,
+  maxManifestBytes,
+  maxMcpServers,
+  maxSkills,
+} from "./strictCodeyWorkspaceConfig.ts";
 
 const attestsStrictBot = Schema.is(
   Schema.Struct({
@@ -39,22 +45,6 @@ const attestsStrictBot = Schema.is(
     mcpIsolation: Schema.Literal("gateway_only"),
     skillsIsolation: Schema.Literal("allowlist_only"),
   }),
-);
-
-const attestsStrictWritableBot = Schema.is(
-  CodeyStrictWritableIsolation.mapFields((fields) => ({
-    ...fields,
-    workspace: Schema.String,
-    runtimeMode: Schema.Literal("approval-required"),
-  })),
-);
-
-const attestsStrictPermissionsBot = Schema.is(
-  CodeyStrictPermissionsIsolation.mapFields((fields) => ({
-    ...fields,
-    workspace: Schema.String,
-    runtimeMode: RuntimeMode,
-  })),
 );
 
 const attestsStrictHostBot = Schema.is(
@@ -151,44 +141,6 @@ function signalCodeyGroup(pgid: number, signal: NodeJS.Signals | 0) {
     throw cause;
   }
 }
-
-const maxMcpServers = 16;
-const maxSkills = 64;
-const maxManifestBytes = 64 * 1024;
-
-const SkillAllowlistJson = Schema.fromJsonString(
-  Schema.Array(
-    Schema.Struct({
-      name: Schema.String,
-      path: Schema.String,
-      sha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
-    }),
-  ),
-);
-
-const encodeSkillAllowlist = Schema.encodeEffect(SkillAllowlistJson);
-
-const isInWritableWorkspace = Effect.fn("Codey.isSkillInWritableWorkspace")(function* (
-  workspace: string,
-  file: string,
-) {
-  const path = yield* Path.Path;
-  const fs = yield* FileSystem.FileSystem;
-  const root = yield* fs.stat(workspace);
-  for (let directory = path.dirname(file); ; directory = path.dirname(directory)) {
-    const parent = yield* fs.stat(directory);
-    // Darwin can preserve caller casing in realpath on case-insensitive volumes.
-    if (
-      directory === workspace ||
-      (Option.isSome(root.ino) &&
-        Option.isSome(parent.ino) &&
-        root.dev === parent.dev &&
-        root.ino.value === parent.ino.value)
-    )
-      return true;
-    if (directory === path.dirname(directory)) return false;
-  }
-});
 
 export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(function* (options: {
   readonly instanceId: ProviderInstanceId;
@@ -612,13 +564,20 @@ export const openCodeyBotAcpSession = Effect.fn("Codey.openBotAcpSession")(funct
             return (
               protocol === 1
                 ? attestsStrictBot(attestation)
-                : ((attestsStrictWritableBot(attestation) && protocol === 2) ||
-                    (attestsStrictPermissionsBot(attestation) && protocol === 3) ||
-                    (attestsStrictHostBot(attestation) && host)) &&
-                  attestation.workspace === workspace &&
-                  attestation.runtimeMode === runtimeMode &&
-                  result.agentCapabilities?.mcpCapabilities?.http === true &&
-                  (!host || result.agentCapabilities.mcpCapabilities.sse !== true)
+                : protocol === 2 || protocol === 3
+                  ? matchesStrictCodeyWorkspaceAttestation({
+                      protocol,
+                      attestation,
+                      workspace,
+                      runtimeMode,
+                      supportsHttpMcp: result.agentCapabilities?.mcpCapabilities?.http,
+                    })
+                  : attestsStrictHostBot(attestation) &&
+                    host &&
+                    attestation.workspace === workspace &&
+                    attestation.runtimeMode === runtimeMode &&
+                    result.agentCapabilities?.mcpCapabilities?.http === true &&
+                    result.agentCapabilities.mcpCapabilities.sse !== true
             )
               ? Effect.void
               : AcpRuntime.rejectSessionPolicy(
