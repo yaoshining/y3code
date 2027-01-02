@@ -15459,5 +15459,17 @@
   "4c938c5184a57de1": "Czat główny może wykonywać polecenia jako zwykły użytkownik systemu hosta, korzystać z jego plików i sieci oraz używać lokalnych połączeń z urządzeniami, takich jak ADB, HDC lub SSH. Lista dozwolonych narzędzi bramy MCP i przypięte umiejętności nadal obowiązują. Czaty zadań, przypisane wątki, procesy robocze i automatyzacje nie dziedziczą tego dostępu. Tryb Planu pozostaje tylko do odczytu. Bieżąca sesja czatu głównego zostanie zatrzymana i uruchomiona ponownie z nowym zakresem.",
   "3dbd94558dc06a92": "Potwierdź dostęp do hosta",
   "5f6148cd45bb760c": "Plan · Tylko odczyt",
-  "cefb1c0307768675": "Unsupported"
+  "cefb1c0307768675": "Unsupported",
+  "f372c98be73c6298": "Ogranicz do jednego drzewa roboczego",
+  "f88807f2466a80e2": "Wklej link do wątku w drzewie roboczym. To połączenie będzie mogło wyświetlać tylko wątki z tego drzewa. Aby zakończyć dostęp, cofnij połączenie.",
+  "41db5e5c2d7aa34e": "Link do wątku",
+  "4da5522f5d4b99d3": "Podaj link do wątku z tego środowiska.",
+  "aa26e76144151334": "Nie udało się ograniczyć dostępu do drzewa roboczego",
+  "81f78b5ff42c53b9": ["Tylko lista wątków w ", ["worktree"]],
+  "f1eb014100ceaa22": "Utwórz pusty wątek",
+  "a1065362062a521c": "Sesja drzewa roboczego",
+  "4f1827797e4b195a": "Nie udało się utworzyć wątku w drzewie roboczym",
+  "243ecdf470766d33": "Wybierz aktywne połączenie MCP z ograniczeniem do drzewa roboczego.",
+  "d1df0fa40ad613b3": "Skonfigurowane drzewo robocze nie jest już zarejestrowane w tym projekcie.",
+  "74d1561caf7a5aea": "Wybierz dostępnego domyślnego dostawcę projektu, który obsługuje tryb nadzorowany."
 }

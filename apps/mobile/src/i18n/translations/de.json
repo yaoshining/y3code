@@ -8486,5 +8486,17 @@
   "f344f700d2f54a65": "Ohne Preis",
   "62b25b8d3ff418a2": "Aktualisiere Y3 Code, um in einer Umgebung zu transkribieren.",
   "9c5454598988cd76": "Die Berechtigungen des Home-Chats werden noch synchronisiert. Versuche es erneut, sobald sie verfügbar sind.",
-  "b1f73b51eeb5ec7a": "Die Berechtigungen oder der Modus des Home-Chats wurden geändert. Prüfe die Einstellungen, bevor du erneut sendest."
+  "b1f73b51eeb5ec7a": "Die Berechtigungen oder der Modus des Home-Chats wurden geändert. Prüfe die Einstellungen, bevor du erneut sendest.",
+  "f372c98be73c6298": "Auf einen Worktree begrenzen",
+  "f88807f2466a80e2": "Füge den Link zu einem Thread im Worktree ein. Die Verbindung kann nur Threads in diesem Worktree auflisten. Entziehe der Verbindung den Zugriff, um ihn zu beenden.",
+  "41db5e5c2d7aa34e": "Thread-Link",
+  "4da5522f5d4b99d3": "Gib einen Thread-Link aus dieser Umgebung ein.",
+  "aa26e76144151334": "Worktree-Zugriff konnte nicht begrenzt werden",
+  "81f78b5ff42c53b9": ["Thread-Liste nur in ", ["worktree"]],
+  "f1eb014100ceaa22": "Leeren Thread erstellen",
+  "a1065362062a521c": "Worktree-Sitzung",
+  "4f1827797e4b195a": "Worktree-Thread konnte nicht erstellt werden",
+  "243ecdf470766d33": "Wähle eine aktive MCP-Verbindung mit Worktree-Beschränkung.",
+  "d1df0fa40ad613b3": "Der konfigurierte Worktree ist für dieses Projekt nicht mehr registriert.",
+  "74d1561caf7a5aea": "Wähle einen verfügbaren Standardanbieter für das Projekt, der den überwachten Modus unterstützt."
 }

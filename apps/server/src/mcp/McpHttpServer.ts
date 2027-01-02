@@ -77,7 +77,12 @@ import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import * as BotHandlers from "./toolkits/bots/handlers.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
-import { AuthSessionId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  AuthSessionId,
+  ThreadId,
+  type EnvironmentId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
 import { DeviceToolError } from "@t3tools/contracts/device";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
@@ -258,6 +263,38 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
 
 const isInputRequired = Schema.is(McpSchema.InputRequired);
 
+// Scope every protocol entry, including event feeds and tool forwarding.
+const admitsWorkspaceLimitedRequest = Effect.fn("McpHttpServer.admitsWorkspaceLimitedRequest")(
+  function* (request: HttpServerRequest.HttpServerRequest, environmentId: EnvironmentId) {
+    if (request.method === "DELETE") return true;
+    if (request.method !== "POST") return false;
+    const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+    if (!Predicate.isReadonlyObject(body) || body.jsonrpc !== "2.0") return false;
+    const advertisedMethod = request.headers["mcp-method"];
+    if (advertisedMethod !== undefined && advertisedMethod !== body.method) return false;
+    switch (body.method) {
+      case "initialize":
+      case "notifications/initialized":
+      case "ping":
+      case "tools/list":
+        return true;
+      case "tools/call": {
+        if (!Predicate.isReadonlyObject(body.params) || body.params.name !== "t3_thread_list") {
+          return false;
+        }
+        const args = body.params.arguments;
+        return (
+          args === undefined ||
+          (Predicate.isReadonlyObject(args) &&
+            (args.environmentId === undefined || args.environmentId === environmentId))
+        );
+      }
+      default:
+        return false;
+    }
+  },
+);
+
 // Session tokens are `<payload>.<signature>`; registry tokens are a bare base64url secret.
 const looksLikeProviderToken = (token: string) => token.length > 0 && !token.includes(".");
 
@@ -373,7 +410,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   // Auth runs once per request, so a response that streams on ends when the outside client's
-  // session is revoked or expires. `events/stream` ends itself first with
+  // session expires, is revoked, or no longer matches the admitted worktree limit.
+  // `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
   const endWithSession = (
     response: HttpServerResponse.HttpServerResponse,
@@ -384,7 +422,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (client === undefined || Option.isNone(sessions) || body._tag !== "Stream") return response;
     if (request.headers["mcp-method"] === "events/stream") return response;
     const invalidated = sessions.value
-      .awaitInvalidation(AuthSessionId.make(client.sessionId))
+      .awaitInvalidation(AuthSessionId.make(client.sessionId), undefined, client.workspaceLimit)
       .pipe(Effect.ignore);
     return HttpServerResponse.setBody(
       response,
@@ -535,6 +573,18 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
+    if (admitted.client?.workspaceLimit !== undefined && request.method === "GET") {
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "POST, DELETE" } });
+    }
+    if (
+      admitted.client?.workspaceLimit !== undefined &&
+      !(yield* admitsWorkspaceLimitedRequest(request, admitted.environmentId))
+    ) {
+      return HttpServerResponse.jsonUnsafe(
+        { message: "This MCP connection can only list threads in its configured worktree." },
+        { status: 403 },
+      );
+    }
     const linkExpiresAt = admitted.client?.linkExpiresAt;
     const credentialIsCurrent =
       admitted.client === undefined && admitted.thread !== undefined

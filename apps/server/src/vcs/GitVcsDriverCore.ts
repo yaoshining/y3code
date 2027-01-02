@@ -12407,7 +12407,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const readWorktreeRegistrationIdentity: GitVcsDriver.GitVcsDriver["Service"]["readWorktreeRegistrationIdentity"] =
     Effect.fn("GitVcsDriver.readWorktreeRegistrationIdentity")(
-      function* ({ commonDir, path: target }) {
+      function* ({ commonDir, path: target, stable }) {
         const operation = "GitVcsDriver.readWorktreeRegistrationIdentity";
         const unsafe = new GitCommandError({
           operation,
@@ -12464,7 +12464,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 String(info.dev),
                 String(ino),
                 birthtime,
-                entry === adminDir || !birthtime ? Option.getOrNull(info.mtime)?.getTime() : null,
+                (entry === adminDir && stable !== true) || !birthtime
+                  ? Option.getOrNull(info.mtime)?.getTime()
+                  : null,
               ]);
             }),
           ),

@@ -71,6 +71,8 @@ export interface AccessClientSession {
   readonly lastConnectedAt: string | null;
   readonly connected: boolean;
   readonly current: boolean;
+  readonly mcpWorkspaceLimit?: AuthClientSession["mcpWorkspaceLimit"];
+  readonly canRestrictMcpWorkspace?: true;
   /** See `AuthClientSession`. */
   readonly proofKeyThumbprint?: string;
 }

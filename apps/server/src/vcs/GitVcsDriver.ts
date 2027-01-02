@@ -675,6 +675,8 @@ export class GitVcsDriver extends Context.Service<
     readonly readWorktreeRegistrationIdentity: (input: {
       readonly commonDir: string;
       readonly path: string;
+      /** Identify the same checkout across ordinary Git writes in its administration directory. */
+      readonly stable?: boolean;
     }) => Effect.Effect<string, GitCommandError>;
     readonly removeWorktreeStrict: (input: {
       readonly cwd: string;

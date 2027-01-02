@@ -97,6 +97,18 @@ verification.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **A worktree limit can only narrow an existing MCP session.** The access-management HTTP
+  endpoint requires `access:write`. It resolves the selected thread's project and independent
+  Git worktree on the server and saves the registration identity on the active session row.
+  That row accepts its first limit only. Revoking the connection ends its access. On every call
+  the restricted session can reach only local thread listing, which revalidates the registration
+  and scopes the query and result to that project and worktree. Response streams carry the
+  worktree limit used at admission. Narrowing closes streams admitted under earlier access,
+  including milestone streams. Sessions created before this feature keep their original
+  access until restricted. The client management page can create an ordinary idle thread from the
+  same record under both `access:write` and `orchestration:operate`. It revalidates the worktree
+  identity and records the checkout without scheduling launch preparation or starting a provider.
+  Provider permissions apply separately.
 - **Bot tool authorization follows the thread, not discovery.** Bot chats and their worktree
   workers keep their Bot policy on local and remote clients. Y3 Code checks its MCP calls at
   invocation and rechecks a routed upstream before forwarding it; hiding a tool is not a grant.

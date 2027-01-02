@@ -14895,5 +14895,17 @@
   "74976dd72e676645": "Speichere „Vollzugriff“ für den Bot und den Home-Chat, bevor du Host-Vollzugriff gewährst.",
   "5ca71b08e65895e4": "Bestätige den Host-Vollzugriff, bevor du fortfährst.",
   "fbf17661f5d8564d": "Der Host konnte nicht bestätigen, dass die vorherige Sitzung beendet ist. Der Home-Chat ist gesperrt. Versuche den Widerruf erneut.",
-  "26b6f0a518dce768": "Zugriffsbereich"
+  "26b6f0a518dce768": "Zugriffsbereich",
+  "f372c98be73c6298": "Auf einen Worktree begrenzen",
+  "f88807f2466a80e2": "Füge den Link zu einem Thread im Worktree ein. Die Verbindung kann nur Threads in diesem Worktree auflisten. Entziehe der Verbindung den Zugriff, um ihn zu beenden.",
+  "41db5e5c2d7aa34e": "Thread-Link",
+  "4da5522f5d4b99d3": "Gib einen Thread-Link aus dieser Umgebung ein.",
+  "aa26e76144151334": "Worktree-Zugriff konnte nicht begrenzt werden",
+  "81f78b5ff42c53b9": ["Thread-Liste nur in ", ["worktree"]],
+  "f1eb014100ceaa22": "Leeren Thread erstellen",
+  "a1065362062a521c": "Worktree-Sitzung",
+  "4f1827797e4b195a": "Worktree-Thread konnte nicht erstellt werden",
+  "243ecdf470766d33": "Wähle eine aktive MCP-Verbindung mit Worktree-Beschränkung.",
+  "d1df0fa40ad613b3": "Der konfigurierte Worktree ist für dieses Projekt nicht mehr registriert.",
+  "74d1561caf7a5aea": "Wähle einen verfügbaren Standardanbieter für das Projekt, der den überwachten Modus unterstützt."
 }

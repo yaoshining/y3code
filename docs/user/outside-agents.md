@@ -37,6 +37,25 @@ The first time an outside agent connects through Y3 Connect, approve it on the e
 - **Supervised → Full access**: Also launch, message, and stop threads up to the granted permission mode. Managing [workflow runs](./workflows.md) or using approval-skipping agent modes requires **Full access** (or your policy's maximum mode).
 - Sign-ins last **30 days**; revoke anytime in **Settings → Sharing & access**.
 
+In **Settings → Sharing & access**, open an outside client's connection and choose **Limit to
+one worktree**. Paste a thread link from that environment. Y3 Code checks that the thread uses
+an independent Git worktree registered to its project and shows the worktree on the client page.
+That connection can then list threads in the selected worktree. Use **Revoke** to end its access.
+
+From that connection's settings, choose **Create idle thread** to open an ordinary Y3 Code thread
+in the selected worktree. This requires access management and thread operation permissions,
+an active connection with a valid worktree registration, and a project default provider for
+**Supervised** mode. Creating the thread starts no provider or setup script. Send messages from
+the Y3 Code thread and review provider approval requests there. The worktree selects the checkout
+for the thread. File access and command approval follow the provider's native policy. Revocation
+blocks preparing more threads from that connection. Threads already created stay in Y3 Code.
+
+For an environment-level connection with thread operation access, `t3_thread_launch` accepts
+the project ID and `workspaceStrategy: { type: "existing_worktree", worktreePath: "…" }`.
+Use a checkout registered to that project. If you have an existing thread in the project, pass
+its ID to `t3_worktree_list` to see branch checkout paths. The connection's granted mode continues
+to apply. In **Supervised**, Codex starts with a read-only sandbox.
+
 ## Available tools and limits
 
 Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `request_secret`, `html_render`, `preview_*`, `device_*`, `t3_worktree_handoff`) only work for agents running **inside** T3 Code.

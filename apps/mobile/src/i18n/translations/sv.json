@@ -8092,5 +8092,17 @@
   "f344f700d2f54a65": "Utan pris",
   "62b25b8d3ff418a2": "Uppdatera Y3 Code för att transkribera i en miljö.",
   "9c5454598988cd76": "Behörigheterna för huvudchatten synkas fortfarande. Försök igen när de är tillgängliga.",
-  "b1f73b51eeb5ec7a": "Huvudchattens behörigheter eller läge har ändrats. Granska inställningarna innan du skickar igen."
+  "b1f73b51eeb5ec7a": "Huvudchattens behörigheter eller läge har ändrats. Granska inställningarna innan du skickar igen.",
+  "f372c98be73c6298": "Begränsa till ett arbetsträd",
+  "f88807f2466a80e2": "Klistra in en länk till en tråd i arbetsträdet. Den här anslutningen kan då bara lista trådar i det arbetsträdet. Återkalla anslutningen för att ta bort åtkomsten.",
+  "41db5e5c2d7aa34e": "Trådlänk",
+  "4da5522f5d4b99d3": "Ange en länk till en tråd i den här miljön.",
+  "aa26e76144151334": "Det gick inte att begränsa åtkomsten till arbetsträdet",
+  "81f78b5ff42c53b9": ["Enbart trådlistan i ", ["worktree"]],
+  "f1eb014100ceaa22": "Skapa en tom tråd",
+  "a1065362062a521c": "Arbetsträdets session",
+  "4f1827797e4b195a": "Kunde inte skapa en tråd i arbetsträdet",
+  "243ecdf470766d33": "Välj en aktiv MCP-anslutning som är begränsad till ett arbetsträd.",
+  "d1df0fa40ad613b3": "Det konfigurerade arbetsträdet är inte längre registrerat i projektet.",
+  "74d1561caf7a5aea": "Välj en tillgänglig standardleverantör för projektet som stöder övervakat läge."
 }

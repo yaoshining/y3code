@@ -14605,5 +14605,17 @@
   "4c938c5184a57de1": "O chat inicial pode executar comandos como usuário comum do sistema operacional do host, acessar seus arquivos e sua rede e usar conexões locais com dispositivos, como ADB, HDC ou SSH. A lista de permissões do gateway MCP e as Skills fixadas continuam valendo. Chats de trabalho, conversas atribuídas, Workers e automações não herdam esse acesso. O modo Plano continua somente leitura. A sessão atual do chat inicial será encerrada e reiniciada com o novo escopo.",
   "3dbd94558dc06a92": "Confirmar acesso ao host",
   "5f6148cd45bb760c": "Plano · Só leitura",
-  "cefb1c0307768675": "Unsupported"
+  "cefb1c0307768675": "Unsupported",
+  "f372c98be73c6298": "Limitar a uma árvore de trabalho",
+  "f88807f2466a80e2": "Cole o link de uma conversa na árvore de trabalho. Esta conexão só poderá listar conversas dessa árvore. Para remover o acesso, revogue a conexão.",
+  "41db5e5c2d7aa34e": "Link da conversa",
+  "4da5522f5d4b99d3": "Insira o link de uma conversa neste ambiente.",
+  "aa26e76144151334": "Não foi possível limitar o acesso à árvore de trabalho",
+  "81f78b5ff42c53b9": ["Somente lista de conversas em ", ["worktree"]],
+  "f1eb014100ceaa22": "Criar conversa inativa",
+  "a1065362062a521c": "Sessão da árvore de trabalho",
+  "4f1827797e4b195a": "Não foi possível criar uma conversa na árvore de trabalho",
+  "243ecdf470766d33": "Escolha uma conexão MCP ativa com limite de árvore de trabalho.",
+  "d1df0fa40ad613b3": "A árvore de trabalho configurada não está mais registrada neste projeto.",
+  "74d1561caf7a5aea": "Escolha um provedor padrão disponível para o projeto que ofereça o modo Supervisionado."
 }

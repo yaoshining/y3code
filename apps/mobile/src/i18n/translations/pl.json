@@ -8955,5 +8955,17 @@
   "f344f700d2f54a65": "Unpriced",
   "62b25b8d3ff418a2": "Zaktualizuj Y3 Code, aby transkrybować na środowisku.",
   "9c5454598988cd76": "Uprawnienia czatu głównego są jeszcze synchronizowane. Spróbuj ponownie, gdy będą dostępne.",
-  "b1f73b51eeb5ec7a": "Uprawnienia lub tryb czatu głównego uległy zmianie. Sprawdź ustawienia przed ponownym wysłaniem."
+  "b1f73b51eeb5ec7a": "Uprawnienia lub tryb czatu głównego uległy zmianie. Sprawdź ustawienia przed ponownym wysłaniem.",
+  "f372c98be73c6298": "Ogranicz do jednego drzewa roboczego",
+  "f88807f2466a80e2": "Wklej link do wątku w drzewie roboczym. To połączenie będzie mogło wyświetlać tylko wątki z tego drzewa. Aby zakończyć dostęp, cofnij połączenie.",
+  "41db5e5c2d7aa34e": "Link do wątku",
+  "4da5522f5d4b99d3": "Podaj link do wątku z tego środowiska.",
+  "aa26e76144151334": "Nie udało się ograniczyć dostępu do drzewa roboczego",
+  "81f78b5ff42c53b9": ["Tylko lista wątków w ", ["worktree"]],
+  "f1eb014100ceaa22": "Utwórz pusty wątek",
+  "a1065362062a521c": "Sesja drzewa roboczego",
+  "4f1827797e4b195a": "Nie udało się utworzyć wątku w drzewie roboczym",
+  "243ecdf470766d33": "Wybierz aktywne połączenie MCP z ograniczeniem do drzewa roboczego.",
+  "d1df0fa40ad613b3": "Skonfigurowane drzewo robocze nie jest już zarejestrowane w tym projekcie.",
+  "74d1561caf7a5aea": "Wybierz dostępnego domyślnego dostawcę projektu, który obsługuje tryb nadzorowany."
 }

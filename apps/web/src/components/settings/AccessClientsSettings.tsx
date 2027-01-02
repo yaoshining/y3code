@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   accessColumns,
   type AccessClientRow,
@@ -22,6 +23,11 @@ import {
   otherClientsTargets,
   sessionRevocationCopy,
   withUnansweredPlaces,
+  workspaceLimitCopy,
+  workspaceLimitSession,
+  workspaceLimitTarget,
+  workspaceThreadFailure,
+  workspaceThreadSession,
 } from "@t3tools/client-runtime/access-matrix";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
@@ -33,7 +39,11 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthAccessWriteScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import {
+  AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
 import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
 import { matrixState, matrixStateLabel } from "@t3tools/client-runtime/environment-matrix";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -61,8 +71,10 @@ import { authEnvironment } from "../../state/auth";
 import { useEnvironments } from "../../state/environments";
 import { readEnvironmentScope } from "../../state/session";
 import { textDirection } from "../../textDirection";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import {
   Dialog,
   DialogDescription,
@@ -679,6 +691,13 @@ function ClientDetails(props: {
                 state={accessPlaceLabel(place, nowMs, m)}
                 scopes={[...new Set(sessions.flatMap((session) => session.scopes))]}
                 onRevoke={broadcasting ? undefined : revoke}
+                limitAction={
+                  !broadcasting && workspaceLimitSession(place) !== undefined ? (
+                    <WorkspaceLimitButton place={place} />
+                  ) : !broadcasting && workspaceThreadSession(place) !== undefined ? (
+                    <WorkspaceThreadButton place={place} />
+                  ) : null
+                }
               />
             );
           })}
@@ -707,12 +726,155 @@ function ClientDetails(props: {
   );
 }
 
+function WorkspaceLimitButton({ place }: { readonly place: AccessPlace }) {
+  const m = useMessages();
+  const [open, setOpen] = useState(false);
+  const [link, setLink] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const { environmentId, label } = place.environment;
+  const submit = async () => {
+    const target = workspaceLimitTarget(place, link);
+    if (target === null) {
+      setProblem(m(workspaceLimitCopy.invalid));
+      return;
+    }
+    if (!readEnvironmentScope(environmentId, AuthAccessWriteScope)) return;
+    setProblem(null);
+    setBusy(true);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      authEnvironment.restrictMcpWorkspace,
+      target,
+      {
+        reportFailure: false,
+      },
+    );
+    setBusy(false);
+    if (result._tag === "Success") setOpen(false);
+    else if (!isAtomCommandInterrupted(result)) {
+      setProblem(
+        accessFailureMessage(squashAtomCommandFailure(result), label, m) ??
+          m(workspaceLimitCopy.failed),
+      );
+    }
+  };
+  return (
+    <>
+      <Button
+        size="xs"
+        variant="outline"
+        onClick={() => {
+          setLink("");
+          setProblem(null);
+          setOpen(true);
+        }}
+      >
+        {m(workspaceLimitCopy.title)}
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!busy) setOpen(next);
+        }}
+      >
+        <DialogPopup>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submit();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>{m(workspaceLimitCopy.title)}</DialogTitle>
+              <DialogDescription>{m(workspaceLimitCopy.instructions)}</DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <Input
+                aria-label={m(workspaceLimitCopy.link)}
+                placeholder={m(workspaceLimitCopy.link)}
+                value={link}
+                onChange={(event) => setLink(event.currentTarget.value)}
+                disabled={busy}
+              />
+              {problem === null ? null : (
+                <p role="alert" className="mt-2 text-sm text-destructive">
+                  {problem}
+                </p>
+              )}
+            </DialogPanel>
+            <DialogFooter>
+              <Button type="submit" disabled={busy || link.trim() === ""}>
+                {m(workspaceLimitCopy.title)}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+}
+
+function WorkspaceThreadButton({ place }: { readonly place: AccessPlace }) {
+  const m = useMessages();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const { environmentId, label } = place.environment;
+
+  const create = async () => {
+    const session = workspaceThreadSession(place);
+    if (
+      session === undefined ||
+      !readEnvironmentScope(environmentId, AuthAccessWriteScope) ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
+      return;
+    setBusy(true);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      authEnvironment.createMcpWorkspaceThread,
+      {
+        environmentId,
+        input: {
+          sessionId: session.sessionId,
+          title: m(workspaceLimitCopy.threadTitle),
+          creationSource: "web",
+        },
+      },
+      { reportFailure: false },
+    );
+    setBusy(false);
+    if (result._tag === "Success") {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams({ environmentId, threadId: result.value.threadId }),
+      });
+    } else if (!isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: m(workspaceLimitCopy.createThreadFailed),
+          description:
+            workspaceThreadFailure(squashAtomCommandFailure(result), label, m) ?? undefined,
+        }),
+      );
+    }
+  };
+
+  return (
+    <Button size="xs" variant="outline" disabled={busy} onClick={() => void create()}>
+      {m(workspaceLimitCopy.createThread)}
+    </Button>
+  );
+}
+
 function PlaceRow(props: {
   readonly environment: AccessEnvironment;
   readonly details: string;
   readonly state: string;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly onRevoke: (() => void) | undefined;
+  readonly limitAction?: ReactNode;
 }) {
   const gt = useGT();
   const { environment } = props;
@@ -741,6 +903,7 @@ function PlaceRow(props: {
         </p>
       </div>
       <span className="shrink-0 text-xs text-muted-foreground">{props.state}</span>
+      {props.limitAction}
       {props.onRevoke === undefined ? null : (
         <Button
           size="xs"

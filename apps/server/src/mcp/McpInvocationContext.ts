@@ -21,6 +21,7 @@ import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/pr
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+import type { StoredWorkspaceLimit } from "../persistence/AuthSessions.ts";
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -80,6 +81,7 @@ export interface McpClientCaller {
   readonly sessionId: string;
   readonly label: string;
   readonly access: AuthMcpClientAccess;
+  readonly workspaceLimit?: StoredWorkspaceLimit;
   /**
    * Another Y3 Code environment's peer link. What it starts here carries its
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).

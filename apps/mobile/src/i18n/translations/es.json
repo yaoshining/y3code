@@ -8326,5 +8326,17 @@
   "f344f700d2f54a65": "Sin precio",
   "62b25b8d3ff418a2": "Actualiza Y3 Code para transcribir en un entorno.",
   "9c5454598988cd76": "Los permisos del chat principal aún se están sincronizando. Vuelve a intentarlo cuando estén disponibles.",
-  "b1f73b51eeb5ec7a": "Cambiaron los permisos o el modo del chat principal. Revisa los ajustes antes de volver a enviar el mensaje."
+  "b1f73b51eeb5ec7a": "Cambiaron los permisos o el modo del chat principal. Revisa los ajustes antes de volver a enviar el mensaje.",
+  "f372c98be73c6298": "Limitar a un árbol de trabajo",
+  "f88807f2466a80e2": "Pega el enlace a un hilo del árbol de trabajo. Esta conexión solo podrá listar hilos de ese árbol. Revoca la conexión para quitarle el acceso.",
+  "41db5e5c2d7aa34e": "Enlace al hilo",
+  "4da5522f5d4b99d3": "Introduce un enlace a un hilo de este entorno.",
+  "aa26e76144151334": "No se pudo limitar el acceso al árbol de trabajo",
+  "81f78b5ff42c53b9": ["Solo puede listar hilos en ", ["worktree"]],
+  "f1eb014100ceaa22": "Crear hilo sin iniciar",
+  "a1065362062a521c": "Sesión del árbol de trabajo",
+  "4f1827797e4b195a": "No se pudo crear un hilo en el árbol de trabajo",
+  "243ecdf470766d33": "Elige una conexión MCP activa con un límite de árbol de trabajo.",
+  "d1df0fa40ad613b3": "El árbol de trabajo configurado ya no está registrado en este proyecto.",
+  "74d1561caf7a5aea": "Elige un proveedor predeterminado disponible para el proyecto que admita el modo Supervisado."
 }

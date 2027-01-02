@@ -637,7 +637,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
     return McpHttpServer.McpClientAuthenticator.of({
       authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
         function (request) {
-          return environmentAuth.authenticateMcpClient(request).pipe(
+          return environmentAuth.authenticateMcpClient(request, { allowWorkspaceLimit: true }).pipe(
             Effect.zipWith(
               Clock.currentTimeMillis,
               (client, issuedAt): McpInvocationContext.McpInvocationScope => ({
@@ -650,6 +650,9 @@ export const layerMcpClientAuthenticator = Layer.effect(
                   access: client.access,
                   linked: client.peerLink,
                   linkExpiresAt: client.linkExpiresAt,
+                  ...(client.workspaceLimit === undefined
+                    ? {}
+                    : { workspaceLimit: client.workspaceLimit }),
                   ...(client.peerLink
                     ? {}
                     : Option.match(threadLinkOrigin(request), {

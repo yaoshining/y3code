@@ -15,6 +15,7 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import * as McpWorkspaceLimit from "../../../auth/McpWorkspaceLimit.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -770,6 +771,49 @@ it.effect("a launch binds only an existing checkout that is one of the project's
         workspaceStrategy: { type: "existing_worktree", worktreePath },
       });
 
+    const readLimit = (worktreePath: string) =>
+      McpWorkspaceLimit.resolve({ projectId, worktreePath }).pipe(Effect.provideContext(built));
+    expect(yield* readLimit(worktree)).toMatchObject({ projectId, worktreePath: worktree });
+    expect(yield* readLimit(repo)).toBeNull();
+    expect(yield* readLimit(outside)).toBeNull();
+
+    const supervisedLaunches: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const supervised = yield* clientLaunchHarness({
+      runtimeModeCeiling: "approval-required",
+      defaultRuntimeMode: "full-access",
+      workspaceRoot: repo,
+      launched: supervisedLaunches,
+    });
+    const launchAsSupervised = (worktreePath: string, runtimeMode?: RuntimeMode) =>
+      supervised.call("t3_thread_launch", {
+        title: "Inspect a file",
+        projectId: supervised.projectId,
+        message: "Inspect the file without making changes.",
+        ...(runtimeMode === undefined ? {} : { runtimeMode }),
+        workspaceStrategy: { type: "existing_worktree", worktreePath },
+      });
+    expect((yield* launchAsSupervised(worktree, "auto-accept-edits")).at(-1)?.result).toMatchObject(
+      {
+        code: "runtime_mode_escalation_denied",
+        message: expect.stringContaining('current limit of "approval-required"'),
+      },
+    );
+    expect((yield* launchAsSupervised(outside)).at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("one of the project's git worktrees"),
+    });
+    expect(supervisedLaunches).toHaveLength(0);
+    expect((yield* launchAsSupervised(worktree)).at(-1)?.result).toMatchObject({
+      projectId: supervised.projectId,
+    });
+    expect(supervisedLaunches).toMatchObject([
+      {
+        runtimeMode: "approval-required",
+        workspaceStrategy: { type: "existing_worktree", worktreePath: worktree },
+      },
+    ]);
+    expect(supervisedLaunches[0]?.initialMessage).toBeDefined();
+
     expect((yield* launchInto(worktree, "existing-checkout")).at(-1)?.result).toMatchObject({
       projectId,
     });
@@ -807,6 +851,7 @@ it.effect("a launch binds only an existing checkout that is one of the project's
 
     yield* fileSystem.remove(worktree, { recursive: true });
     yield* fileSystem.makeDirectory(worktree);
+    expect(yield* readLimit(worktree)).toBeNull();
     expect((yield* launchInto(worktree)).at(-1)?.result).toMatchObject({
       code: "invalid_request",
     });

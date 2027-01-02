@@ -14391,5 +14391,17 @@
   "4c938c5184a57de1": "Hemchatten kan köra kommandon som en vanlig användare i värdens operativsystem, komma åt dess filer och nätverk och använda lokala enhetsanslutningar som ADB, HDC eller SSH. Tillåtelselistan för MCP-gatewayen och låsta Skills gäller fortfarande. Jobbchattar, tilldelade trådar, arbetare och automatiseringar ärver inte åtkomsten. Planläget förblir skrivskyddat. Den aktuella hemsessionen avslutas och startas på nytt med det nya omfånget.",
   "3dbd94558dc06a92": "Bekräfta åtkomst till värden",
   "5f6148cd45bb760c": "Plan · Skrivskyddad",
-  "cefb1c0307768675": "Unsupported"
+  "cefb1c0307768675": "Unsupported",
+  "f372c98be73c6298": "Begränsa till ett arbetsträd",
+  "f88807f2466a80e2": "Klistra in en länk till en tråd i arbetsträdet. Den här anslutningen kan då bara lista trådar i det arbetsträdet. Återkalla anslutningen för att ta bort åtkomsten.",
+  "41db5e5c2d7aa34e": "Trådlänk",
+  "4da5522f5d4b99d3": "Ange en länk till en tråd i den här miljön.",
+  "aa26e76144151334": "Det gick inte att begränsa åtkomsten till arbetsträdet",
+  "81f78b5ff42c53b9": ["Enbart trådlistan i ", ["worktree"]],
+  "f1eb014100ceaa22": "Skapa en tom tråd",
+  "a1065362062a521c": "Arbetsträdets session",
+  "4f1827797e4b195a": "Kunde inte skapa en tråd i arbetsträdet",
+  "243ecdf470766d33": "Välj en aktiv MCP-anslutning som är begränsad till ett arbetsträd.",
+  "d1df0fa40ad613b3": "Det konfigurerade arbetsträdet är inte längre registrerat i projektet.",
+  "74d1561caf7a5aea": "Välj en tillgänglig standardleverantör för projektet som stöder övervakat läge."
 }

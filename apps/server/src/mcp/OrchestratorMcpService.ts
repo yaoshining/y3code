@@ -8,6 +8,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as FileSystem from "effect/FileSystem";
+import type * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -17,6 +19,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as McpWorkspaceLimit from "../auth/McpWorkspaceLimit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1799,6 +1802,8 @@ const make = Effect.fn("OrchestratorMcpService.make")(function* (
   const projects = yield* ProjectService.ProjectService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+  const workspaceLimitServices =
+    yield* Effect.context<Effect.Services<ReturnType<typeof McpWorkspaceLimit.resolve>>>();
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteUnavailable = failure(
     "capability_denied",
@@ -4355,6 +4360,68 @@ const make = Effect.fn("OrchestratorMcpService.make")(function* (
       },
     ),
     listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input) {
+      const workspace = scope.client?.workspaceLimit;
+      if (workspace !== undefined) {
+        if (
+          (input.environmentId !== undefined && input.environmentId !== scope.environmentId) ||
+          (input.projectId !== undefined && input.projectId !== workspace.projectId) ||
+          input.allProjects === true ||
+          input.clientRequestId !== undefined ||
+          input.statuses?.length ||
+          input.titleContains !== undefined ||
+          input.settled !== undefined ||
+          input.snoozed !== undefined ||
+          input.includeSubagents === true
+        ) {
+          return yield* failure(
+            "capability_denied",
+            "Use the configured project with pagination and archive options for this worktree-limited connection.",
+          );
+        }
+        const registration = yield* McpWorkspaceLimit.resolve(workspace).pipe(
+          Effect.provideContext(workspaceLimitServices),
+        );
+        if (registration?.registrationIdentity !== workspace.registrationIdentity) {
+          return yield* failure(
+            "capability_denied",
+            "The configured worktree is no longer registered.",
+          );
+        }
+        const archived = input.archived === true;
+        const { threads, archivedThreads } = yield* threadManagement
+          .getShellSnapshot({
+            location: archived ? "archive" : "active",
+            projectId: workspace.projectId,
+            worktreePath: workspace.worktreePath,
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        const matching = (archived ? archivedThreads : threads).filter(
+          (shell) =>
+            shell.projectId === workspace.projectId &&
+            shell.worktreePath === workspace.worktreePath &&
+            shell.lineage.relationshipToParent !== "subagent" &&
+            !shell.lineage.sideChat &&
+            !shell.lineage.workflowStep,
+        );
+        const cursor = input.cursor ?? 0;
+        const page = matching.slice(cursor, cursor + (input.limit ?? DEFAULT_THREAD_LIST_LIMIT));
+        const now = yield* Clock.currentTimeMillis;
+        const meta = {
+          projectId: workspace.projectId,
+          currentThreadId: null,
+          total: matching.length,
+        };
+        const rows = page.map((shell) =>
+          threadListRowFor(scope, workspace.projectId, listItemFromShell(scope, shell, now)),
+        );
+        const kept = threadListRowsWithinBudget(meta, rows);
+        const next = cursor + kept;
+        return {
+          ...meta,
+          threads: rows.slice(0, kept),
+          nextCursor: next > cursor && next < matching.length ? next : null,
+        } satisfies OrchestratorMcpThreadListResult;
+      }
       const { parent } = yield* loadCaller(scope, []);
       const projectId = input.allProjects
         ? null
@@ -5004,6 +5071,8 @@ export const layer: Layer.Layer<
   | ServerConfig.ServerConfig
   | SecureRandom.SecureRandom
   | Digest.Digest
+  | FileSystem.FileSystem
+  | Path.Path
   | ThreadManagementService.ThreadManagementService
   | ThreadLaunchService.ThreadLaunchService
   | GitVcsDriver.GitVcsDriver

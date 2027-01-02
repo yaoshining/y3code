@@ -4,8 +4,10 @@ import type {
   AuthRevokeConnectDeviceInput,
   AuthAccessStreamEvent,
   AuthAccessStreamSnapshotEvent,
+  AuthCreateMcpWorkspaceThreadInput,
   AuthCreatePairingCredentialInput,
   AuthRevokeClientSessionInput,
+  AuthRestrictMcpWorkspaceInput,
   AuthRevokePairingLinkInput,
 } from "@t3tools/contracts/auth";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -152,6 +154,30 @@ export function createAuthEnvironmentAtoms<R, E>(
           url: (urls) => urls.revokeClient(),
           timeoutMs: ACCESS_REQUEST_TIMEOUT_MS,
           request: ({ client, headers }) => client.revokeClient({ headers, payload: input }),
+        }),
+    }),
+    restrictMcpWorkspace: createEnvironmentCommand(runtime, {
+      label: "environment-data:server:auth-restrict-mcp-workspace",
+      execute: (input: AuthRestrictMcpWorkspaceInput) =>
+        executeConnectedEnvironmentHttpRequest({
+          group: "auth",
+          method: "POST",
+          url: (urls) => urls.restrictMcpWorkspace(),
+          timeoutMs: ACCESS_REQUEST_TIMEOUT_MS,
+          request: ({ client, headers }) =>
+            client.restrictMcpWorkspace({ headers, payload: input }),
+        }),
+    }),
+    createMcpWorkspaceThread: createEnvironmentCommand(runtime, {
+      label: "environment-data:server:create-mcp-workspace-thread",
+      execute: (input: AuthCreateMcpWorkspaceThreadInput) =>
+        executeConnectedEnvironmentHttpRequest({
+          group: "auth",
+          method: "POST",
+          url: (urls) => urls.createMcpWorkspaceThread(),
+          timeoutMs: ACCESS_REQUEST_TIMEOUT_MS,
+          request: ({ client, headers }) =>
+            client.createMcpWorkspaceThread({ headers, payload: input }),
         }),
     }),
     revokeOtherClients: createEnvironmentCommand(runtime, {

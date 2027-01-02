@@ -5,14 +5,23 @@ import {
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
+  AuthCreateMcpWorkspaceThreadResult,
+  mcpClientScopes,
 } from "@t3tools/contracts/auth";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -23,6 +32,7 @@ import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -32,6 +42,14 @@ import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as AuthHttp from "./http.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as SessionStore from "./SessionStore.ts";
+import * as McpWorkspaceLimit from "./McpWorkspaceLimit.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 const DEV_TOKEN = "reusable-dev-auth-token-that-is-long-enough";
 class AuthTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
@@ -77,6 +95,267 @@ const postJson = (path: string, body: unknown, headers?: Readonly<Record<string,
     headers: { "content-type": "application/json", ...headers },
     body: encodeJson(body),
   });
+
+it.effect("manages and uses a workspace-limited MCP connection through the access API", () =>
+  Effect.gen(function* () {
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    const sessions = yield* SessionStore.SessionStore;
+    const requestContext = (yield* Effect.context<
+      SecureRandom.SecureRandom | Digest.Digest | ServerSecretStore.ServerSecretStore
+    >()).pipe(Context.add(Clock.Clock, yield* Clock.Clock));
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const worktreePath = path.join(root, "feature");
+    const otherWorktreePath = path.join(root, "other");
+    const workspaceRoot = path.join(root, "main");
+    yield* fs.makeDirectory(workspaceRoot);
+    const projectId = ProjectId.make("fixture-project");
+    const modelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "synthetic-model",
+    };
+    const now = "2026-01-01T00:00:00.000Z";
+    const workspaceServices = yield* Layer.build(
+      McpToolkitSupport.makeMcpTestBaseLayer({
+        settings: { defaultRuntimeMode: "full-access" },
+        providerRegistry: ProviderRegistryMock.layer([
+          {
+            instanceId: modelSelection.instanceId,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            status: "ready",
+            version: null,
+            checkedAt: now,
+            models: [],
+            slashCommands: [],
+            skills: [],
+            supportedRuntimeModes: ["approval-required", "full-access"],
+          },
+        ]),
+      }),
+    );
+    const git = Context.get(workspaceServices, GitVcsDriver.GitVcsDriver);
+    const runGit = (...args: string[]) =>
+      git.execute({ operation: "test.workspaceBinding", cwd: workspaceRoot, args });
+    yield* runGit("init", "-b", "main");
+    yield* runGit(
+      "-c",
+      "user.email=t@t",
+      "-c",
+      "user.name=t",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "init",
+    );
+    yield* runGit("worktree", "add", "-b", "feature", worktreePath);
+    yield* runGit("worktree", "add", "-b", "other", otherWorktreePath);
+
+    yield* Context.get(workspaceServices, ProjectStore.ProjectStoreV2).apply({
+      sequence: 1,
+      eventId: EventId.make("seed:fixture-project"),
+      aggregateKind: "project",
+      aggregateId: projectId,
+      occurredAt: now,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      type: "project.created",
+      payload: {
+        projectId,
+        title: "Example",
+        workspaceRoot,
+        defaultModelSelection: modelSelection,
+        scripts: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    const threads = Context.get(workspaceServices, ThreadManagement.ThreadManagementService);
+    const seedThread = (name: string, worktreePath: string) =>
+      threads
+        .dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`seed:${name}`),
+          threadId: ThreadId.make(name),
+          projectId,
+          title: name,
+          modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath,
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.as(ThreadId.make(name)));
+    const selected = yield* seedThread("feature-thread", worktreePath);
+    const other = yield* seedThread("other-thread", otherWorktreePath);
+    const main = yield* seedThread("main-thread", workspaceRoot);
+
+    const management = McpWorkspaceLimit.layer.pipe(
+      Layer.provide(Layer.succeedContext(workspaceServices)),
+      Layer.provide(Layer.succeed(SessionStore.SessionStore, sessions)),
+    );
+    const authLayer = Layer.merge(
+      Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth),
+      Layer.succeed(SessionStore.SessionStore, sessions),
+    );
+    const routes = HttpApiBuilder.layer(AuthTestApi).pipe(
+      Layer.provide(AuthHttp.layer.pipe(Layer.provide(management))),
+      Layer.provide(AuthHttp.layerAuthenticatedAuth),
+      Layer.provide(Layer.merge(authLayer, layerConfig)),
+      Layer.provide(HttpPlatform.layer.pipe(Layer.provideMerge(Etag.layerWeak))),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
+      (server) => Effect.promise(() => server.dispose()),
+    );
+    const administrator = yield* auth.issueSession();
+    const reader = yield* auth.issueSession({ scopes: ["access:read"] });
+    const accessOnly = yield* auth.issueSession({ scopes: ["access:write"] });
+    const operateOnly = yield* auth.issueSession({ scopes: ["orchestration:operate"] });
+    const client = yield* auth.issueMcpClientSession({
+      label: "Synthetic client",
+      access: "approval-required",
+      peerLink: false,
+      client: { deviceType: "bot" },
+    });
+    const post = (path: string, body: unknown, token: string) =>
+      Effect.promise(() =>
+        server.handler(postJson(path, body, { authorization: `Bearer ${token}` }), requestContext),
+      );
+    const restrict = (token: string, threadId = selected, sessionId = client.sessionId) =>
+      post("/api/auth/clients/restrict-workspace", { sessionId, threadId }, token);
+    const create = (token: string, sessionId = client.sessionId, extra?: object) =>
+      post(
+        "/api/auth/clients/workspace-thread",
+        {
+          sessionId,
+          title: "Worktree session",
+          creationSource: "web",
+          ...extra,
+        },
+        token,
+      );
+    const request = HttpServerRequest.fromWeb(
+      new Request("http://127.0.0.1/mcp", {
+        headers: { authorization: `Bearer ${client.token}` },
+      }),
+    );
+
+    expect((yield* restrict(client.token)).status).toBe(401);
+    expect((yield* restrict(reader.token)).status).toBe(403);
+    expect((yield* restrict(administrator.token, main)).status).toBe(403);
+    expect((yield* restrict(administrator.token, selected, administrator.sessionId)).status).toBe(
+      403,
+    );
+    expect((yield* auth.authenticateMcpClient(request)).workspaceLimit).toBeUndefined();
+    const unrestricted = yield* create(administrator.token);
+    expect(unrestricted.status).toBe(403);
+    expect(yield* Effect.promise(() => unrestricted.json())).toMatchObject({
+      reason: "mcp_workspace_session_ineligible",
+    });
+    expect((yield* restrict(administrator.token)).status).toBe(200);
+    expect((yield* restrict(administrator.token, other)).status).toBe(403);
+    yield* sessions.awaitInvalidation(client.sessionId);
+    expect(yield* auth.listClientSessions(administrator.sessionId)).toContainEqual(
+      expect.objectContaining({
+        sessionId: client.sessionId,
+        mcpWorkspaceLimit: { projectId, worktreePath },
+      }),
+    );
+    expect(yield* auth.authenticateMcpClient(request, { allowWorkspaceLimit: true })).toMatchObject(
+      {
+        access: "approval-required",
+        workspaceLimit: { projectId, worktreePath },
+      },
+    );
+    expect((yield* Effect.flip(auth.authenticateMcpClient(request)))._tag).toBe(
+      "ServerAuthInvalidCredentialError",
+    );
+    expect((yield* create(client.token)).status).toBe(401);
+    expect((yield* create(accessOnly.token)).status).toBe(403);
+    expect((yield* create(operateOnly.token)).status).toBe(403);
+    expect(
+      (yield* create(administrator.token, client.sessionId, {
+        worktreePath: otherWorktreePath,
+        runtimeMode: "full-access",
+        message: "Inspect a synthetic file",
+      })).status,
+    ).toBe(400);
+    const settings = Context.get(workspaceServices, ServerSettings.ServerSettingsService);
+    yield* settings.updateProjectSettingsOverrides(projectId, () => ({
+      defaultModelSelection: { ...modelSelection, instanceId: ProviderInstanceId.make("missing") },
+    }));
+    const unavailable = yield* create(administrator.token);
+    expect(unavailable.status).toBe(403);
+    expect(yield* Effect.promise(() => unavailable.json())).toMatchObject({
+      reason: "mcp_workspace_supervised_provider_unavailable",
+    });
+    yield* settings.updateProjectSettingsOverrides(projectId, () => ({
+      defaultModelSelection: modelSelection,
+    }));
+    const created = yield* create(administrator.token);
+    expect(created.status).toBe(200);
+    const { threadId } = yield* Effect.promise(() => created.json()).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(AuthCreateMcpWorkspaceThreadResult)),
+    );
+    const projection = yield* threads.getThreadProjection(threadId);
+    expect(projection.thread).toMatchObject({
+      projectId,
+      worktreePath,
+      modelSelection,
+      runtimeMode: "approval-required",
+      activeProviderThreadId: null,
+      createdBy: "user",
+    });
+    expect(projection.messages).toEqual([]);
+    expect(projection.runs).toEqual([]);
+    expect(projection.runtimeRequests).toEqual([]);
+
+    yield* runGit("worktree", "remove", worktreePath);
+    yield* runGit("worktree", "add", worktreePath, "feature");
+    const replaced = yield* create(administrator.token);
+    expect(replaced.status).toBe(403);
+    expect(yield* Effect.promise(() => replaced.json())).toMatchObject({
+      reason: "mcp_workspace_registration_changed",
+    });
+    const revoked = yield* post(
+      "/api/auth/clients/revoke",
+      { sessionId: client.sessionId },
+      administrator.token,
+    );
+    expect(revoked.status).toBe(200);
+    expect(yield* Effect.promise(() => revoked.json())).toEqual({ revoked: true });
+    expect((yield* create(administrator.token)).status).toBe(403);
+    expect(
+      (yield* Effect.flip(auth.authenticateMcpClient(request, { allowWorkspaceLimit: true })))._tag,
+    ).toBe("ServerAuthInvalidCredentialError");
+
+    const expired = yield* sessions.issue({
+      subject: "mcp-client",
+      method: "bearer-access-token",
+      scopes: mcpClientScopes("approval-required"),
+      runtimeModeCeiling: "approval-required",
+      ttl: Duration.seconds(1),
+      client: { deviceType: "bot" },
+    });
+    expect((yield* restrict(administrator.token, other, expired.sessionId)).status).toBe(200);
+    yield* TestClock.adjust("1 second");
+    expect((yield* create(administrator.token, expired.sessionId)).status).toBe(403);
+    expect((yield* threads.getShellSnapshot({ projectId })).threads).toHaveLength(4);
+  }).pipe(
+    Effect.provide(layerEnvironmentAuth),
+    Effect.provide(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  ),
+);
 
 it.effect("sets the selected browser session cookies through the HTTP route", () =>
   Effect.gen(function* () {

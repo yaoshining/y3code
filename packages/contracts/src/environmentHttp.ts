@@ -28,6 +28,8 @@ import {
   AuthBrowserSessionRequest,
   AuthBrowserSessionResult,
   AuthCreatePairingCredentialInput,
+  AuthCreateMcpWorkspaceThreadInput,
+  AuthCreateMcpWorkspaceThreadResult,
   AuthMcpApprovalDecisionRequest,
   AuthMcpApprovalDetails,
   AuthMcpApprovalError,
@@ -44,6 +46,7 @@ import {
   AuthMcpTokenResult,
   AuthPairingCredentialResult,
   AuthRevokeClientSessionInput,
+  AuthRestrictMcpWorkspaceInput,
   AuthRevokePairingLinkInput,
   AuthApproveConnectDeviceInput,
   AuthApproveConnectDeviceResult,
@@ -174,6 +177,9 @@ export type EnvironmentAuthCredentialFailureReason =
 
 export const EnvironmentOperationForbiddenReason = Schema.Literals([
   "current_session_revoke_not_allowed",
+  "mcp_workspace_session_ineligible",
+  "mcp_workspace_registration_changed",
+  "mcp_workspace_supervised_provider_unavailable",
 ]);
 export type EnvironmentOperationForbiddenReason = typeof EnvironmentOperationForbiddenReason.Type;
 
@@ -188,6 +194,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "pairing_link_revoke_failed",
   "client_sessions_load_failed",
   "client_session_revoke_failed",
+  "mcp_workspace_limit_failed",
   "connect_device_approve_failed",
   "connect_device_revoke_failed",
   "project_snapshot_failed",
@@ -606,6 +613,24 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
       success: AuthClientSessionRevokeResult,
       error: EnvironmentSessionRevokeErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("restrictMcpWorkspace", "/api/auth/clients/restrict-workspace", {
+      headers: OptionalBearerHeaders,
+      payload: AuthRestrictMcpWorkspaceInput,
+      success: Schema.Struct({ restricted: Schema.Boolean }),
+      error: [...EnvironmentScopedOperationErrors, EnvironmentHttpForbiddenError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("createMcpWorkspaceThread", "/api/auth/clients/workspace-thread", {
+      headers: OptionalBearerHeaders,
+      payload: AuthCreateMcpWorkspaceThreadInput,
+      success: AuthCreateMcpWorkspaceThreadResult,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentOperationForbiddenError],
+    })
+      .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
+      .middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
     HttpApiEndpoint.post("approveConnectDevice", "/api/auth/connect-devices/approve", {

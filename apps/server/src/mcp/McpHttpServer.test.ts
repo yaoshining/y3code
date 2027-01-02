@@ -11,6 +11,7 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/provide
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as NetService from "@t3tools/shared/Net";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -39,6 +40,7 @@ import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -624,12 +626,21 @@ it.effect("rejects arguments a tool does not declare instead of dropping them", 
     const launch = yield* Effect.flip(
       callTool("t3_thread_launch", { title: "Repro", scratch: true, prompt: "say hi" }),
     );
+    const policyOverride = yield* Effect.flip(
+      callTool("t3_thread_launch", {
+        title: "Inspect a file",
+        projectId: "synthetic-project",
+        runtimeMode: "approval-required",
+        sandboxPolicy: { type: "readOnly" },
+      }),
+    );
     const wait = yield* Effect.flip(
       callTool("t3_thread_wait", { threadId: "thread-excess-arguments", timeout: 5_000 }),
     );
 
     expect(calls).toEqual([]);
     expect(launch.message).toContain('Unknown argument "prompt"');
+    expect(policyOverride.message).toContain('Unknown argument "sandboxPolicy"');
     expect(wait.message).toContain('Unknown argument "timeout"');
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
@@ -1850,6 +1861,199 @@ it.effect(
         expect(yield* start("root/default")).toBe(400);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps newly admitted worktree-limited MCP streams open and closes stale ones", () =>
+  Effect.gen(function* () {
+    const authLayer = EnvironmentAuth.layer.pipe(
+      Layer.provide(Sqlite.layerMemory),
+      Layer.provide(ServerSecretStore.layer),
+      Layer.provideMerge(ManagedPolicy.layerTest()),
+      Layer.provideMerge(ServerEnvironment.layerIdentity),
+      Layer.provideMerge(layerEnvironment),
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "y3-mcp-worktree-stream-" }),
+      ),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const services = yield* Layer.build(authLayer);
+    const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+    const sessions = Context.get(services, SessionStore.SessionStore);
+    const issue = () =>
+      auth.issueMcpClientSession({
+        label: "Synthetic worktree client",
+        access: "approval-required",
+        peerLink: false,
+        client: { deviceType: "bot" },
+      });
+    const client = yield* issue();
+    const expiring = yield* issue();
+    const limit = {
+      projectId: ProjectId.make("synthetic-project"),
+      worktreePath: "/synthetic/worktree",
+      registrationIdentity: "synthetic-identity",
+    };
+    const oldListing = yield* Deferred.make<void>();
+    const limitedListing = yield* Deferred.make<void>();
+    const revokedListing = yield* Deferred.make<void>();
+    const releases = [oldListing, limitedListing, revokedListing];
+    const clock = yield* Clock.Clock;
+    const toolkit = Toolkit.make(
+      Tool.make("t3_thread_list", {
+        description: "Fixture that emits progress before completing the listing.",
+        parameters: Schema.Struct({ cursor: Schema.optional(Schema.Number) }),
+        success: Schema.Struct({ scope: Schema.String, access: Schema.String }),
+        failureMode: "return",
+        dependencies: [McpServer.McpServer, McpInvocationContext.McpInvocationContext],
+      }),
+    );
+    const transport = McpHttpServer.layerMcpTransport(
+      McpHttpServer.toolkitRegistration(
+        toolkit,
+        McpToolAccess.toLayer(toolkit, {
+          t3_thread_list: McpToolAccess.reads(({ cursor }) =>
+            Effect.gen(function* () {
+              const server = yield* McpServer.McpServer;
+              const { client } = yield* McpInvocationContext.McpInvocationContext;
+              const release = cursor === undefined ? undefined : releases[cursor];
+              if (release !== undefined) {
+                yield* server.notifications["notifications/progress"]({
+                  progressToken: "list",
+                  progress: 1,
+                });
+                yield* Deferred.await(release);
+              }
+              return {
+                scope: client?.workspaceLimit?.worktreePath ?? "environment",
+                access: client?.access ?? "missing",
+              };
+            }),
+          ),
+        }),
+      ),
+    ).pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+      Layer.provide(layerSessionRegistry),
+      Layer.provide(Layer.succeedContext(services)),
+      Layer.provide(
+        Layer.succeed(HttpServer.HttpServer, {
+          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+          serve: () => Effect.void,
+        }),
+      ),
+      // The in-process router reads response bodies in its base runtime.
+      Layer.provideMerge(Layer.succeed(Clock.Clock, clock)),
+    );
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(transport, { disableLogger: true })),
+      (server) => Effect.promise(() => server.dispose()),
+    );
+    const send = (token: string, body: unknown, session?: string) =>
+      Effect.promise(() =>
+        server.handler(
+          new Request("http://localhost/mcp", {
+            method: "POST",
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+              ...(session === undefined
+                ? {}
+                : { "mcp-session-id": session, "mcp-protocol-version": "2025-06-18" }),
+            },
+            body: JSON.stringify(body),
+          }),
+        ),
+      );
+    const initializeRequest = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      },
+    };
+    const call = (name: string, args: object = {}) => ({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name, arguments: args, _meta: { progressToken: "list" } },
+    });
+    const initialize = Effect.fnUntraced(function* (token: string) {
+      const response = yield* send(token, initializeRequest);
+      expect(response.status).toBe(200);
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        id: 1,
+        result: { protocolVersion: "2025-06-18", serverInfo: { name: "Y3 Code" } },
+      });
+      const session = response.headers.get("mcp-session-id");
+      expect(session).toBeTruthy();
+      return session!;
+    });
+    const openListing = Effect.fnUntraced(function* (
+      token: string,
+      session: string,
+      cursor: number,
+    ) {
+      const response = yield* send(token, call("t3_thread_list", { cursor }), session);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("text/event-stream");
+      const reader = response.body!.getReader();
+      const read = () => Effect.promise(() => reader.read());
+      const progress = yield* read();
+      expect(progress.done).toBe(false);
+      expect(new TextDecoder().decode(progress.value)).toContain("notifications/progress");
+      return read;
+    });
+
+    const oldSession = yield* initialize(client.token);
+    const readOld = yield* openListing(client.token, oldSession, 0);
+    expect(yield* sessions.restrictMcpWorkspace(client.sessionId, limit)).toBe(true);
+    expect((yield* readOld()).done).toBe(true);
+
+    const limitedSession = yield* initialize(client.token);
+    for (const body of [
+      call("t3_thread_launch"),
+      call("t3_thread_launch", {
+        projectId: limit.projectId,
+        title: "Idle worktree thread",
+        workspaceStrategy: { type: "existing_worktree", worktreePath: limit.worktreePath },
+      }),
+      call("t3_thread_list", { environmentId: "other-environment" }),
+      { jsonrpc: "2.0", id: 3, method: "events/list", params: {} },
+      [call("t3_thread_list"), call("t3_thread_launch")],
+    ]) {
+      expect((yield* send(client.token, body, limitedSession)).status).toBe(403);
+    }
+    expect((yield* send(client.token, call("t3_thread_launch"), oldSession)).status).toBe(403);
+
+    // Reusing the old protocol session still requires fresh, worktree-limited authentication.
+    const readLimited = yield* openListing(client.token, oldSession, 1);
+    yield* Deferred.succeed(limitedListing, undefined);
+    const result = yield* readLimited();
+    expect(result.done).toBe(false);
+    const frame = new TextDecoder().decode(result.value);
+    expect(JSON.parse(frame.trim().slice("data: ".length))).toMatchObject({
+      id: 2,
+      result: { structuredContent: { scope: limit.worktreePath, access: "approval-required" } },
+    });
+    expect((yield* readLimited()).done).toBe(true);
+
+    const readRevoked = yield* openListing(client.token, limitedSession, 2);
+    expect(yield* sessions.revoke(client.sessionId)).toBe(true);
+    expect((yield* readRevoked()).done).toBe(true);
+    expect((yield* send(client.token, call("t3_thread_list"), limitedSession)).status).toBe(401);
+
+    expect(yield* sessions.restrictMcpWorkspace(expiring.sessionId, limit)).toBe(true);
+    const expiringSession = yield* initialize(expiring.token);
+    const readExpired = yield* openListing(expiring.token, expiringSession, 2);
+    yield* TestClock.adjust("31 days");
+    expect((yield* readExpired()).done).toBe(true);
+    expect((yield* send(expiring.token, call("t3_thread_list"), expiringSession)).status).toBe(401);
+  }),
 );
 
 it.effect("tool_search for pull_request finds the tools that create and merge one", () =>

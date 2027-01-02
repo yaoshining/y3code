@@ -63,6 +63,7 @@ export interface VerifiedSession {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
   readonly runtimeModeCeiling?: RuntimeMode;
+  readonly mcpWorkspaceLimit?: AuthSessions.StoredWorkspaceLimit;
   /** An MCP client that is another Y3 Code environment's peer link. */
   readonly peerLink?: true;
 }
@@ -434,6 +435,13 @@ export class SessionStore extends Context.Service<
       SessionCredentialError | ServerAuthInvalidCredentialError | ServerAuthInternalError
     >;
     readonly verify: (token: string) => Effect.Effect<VerifiedSession, SessionCredentialError>;
+    readonly restrictMcpWorkspace: (
+      sessionId: AuthSessionId,
+      limit: AuthSessions.StoredWorkspaceLimit,
+    ) => Effect.Effect<boolean, SessionCredentialVerificationError>;
+    readonly readActiveMcpWorkspaceLimit: (
+      sessionId: AuthSessionId,
+    ) => Effect.Effect<AuthSessions.StoredWorkspaceLimit | null, SessionCredentialError>;
     /** Checks that a session row is still present, unrevoked, and unexpired. */
     readonly verifyActive: (
       sessionId: AuthSessionId,
@@ -469,10 +477,11 @@ export class SessionStore extends Context.Service<
       SessionCredentialInternalError
     >;
     readonly streamChanges: Stream.Stream<SessionCredentialChange>;
-    /** Completes when a live socket's session is revoked or expires without a renewal for its DPoP key. */
+    /** Follows existing DPoP renewals. Ends on revocation, expiry without renewal, or a change to the admitted limit. */
     readonly awaitInvalidation: (
       sessionId: AuthSessionId,
       proofKeyThumbprint?: string,
+      workspaceLimit?: AuthSessions.StoredWorkspaceLimit,
     ) => Effect.Effect<void, SessionCredentialVerificationError>;
     readonly revoke: (
       sessionId: AuthSessionId,
@@ -556,8 +565,18 @@ function toAuthClientSession(input: Omit<AuthClientSession, "current">): AuthCli
   return {
     ...input,
     current: false,
+    ...(input.subject === "mcp-client" &&
+    input.method === "bearer-access-token" &&
+    input.mcpWorkspaceLimit === undefined
+      ? { canRestrictMcpWorkspace: true as const }
+      : {}),
   };
 }
+
+const publicWorkspaceLimit = ({ projectId, worktreePath }: AuthSessions.StoredWorkspaceLimit) => ({
+  projectId,
+  worktreePath,
+});
 
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
@@ -646,6 +665,9 @@ const make = Effect.gen(function* () {
         expiresAt: row.value.expiresAt,
         lastConnectedAt: row.value.lastConnectedAt,
         connected,
+        ...(row.value.mcpWorkspaceLimit === null
+          ? {}
+          : { mcpWorkspaceLimit: publicWorkspaceLimit(row.value.mcpWorkspaceLimit) }),
         ...(row.value.proofKeyThumbprint
           ? { proofKeyThumbprint: row.value.proofKeyThumbprint }
           : {}),
@@ -933,6 +955,9 @@ const make = Effect.gen(function* () {
         expiresAt: rowHoldsDeadline ? row.value.expiresAt : expiresAt.value,
         subject: claims.sub,
         scopes: row.value.scopes,
+        ...(row.value.mcpWorkspaceLimit === null
+          ? {}
+          : { mcpWorkspaceLimit: row.value.mcpWorkspaceLimit }),
         ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
         ...(claims.rtc ? { runtimeModeCeiling: claims.rtc } : {}),
         ...(claims.plk === 1 ? { peerLink: true as const } : {}),
@@ -940,9 +965,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const verifyActive: SessionStore["Service"]["verifyActive"] = Effect.fn(
-    "SessionStore.verifyActive",
-  )(function* (sessionId) {
+  const readActiveRow = Effect.fn("SessionStore.readActiveRow")(function* (sessionId) {
     const row = yield* authSessions
       .getById({ sessionId })
       .pipe(
@@ -965,6 +988,7 @@ const make = Effect.gen(function* () {
         observedAt,
       });
     }
+    return row.value;
   });
 
   const extend: SessionStore["Service"]["extend"] = Effect.fn("SessionStore.extend")(
@@ -1207,6 +1231,9 @@ const make = Effect.gen(function* () {
           expiresAt: row.expiresAt,
           lastConnectedAt: row.lastConnectedAt,
           connected: connectedSessions.has(row.sessionId),
+          ...(row.mcpWorkspaceLimit === null
+            ? {}
+            : { mcpWorkspaceLimit: publicWorkspaceLimit(row.mcpWorkspaceLimit) }),
           ...(row.proofKeyThumbprint ? { proofKeyThumbprint: row.proofKeyThumbprint } : {}),
         }),
       );
@@ -1293,7 +1320,15 @@ const make = Effect.gen(function* () {
   const awaitInvalidation = Effect.fn(function* (
     sessionId: AuthSessionId,
     proofKeyThumbprint?: string,
+    workspaceLimit?: AuthSessions.StoredWorkspaceLimit,
   ) {
+    const hasAdmittedLimit = (current: AuthSessions.StoredWorkspaceLimit | null) =>
+      workspaceLimit === undefined
+        ? current === null
+        : current !== null &&
+          current.projectId === workspaceLimit.projectId &&
+          current.worktreePath === workspaceLimit.worktreePath &&
+          current.registrationIdentity === workspaceLimit.registrationIdentity;
     return yield* Effect.scoped(
       Effect.gen(function* () {
         // Subscribe before reading: revocation can race with the WebSocket upgrade.
@@ -1327,13 +1362,27 @@ const make = Effect.gen(function* () {
         const nextRemoval = Effect.gen(function* () {
           while (true) {
             const change = yield* PubSub.take(subscription);
-            if (change.type === "clientRemoved" && chain.includes(change.sessionId)) return;
+            if (
+              (change.type === "clientRemoved" && chain.includes(change.sessionId)) ||
+              (change.type === "clientUpserted" &&
+                change.clientSession.mcpWorkspaceLimit !== undefined &&
+                chain.includes(change.clientSession.sessionId))
+            )
+              return;
           }
         });
         let current = original.value;
         while (true) {
           const rows = yield* Effect.forEach(chain, readRow);
-          if (rows.some((row) => Option.isNone(row) || row.value.revokedAt !== null)) return;
+          if (
+            rows.some(
+              (row) =>
+                Option.isNone(row) ||
+                row.value.revokedAt !== null ||
+                !hasAdmittedLimit(row.value.mcpWorkspaceLimit),
+            )
+          )
+            return;
           // Renewal moves a session's expiry in place, so the snapshot can be stale.
           const currentRow = rows.at(-1);
           if (currentRow !== undefined && Option.isSome(currentRow)) current = currentRow.value;
@@ -1378,7 +1427,28 @@ const make = Effect.gen(function* () {
     renew,
     extend,
     verify,
-    verifyActive,
+    restrictMcpWorkspace: Effect.fn("SessionStore.restrictMcpWorkspace")(
+      function* (sessionId, limit) {
+        const now = yield* DateTime.now;
+        const restricted = yield* authSessions.restrictMcpWorkspace({ sessionId, now, limit });
+        if (restricted) {
+          const current = yield* loadActiveSession(sessionId);
+          if (Option.isSome(current)) yield* emitUpsert(current.value);
+        }
+        return restricted;
+      },
+      (effect, sessionId) =>
+        effect.pipe(
+          Effect.uninterruptible,
+          Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
+        ),
+    ),
+    verifyActive: (sessionId) => readActiveRow(sessionId).pipe(Effect.asVoid),
+    readActiveMcpWorkspaceLimit: (sessionId) =>
+      readActiveRow(sessionId).pipe(
+        Effect.map((row) => row.mcpWorkspaceLimit),
+        Effect.catchIf(isSessionCredentialInvalidError, () => Effect.succeed(null)),
+      ),
     issueWebSocketToken,
     verifyWebSocketToken,
     listActive,

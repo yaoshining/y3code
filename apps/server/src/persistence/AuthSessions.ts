@@ -10,6 +10,7 @@ import * as SqlSchema from "effect/sql/SqlSchema";
 import {
   AuthClientMetadataDeviceType,
   AuthEnvironmentScopes,
+  AuthMcpWorkspaceLimit,
   ServerAuthSessionMethod,
 } from "@t3tools/contracts/auth";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
@@ -31,6 +32,13 @@ export const AuthSessionClientMetadataRecord = Schema.Struct({
 });
 export type AuthSessionClientMetadataRecord = typeof AuthSessionClientMetadataRecord.Type;
 
+const StoredWorkspaceLimit = Schema.Struct({
+  ...AuthMcpWorkspaceLimit.fields,
+  registrationIdentity: Schema.String,
+});
+export type StoredWorkspaceLimit = typeof StoredWorkspaceLimit.Type;
+const WorkspaceLimitJson = Schema.fromJsonString(StoredWorkspaceLimit);
+
 export const AuthSessionRecord = Schema.Struct({
   sessionId: AuthSessionId,
   subject: Schema.String,
@@ -42,6 +50,7 @@ export const AuthSessionRecord = Schema.Struct({
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   revokedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   proofKeyThumbprint: Schema.NullOr(Schema.String),
+  mcpWorkspaceLimit: Schema.NullOr(StoredWorkspaceLimit),
 });
 export type AuthSessionRecord = typeof AuthSessionRecord.Type;
 
@@ -130,6 +139,11 @@ export class AuthSessionRepository extends Context.Service<
     readonly revoke: (
       input: RevokeAuthSessionInput,
     ) => Effect.Effect<boolean, AuthSessionRepositoryError>;
+    readonly restrictMcpWorkspace: (input: {
+      readonly sessionId: AuthSessionId;
+      readonly now: RevokeAuthSessionInput["revokedAt"];
+      readonly limit: StoredWorkspaceLimit;
+    }) => Effect.Effect<boolean, AuthSessionRepositoryError>;
     /** Moves a live session's expiry; false when it is revoked, expired, missing or past `onlyIfExpiresBy`. */
     readonly extend: (
       input: ExtendAuthSessionInput,
@@ -165,6 +179,7 @@ const AuthSessionDbRow = Schema.Struct({
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   revokedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   proofKeyThumbprint: Schema.NullOr(Schema.String),
+  mcpWorkspaceLimit: Schema.NullOr(WorkspaceLimitJson),
 });
 
 const AuthSessionRawDbRow = Schema.Struct({
@@ -183,6 +198,7 @@ const AuthSessionRawDbRow = Schema.Struct({
   lastConnectedAt: Schema.Unknown,
   revokedAt: Schema.Unknown,
   proofKeyThumbprint: Schema.Unknown,
+  mcpWorkspaceLimit: Schema.Unknown,
 });
 
 const decodeAuthSessionDbRow = Schema.decodeUnknownEffect(AuthSessionDbRow);
@@ -206,6 +222,7 @@ function toAuthSessionRecord(row: typeof AuthSessionDbRow.Type): AuthSessionReco
     lastConnectedAt: row.lastConnectedAt,
     revokedAt: row.revokedAt,
     proofKeyThumbprint: row.proofKeyThumbprint,
+    mcpWorkspaceLimit: row.mcpWorkspaceLimit,
   };
 }
 
@@ -291,7 +308,8 @@ export const make = Effect.gen(function* () {
           expires_at AS "expiresAt",
           last_connected_at AS "lastConnectedAt",
           revoked_at AS "revokedAt",
-          proof_key_thumbprint AS "proofKeyThumbprint"
+          proof_key_thumbprint AS "proofKeyThumbprint",
+          mcp_workspace_limit AS "mcpWorkspaceLimit"
         FROM auth_sessions
         WHERE session_id = ${sessionId}
       `,
@@ -336,7 +354,8 @@ export const make = Effect.gen(function* () {
           expires_at AS "expiresAt",
           last_connected_at AS "lastConnectedAt",
           revoked_at AS "revokedAt",
-          proof_key_thumbprint AS "proofKeyThumbprint"
+          proof_key_thumbprint AS "proofKeyThumbprint",
+          mcp_workspace_limit AS "mcpWorkspaceLimit"
         FROM auth_sessions
         WHERE revoked_at IS NULL
           AND (expires_at > ${now} OR ${sql.in("session_id", connectedSessionIds)})
@@ -364,6 +383,24 @@ export const make = Effect.gen(function* () {
         SET revoked_at = ${revokedAt}
         WHERE session_id = ${sessionId}
           AND revoked_at IS NULL
+        RETURNING session_id AS "sessionId"
+      `,
+  });
+
+  const restrictMcpWorkspaceRows = SqlSchema.findAll({
+    Request: Schema.Struct({
+      sessionId: AuthSessionId,
+      now: Schema.DateTimeUtcFromString,
+      limit: WorkspaceLimitJson,
+    }),
+    Result: Schema.Struct({ sessionId: AuthSessionId }),
+    execute: ({ sessionId, now, limit }) =>
+      sql`
+        UPDATE auth_sessions SET mcp_workspace_limit = ${limit}
+        WHERE session_id = ${sessionId}
+          AND subject = 'mcp-client' AND method = 'bearer-access-token'
+          AND revoked_at IS NULL AND expires_at > ${now}
+          AND mcp_workspace_limit IS NULL
         RETURNING session_id AS "sessionId"
       `,
   });
@@ -598,6 +635,17 @@ export const make = Effect.gen(function* () {
     createIfAbsent,
     getById,
     listActive,
+    restrictMcpWorkspace: (input) =>
+      restrictMcpWorkspaceRows(input).pipe(
+        Effect.map((rows) => rows.length === 1),
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "AuthSessionRepository.restrictMcpWorkspace:query",
+            "AuthSessionRepository.restrictMcpWorkspace:decodeRows",
+            { sessionId: input.sessionId },
+          ),
+        ),
+      ),
     revoke,
     extend,
     revokeAllExcept,
