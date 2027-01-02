@@ -14123,7 +14123,7 @@
   "41db5e5c2d7aa34e": "Thread link",
   "4da5522f5d4b99d3": "Enter a thread link from this environment.",
   "aa26e76144151334": "Could not limit worktree access",
-  "81f78b5ff42c53b9": ["Thread list only in ",["worktree"]],
+  "81f78b5ff42c53b9": ["Thread list only in ", ["worktree"]],
   "f1eb014100ceaa22": "Create idle thread",
   "a1065362062a521c": "Worktree session",
   "4f1827797e4b195a": "Could not create a worktree thread",
