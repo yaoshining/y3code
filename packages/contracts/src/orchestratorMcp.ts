@@ -894,6 +894,21 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */
   omittedModels: Schema.optional(NonNegativeInt),
   runtimeModes: Schema.optional(Schema.Array(RuntimeMode)),
+  /** Diagnostic only: based on the reported caller limit and provider metadata, not authorization. */
+  runtimeModeDiagnostics: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        mode: RuntimeMode,
+        status: Schema.Literals([
+          "above-caller-limit",
+          "provider-constrained",
+          "provider-modes-unknown",
+          "not-advertised-by-provider",
+          "within-reported-mode-limits",
+        ]),
+      }),
+    ),
+  ),
   canRunChildTask: Schema.Boolean,
   canRunCrossProviderChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),

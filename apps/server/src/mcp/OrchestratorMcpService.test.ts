@@ -36,6 +36,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  OrchestratorMcpProviderCapability,
   OrchestratorMcpTarget,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpThreadListResult,
@@ -2307,6 +2308,140 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 ThreadManagementService.ThreadManagementService.of({
                   ...real,
                   getThreadRecords: () => Effect.succeed(parentProjection([])),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "reports runtime mode diagnostics without changing capabilities or the caller limit",
+    () =>
+      Effect.gen(function* () {
+        const unknownInstanceId = ProviderInstanceId.make("codex-unknown-modes");
+        const emptyInstanceId = ProviderInstanceId.make("codex-empty-modes");
+        const disabledInstanceId = ProviderInstanceId.make("codex-disabled-modes");
+        const knownModes = ["approval-required", "auto"] as const;
+        const providers: ReadonlyArray<ServerProvider> = [
+          {
+            ...providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+            }),
+            supportedRuntimeModes: knownModes,
+          },
+          providerSnapshot({
+            instanceId: unknownInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+          }),
+          {
+            ...providerSnapshot({
+              instanceId: emptyInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+            }),
+            supportedRuntimeModes: [],
+          },
+          {
+            ...providerSnapshot({
+              instanceId: disabledInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              enabled: false,
+            }),
+            supportedRuntimeModes: knownModes,
+          },
+        ];
+        let parent = parentProjection([]);
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const diagnostic = (entry: OrchestratorMcpProviderCapability) =>
+            Object.fromEntries(
+              entry.runtimeModeDiagnostics!.map(({ mode, status }) => [mode, status]),
+            );
+          const first = yield* service.capabilities(scope);
+          const known = first.providers.find(
+            (entry) => entry.providerInstanceId === codexInstanceId,
+          )!;
+          assert.equal(first.runtimeMode, "full-access");
+          assert.deepEqual(known.runtimeModes, [...knownModes]);
+          assert.equal(known.canRunChildTask, true);
+          assert.deepEqual(known.constraints, []);
+          assert.deepEqual(diagnostic(known), {
+            "approval-required": "within-reported-mode-limits",
+            "auto-accept-edits": "not-advertised-by-provider",
+            auto: "within-reported-mode-limits",
+            "full-access": "not-advertised-by-provider",
+          });
+          for (const id of [unknownInstanceId, emptyInstanceId]) {
+            const entry = first.providers.find((provider) => provider.providerInstanceId === id)!;
+            assert.isUndefined(entry.runtimeModes);
+            assert.equal(diagnostic(entry).auto, "provider-modes-unknown");
+          }
+          const disabled = first.providers.find(
+            (entry) => entry.providerInstanceId === disabledInstanceId,
+          )!;
+          assert.equal(disabled.canRunChildTask, false);
+          assert.deepEqual(disabled.constraints, ["Provider instance is disabled."]);
+          assert.equal(diagnostic(disabled).auto, "provider-constrained");
+          // Old servers do not include the optional diagnostics. Decode both old and new responses.
+          const { runtimeModeDiagnostics: _diagnostics, ...legacy } = known;
+          assert.isUndefined(
+            Schema.decodeUnknownSync(OrchestratorMcpProviderCapability)(legacy)
+              .runtimeModeDiagnostics,
+          );
+          assert.deepEqual(
+            Schema.decodeUnknownSync(OrchestratorMcpProviderCapability)(known)
+              .runtimeModeDiagnostics,
+            known.runtimeModeDiagnostics,
+          );
+
+          parent = { ...parent, thread: { ...parent.thread, runtimeMode: "approval-required" } };
+          const restricted = yield* service.capabilities(scope);
+          const restrictedKnown = restricted.providers.find(
+            (entry) => entry.providerInstanceId === codexInstanceId,
+          )!;
+          assert.equal(restricted.runtimeMode, "approval-required");
+          assert.deepEqual(restrictedKnown.runtimeModes, [...knownModes]);
+          assert.equal(restrictedKnown.canRunChildTask, true);
+          assert.deepEqual(restrictedKnown.constraints, []);
+          assert.deepEqual(diagnostic(restrictedKnown), {
+            "approval-required": "within-reported-mode-limits",
+            "auto-accept-edits": "above-caller-limit",
+            auto: "above-caller-limit",
+            "full-access": "above-caller-limit",
+          });
+          const restrictedUnknown = restricted.providers.find(
+            (entry) => entry.providerInstanceId === unknownInstanceId,
+          )!;
+          assert.equal(
+            diagnostic(restrictedUnknown)["approval-required"],
+            "provider-modes-unknown",
+          );
+          assert.equal(diagnostic(restrictedUnknown).auto, "above-caller-limit");
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              settings: {
+                providerInstances: {
+                  [unknownInstanceId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+                  [emptyInstanceId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+                },
+              },
+              wrapProviderRegistry: (real) =>
+                ProviderRegistry.ProviderRegistry.of({
+                  ...real,
+                  getProviders: Effect.succeed(providers),
+                }),
+              adapterInstanceIds: [
+                codexInstanceId,
+                unknownInstanceId,
+                emptyInstanceId,
+                disabledInstanceId,
+              ],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: () => Effect.succeed(parent),
                 }),
             }),
           ),
