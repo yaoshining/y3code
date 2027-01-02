@@ -139,6 +139,64 @@ export const Y3ConnectHost = Schema.Struct({
 });
 export type Y3ConnectHost = typeof Y3ConnectHost.Type;
 
+export const Y3ConnectEnrollmentAssignment = Schema.Struct({
+  environmentId: EnvironmentId.check(Schema.isPattern(/^[^\p{Cc}\p{Cf}]{1,256}$/u)),
+  publicBaseUrl: Y3ConnectPublicBaseUrl.check(
+    Schema.makeFilter((value) => parseY3ConnectPublicBaseUrl(value)?.kind === "scoped", {
+      expected: "a scoped Y3 Connect URL",
+    }),
+  ),
+});
+
+const EnrollmentLink = Schema.Struct({
+  ...Y3ConnectEnrollmentAssignment.fields,
+  bindingCode: Y3ConnectBindingCode,
+});
+const isEnrollmentLink = Schema.is(EnrollmentLink);
+const enrollmentLinkPrefix = "y3-connect://host-enrollment/v1#";
+
+export function formatY3ConnectEnrollmentLink(input: typeof EnrollmentLink.Type): string {
+  return (
+    enrollmentLinkPrefix +
+    new URLSearchParams({
+      route: input.publicBaseUrl,
+      environment: input.environmentId,
+      code: input.bindingCode,
+    }).toString()
+  );
+}
+
+export function parseY3ConnectEnrollmentLink(value: string) {
+  if (value.length > 4096) return null;
+  const link = value.trim();
+  if (!link.startsWith(enrollmentLinkPrefix)) return null;
+  const params = new URLSearchParams(link.slice(enrollmentLinkPrefix.length));
+  const input = {
+    publicBaseUrl: params.get("route"),
+    environmentId: params.get("environment"),
+    bindingCode: params.get("code"),
+  };
+  if (!isEnrollmentLink(input) || formatY3ConnectEnrollmentLink(input) !== link) return null;
+  return { ...input, serverOrigin: new URL(input.publicBaseUrl).origin };
+}
+
+export const Y3ConnectEnrollmentTarget = Schema.Struct({
+  environmentId: EnvironmentId,
+  serverOrigin: Schema.String,
+  publicBaseUrl: Schema.optionalKey(Y3ConnectPublicBaseUrl),
+});
+export type Y3ConnectEnrollmentTarget = typeof Y3ConnectEnrollmentTarget.Type;
+
+export function verifyY3ConnectHost(host: Y3ConnectHost, target: Y3ConnectEnrollmentTarget) {
+  const base = parseY3ConnectPublicBaseUrl(host.publicBaseUrl ?? target.serverOrigin);
+  return host.environmentId === target.environmentId &&
+    base?.origin === target.serverOrigin &&
+    (base.kind === "scoped" ? base.routeId : undefined) === host.routeId &&
+    (target.publicBaseUrl === undefined || target.publicBaseUrl === host.publicBaseUrl)
+    ? base
+    : null;
+}
+
 export const Y3ConnectHostName = Schema.String.check(
   Schema.isPattern(/^(?!\s)(?!.*\s$)[^\p{Cc}\p{Cf}]{1,80}$/u),
 );
@@ -166,6 +224,7 @@ export const Y3ConnectState = Schema.Struct({
   serverOrigin: Schema.NullOr(Schema.String),
   environmentId: Schema.NullOr(EnvironmentId),
   ...publicRouteFields,
+  pendingEnrollment: Schema.optionalKey(Y3ConnectEnrollmentTarget),
   enabled: Schema.Boolean,
   online: Schema.Boolean,
   problem: Schema.NullOr(Schema.Literals(["storage", "tunnel", "policy"])),
@@ -175,10 +234,13 @@ export type Y3ConnectState = typeof Y3ConnectState.Type;
 export const Y3ConnectChange = Schema.Union([
   Schema.Struct({ action: Schema.Literal("enable") }),
   Schema.Struct({ action: Schema.Literal("disable") }),
+  Schema.Struct({ action: Schema.Literal("recover") }),
+  Schema.Struct({ action: Schema.Literal("discard-pending") }),
   Schema.Struct({
     action: Schema.Literal("bind"),
     serverOrigin: Schema.String,
     bindingCode: Schema.String,
+    assignment: Schema.optionalKey(Y3ConnectEnrollmentAssignment),
   }),
 ]);
 export type Y3ConnectChange = typeof Y3ConnectChange.Type;
@@ -195,6 +257,8 @@ export const Y3ConnectProblem = Schema.Literals([
   "policy",
   "disable-first",
   "not-bound",
+  "pending",
+  "recovery",
 ]);
 export type Y3ConnectProblem = typeof Y3ConnectProblem.Type;
 

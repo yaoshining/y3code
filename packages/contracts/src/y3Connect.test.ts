@@ -1,9 +1,12 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { EnvironmentId } from "./baseSchemas.ts";
 import {
+  formatY3ConnectEnrollmentLink,
   formatY3ConnectPublicBaseUrl,
   generateY3ConnectRouteId,
+  parseY3ConnectEnrollmentLink,
   parseY3ConnectPath,
   parseY3ConnectPublicBaseUrl,
   parseY3ConnectUrl,
@@ -122,6 +125,33 @@ describe("Y3 Connect pathname splitting", () => {
   ])("does not fall back to root for malformed or rewritten paths: %s", (path) => {
     expect(parseY3ConnectUrl(`${origin}${path}`).path.kind).toBe("invalid");
   });
+});
+
+it("round-trips a paste-only enrollment with exactly one scoped HTTPS assignment", () => {
+  const input = {
+    environmentId: EnvironmentId.make("machine-1"),
+    publicBaseUrl: `${origin}/e/mac-studio`,
+    bindingCode: "a".repeat(32),
+  };
+  const link = formatY3ConnectEnrollmentLink(input);
+  expect(parseY3ConnectEnrollmentLink(` ${link}\n`)).toEqual({ ...input, serverOrigin: origin });
+  for (const invalid of [
+    `${link}&route=${encodeURIComponent(`${origin}/e/another`)}`,
+    link.replace("/v1#", "/v2#"),
+    link.replace("/v1#", "/v1?code=abc#"),
+    link.replace("environment=machine-1", "environment=machine%1B1"),
+    formatY3ConnectEnrollmentLink({ ...input, publicBaseUrl: `${origin}/e/mac-studio/pair` }),
+    formatY3ConnectEnrollmentLink({
+      ...input,
+      publicBaseUrl: "http://code.example.com/e/mac-studio",
+    }),
+    formatY3ConnectEnrollmentLink({
+      ...input,
+      publicBaseUrl: "https://name@code.example.com/e/mac-studio",
+    }),
+    `${origin}/e/mac-studio/pair#token=${input.bindingCode}`,
+  ])
+    expect(parseY3ConnectEnrollmentLink(invalid)).toBeNull();
 });
 
 it("keeps legacy bindings and desktop status readable without route metadata", () => {

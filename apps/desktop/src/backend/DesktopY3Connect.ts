@@ -3,9 +3,11 @@ import {
   Y3_CONNECT_PATHS,
   Y3ConnectBindingCode,
   Y3ConnectDescriptor,
+  Y3ConnectEnrollmentTarget,
   Y3ConnectHost,
   Y3ConnectHostToken,
   parseY3ConnectPublicBaseUrl,
+  verifyY3ConnectHost,
   type Y3ConnectChange,
   type Y3ConnectChangeResult,
   Y3ConnectProblem,
@@ -38,16 +40,27 @@ import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
 
+const Binding = Schema.Struct({
+  ...Y3ConnectHost.fields,
+  serverOrigin: Schema.String,
+  hostToken: Y3ConnectHostToken,
+  enabled: Schema.Boolean,
+});
+type Binding = typeof Binding.Type;
+const Pending = Schema.Struct({
+  ...Y3ConnectEnrollmentTarget.fields,
+  hostToken: Y3ConnectHostToken,
+});
+const Journal = Schema.Struct({
+  version: Schema.Literal(2),
+  binding: Schema.NullOr(Binding),
+  pending: Schema.NullOr(Pending),
+});
+type Journal = typeof Journal.Type;
 const BindingDocument = Schema.fromJsonString(
-  Schema.Struct({
-    version: Schema.Literal(1),
-    ...Y3ConnectHost.fields,
-    serverOrigin: Schema.String,
-    hostToken: Y3ConnectHostToken,
-    enabled: Schema.Boolean,
-  }),
+  Schema.Union([Schema.Struct({ version: Schema.Literal(1), ...Binding.fields }), Journal]),
 );
-type Binding = typeof BindingDocument.Type;
+const emptyJournal = { version: 2, binding: null, pending: null } satisfies Journal;
 const encodeBinding = Schema.encodeEffect(BindingDocument);
 const decodeBinding = Schema.decodeEffect(BindingDocument);
 const isBindingCode = Schema.is(Y3ConnectBindingCode);
@@ -93,11 +106,12 @@ export const layer = Layer.effect(
     const file = path.join(stateDir, "y3-connect.binding");
     const lock = yield* Semaphore.make(1);
     const worker = yield* FiberHandle.make<void>();
-    const bindingRef = yield* Ref.make<Binding | null>(null);
+    const journalRef = yield* Ref.make<Journal>(emptyJournal);
     const onlineRef = yield* Ref.make(false);
     const storageError = yield* Ref.make(false);
+    const restoreFailed = yield* Ref.make(false);
     const getState = Effect.gen(function* () {
-      const binding = yield* Ref.get(bindingRef);
+      const { binding, pending } = yield* Ref.get(journalRef);
       const online = yield* Ref.get(onlineRef);
       const enabled = remoteAllowed && (binding?.enabled ?? false);
       const problem = (yield* Ref.get(storageError))
@@ -114,6 +128,17 @@ export const layer = Layer.effect(
         ...(binding === null
           ? {}
           : { publicBaseUrl: binding.publicBaseUrl ?? binding.serverOrigin }),
+        ...(pending === null
+          ? {}
+          : {
+              pendingEnrollment: {
+                environmentId: pending.environmentId,
+                serverOrigin: pending.serverOrigin,
+                ...(pending.publicBaseUrl === undefined
+                  ? {}
+                  : { publicBaseUrl: pending.publicBaseUrl }),
+              },
+            }),
         enabled,
         online: enabled && online,
         problem,
@@ -126,10 +151,13 @@ export const layer = Layer.effect(
       if (!available || Option.getOrNull(backend) === "basic_text") return yield* fail("storage");
     }).pipe(Effect.mapError(() => fail("storage")));
 
-    const writeBinding = Effect.fn("DesktopY3Connect.writeBinding")(
-      function* (binding: Binding) {
+    const commit = Effect.fn("DesktopY3Connect.commit")(
+      function* (next: Journal) {
         yield* requireSecureStorage;
-        const json = yield* encodeBinding(binding);
+        const json = yield* encodeBinding(
+          next.binding && !next.pending ? { ...next.binding, version: 1 } : next,
+        );
+
         const encrypted = yield* safeStorage.encryptString(json);
         const temporary = `${file}.${yield* randomHex(8)}.tmp`;
         yield* fs.makeDirectory(stateDir, { recursive: true });
@@ -139,7 +167,7 @@ export const layer = Layer.effect(
             Effect.andThen(fs.rename(temporary, file)),
             Effect.ensuring(fs.remove(temporary).pipe(Effect.ignore)),
           );
-        yield* Ref.set(bindingRef, binding);
+        yield* Ref.set(journalRef, next);
         yield* Ref.set(storageError, false);
       },
       Effect.mapError(() => fail("storage")),
@@ -152,6 +180,7 @@ export const layer = Layer.effect(
       problem: Y3ConnectProblem,
     ) =>
       client.execute(request).pipe(
+        Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
         Effect.flatMap(HttpClientResponse.filterStatusOk),
         Effect.flatMap(decode),
         Effect.timeout("5 seconds"),
@@ -278,65 +307,125 @@ export const layer = Layer.effect(
       yield* requireSecureStorage;
       const encrypted = yield* fs.readFile(file);
       const json = yield* safeStorage.decryptString(encrypted);
-      const binding = yield* decodeBinding(json);
-      yield* Ref.set(bindingRef, binding);
-      if (binding.enabled && remoteAllowed) yield* FiberHandle.run(worker, supervise(binding));
+      const decoded = yield* decodeBinding(json);
+      const saved: Journal =
+        decoded.version === 1 ? { ...emptyJournal, binding: decoded } : decoded;
+      yield* Ref.set(journalRef, saved);
+      if (saved.binding?.enabled && remoteAllowed)
+        yield* FiberHandle.run(worker, supervise(saved.binding));
     }).pipe(
-      Effect.catch(() => Ref.set(storageError, true)),
+      Effect.tap(() =>
+        Ref.set(restoreFailed, false).pipe(Effect.andThen(Ref.set(storageError, false))),
+      ),
+      Effect.catch(() =>
+        Ref.set(restoreFailed, true).pipe(Effect.andThen(Ref.set(storageError, true))),
+      ),
       lock.withPermit,
     );
 
     const change = Effect.fn("DesktopY3Connect.change")(function* (input: Y3ConnectChange) {
-      let binding = yield* Ref.get(bindingRef);
+      if (yield* Ref.get(restoreFailed)) return yield* fail("storage");
+      const saved = yield* Ref.get(journalRef);
+      let { binding, pending } = saved;
+      if (input.action === "discard-pending") {
+        if (pending) yield* commit({ ...saved, pending: null });
+        return;
+      }
       if (input.action === "disable") {
         yield* FiberHandle.clear(worker);
         if (binding?.enabled) {
-          yield* writeBinding({ ...binding, enabled: false }).pipe(
+          yield* commit({ ...saved, binding: { ...binding, enabled: false } }).pipe(
             Effect.tapError(() => Ref.set(storageError, true)),
           );
         }
         return;
       }
       if (!remoteAllowed) return yield* fail("policy");
-      if (input.action === "bind") {
+      if (input.action === "bind" || input.action === "recover") {
         if (binding?.enabled) return yield* fail("disable-first");
-        const serverOrigin = requireHttpsOrigin(input.serverOrigin);
-        if (!serverOrigin) return yield* fail("origin");
-        const bindingCode = input.bindingCode.trim();
-        if (!isBindingCode(bindingCode)) return yield* fail("code");
-        yield* requireSecureStorage;
-        const { environmentId } = yield* local();
-        yield* readJson(
-          HttpClientRequest.get(new URL(Y3_CONNECT_PATHS.descriptor, serverOrigin)),
-          HttpClientResponse.schemaBodyJson(Y3ConnectDescriptor),
-          "gateway",
+        const origin = requireHttpsOrigin(
+          input.action === "bind" ? input.serverOrigin : (pending?.serverOrigin ?? ""),
         );
-        const hostToken = yield* randomHex(32);
-        const payload = { environmentId, bindingCode, hostToken };
+        if (!origin) return yield* fail(input.action === "bind" ? "origin" : "not-bound");
+        const { environmentId, proxySecret } = yield* local();
+        let request;
+        if (input.action === "bind") {
+          const bindingCode = input.bindingCode.trim();
+          if (!isBindingCode(bindingCode)) return yield* fail("code");
+          const publicBaseUrl = input.assignment?.publicBaseUrl;
+          if (input.assignment) {
+            if (input.assignment.environmentId !== environmentId) return yield* fail("environment");
+            const base = parseY3ConnectPublicBaseUrl(input.assignment.publicBaseUrl);
+            if (
+              base?.kind !== "scoped" ||
+              base.origin !== origin.origin ||
+              base.baseUrl !== publicBaseUrl
+            ) {
+              return yield* fail("origin");
+            }
+            if (!proxySecret) return yield* fail("backend");
+          }
+          if (
+            pending &&
+            (pending.serverOrigin !== origin.origin ||
+              pending.environmentId !== environmentId ||
+              pending.publicBaseUrl !== publicBaseUrl)
+          ) {
+            return yield* fail("pending");
+          }
+          yield* readJson(
+            HttpClientRequest.get(new URL(Y3_CONNECT_PATHS.descriptor, origin)),
+            HttpClientResponse.schemaBodyJson(Y3ConnectDescriptor),
+            "gateway",
+          );
+          if (!pending) {
+            pending = {
+              environmentId,
+              serverOrigin: origin.origin,
+              ...(publicBaseUrl === undefined ? {} : { publicBaseUrl }),
+              hostToken: yield* randomHex(32),
+            };
+            // Commit only the token and its target before the gateway can consume the code.
+            yield* commit({ ...saved, pending });
+          }
+          request = HttpClientRequest.post(new URL(Y3_CONNECT_PATHS.bind, origin)).pipe(
+            HttpClientRequest.bodyJsonUnsafe({
+              environmentId,
+              bindingCode,
+              hostToken: pending.hostToken,
+              ...(publicBaseUrl === undefined ? {} : { publicBaseUrl }),
+            }),
+          );
+        } else {
+          if (
+            !pending ||
+            pending.environmentId !== environmentId ||
+            pending.serverOrigin !== origin.origin
+          ) {
+            return yield* fail("environment");
+          }
+          request = HttpClientRequest.get(new URL(Y3_CONNECT_PATHS.host, origin)).pipe(
+            HttpClientRequest.bearerToken(pending.hostToken),
+          );
+        }
+        const problem = input.action === "recover" ? "recovery" : "binding";
         const host = yield* readJson(
-          HttpClientRequest.post(new URL(Y3_CONNECT_PATHS.bind, serverOrigin)).pipe(
-            HttpClientRequest.bodyJsonUnsafe(payload),
-          ),
+          request,
           HttpClientResponse.schemaBodyJson(Y3ConnectHost),
-          "binding",
+          problem,
         );
         if (host.environmentId !== environmentId) return yield* fail("environment");
-        const base = parseY3ConnectPublicBaseUrl(host.publicBaseUrl ?? serverOrigin.origin);
-        if (
-          base?.origin !== serverOrigin.origin ||
-          (base.kind === "scoped" ? base.routeId : undefined) !== host.routeId
-        ) {
-          return yield* fail("binding");
-        }
+        if (!verifyY3ConnectHost(host, pending)) return yield* fail(problem);
         binding = {
-          version: 1,
-          serverOrigin: serverOrigin.origin,
+          serverOrigin: origin.origin,
           ...host,
-          hostToken,
+          hostToken: pending.hostToken,
           enabled: false,
         };
-        yield* writeBinding(binding);
+        pending = null;
+        yield* commit({ ...saved, binding, pending });
       }
+      if (pending) return yield* fail("pending");
       if (binding === null) return yield* fail("not-bound");
       if (binding.enabled && Option.isSome(yield* FiberHandle.get(worker))) return;
       const first = yield* Deferred.make<void, ConnectError>();
@@ -344,7 +433,7 @@ export const layer = Layer.effect(
       yield* Effect.uninterruptibleMask((restore) =>
         FiberHandle.run(worker, supervise(next, first)).pipe(
           Effect.andThen(restore(Deferred.await(first))),
-          Effect.andThen(writeBinding(next)),
+          Effect.andThen(commit({ ...saved, binding: next, pending: null })),
           Effect.onError(() => FiberHandle.clear(worker)),
         ),
       );
