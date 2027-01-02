@@ -138,9 +138,9 @@ export const layer = Layer.effect(
           })
           .pipe(
             Effect.as(true),
-            Effect.catchTag("ThreadManagementProviderInstanceDisabledError", () =>
-              Effect.succeed(false),
-            ),
+            Effect.catchTags({
+              ThreadManagementProviderInstanceDisabledError: () => Effect.succeed(false),
+            }),
           );
         if (!available) return { status: "provider-unavailable" } as const;
         const registered = yield* resolve(limit).pipe(Effect.provideContext(services));

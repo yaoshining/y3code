@@ -351,9 +351,12 @@ it.effect("manages and uses a workspace-limited MCP connection through the acces
     expect((yield* create(administrator.token, expired.sessionId)).status).toBe(403);
     expect((yield* threads.getShellSnapshot({ projectId })).threads).toHaveLength(4);
   }).pipe(
-    Effect.provide(layerEnvironmentAuth),
-    Effect.provide(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provide(
+      layerEnvironmentAuth.pipe(
+        Layer.provideMerge(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
   ),
 );
 

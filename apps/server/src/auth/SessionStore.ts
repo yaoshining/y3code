@@ -965,7 +965,9 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const readActiveRow = Effect.fn("SessionStore.readActiveRow")(function* (sessionId) {
+  const readActiveRow = Effect.fn("SessionStore.readActiveRow")(function* (
+    sessionId: AuthSessionId,
+  ) {
     const row = yield* authSessions
       .getById({ sessionId })
       .pipe(
@@ -1443,12 +1445,15 @@ const make = Effect.gen(function* () {
           Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
         ),
     ),
-    verifyActive: (sessionId) => readActiveRow(sessionId).pipe(Effect.asVoid),
-    readActiveMcpWorkspaceLimit: (sessionId) =>
-      readActiveRow(sessionId).pipe(
-        Effect.map((row) => row.mcpWorkspaceLimit),
-        Effect.catchIf(isSessionCredentialInvalidError, () => Effect.succeed(null)),
-      ),
+    verifyActive: Effect.fn("SessionStore.verifyActive")(function* (sessionId: AuthSessionId) {
+      yield* readActiveRow(sessionId);
+    }),
+    readActiveMcpWorkspaceLimit: Effect.fn("SessionStore.readActiveMcpWorkspaceLimit")(
+      function* (sessionId: AuthSessionId) {
+        return (yield* readActiveRow(sessionId)).mcpWorkspaceLimit;
+      },
+      Effect.catchIf(isSessionCredentialInvalidError, () => Effect.succeed(null)),
+    ),
     issueWebSocketToken,
     verifyWebSocketToken,
     listActive,
