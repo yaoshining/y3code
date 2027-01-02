@@ -156,6 +156,51 @@ model.
   than an MCP tool. The same route mints a code that links another environment at a chosen access
   level, and the linking side's RPC requires the caller to hold that level's scopes.
 
+### Isolated owner authentication
+
+The [isolated owner authenticator](../../apps/server/src/auth/isolatedOwner/IsolatedOwnerAuth.ts)
+is a standalone verification component for a separately deployed OS trust boundary. Its readiness
+entry returns `not-configured`. Keep construction outside the server's ordinary settings, startup
+credentials, session auth, preview bridges and MCP. The protected process must run trusted code and
+dependencies from outside the agent's write boundary.
+
+Provisioning pins a server identity, one exact scope digest, a protected interaction public key,
+and an empty journal head through a trusted administrative path. During first enrollment, the
+protected UI resolves and displays the exact target and scope from its own configuration. It obtains
+the candidate key from the protected credential provider and signs a confirmation only after the
+person explicitly confirms that request. The verifier checks that receipt and a separate proof of
+possession bound to the same key and intent. Both private keys stay with their protected providers.
+The interaction key has a distinct role from the enrolled credential. The protected interaction
+path can revoke a lost key, and the persisted tombstone requires separate administrative recovery
+before a new key can be enrolled. A future integration must define a canonical scope descriptor and
+derive its digest from trusted resource identities before asking for verification.
+
+An authentication challenge binds the server, credential fingerprint, exact scope, random nonce and
+expiry in a purpose-specific Ed25519 transcript. Each installation admits one pending challenge at
+a time. Committing an attempt consumes the exact challenge, including an invalid signature or an
+expired proof. A fresh verifier instance requires a fresh challenge. A valid signature establishes
+possession of the enrolled key only. Production use requires an OS-protected credential provider and
+protected, explicit human confirmation bound to each exact challenge. The proof result supplies key
+possession evidence. Human presence, authorization and execution require separate reviewed boundaries.
+
+The verifier checks the current checkpoint after the commit is acknowledged, then checks the deadline
+immediately before returning. A proof can be consumed while storage is delayed and return an expiry
+error. The `key-possession-verified` audit event records the signature check, independent of the final
+result. Enrollment and revocation share the same submission cutoff. The receipt must still be fresh
+after staging, just before submitting the checkpoint CAS. Once submitted, the operation can commit
+even if the acknowledgement arrives past that cutoff. In that case the caller gets an expiry error,
+and any committed transition and its audit record stand. A late revocation stays in force.
+
+The journal stages each snapshot durably before atomically advancing an independent checkpoint that
+pins its digest and revision. This fences concurrent verification and revocation, and detects missing,
+altered or restored snapshots. The committed chain links provisioning, enrollment, revocation and
+challenge outcome events without retaining signatures or private keys. The Linux snapshot adapter
+checks the fixed path and root ownership and stages files atomically. Its filesystem is a journal,
+and the checkpoint must survive restores of that filesystem. Deployment review must verify the
+credential provider and protected UI, the OS isolation of the process and its inputs, and independent
+checkpoint recovery across crashes and restores. This candidate supplies no host provisioning,
+protected UI/key provider, or hardware checkpoint driver.
+
 ### Desktop frontend selection
 
 The [native picker](../../apps/desktop/src/window/DesktopFrontendPicker.ts) authorizes code and future edits to run with the desktop bridge and the existing app origin. Keep this decision outside renderer IPC, synced settings, deep links and agent tools. The desktop preference pins a canonical build folder or a development server origin and worktree public key. A URL alone cannot establish which checkout now owns a port.
