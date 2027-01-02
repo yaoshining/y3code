@@ -20,6 +20,14 @@ type InteractionIntent = OwnerAuthBinding & { readonly nonce: string; readonly e
 // protected credential provider and a protected human confirmation for each use.
 type EnrolledKeyPossession = { readonly kind: "enrolled-key-possession" };
 
+// These are opaque digests resolved independently by the protected interaction
+// implementation from its authoritative registered-workspace/task data. The
+// proposed values are not identity or permission assertions.
+type TaskConfirmationIntent = OwnerAuthChallenge & {
+  readonly sessionDigest: string;
+  readonly taskDigest: string;
+};
+
 interface ProtectedOwnerInteraction {
   // The isolated UI resolves the exact scope, obtains the key from its protected owner
   // credential provider, and signs only after an explicit human confirmation.
@@ -32,6 +40,17 @@ interface ProtectedOwnerInteraction {
     | undefined
   >;
   revoke(intent: InteractionIntent & CredentialBinding): Promise<string | undefined>;
+  // An independently protected owner-only interaction must resolve and display
+  // the exact registered workspace (scopeDigest), session, and task before
+  // signing. Reject unknown or mismatched objects; never sign on agent input
+  // alone. This optional interaction remains unavailable for old deployments.
+  confirmTask?(intent: TaskConfirmationIntent): Promise<
+    | {
+        readonly possessionProof: string;
+        readonly confirmationProof: string;
+      }
+    | undefined
+  >;
 }
 
 interface ProtectedOwnerAuthDeployment {
@@ -68,6 +87,27 @@ export function ownerAuthMessage(
       challenge.credentialId,
       challenge.nonce,
       challenge.expiresAt,
+    ]),
+  );
+}
+
+// Separate purpose transcript: existing possession/enrollment proofs cannot be
+// substituted for a protected confirmation of this exact task.
+export function ownerTaskConfirmationMessage(
+  purpose: "task-possession" | "task-confirmation",
+  intent: TaskConfirmationIntent,
+) {
+  return Buffer.from(
+    JSON.stringify([
+      protocol,
+      purpose,
+      intent.serverId,
+      intent.scopeDigest,
+      intent.credentialId,
+      intent.sessionDigest,
+      intent.taskDigest,
+      intent.nonce,
+      intent.expiresAt,
     ]),
   );
 }
@@ -232,6 +272,77 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
     return { kind: "enrolled-key-possession" };
   };
 
+  const recordTaskConfirmation = async (
+    request: CredentialBinding & {
+      readonly sessionDigest: string;
+      readonly taskDigest: string;
+    },
+  ): Promise<{ readonly kind: "task-confirmation-recorded" }> => {
+    if (!deployment.interaction.confirmTask) {
+      throw new OwnerAuthError({ code: "not-configured" });
+    }
+    const exactRequest = Object.freeze({ ...request });
+    const { head, snapshot, credential, key } = await requireCredential(exactRequest);
+    if (snapshot.pending !== null) {
+      throw new OwnerAuthError({ code: "challenge-unavailable" });
+    }
+    if (!base64Bytes(exactRequest.sessionDigest, 32) || !base64Bytes(exactRequest.taskDigest, 32)) {
+      throw new OwnerAuthError({ code: "wrong-binding" });
+    }
+    const sessionDigest = exactRequest.sessionDigest;
+    const taskDigest = exactRequest.taskDigest;
+    const taskConfirmationDigest = hash(
+      JSON.stringify([protocol, "task-audit", serverId, scopeDigest, sessionDigest, taskDigest]),
+    );
+    if (await store.hasTaskConfirmation(head, taskConfirmationDigest)) {
+      throw new OwnerAuthError({ code: "challenge-unavailable" });
+    }
+    const deadline = performance.now() + interactionTtlMs;
+    const intent = Object.freeze({
+      ...binding,
+      credentialId: key.id,
+      sessionDigest,
+      taskDigest,
+      nonce: nonce(),
+      expiresAt: wallClock.currentTimeMillisUnsafe() + interactionTtlMs,
+    });
+    const checkDeadline = () => requireFresh(deadline, intent.expiresAt);
+    const response = await deployment.interaction.confirmTask?.(intent);
+    checkDeadline();
+    if (!response) throw new OwnerAuthError({ code: "confirmation-required" });
+    if (
+      !validSignature(
+        key.key,
+        ownerTaskConfirmationMessage("task-possession", intent),
+        response.possessionProof,
+      ) ||
+      !validSignature(
+        interactionKey.key,
+        ownerTaskConfirmationMessage("task-confirmation", intent),
+        response.confirmationProof,
+      )
+    ) {
+      throw new OwnerAuthError({ code: "invalid-proof" });
+    }
+    // Existing protected CAS also denies a concurrent revocation or any
+    // competing confirmation. The recorded fact is not a token or grant.
+    await store.commit(
+      head,
+      {
+        credential,
+        pending: null,
+        audit: {
+          event: "task-confirmation-recorded",
+          at: wallClock.currentTimeMillisUnsafe(),
+          taskConfirmationDigest,
+        },
+      },
+      checkDeadline,
+    );
+    checkDeadline();
+    return { kind: "task-confirmation-recorded" };
+  };
+
   const revoke = async () => {
     const { head, snapshot } = await store.read();
     const { credential } = snapshot;
@@ -267,5 +378,5 @@ export function createIsolatedOwnerAuthenticator(deployment: ProtectedOwnerAuthD
     checkDeadline();
   };
 
-  return { enroll, issueChallenge, authenticate, revoke };
+  return { enroll, issueChallenge, authenticate, recordTaskConfirmation, revoke };
 }
