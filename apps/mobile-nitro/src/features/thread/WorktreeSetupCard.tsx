@@ -278,6 +278,20 @@ function WorktreeSetupHeaderCard(props: WorktreeSetupCardProps) {
               compact
             />
           ))}
+        {snapshot.phase === "done" ? (
+          <Text
+            fontSize={12}
+            color={theme.secondary}
+            numberOfLines={0}
+            layout={{ marginTop: 4, marginLeft: 32 }}
+          >
+            {m(
+              msg(
+                "Workspace preparation is complete. This step does not verify which tools the agent can use.",
+              ),
+            )}
+          </Text>
+        ) : null}
       </View>
     </View>
   );

@@ -622,6 +622,12 @@ export function SourceControlSettingsPanel() {
                 </>
               }
               headerAction={scanButton}
+              description={
+                <T>
+                  These checks run on the server. Tool access inside the agent environment may
+                  differ.
+                </T>
+              }
             >
               {result.versionControlSystems.map((item) => (
                 <DiscoveryItemRow key={`vcs:${item.kind}`} item={item} />
