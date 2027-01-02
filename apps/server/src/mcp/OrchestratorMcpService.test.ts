@@ -106,6 +106,7 @@ import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
+const decodeProviderCapability = Schema.decodeEffect(OrchestratorMcpProviderCapability);
 
 const EPOCH = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
 
@@ -2385,15 +2386,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(diagnostic(disabled).auto, "provider-constrained");
           // Old servers do not include the optional diagnostics. Decode both old and new responses.
           const { runtimeModeDiagnostics: _diagnostics, ...legacy } = known;
-          assert.isUndefined(
-            Schema.decodeUnknownSync(OrchestratorMcpProviderCapability)(legacy)
-              .runtimeModeDiagnostics,
-          );
-          assert.deepEqual(
-            Schema.decodeUnknownSync(OrchestratorMcpProviderCapability)(known)
-              .runtimeModeDiagnostics,
-            known.runtimeModeDiagnostics,
-          );
+          const decodedLegacy = yield* decodeProviderCapability(legacy);
+          const decodedKnown = yield* decodeProviderCapability(known);
+          assert.isUndefined(decodedLegacy.runtimeModeDiagnostics);
+          assert.deepEqual(decodedKnown.runtimeModeDiagnostics, known.runtimeModeDiagnostics);
 
           parent = { ...parent, thread: { ...parent.thread, runtimeMode: "approval-required" } };
           const restricted = yield* service.capabilities(scope);
