@@ -127,6 +127,8 @@ catalog:
   unified: 11.0.5
 
 overrides:
+  # SimpleWebAuthn's signature parser and ASN.1 classes must share one schema registry.
+  "@simplewebauthn/server@14.2.1>@peculiar/asn1-schema": 2.11.1
   # Pin every patched package, including transitive dependencies, so lockfile-free
   # release installs cannot drift past the patch. Update these with patchedDependencies.
   react-native-image-viewing: 0.2.2
