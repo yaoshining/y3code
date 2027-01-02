@@ -47,6 +47,7 @@
     "@microsoft/copilot-sdk": "2.0.16",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@muse-code/sdk": "1.4.6",
+    "@simplewebauthn/server": "14.2.1",
     "@t3tools/issue-tracker-jira": "workspace:*",
     "@t3tools/issue-tracker-linear": "workspace:*",
     "@t3tools/provider-acp": "workspace:*",

@@ -52,6 +52,33 @@ model.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
   alongside exact `permissions` so older clients and servers stay compatible.
 
+## Interactive owner verification
+
+The [owner verifier](../../apps/server/src/auth/OwnerInteractiveAuth.ts) is an unwired server
+component. A configured relying party pins one HTTPS origin and looks up an independently enrolled
+owner credential for that server. The verifier has no registration or credential import operation.
+It consumes a short-lived WebAuthn challenge for one server-owned workspace operation and records a
+successful verification together with the credential's updated counter. The verification record
+does not issue a session, grant a scope, or execute the operation.
+
+The verifier checks the deadline again after staging both writes and rolls both back if the
+challenge has expired. After a successful outermost commit it returns the historical verification
+with its original timestamp and deadline, even if the deadline passes during commit. A future
+operation consumer must independently check freshness, revocation, and the exact scope.
+
+After a rollback, the same operation can be verified with a new challenge. A storage error at
+commit can leave the outcome unknown. Any retry needs a new challenge, and the durable operation ID
+rules out a second acceptance if the first commit succeeded. A new attempt after a committed
+historical verification requires a newly confirmed operation with its own server-issued ID.
+
+First enrollment needs a separate trust root and a trusted confirmation surface. Full-scope sessions
+can execute as the server's OS user, so ordinary desktop bootstrap, loopback, a user-owned database,
+and a prompt rendered by code that user can modify cannot establish that boundary. Before wiring the
+verifier, protect enrollment, credential state, and revocation from those callers, and have a trusted
+surface show the exact server, workspace, and immutable operation before requesting WebAuthn user
+verification. Retain the existing approval boundaries when adding an operation that consumes the
+verification.
+
 ## Non-standard principals
 
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
