@@ -61,6 +61,7 @@ import {
   orchestratorMcpThreadReadOnly,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
+  type OrchestratorMcpProviderCapability,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
@@ -104,7 +105,8 @@ import {
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   type ProviderInteractionMode,
-  type RuntimeMode,
+  RuntimeMode,
+  isRuntimeModeAbove,
   ProviderRequestKind,
 } from "@t3tools/contracts/providerPolicy";
 import {
@@ -608,6 +610,26 @@ function providerConstraints(
     constraints.push("Provider is not authenticated.");
   }
   return constraints;
+}
+
+/** Presentation only; the existing dispatch and permission checks remain authoritative. */
+function runtimeModeDiagnostics(
+  callerLimit: RuntimeMode,
+  providerModes: ReadonlyArray<RuntimeMode> | undefined,
+  providerConstrained: boolean,
+): NonNullable<OrchestratorMcpProviderCapability["runtimeModeDiagnostics"]> {
+  return RuntimeMode.literals.map((mode) => ({
+    mode,
+    status: isRuntimeModeAbove(mode, callerLimit)
+      ? "above-caller-limit"
+      : providerConstrained
+        ? "provider-constrained"
+        : providerModes === undefined || providerModes.length === 0
+          ? "provider-modes-unknown"
+          : providerModes.includes(mode)
+            ? "within-reported-mode-limits"
+            : "not-advertised-by-provider",
+  }));
 }
 
 /** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
@@ -3608,6 +3630,11 @@ const make = Effect.fn("OrchestratorMcpService.make")(function* (
             provider.supportedRuntimeModes.length === 0
               ? {}
               : { runtimeModes: [...provider.supportedRuntimeModes] }),
+            runtimeModeDiagnostics: runtimeModeDiagnostics(
+              limits.runtimeMode,
+              provider.supportedRuntimeModes,
+              constraints.length > 0,
+            ),
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
