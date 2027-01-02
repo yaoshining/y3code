@@ -11,9 +11,13 @@ import {
   sessionGrantsScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentOperationForbiddenError } from "@t3tools/contracts/environmentHttp";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { AUTH_SCOPE_OPTIONS } from "@t3tools/shared/authScopeOptions";
+import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { parseUrl } from "@t3tools/shared/url";
 import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { type M, msg, type Msg, part, plural } from "gt-i18n";
@@ -150,6 +154,79 @@ export interface AccessPlace {
   /** The T3 Connect approval, which lets a device in even while it has no session. */
   readonly approved: AuthConnectDevice | null;
 }
+
+export const workspaceLimitCopy = {
+  title: msg("Limit to one worktree"),
+  instructions: msg(
+    "Paste a link to a thread in the worktree. This connection will only be able to list threads in that worktree. To remove its access, revoke the connection.",
+  ),
+  link: msg("Thread link"),
+  invalid: msg("Enter a thread link from this environment."),
+  failed: msg("Could not limit worktree access"),
+  createThread: msg("Create idle thread"),
+  threadTitle: msg("Worktree session"),
+  createThreadFailed: msg("Could not create a worktree thread"),
+};
+
+const isOperationForbidden = Schema.is(EnvironmentOperationForbiddenError);
+const workspaceThreadRefusals: Partial<
+  Record<EnvironmentOperationForbiddenError["reason"], string | Msg>
+> = {
+  mcp_workspace_session_ineligible: msg("Choose an active MCP connection with a worktree limit."),
+  mcp_workspace_registration_changed: msg(
+    "The configured worktree is no longer registered to this project.",
+  ),
+  mcp_workspace_supervised_provider_unavailable: msg(
+    "Choose an available project default provider that supports Supervised mode.",
+  ),
+};
+
+export function workspaceThreadFailure(error: unknown, environment: string, resolve: M) {
+  const refusal = isOperationForbidden(error) ? workspaceThreadRefusals[error.reason] : undefined;
+  return refusal === undefined
+    ? accessFailureMessage(error, environment, resolve)
+    : resolve(refusal);
+}
+
+export function workspaceLimitSession(place: AccessPlace) {
+  const [session] = place.sessions;
+  return place.environment.canWrite &&
+    place.environment.read === "ready" &&
+    place.sessions.length === 1 &&
+    session?.canRestrictMcpWorkspace &&
+    session.mcpWorkspaceLimit === undefined
+    ? session
+    : undefined;
+}
+
+export function workspaceLimitTarget(place: AccessPlace, value: string) {
+  const session = workspaceLimitSession(place);
+  const href = value.trim();
+  const origin = parseUrl(href)?.origin;
+  const ref = parseThreadLinkHref(href, origin === undefined ? [] : [origin]);
+  const { environmentId } = place.environment;
+  if (session === undefined || ref?.environmentId !== environmentId) return null;
+  return { environmentId, input: { sessionId: session.sessionId, threadId: ref.threadId } };
+}
+
+export function workspaceThreadSession(place: AccessPlace) {
+  const [session] = place.sessions;
+  const { environment } = place;
+  return place.sessions.length === 1 &&
+    session?.mcpWorkspaceLimit !== undefined &&
+    environment.canWrite &&
+    environment.read === "ready" &&
+    environment.scopes?.includes(AuthOrchestrationOperateScope)
+    ? session
+    : undefined;
+}
+
+const workspaceLimitSummary = (session: AccessClientSession | undefined, resolve: M) => {
+  const limit = session?.mcpWorkspaceLimit;
+  return limit === undefined
+    ? null
+    : resolve(msg`Thread list only in ${{ worktree: limit.worktreePath }}`);
+};
 
 interface Client {
   /** Null for a session the environment names no key for. */
@@ -294,6 +371,7 @@ export function accessPlaceDetails(
       ? resolve(msg`Paired ${{ date: formatDate(session.issuedAt) }}`)
       : null,
     place.sessions.length > 1 ? sessionCount(place.sessions.length, resolve) : null,
+    workspaceLimitSummary(session, resolve),
   ]
     .filter((part) => typeof part === "string")
     .join(" · ");
@@ -308,6 +386,8 @@ export function accessPlaceSummary(
 ): string | null {
   const [session] = sessions;
   if (session === undefined) return null;
+  const limit = workspaceLimitSummary(session, resolve);
+  if (limit !== null) return limit;
   return kind === "sessions"
     ? resolve(msg`Paired ${{ date: formatDate(session.issuedAt) }}`)
     : sessions.length > 1
@@ -377,7 +457,7 @@ export const accessPlacesKey = (row: AccessClientRow | undefined): string =>
     row?.places.map(({ environment, sessions, approved }) => [
       environment.environmentId,
       approved !== null,
-      ...sessions.map(({ sessionId }) => sessionId),
+      ...sessions.map(({ sessionId, mcpWorkspaceLimit }) => [sessionId, mcpWorkspaceLimit]),
     ]) ?? null,
   );
 

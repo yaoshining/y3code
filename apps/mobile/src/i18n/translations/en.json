@@ -7840,5 +7840,17 @@
   "f344f700d2f54a65": "Unpriced",
   "62b25b8d3ff418a2": "Update Y3 Code to transcribe on an environment.",
   "9c5454598988cd76": "Home Chat permissions are still syncing. Try again when they’re available.",
-  "b1f73b51eeb5ec7a": "Home Chat permissions or mode changed. Review the settings before sending again."
+  "b1f73b51eeb5ec7a": "Home Chat permissions or mode changed. Review the settings before sending again.",
+  "f372c98be73c6298": "Limit to one worktree",
+  "f88807f2466a80e2": "Paste a link to a thread in the worktree. This connection will only be able to list threads in that worktree. To remove its access, revoke the connection.",
+  "41db5e5c2d7aa34e": "Thread link",
+  "4da5522f5d4b99d3": "Enter a thread link from this environment.",
+  "aa26e76144151334": "Could not limit worktree access",
+  "81f78b5ff42c53b9": ["Thread list only in ", ["worktree"]],
+  "f1eb014100ceaa22": "Create idle thread",
+  "a1065362062a521c": "Worktree session",
+  "4f1827797e4b195a": "Could not create a worktree thread",
+  "243ecdf470766d33": "Choose an active MCP connection with a worktree limit.",
+  "d1df0fa40ad613b3": "The configured worktree is no longer registered to this project.",
+  "74d1561caf7a5aea": "Choose an available project default provider that supports Supervised mode."
 }

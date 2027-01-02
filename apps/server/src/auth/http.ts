@@ -2,6 +2,7 @@ import {
   authScopeRequiredResponse,
   AuthAccessTokenType,
   AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
   AuthStandardClientScopes,
   AuthGrantScope,
   mcpClientScopes,
@@ -25,6 +26,7 @@ import {
   type EnvironmentAuthCredentialFailureReason,
   type EnvironmentAuthInvalidReason,
   type EnvironmentInternalErrorReason,
+  type EnvironmentOperationForbiddenReason,
   type EnvironmentRequestInvalidReason,
   type EnvironmentResourceNotFoundReason,
 } from "@t3tools/contracts/environmentHttp";
@@ -45,6 +47,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as SessionStore from "./SessionStore.ts";
+import * as McpWorkspaceLimit from "./McpWorkspaceLimit.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { checkRequestDpopProof } from "./dpop.ts";
@@ -150,7 +153,7 @@ export function failEnvironmentScopeRequired(requiredScope: AuthEnvironmentScope
   );
 }
 
-function failEnvironmentOperationForbidden(reason: "current_session_revoke_not_allowed") {
+function failEnvironmentOperationForbidden(reason: EnvironmentOperationForbiddenReason) {
   return currentEnvironmentTraceId.pipe(
     Effect.flatMap((traceId) =>
       Effect.fail(
@@ -307,6 +310,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
+    const workspaceManagement = yield* Effect.serviceOption(McpWorkspaceLimit.Management);
     const { y3ConnectProxySecret } = yield* ServerConfig.ServerConfig;
 
     return handlers
@@ -610,6 +614,67 @@ export const layer = HttpApiBuilder.group(
             failEnvironmentInternal("client_session_revoke_failed", error),
           ),
         ),
+      )
+      .handle(
+        "restrictMcpWorkspace",
+        Effect.fn("environment.auth.restrictMcpWorkspace")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          const administrator = yield* requireEnvironmentScope(AuthAccessWriteScope);
+          if (Option.isNone(workspaceManagement)) {
+            return yield* failEnvironmentInternal("mcp_workspace_limit_failed");
+          }
+          const outcome = yield* workspaceManagement.value
+            .restrict(args.payload)
+            .pipe(
+              Effect.catch((error) => failEnvironmentInternal("mcp_workspace_limit_failed", error)),
+            );
+          if (outcome === "invalid-worktree") {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "Choose a thread in a registered, independent Git worktree.",
+            });
+          }
+          if (outcome === "ineligible-session") {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "Only an active, unrestricted MCP connection can be limited to a worktree.",
+            });
+          }
+          yield* Effect.logInfo("Limited an MCP connection to a worktree.", {
+            administratorSessionId: administrator.sessionId,
+            sessionId: args.payload.sessionId,
+            threadId: args.payload.threadId,
+          });
+          return { restricted: true };
+        }),
+      )
+      .handle(
+        "createMcpWorkspaceThread",
+        Effect.fn("environment.auth.createMcpWorkspaceThread")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          const administrator = yield* requireEnvironmentScope(AuthAccessWriteScope);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          if (Option.isNone(workspaceManagement)) {
+            return yield* failEnvironmentInternal("mcp_workspace_limit_failed");
+          }
+          const result = yield* workspaceManagement.value
+            .createThread(args.payload)
+            .pipe(
+              Effect.catch((error) => failEnvironmentInternal("mcp_workspace_limit_failed", error)),
+            );
+          if (result.status !== "created") {
+            const reason = {
+              "ineligible-session": "mcp_workspace_session_ineligible",
+              "invalid-worktree": "mcp_workspace_registration_changed",
+              "provider-unavailable": "mcp_workspace_supervised_provider_unavailable",
+            } as const;
+            return yield* failEnvironmentOperationForbidden(reason[result.status]);
+          }
+          yield* Effect.logInfo("Created an idle thread in the configured MCP worktree.", {
+            administratorSessionId: administrator.sessionId,
+            sessionId: args.payload.sessionId,
+            threadId: result.threadId,
+          });
+          return { threadId: result.threadId };
+        }),
       )
       .handle(
         "approveConnectDevice",

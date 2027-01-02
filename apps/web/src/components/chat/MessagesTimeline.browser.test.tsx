@@ -1031,7 +1031,16 @@ describe("MessagesTimeline work rows", () => {
     );
     await click(screen.button(/Retrying provider/));
     await act(() => vi.advanceTimersByTimeAsync(100));
-    await click(screen.buttons(/Retrying provider/).at(-1)!);
+    const retryEntry = screen
+      .getByRole("region", { name: "Tool calls", exact: true })
+      .getByRole("button", { name: /Retrying provider/ });
+    await expect.element(retryEntry).toBeVisible();
+    expect(
+      screen.container
+        .querySelector('[data-timeline-row-kind="work-toggle"] button')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    await click(retryEntry.element() as HTMLElement);
     expect(screen.text()).toContain("Provider unreachable.");
 
     await act(() => vi.advanceTimersByTimeAsync(20_000));

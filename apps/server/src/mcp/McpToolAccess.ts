@@ -327,7 +327,16 @@ export const startsThreads = <P, A, E, R>(
   const started = Effect.fn("McpToolAccess.started")(function* (caller: Caller, params: P) {
     const requested = modes(params);
     return {
-      runtimeMode: yield* resolveRuntimeMode(caller.limits.runtimeMode, requested.runtimeMode),
+      runtimeMode: yield* resolveRuntimeMode(caller.limits.runtimeMode, requested.runtimeMode).pipe(
+        Effect.mapError((error) =>
+          caller.scope.client === undefined || error.code !== "runtime_mode_escalation_denied"
+            ? error
+            : new OrchestratorMcpFailure({
+                code: error.code,
+                message: `Requested runtime mode "${requested.runtimeMode}" exceeds this MCP connection's current limit of "${caller.limits.runtimeMode}". Use that mode or a more restrictive mode.`,
+              }),
+        ),
+      ),
       interactionMode: yield* resolveInteractionMode(
         caller.limits.interactionMode,
         requested.interactionMode,

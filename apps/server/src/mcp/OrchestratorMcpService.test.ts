@@ -4916,6 +4916,100 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
     }).pipe(Effect.provide(layerOrchestratorMcp())),
   );
 
+  it.effect(
+    "limits thread listing to the registered worktree even when the projection overreturns",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const workspaceRoot = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+        const worktreePath = `${workspaceRoot}-worktree`;
+        const projectId = ProjectId.make("project:a");
+        const allowed = { ...shell("thread:allowed", projectId, false), worktreePath };
+        const wrongWorktree = {
+          ...allowed,
+          id: ThreadId.make("thread:other-worktree"),
+          worktreePath: workspaceRoot,
+        };
+        const wrongProject = {
+          ...allowed,
+          id: ThreadId.make("thread:other-project"),
+          projectId: ProjectId.make("project:b"),
+        };
+        let registrationIdentity = "first-registration";
+        const scope: McpInvocationScope = {
+          ...client,
+          client: {
+            sessionId: "restricted",
+            label: "Synthetic",
+            access: "approval-required",
+            workspaceLimit: { projectId, worktreePath, registrationIdentity },
+          },
+        };
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          assert.equal(
+            (yield* Effect.flip(service.listThreads(scope, { allProjects: true }))).code,
+            "capability_denied",
+          );
+          assert.equal(
+            (yield* Effect.flip(service.listThreads(scope, { projectId: wrongProject.projectId })))
+              .code,
+            "capability_denied",
+          );
+          const listing = yield* service.listThreads(scope, {});
+          assert.equal(listing.total, 1);
+          assert.deepStrictEqual(
+            listing.threads.map(({ threadId }) => threadId),
+            [allowed.id],
+          );
+          registrationIdentity = "replacement-registration";
+          assert.equal(
+            (yield* Effect.flip(service.listThreads(scope, {}))).code,
+            "capability_denied",
+          );
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapProjects: (real) =>
+                ProjectService.ProjectService.of({
+                  ...real,
+                  getById: (id) =>
+                    Effect.succeedSome(makeProject({ id, title: "Test", workspaceRoot })),
+                }),
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getShellSnapshot: () =>
+                    Effect.succeed(makeShellSnapshot([allowed, wrongWorktree, wrongProject])),
+                }),
+              wrapGit: (real) =>
+                GitVcsDriver.GitVcsDriver.of({
+                  ...real,
+                  listWorktreeRegistrations: () =>
+                    Effect.succeed({
+                      commonDir: `${workspaceRoot}/.git`,
+                      nulDelimited: true,
+                      entries: [
+                        {
+                          path: worktreePath,
+                          main: false,
+                          bare: false,
+                          locked: false,
+                          prunable: false,
+                          detached: false,
+                          headSha: null,
+                          branch: "refs/heads/feature",
+                        },
+                      ],
+                    }),
+                  readWorktreeRegistrationIdentity: () => Effect.sync(() => registrationIdentity),
+                }),
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("lists snoozed threads across every project with allProjects", () =>
     Effect.gen(function* () {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;

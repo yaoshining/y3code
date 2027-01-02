@@ -8346,5 +8346,17 @@
   "f344f700d2f54a65": "Sans prix",
   "62b25b8d3ff418a2": "Mettez à jour Y3 Code pour transcrire dans un environnement.",
   "9c5454598988cd76": "Les permissions du chat principal sont en cours de synchronisation. Réessayez quand elles seront disponibles.",
-  "b1f73b51eeb5ec7a": "Les permissions ou le mode du chat principal ont changé. Vérifiez les paramètres avant de renvoyer le message."
+  "b1f73b51eeb5ec7a": "Les permissions ou le mode du chat principal ont changé. Vérifiez les paramètres avant de renvoyer le message.",
+  "f372c98be73c6298": "Limiter à un arbre de travail",
+  "f88807f2466a80e2": "Collez le lien d’un fil de l’arbre de travail. Cette connexion pourra uniquement lister les fils de cet arbre. Révoquez la connexion pour lui retirer l’accès.",
+  "41db5e5c2d7aa34e": "Lien du fil",
+  "4da5522f5d4b99d3": "Saisissez le lien d’un fil de cet environnement.",
+  "aa26e76144151334": "Impossible de limiter l’accès à l’arbre de travail",
+  "81f78b5ff42c53b9": ["Liste des fils limitée à ", ["worktree"]],
+  "f1eb014100ceaa22": "Créer un fil inactif",
+  "a1065362062a521c": "Session de l’arbre de travail",
+  "4f1827797e4b195a": "Impossible de créer un fil dans l’arbre de travail",
+  "243ecdf470766d33": "Choisissez une connexion MCP active limitée à un arbre de travail.",
+  "d1df0fa40ad613b3": "L’arbre de travail configuré n’est plus enregistré dans ce projet.",
+  "74d1561caf7a5aea": "Choisissez un fournisseur par défaut disponible pour le projet qui prend en charge le mode Supervisé."
 }

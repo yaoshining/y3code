@@ -118,6 +118,10 @@ export async function installEnvironmentHttpTest(scenario: EnvironmentHttpTestSc
             )
             .handle("revokePairingLink", () => unexpectedEndpoint("auth.revokePairingLink"))
             .handle("revokeClient", () => unexpectedEndpoint("auth.revokeClient"))
+            .handle("restrictMcpWorkspace", () => unexpectedEndpoint("auth.restrictMcpWorkspace"))
+            .handle("createMcpWorkspaceThread", () =>
+              unexpectedEndpoint("auth.createMcpWorkspaceThread"),
+            )
             .handle("revokeOtherClients", () => unexpectedEndpoint("auth.revokeOtherClients"))
             .handle("approveConnectDevice", () => unexpectedEndpoint("auth.approveConnectDevice"))
             .handle("revokeConnectDevice", () => unexpectedEndpoint("auth.revokeConnectDevice")),

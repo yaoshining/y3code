@@ -14,15 +14,20 @@ import {
   deviceRevocationCopy,
   sessionRevocationCopy,
   withUnansweredPlaces,
+  workspaceLimitCopy,
+  workspaceLimitSession,
+  workspaceLimitTarget,
+  workspaceThreadFailure,
+  workspaceThreadSession,
 } from "@t3tools/client-runtime/access-matrix";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { AuthAccessWriteScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import { EnvironmentMachineSymbol } from "../../../components/EnvironmentMachineSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -31,6 +36,7 @@ import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { authEnvironment } from "../../../state/auth";
 import { readEnvironmentScope } from "../../../state/session";
+import { useOpenLinkedThread } from "../../threads/useOpenLinkedThread";
 import { MatrixListRow } from "../components/EnvironmentMatrix";
 import { SettingsSection } from "../components/SettingsSection";
 import { runDeviceRevoke, useAccessClients } from "./accessClients";
@@ -101,6 +107,7 @@ function Client({
   const gt = useGT();
   const messages = useMessages();
   const navigation = useNavigation();
+  const openThread = useOpenLinkedThread();
   /** The place being revoked, or "all". */
   const [busy, setBusy] = useState<string | null>(null);
   const revocation = deviceRevocation(row, environments, deviceKey);
@@ -161,6 +168,75 @@ function Client({
         }),
     });
   };
+  const restrictWorkspace = (place: AccessPlace) => {
+    Dialog.prompt({
+      title: messages(workspaceLimitCopy.title),
+      message: messages(workspaceLimitCopy.instructions),
+      placeholder: messages(workspaceLimitCopy.link),
+      initialValue: "",
+      confirmText: messages(workspaceLimitCopy.title),
+      onConfirm: (value) => {
+        const target = workspaceLimitTarget(place, value);
+        if (target === null) {
+          Dialog.alert(messages(workspaceLimitCopy.failed), messages(workspaceLimitCopy.invalid));
+          return;
+        }
+        if (!readEnvironmentScope(target.environmentId, AuthAccessWriteScope)) return;
+        void run(target.input.sessionId, async () => {
+          const result = await runAtomCommand(
+            appAtomRegistry,
+            authEnvironment.restrictMcpWorkspace,
+            target,
+            { reportFailure: false },
+          );
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            Dialog.alert(
+              messages(workspaceLimitCopy.failed),
+              accessFailureMessage(
+                squashAtomCommandFailure(result),
+                place.environment.label,
+                messages,
+              ) ?? gt`The action could not be completed. Try again.`,
+            );
+          }
+        });
+      },
+    });
+  };
+  const createWorkspaceThread = (place: AccessPlace) => {
+    const session = workspaceThreadSession(place);
+    const { environmentId, label } = place.environment;
+    if (
+      session === undefined ||
+      !readEnvironmentScope(environmentId, AuthAccessWriteScope) ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
+      return;
+    void run(session.sessionId, async () => {
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        authEnvironment.createMcpWorkspaceThread,
+        {
+          environmentId,
+          input: {
+            sessionId: session.sessionId,
+            title: messages(workspaceLimitCopy.threadTitle),
+            creationSource: "mobile",
+          },
+        },
+        { reportFailure: false },
+      );
+      if (result._tag === "Success") {
+        openThread({ environmentId, threadId: result.value.threadId });
+      } else if (!isAtomCommandInterrupted(result)) {
+        Dialog.alert(
+          messages(workspaceLimitCopy.createThreadFailed),
+          workspaceThreadFailure(squashAtomCommandFailure(result), label, messages) ??
+            gt`The action could not be completed. Try again.`,
+        );
+      }
+    });
+  };
   const footer = clientPageNote(row, revocation, messages);
   const permissions = clientPermissions(row);
 
@@ -186,15 +262,32 @@ function Client({
                 ? () => revokeOn({ ...revocation, locked: [], unknown: [] }, [environment])
                 : undefined;
           return (
-            <PlaceRow
-              key={sessions[0]?.sessionId ?? environment.environmentId}
-              environment={environment}
-              details={accessPlaceSummary(place, row.kind, formatDate, messages)}
-              value={accessPlaceLabel(place, nowMs, messages)}
-              revoking={busy === environment.environmentId || busy === sessions[0]?.sessionId}
-              disabled={busy !== null}
-              onRevoke={revoke}
-            />
+            <Fragment key={sessions[0]?.sessionId ?? environment.environmentId}>
+              <PlaceRow
+                environment={environment}
+                details={accessPlaceSummary(place, row.kind, formatDate, messages)}
+                value={accessPlaceLabel(place, nowMs, messages)}
+                revoking={busy === environment.environmentId || busy === sessions[0]?.sessionId}
+                disabled={busy !== null}
+                onRevoke={revoke}
+              />
+              {workspaceLimitSession(place) === undefined ? null : (
+                <ListActionRow
+                  icon="folder"
+                  label={messages(workspaceLimitCopy.title)}
+                  disabled={busy !== null}
+                  onPress={() => restrictWorkspace(place)}
+                />
+              )}
+              {workspaceThreadSession(place) === undefined ? null : (
+                <ListActionRow
+                  icon="folder"
+                  label={messages(workspaceLimitCopy.createThread)}
+                  disabled={busy !== null}
+                  onPress={() => createWorkspaceThread(place)}
+                />
+              )}
+            </Fragment>
           );
         })}
       </SettingsSection>

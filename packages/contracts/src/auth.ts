@@ -6,6 +6,8 @@ import {
   ForwardCompatibleArray,
   ClientSurface,
   ClientWebDeployment,
+  ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
@@ -388,6 +390,26 @@ export const AuthConnectDevice = Schema.Struct({
 });
 export type AuthConnectDevice = typeof AuthConnectDevice.Type;
 
+export const AuthMcpWorkspaceLimit = Schema.Struct({
+  projectId: ProjectId,
+  worktreePath: TrimmedNonEmptyString,
+});
+export type AuthMcpWorkspaceLimit = typeof AuthMcpWorkspaceLimit.Type;
+
+export const AuthRestrictMcpWorkspaceInput = Schema.Struct({
+  sessionId: AuthSessionId,
+  threadId: ThreadId,
+});
+export type AuthRestrictMcpWorkspaceInput = typeof AuthRestrictMcpWorkspaceInput.Type;
+
+export const AuthCreateMcpWorkspaceThreadInput = Schema.Struct({
+  sessionId: AuthSessionId,
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  creationSource: Schema.Literals(["web", "mobile"]),
+});
+export type AuthCreateMcpWorkspaceThreadInput = typeof AuthCreateMcpWorkspaceThreadInput.Type;
+export const AuthCreateMcpWorkspaceThreadResult = Schema.Struct({ threadId: ThreadId });
+
 export const AuthClientSession = Schema.Struct({
   sessionId: AuthSessionId,
   subject: TrimmedNonEmptyString,
@@ -399,6 +421,8 @@ export const AuthClientSession = Schema.Struct({
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtc),
   connected: Schema.Boolean,
   current: Schema.Boolean,
+  mcpWorkspaceLimit: Schema.optionalKey(AuthMcpWorkspaceLimit),
+  canRestrictMcpWorkspace: Schema.optionalKey(Schema.Literal(true)),
   /**
    * The device key the session is bound to, which `AuthConnectDevice` names too. Revoking a session
    * that has one ends every session of that key. Absent without a key, and from older servers.

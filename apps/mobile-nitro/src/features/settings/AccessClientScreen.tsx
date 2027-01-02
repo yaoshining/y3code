@@ -13,25 +13,31 @@ import {
   deviceRevocationCopy,
   sessionRevocationCopy,
   withUnansweredPlaces,
+  workspaceLimitCopy,
+  workspaceLimitSession,
+  workspaceLimitTarget,
+  workspaceThreadFailure,
+  workspaceThreadSession,
 } from "@t3tools/client-runtime/access-matrix";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { AuthAccessWriteScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { msg } from "gt-i18n";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { authEnvironment } from "../../state/auth.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { readEnvironmentScope } from "../../state/server.ts";
 import { GroupedSection } from "../../ui/Grouped.tsx";
-import { alert, confirmAlert } from "../../ui/uikit.ts";
+import { alert, confirmAlert, prompt } from "../../ui/uikit.ts";
 import { runDeviceRevoke, useAccessClients } from "./accessClients.ts";
 import { AccessPage, MachineIcon } from "./AccessScreen.tsx";
 import { ActionRow, Note } from "./controls.tsx";
@@ -144,6 +150,71 @@ function Client({
       }
     });
   };
+  const restrictWorkspace = async (place: AccessPlace) => {
+    const value = await prompt({
+      title: m(workspaceLimitCopy.title),
+      message: m(workspaceLimitCopy.instructions),
+      placeholder: m(workspaceLimitCopy.link),
+      initialValue: "",
+      confirmText: m(workspaceLimitCopy.title),
+    });
+    if (value === undefined) return;
+    const target = workspaceLimitTarget(place, value);
+    if (target === null) {
+      alert(m(workspaceLimitCopy.failed), m(workspaceLimitCopy.invalid));
+      return;
+    }
+    if (!readEnvironmentScope(target.environmentId, AuthAccessWriteScope)) return;
+    await run(target.input.sessionId, async () => {
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        authEnvironment.restrictMcpWorkspace,
+        target,
+        { reportFailure: false },
+      );
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        alert(
+          m(workspaceLimitCopy.failed),
+          accessFailureMessage(squashAtomCommandFailure(result), place.environment.label, mNow) ??
+            mNow(msg("The action could not be completed. Try again.")),
+        );
+      }
+    });
+  };
+  const createWorkspaceThread = async (place: AccessPlace) => {
+    const session = workspaceThreadSession(place);
+    const { environmentId, label } = place.environment;
+    if (
+      session === undefined ||
+      !readEnvironmentScope(environmentId, AuthAccessWriteScope) ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
+      return;
+    await run(session.sessionId, async () => {
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        authEnvironment.createMcpWorkspaceThread,
+        {
+          environmentId,
+          input: {
+            sessionId: session.sessionId,
+            title: m(workspaceLimitCopy.threadTitle),
+            creationSource: "mobile",
+          },
+        },
+        { reportFailure: false },
+      );
+      if (result._tag === "Success") {
+        openAppLink({ kind: "thread", environmentId, threadId: result.value.threadId });
+      } else if (!isAtomCommandInterrupted(result)) {
+        alert(
+          m(workspaceLimitCopy.createThreadFailed),
+          workspaceThreadFailure(squashAtomCommandFailure(result), label, mNow) ??
+            mNow(msg("The action could not be completed. Try again.")),
+        );
+      }
+    });
+  };
   const footer = clientPageNote(row, revocation, m);
   const permissions = clientPermissions(row);
 
@@ -170,32 +241,49 @@ function Client({
                 ? () => revokeOn({ ...revocation, locked: [], unknown: [] }, [environment])
                 : undefined;
           return (
-            <MatrixListRow
-              key={sessions[0]?.sessionId ?? environment.environmentId}
-              leading={<MachineIcon environment={environment} />}
-              title={environment.label}
-              oneLine
-              {...(revoke === undefined
-                ? {
-                    note: summary === null ? null : { tone: "muted" as const, text: summary },
-                    value: accessPlaceLabel(place, nowMs, m),
-                  }
-                : {
-                    note: {
-                      tone: "muted" as const,
-                      text: [accessPlaceLabel(place, nowMs, m), summary]
-                        .filter(Boolean)
-                        .join(" · "),
-                    },
-                    action:
-                      busy === environment.environmentId || busy === sessions[0]?.sessionId
-                        ? m(msg("Revoking…"))
-                        : m(msg("Revoke")),
-                    actionTone: "danger" as const,
-                    disabled: busy !== null,
-                    onPress: () => void revoke(),
-                  })}
-            />
+            <Fragment key={sessions[0]?.sessionId ?? environment.environmentId}>
+              <MatrixListRow
+                leading={<MachineIcon environment={environment} />}
+                title={environment.label}
+                oneLine
+                {...(revoke === undefined
+                  ? {
+                      note: summary === null ? null : { tone: "muted" as const, text: summary },
+                      value: accessPlaceLabel(place, nowMs, m),
+                    }
+                  : {
+                      note: {
+                        tone: "muted" as const,
+                        text: [accessPlaceLabel(place, nowMs, m), summary]
+                          .filter(Boolean)
+                          .join(" · "),
+                      },
+                      action:
+                        busy === environment.environmentId || busy === sessions[0]?.sessionId
+                          ? m(msg("Revoking…"))
+                          : m(msg("Revoke")),
+                      actionTone: "danger" as const,
+                      disabled: busy !== null,
+                      onPress: () => void revoke(),
+                    })}
+              />
+              {workspaceLimitSession(place) === undefined ? null : (
+                <ActionRow
+                  icon="folder"
+                  title={m(workspaceLimitCopy.title)}
+                  disabled={busy !== null}
+                  onPress={() => void restrictWorkspace(place)}
+                />
+              )}
+              {workspaceThreadSession(place) === undefined ? null : (
+                <ActionRow
+                  icon="folder"
+                  title={m(workspaceLimitCopy.createThread)}
+                  disabled={busy !== null}
+                  onPress={() => void createWorkspaceThread(place)}
+                />
+              )}
+            </Fragment>
           );
         })}
       </GroupedSection>
