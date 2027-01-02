@@ -5,17 +5,17 @@ T3 Connect's Clerk tenant or Relay. The environment remains responsible for pair
 and enforcing their permissions; a host binding code enrolls the machine with this service and
 cannot be used to sign in as a device.
 
-Y3 Connect is still a developer preview. The operator configures every public route; there is no
-public list of hosts. Do not deploy it for production access yet.
+Y3 Connect is still a developer preview. There is no public host directory or management API.
+Do not deploy it for production access yet.
 
 ## Stage behind an existing Caddy
 
-Build and run from a checkout with Docker Compose. Read the desktop host's environment ID from
-`/.well-known/t3/environment` on its local server. In `infra/y3-connect/.env`, set a map of
-public HTTPS base URLs to those IDs:
+Build and run from a checkout with Docker Compose. To enable guided enrollment, set the
+public HTTPS origin in `infra/y3-connect/.env` once (no path). Existing installations keep
+`Y3_CONNECT_ROUTES` unchanged; a new guided-only installation doesn't need a route map.
 
 ```dotenv
-Y3_CONNECT_ROUTES='{"https://code.example.com":"legacy-environment-id","https://code.example.com/e/office":"office-environment-id","https://code.example.com/e/studio":"studio-environment-id"}'
+Y3_CONNECT_ENROLLMENT_ORIGIN=https://code.example.com
 ```
 
 Point each DNS name at Caddy, then start the gateway from this directory:
@@ -37,36 +37,82 @@ code.example.com {
 Validate and reload Caddy. Then check `https://code.example.com/v1/y3-connect` for
 `{"service":"y3-connect","version":1}`.
 
-## Enroll a host
+## Add a host without restarting the gateway
 
-Assign each machine a distinct public base URL and environment ID. A route ID uses lowercase
-letters, digits and hyphens, with a letter or digit at each end. The legacy root is optional:
-remove the bare origin from the map if no machine should answer at the root. Keep route IDs
-stable. Configure the route map before enrolling the hosts, then issue a one-use code for
-each machine:
+1. On the host, read `environmentId` from `/.well-known/t3/environment` on its **local** Y3 Code server. Verify it out of band before approving enrollment. A copied environment ID is not proof of machine ownership: whoever gets the code can claim that exact assignment.
+2. As the gateway's OS operator, reserve a route for that identity. With Compose, run this on the gateway machine:
 
-```sh
-docker compose exec -T gateway node infra/y3-connect/src/main.ts binding-code --route https://code.example.com/e/office
-docker compose exec -T gateway node infra/y3-connect/src/main.ts binding-code --route https://code.example.com/e/studio
+   ```sh
+   docker compose exec -T gateway node infra/y3-connect/src/main.ts host add \
+     --name 'Office' --environment-id '<verified-id>'
+   ```
+
+   The result contains `route.publicBaseUrl`, `route.routeId`, and `bindingCode`. The code expires after ten minutes and can create only one binding. Give it privately to the designated host. Do not put it in a URL, shell history, a shared log, or a ticket.
+
+3. **Desktop:** In **Settings → Sharing & access → Y3 Connect**, enter the **gateway address** (`https://code.example.com`, no path) and the binding code. Compare the reported **public URL** with the assigned URL. **Headless:** use the commands below.
+4. On the gateway, run `host list` with the same CLI prefix. `bound` means the binding is saved; `online: true` means the gateway sees a usable tunnel. Pending routes are not served. An offline bound route never falls back to another machine.
+
+### Headless enrollment
+
+Run the gateway CLI from a compatible checkout on the host. Run the host's Y3 Code server on loopback. Set `T3CODE_Y3_CONNECT_PROXY_SECRET` to the same fresh, random per-launch value in the local server and connector processes; a scoped connector must authenticate the forwarded route to its local server.
+
+For a local test in Bash, set the per-launch secret and start the server from the same shell as the connector, for example:
+
+```bash
+export T3CODE_Y3_CONNECT_PROXY_SECRET="$(openssl rand -hex 32)"
+t3 serve --host 127.0.0.1 --port 3773 --no-browser &
 ```
 
-In desktop **Settings → Sharing & access → Y3 Connect**, enter the **gateway address**
-(`https://code.example.com`, no path) and that machine's binding code. When the tunnel is
-verified, the row shows the **public URL** of the enrolled environment. Share that URL or a
-pairing link or QR created by the host. Clients can open the public URL in a browser or paste
-the pairing link into **Settings → Environments**. A browser with a saved environment can
-open the app even if the legacy root host goes offline. If the only configured route is the
-legacy root, `binding-code` still works without `--route`.
+Read the enrollment code without echoing it. Create the connector token once and keep it in a protected host-local file or secret manager. Never regenerate it on retries.
 
-Turning off the desktop toggle stops forwarding without discarding bindings or client
-sessions. To invalidate the host's gateway credential, run
-`docker compose exec -T gateway node infra/y3-connect/src/main.ts revoke-host <environment-id>`.
-Revoke client sessions separately in **Sharing & access** on the environment.
+```bash
+umask 077
+# Run only on first setup, in a directory owned by the host user.
+(set -C; openssl rand -hex 32 > ./y3-connect-host-token)
+export Y3_CONNECT_HOST_TOKEN="$(< ./y3-connect-host-token)"
+read -rs -p 'Binding code: ' Y3_CONNECT_BINDING_CODE; printf '\n'
+export Y3_CONNECT_BINDING_CODE
+node infra/y3-connect/src/main.ts enroll \
+  --server https://code.example.com --public-base-url '<assigned-https-url>' --local-port 3773
+unset Y3_CONNECT_BINDING_CODE
+node infra/y3-connect/src/main.ts connect \
+  --server https://code.example.com --public-base-url '<assigned-https-url>' --local-port 3773
+```
+
+Use the actual local server port. `enroll` reads the local identity and sends credentials only to the supplied HTTPS origin, without redirects. Retry an uncertain headless enrollment with the **same token** and assigned URL. A rejected or expired pending code can be replaced; a bound desktop whose credential was lost cannot replace the binding with a new code. Stopping the connector takes the route offline without deleting its binding. Run `connect` under your normal service supervisor if you need automatic restart.
+
+### Pair a client separately
+
+Once the tunnel is online, issue an independent client pairing from the host. Select explicit permissions in **Sharing & access**, or, for a headless host running with the same data directory as the CLI, issue a read-only example:
+
+```sh
+t3 auth pairing create --base-url '<assigned-https-url>' --scope orchestration:read --label 'Office viewer' --ttl 10m
+```
+
+Verify the exact environment and full scoped URL, and use only the permissions the client needs. Open the pairing link in a browser or import the host's link or QR in the client. The enrollment code and connector token grant no device permissions. Revoke existing client sessions in **Sharing & access** (or `t3 auth session revoke` on the host); gateway route revocation does not remove device sessions, including LAN sessions.
+
+### Manage dynamic routes
+
+Run `host list`, `host rename <route-id> --name 'New label'`, `host expire <route-id>`, `host renew <route-id>`, or `host revoke <route-id>` with the gateway CLI. A rename or a new pending code does not change the URL. Revocation is permanent: it closes the tunnel, invalidates its credential and retires the URL. To retire a pending code without retiring the URL, use `expire`. A retired assignment is never given to another machine. Recovery from a lost/revoked host credential requires a new environment identity and separate client pairing.
+
+The operator CLI uses `POST /v1/y3-connect/admin` on a **separate, owner-only Unix socket**. Local automation can call it using `curl --unix-socket /run/y3-connect/admin.sock http://localhost/v1/y3-connect/admin -H 'Content-Type: application/json' -d '{"action":"list"}'`. Supported JSON actions are `list`, `create` (`name`, `environmentId`), `rename` (`routeId`, `name`), and `expire`, `renew`, `revoke` (`routeId`). Only create/renew return a code. The public listener does not implement this API. Do not forward the socket through Caddy, publish it as a TCP listener, or mount it into untrusted containers. A remote management UI and enrollment-link/QR interface are not included in this CLI/API stage.
+
+Outside Compose, set `Y3_CONNECT_ADMIN_SOCKET` to a short absolute socket path in a directory you create with mode `0700`, owned by the service user. The socket is `0600`; only that OS user (or system root) can use it. Use one gateway process per SQLite database. Choose a runtime directory cleared on service restart, or after an unclean exit remove a stale socket **only after verifying the previous gateway is stopped**. Compose uses a private runtime tmpfs to avoid stale sockets on container restart.
+
+### Static/manual mode
+
+Leave `Y3_CONNECT_ENROLLMENT_ORIGIN` unset to run without guided administration. Existing static entries still work. A static route ID uses lowercase letters, digits and hyphens with a letter or digit at each end. The root is optional. For example:
+
+```dotenv
+Y3_CONNECT_ROUTES='{"https://code.example.com":"legacy-environment-id","https://code.example.com/e/office":"office-environment-id"}'
+```
+
+Use `binding-code --route https://code.example.com/e/office` and `revoke-host <environment-id>` with the gateway CLI for **static** bindings. `binding-code` works without `--route` when the sole static entry is a legacy root. Static revocation takes effect when the gateway next checks the host credential. For dynamic revocation, use `host revoke`.
 
 ## Shared web origin
 
-On a domain with scoped routes, or when `Y3_CONNECT_FORCE_GATEWAY_WEB=1`, the gateway serves
-its own trusted Y3 Code web app at
+On an origin configured for guided enrollment, with current or historical scoped routes, or
+when `Y3_CONNECT_FORCE_GATEWAY_WEB=1`, the gateway serves its own trusted Y3 Code web app at
 navigation URLs and serves the app's static assets under `/__y3-web/`. The Docker image
 ships the bundle at `/app/y3-connect-web`. For a non-container deployment, run
 `vp run build:y3-connect-gateway` from `apps/web` and set `Y3_CONNECT_WEB_DIST_DIR` to the
@@ -94,16 +140,8 @@ reverse proxy are trusted with the traffic they forward.
    enroll them with new binding codes. The original host and paired clients do not need
    new codes. If a previous web app installed a root-scoped service worker on the domain,
    use a different origin for shared hosting instead of trusting that worker with new hosts.
-3. To remove scoped entries while keeping the upgraded image, set
-   `Y3_CONNECT_FORCE_GATEWAY_WEB=1` before or with the route change. Keep it set so the
-   domain serves only the trusted gateway web app even with a root-only route map.
-4. To roll back to an older gateway image that proxies root host HTML, **before exposing
-   it at the original origin**, revoke all scoped browser client sessions on their
-   environments and clear site data (including saved scoped credentials) for that origin
-   in every affected browser. If you cannot do both, serve the legacy root on a separate
-   domain instead. Scoped addresses won't work on the old gateway. Keep the original
-   volume if compatible; otherwise stop the gateway, restore its pre-upgrade backup, then
-   start the old image.
+3. The upgraded gateway imports matching static declarations and prior bindings without replacing either. A conflicting URL or environment identity stops startup and does not partially import the new map. Restore the original declaration rather than editing SQLite. Removing a static entry takes it offline after restart without releasing its reservation. Do not add a dynamic URL to the static map. To disable new enrollment, remove `Y3_CONNECT_ENROLLMENT_ORIGIN` and restart the current gateway: already-bound dynamic routes still work, pending codes cannot be redeemed, and origins with scoped route history still serve only trusted gateway HTML. Keep `Y3_CONNECT_FORCE_GATEWAY_WEB=1` for an origin with scoped browser credentials whose old route history was removed before this upgrade.
+4. Older images do not load the dynamic registry. Prefer disabling enrollment on the current image. Before exposing an old gateway that can proxy host HTML **at the original origin**, revoke all scoped browser sessions on their environments and clear site data (including saved scoped credentials) for that origin in every affected browser. If you cannot do both, serve the old gateway on a separate origin. Stop the gateway and use the pre-upgrade SQLite backup for rollback; keep a separate copy of the current volume for recovery. Restoring an old backup omits later enrollments and revocations: review the saved bindings before letting it accept traffic.
 
 When the host also allows LAN connections, pair the phone through the gateway QR first.
 On a trusted LAN, use **Add route** on the saved mobile environment to scan the separate

@@ -11,6 +11,7 @@ export const Y3_CONNECT_PATHS = {
   bind: "/v1/y3-connect/hosts/bind",
   host: "/v1/y3-connect/hosts/self",
   tunnel: "/v1/y3-connect/tunnel",
+  admin: "/v1/y3-connect/admin",
 } as const;
 
 export const Y3ConnectDescriptor = Schema.Struct({
@@ -128,6 +129,7 @@ export const Y3ConnectBindRequest = Schema.Struct({
   environmentId: EnvironmentId,
   bindingCode: Y3ConnectBindingCode,
   hostToken: Y3ConnectHostToken,
+  publicBaseUrl: Schema.optionalKey(Y3ConnectPublicBaseUrl),
 });
 export type Y3ConnectBindRequest = typeof Y3ConnectBindRequest.Type;
 
@@ -136,6 +138,29 @@ export const Y3ConnectHost = Schema.Struct({
   ...publicRouteFields,
 });
 export type Y3ConnectHost = typeof Y3ConnectHost.Type;
+
+export const Y3ConnectHostName = Schema.String.check(
+  Schema.isPattern(/^(?!\s)(?!.*\s$)[^\p{Cc}\p{Cf}]{1,80}$/u),
+);
+
+export const Y3ConnectAdminCommand = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("list") }),
+  Schema.Struct({
+    action: Schema.Literal("create"),
+    name: Y3ConnectHostName,
+    environmentId: EnvironmentId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("rename"),
+    routeId: Y3ConnectRouteId,
+    name: Y3ConnectHostName,
+  }),
+  Schema.Struct({
+    action: Schema.Literals(["expire", "renew", "revoke"]),
+    routeId: Y3ConnectRouteId,
+  }),
+]);
+export type Y3ConnectAdminCommand = typeof Y3ConnectAdminCommand.Type;
 
 export const Y3ConnectState = Schema.Struct({
   serverOrigin: Schema.NullOr(Schema.String),

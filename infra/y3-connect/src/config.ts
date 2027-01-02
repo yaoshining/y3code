@@ -62,7 +62,7 @@ export const parseRoutes = Effect.fn("Y3Connect.parseRoutes")(function* (raw: st
 
 export const configuredRoutes = Config.String("Y3_CONNECT_ROUTES").pipe(
   Config.withDefault("{}"),
-  Effect.flatMap(parseRoutes),
+  Effect.flatMap((value) => parseRoutes(value === "" ? "{}" : value)),
 );
 
 export const forceGatewayWeb = Config.Boolean("Y3_CONNECT_FORCE_GATEWAY_WEB").pipe(
@@ -70,6 +70,30 @@ export const forceGatewayWeb = Config.Boolean("Y3_CONNECT_FORCE_GATEWAY_WEB").pi
 );
 
 export const webDistDir = Config.String("Y3_CONNECT_WEB_DIST_DIR").pipe(Config.option);
+
+class InvalidEnrollmentOrigin extends Schema.TaggedError<InvalidEnrollmentOrigin>()(
+  "InvalidEnrollmentOrigin",
+  {},
+) {
+  override get message() {
+    return "Y3_CONNECT_ENROLLMENT_ORIGIN must be an HTTPS origin.";
+  }
+}
+
+export const enrollmentOrigin = Config.String("Y3_CONNECT_ENROLLMENT_ORIGIN").pipe(
+  Config.withDefault(""),
+  Effect.flatMap((value) => {
+    if (value === "") return Effect.undefined;
+    const origin = parseY3ConnectPublicBaseUrl(value);
+    return origin?.kind === "root"
+      ? Effect.succeed(origin.origin)
+      : Effect.fail(new InvalidEnrollmentOrigin());
+  }),
+);
+
+export const adminSocketPath = Config.String("Y3_CONNECT_ADMIN_SOCKET").pipe(
+  Config.withDefault("/run/y3-connect/admin.sock"),
+);
 
 export const selectBindingRoute = Effect.fn("Y3Connect.selectBindingRoute")(function* (
   routes: ReadonlyMap<string, GatewayRoute>,
