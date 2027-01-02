@@ -8,6 +8,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -64,6 +65,7 @@ class OwnerAuthError extends Schema.TaggedError<OwnerAuthError>()("OwnerAuthErro
     "invalid_assertion",
     "credential_changed",
     "operation_verified",
+    "nested_transaction",
     "storage_error",
   ]),
   cause: Schema.optional(Schema.Defect()),
@@ -94,26 +96,26 @@ interface PendingChallenge {
   readonly deadline: bigint;
 }
 
+interface OwnerVerificationRecord {
+  readonly serverId: string;
+  readonly credentialId: string;
+  readonly scope: OperationScope;
+  readonly verifiedAt: number;
+  readonly expiresAt: number;
+}
+
 export class OwnerInteractiveAuth extends Context.Service<
   OwnerInteractiveAuth,
   {
     readonly begin: (
       scope: OperationScope,
     ) => Effect.Effect<PublicKeyCredentialRequestOptionsJSON, OwnerAuthError>;
+    /** Returns a historical verification record after the transaction commits. */
     readonly verify: (input: {
       readonly scope: OperationScope;
       readonly challenge: string;
       readonly response: unknown;
-    }) => Effect.Effect<
-      {
-        readonly serverId: string;
-        readonly credentialId: string;
-        readonly scope: OperationScope;
-        readonly verifiedAt: number;
-        readonly expiresAt: number;
-      },
-      OwnerAuthError
-    >;
+    }) => Effect.Effect<OwnerVerificationRecord, OwnerAuthError>;
     readonly revoke: () => Effect.Effect<void, OwnerAuthError>;
   }
 >()("t3/auth/OwnerInteractiveAuth") {}
@@ -224,6 +226,9 @@ const make = Effect.fn("OwnerInteractiveAuth.make")(function* ({
         return yield* new OwnerAuthError({ reason: "unknown_challenge" });
       }
       pending = undefined;
+      if (Option.isSome(yield* Effect.serviceOption(sql.transactionService))) {
+        return yield* new OwnerAuthError({ reason: "nested_transaction" });
+      }
       if (!(yield* isFresh(attempt)).fresh) return yield* new OwnerAuthError({ reason: "expired" });
       const scope = yield* decodeScope(input.scope);
       if (
@@ -282,7 +287,7 @@ const make = Effect.fn("OwnerInteractiveAuth.make")(function* ({
       });
       if (!result.verified) return yield* invalidAssertion();
 
-      const verification = yield* sql
+      return yield* sql
         .withTransaction(
           Effect.gen(function* () {
             const { now, fresh } = yield* isFresh(attempt);
@@ -312,6 +317,10 @@ const make = Effect.fn("OwnerInteractiveAuth.make")(function* ({
         `;
             if (audited.length !== 1)
               return yield* new OwnerAuthError({ reason: "operation_verified" });
+            // Check after both writes, while expiry can still roll them back.
+            if (!(yield* isFresh(attempt)).fresh) {
+              return yield* new OwnerAuthError({ reason: "expired" });
+            }
             return {
               serverId,
               credentialId: credential.credential_id,
@@ -322,8 +331,6 @@ const make = Effect.fn("OwnerInteractiveAuth.make")(function* ({
           }),
         )
         .pipe(Effect.mapError((error) => (error._tag === "SqlError" ? storageError() : error)));
-      if (!(yield* isFresh(attempt)).fresh) return yield* new OwnerAuthError({ reason: "expired" });
-      return verification;
     },
     Effect.tapError(auditFailure("verify")),
   );

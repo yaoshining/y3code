@@ -2,14 +2,19 @@ import { expect, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Synthetic WebAuthn assertions need DER-encoded ECDSA signatures.
 import * as NodeCrypto from "node:crypto";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { vi } from "vite-plus/test";
 
 import * as OwnerInteractiveAuth from "./OwnerInteractiveAuth.ts";
 
@@ -398,6 +403,225 @@ it.effect("fails closed when the verification audit cannot be committed", () =>
     expect(yield* Effect.flip(service.verify(input))).toMatchObject({
       reason: "unknown_challenge",
     });
+    expect(yield* sql`SELECT signature_counter FROM y3_owner_webauthn_credential`).toEqual([
+      { signature_counter: 0 },
+    ]);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect(
+  "rolls back both writes if the final in-transaction check expires, allowing a new challenge",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* OwnerInteractiveAuth.OwnerInteractiveAuth;
+      const sql = yield* SqlClient.SqlClient;
+      const authenticator = makeAuthenticator();
+      yield* authenticator.provisionSyntheticCredential();
+      const { challenge } = yield* service.begin(scope);
+      const input = { scope, challenge, response: authenticator.sign(challenge) };
+      const verification = service
+        .verify(input)
+        .pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) =>
+            statement.compile()[0].includes("INSERT INTO y3_owner_webauthn_verification")
+              ? Effect.as(TestClock.adjust("60 seconds"), statement)
+              : Effect.succeed(statement),
+          ),
+        );
+      expect(yield* Effect.flip(verification)).toMatchObject({ reason: "expired" });
+      expect(yield* Effect.flip(service.verify(input))).toMatchObject({
+        reason: "unknown_challenge",
+      });
+      expect(yield* sql`SELECT * FROM y3_owner_webauthn_verification`).toEqual([]);
+      expect(yield* sql`SELECT signature_counter FROM y3_owner_webauthn_credential`).toEqual([
+        { signature_counter: 0 },
+      ]);
+
+      const retry = yield* service.begin(scope);
+      expect(
+        yield* service.verify({
+          scope,
+          challenge: retry.challenge,
+          response: authenticator.sign(retry.challenge, { counter: 2 }),
+        }),
+      ).toMatchObject({ scope, verifiedAt: 60_000, expiresAt: 120_000 });
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("reports the committed historical fact when the deadline passes during commit", () =>
+  Effect.gen(function* () {
+    const service = yield* OwnerInteractiveAuth.OwnerInteractiveAuth;
+    const sql = yield* SqlClient.SqlClient;
+    const authenticator = makeAuthenticator();
+    yield* authenticator.provisionSyntheticCredential();
+    const withTransaction = sql.withTransaction;
+    using _commit = vi
+      .spyOn(sql, "withTransaction")
+      .mockImplementationOnce(<A, E, R>(body: Effect.Effect<A, E, R>) =>
+        withTransaction(body.pipe(Effect.tap(() => TestClock.adjust("60 seconds")))),
+      );
+    const { challenge } = yield* service.begin(scope);
+    const input = { scope, challenge, response: authenticator.sign(challenge) };
+    expect(yield* service.verify(input)).toMatchObject({ scope, verifiedAt: 0, expiresAt: 60_000 });
+    expect(yield* Effect.flip(service.verify(input))).toMatchObject({
+      reason: "unknown_challenge",
+    });
+    const retry = yield* service.begin(scope);
+    expect(
+      yield* Effect.flip(
+        service.verify({
+          scope,
+          challenge: retry.challenge,
+          response: authenticator.sign(retry.challenge, { counter: 2 }),
+        }),
+      ),
+    ).toMatchObject({ reason: "operation_verified" });
+    expect(yield* sql`SELECT verified_at_ms FROM y3_owner_webauthn_verification`).toEqual([
+      { verified_at_ms: 0 },
+    ]);
+    expect(yield* sql`SELECT signature_counter FROM y3_owner_webauthn_credential`).toEqual([
+      { signature_counter: 1 },
+    ]);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("allows a fresh challenge after SQLite rejects commit and rolls back both writes", () =>
+  Effect.gen(function* () {
+    const service = yield* OwnerInteractiveAuth.OwnerInteractiveAuth;
+    const sql = yield* SqlClient.SqlClient;
+    const authenticator = makeAuthenticator();
+    yield* authenticator.provisionSyntheticCredential();
+    yield* sql`PRAGMA foreign_keys = ON`;
+    yield* sql`CREATE TABLE owner_test_parent (id INTEGER PRIMARY KEY)`;
+    yield* sql`CREATE TABLE owner_test_child (
+      id INTEGER REFERENCES owner_test_parent (id) DEFERRABLE INITIALLY DEFERRED
+    )`;
+    yield* sql`CREATE TRIGGER owner_test_fail_commit AFTER INSERT ON y3_owner_webauthn_verification
+      BEGIN INSERT INTO owner_test_child (id) VALUES (1); END`;
+    const { challenge } = yield* service.begin(scope);
+    const input = { scope, challenge, response: authenticator.sign(challenge) };
+    expect(yield* Effect.flip(service.verify(input))).toMatchObject({ reason: "storage_error" });
+    expect(yield* Effect.flip(service.verify(input))).toMatchObject({
+      reason: "unknown_challenge",
+    });
+    expect(yield* sql`SELECT * FROM y3_owner_webauthn_verification`).toEqual([]);
+    expect(yield* sql`SELECT signature_counter FROM y3_owner_webauthn_credential`).toEqual([
+      { signature_counter: 0 },
+    ]);
+
+    yield* sql`DROP TRIGGER owner_test_fail_commit`;
+    const retry = yield* service.begin(scope);
+    expect(
+      yield* service.verify({
+        scope,
+        challenge: retry.challenge,
+        response: authenticator.sign(retry.challenge, { counter: 2 }),
+      }),
+    ).toMatchObject({ scope });
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a lost commit response cannot cause the same operation to be accepted again", () =>
+  Effect.gen(function* () {
+    const service = yield* OwnerInteractiveAuth.OwnerInteractiveAuth;
+    const sql = yield* SqlClient.SqlClient;
+    const authenticator = makeAuthenticator();
+    yield* authenticator.provisionSyntheticCredential();
+    const withTransaction = sql.withTransaction;
+    using _commit = vi
+      .spyOn(sql, "withTransaction")
+      .mockImplementationOnce(<A, E, R>(body: Effect.Effect<A, E, R>) =>
+        withTransaction(body).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new SqlError.SqlError({
+                reason: new SqlError.UnknownError({
+                  cause: new Error("Synthetic lost commit response"),
+                }),
+              }),
+            ),
+          ),
+        ),
+      );
+    const { challenge } = yield* service.begin(scope);
+    const input = { scope, challenge, response: authenticator.sign(challenge) };
+    expect(yield* Effect.flip(service.verify(input))).toMatchObject({ reason: "storage_error" });
+    expect(yield* Effect.flip(service.verify(input))).toMatchObject({
+      reason: "unknown_challenge",
+    });
+    const retry = yield* service.begin(scope);
+    expect(
+      yield* Effect.flip(
+        service.verify({
+          scope,
+          challenge: retry.challenge,
+          response: authenticator.sign(retry.challenge, { counter: 2 }),
+        }),
+      ),
+    ).toMatchObject({ reason: "operation_verified" });
+    expect(yield* sql`SELECT verified_at_ms FROM y3_owner_webauthn_verification`).toEqual([
+      { verified_at_ms: 0 },
+    ]);
+    expect(yield* sql`SELECT signature_counter FROM y3_owner_webauthn_credential`).toEqual([
+      { signature_counter: 1 },
+    ]);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("refuses to report a verification from an enclosing transaction", () =>
+  Effect.gen(function* () {
+    const service = yield* OwnerInteractiveAuth.OwnerInteractiveAuth;
+    const sql = yield* SqlClient.SqlClient;
+    const authenticator = makeAuthenticator();
+    yield* authenticator.provisionSyntheticCredential();
+    const { challenge } = yield* service.begin(scope);
+    expect(
+      yield* Effect.flip(
+        sql.withTransaction(
+          service.verify({
+            scope,
+            challenge,
+            response: authenticator.sign(challenge),
+          }),
+        ),
+      ),
+    ).toMatchObject({ reason: "nested_transaction" });
+    expect(yield* sql`SELECT * FROM y3_owner_webauthn_verification`).toEqual([]);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("revocation committed before verification's transaction fences a pending assertion", () =>
+  Effect.gen(function* () {
+    const service = yield* OwnerInteractiveAuth.OwnerInteractiveAuth;
+    const revoker = yield* Effect.provide(OwnerInteractiveAuth.OwnerInteractiveAuth, ownerLayer(), {
+      local: true,
+    });
+    const sql = yield* SqlClient.SqlClient;
+    const authenticator = makeAuthenticator();
+    yield* authenticator.provisionSyntheticCredential();
+    const reachedTransaction = yield* Deferred.make<void>();
+    const proceed = yield* Deferred.make<void>();
+    const withTransaction = sql.withTransaction;
+    using _transaction = vi
+      .spyOn(sql, "withTransaction")
+      .mockImplementationOnce(<A, E, R>(body: Effect.Effect<A, E, R>) =>
+        Deferred.succeed(reachedTransaction, undefined).pipe(
+          Effect.andThen(Deferred.await(proceed)),
+          Effect.andThen(withTransaction(body)),
+        ),
+      );
+
+    const { challenge } = yield* service.begin(scope);
+    const input = { scope, challenge, response: authenticator.sign(challenge) };
+    const verification = yield* Effect.forkChild(Effect.flip(service.verify(input)));
+    yield* Deferred.await(reachedTransaction);
+    yield* revoker.revoke();
+    yield* Deferred.succeed(proceed, undefined);
+    expect(yield* Fiber.join(verification)).toMatchObject({ reason: "credential_changed" });
+    expect(yield* Effect.flip(service.verify(input))).toMatchObject({
+      reason: "unknown_challenge",
+    });
+    expect(yield* sql`SELECT * FROM y3_owner_webauthn_verification`).toEqual([]);
     expect(yield* sql`SELECT signature_counter FROM y3_owner_webauthn_credential`).toEqual([
       { signature_counter: 0 },
     ]);
