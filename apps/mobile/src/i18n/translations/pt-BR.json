@@ -2660,6 +2660,7 @@
   "593ab30020cdb089": "O script de setup falhou",
   "969bb2ebedd0a18d": "Worktree pronto",
   "c1e424b1544bf550": "Detalhes",
+  "79d7e0814a4bdeed": "A preparação do espaço de trabalho foi concluída. Esta etapa não verifica quais ferramentas o agente pode usar.",
   "9f8348a59b2613e2": "Configuração em segundo plano",
   "46f608cd8fa95054": "Worktree pronto, falha no script de configuração",
   "817181fac980f349": "Cancelar configuração",

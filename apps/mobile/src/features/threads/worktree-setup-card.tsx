@@ -97,6 +97,7 @@ export function WorktreeSetupCard(
 function WorktreeSetupHeaderCard(props: WorktreeSetupCardProps & SetupDetailsControl) {
   const { snapshot, detailsOpen } = props;
   const gt = useGT();
+  const m = useMessages();
   const running = snapshot.phase === "running";
   const failed =
     snapshot.phase === "failed" || snapshot.stages.some((stage) => stage.status === "failed");
@@ -150,6 +151,15 @@ function WorktreeSetupHeaderCard(props: WorktreeSetupCardProps & SetupDetailsCon
               animate={!detailsOpen}
             />
           ))}
+        {snapshot.phase === "done" ? (
+          <Text className="mt-1 ml-8 text-xs text-foreground-secondary">
+            {m(
+              msg(
+                "Workspace preparation is complete. This step does not verify which tools the agent can use.",
+              ),
+            )}
+          </Text>
+        ) : null}
       </View>
     </View>
   );

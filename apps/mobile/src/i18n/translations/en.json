@@ -2660,6 +2660,7 @@
   "593ab30020cdb089": "Setup script failed",
   "969bb2ebedd0a18d": "Worktree ready",
   "c1e424b1544bf550": "Details",
+  "79d7e0814a4bdeed": "Workspace preparation is complete. This step does not verify which tools the agent can use.",
   "9f8348a59b2613e2": "Background setup",
   "46f608cd8fa95054": "Worktree ready, setup script failed",
   "817181fac980f349": "Cancel setup",

@@ -2688,6 +2688,7 @@
   "593ab30020cdb089": "Setup-Skript fehlgeschlagen",
   "969bb2ebedd0a18d": "Worktree bereit",
   "c1e424b1544bf550": "Details",
+  "79d7e0814a4bdeed": "Die Vorbereitung des Arbeitsbereichs ist abgeschlossen. Dieser Schritt prüft nicht, welche Werkzeuge der Agent verwenden kann.",
   "9f8348a59b2613e2": "Einrichtung im Hintergrund",
   "46f608cd8fa95054": "Worktree bereit, Setup-Skript fehlgeschlagen",
   "817181fac980f349": "Einrichtung abbrechen",

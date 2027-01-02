@@ -2660,6 +2660,7 @@
   "593ab30020cdb089": "Konfigurationsskriptet misslyckades",
   "969bb2ebedd0a18d": "Worktree:n är redo",
   "c1e424b1544bf550": "Detaljer",
+  "79d7e0814a4bdeed": "Arbetsytan har förberetts. Det här steget kontrollerar inte vilka verktyg agenten kan använda.",
   "9f8348a59b2613e2": "Konfiguration i bakgrunden",
   "46f608cd8fa95054": "Worktree:n är redo, konfigurationsskriptet misslyckades",
   "817181fac980f349": "Avbryt konfigurationen",

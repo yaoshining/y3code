@@ -2660,6 +2660,7 @@
   "593ab30020cdb089": "Le script de configuration a échoué",
   "969bb2ebedd0a18d": "Worktree prêt",
   "c1e424b1544bf550": "Détails",
+  "79d7e0814a4bdeed": "La préparation de l’espace de travail est terminée. Cette étape ne vérifie pas quels outils l’agent peut utiliser.",
   "9f8348a59b2613e2": "Configuration en arrière-plan",
   "46f608cd8fa95054": "Worktree prêt, échec du script de configuration",
   "817181fac980f349": "Annuler la configuration",
